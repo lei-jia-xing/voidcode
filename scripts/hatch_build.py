@@ -13,15 +13,7 @@ class CustomBuildHook(BuildHookInterface):
 
     def initialize(self, version: str, build_data: dict[str, object]) -> None:
         _ = version, build_data
-        root = Path(self.root)
-        frontend_dist = root / "frontend" / "dist"
-        staged_dist = root / "src" / "voidcode" / "_web_dist"
-
-        if frontend_dist.is_dir() and (frontend_dist / "index.html").is_file():
-            if staged_dist.exists():
-                shutil.rmtree(staged_dist)
-            shutil.copytree(frontend_dist, staged_dist)
-        self._build_sandbox_helper(root)
+        self._build_sandbox_helper(Path(self.root))
 
     def _build_sandbox_helper(self, root: Path) -> None:
         """Build the native sandbox helper into the wheel, or fail loudly for wheels.

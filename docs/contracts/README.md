@@ -12,7 +12,7 @@ This directory contains the authoritative technical contracts for the VoidCode c
 - [`optional-queries.md`](./optional-queries.md): Typed, optional plugin collaboration: the generic read-only query transport, typed requests/answers, distinct absence/failure outcomes, and capability substitution.
 - [`hot-activation.md`](./hot-activation.md): Same-session capability activation: trusted admission, immutable generation snapshots, state validation/deactivation, the activation transaction, durable automatic continuation, and restart restore.
 - Generation adoption (cross-build moves) is stop-and-restart plus `bootstrap.adopt_generation`; there is no supervised upgrade path.
-- [`client-transport.md`](./client-transport.md): WebSocket JSON-RPC, core CLI, inline TUI, and web client: catalog/revision binding, typed event frames, byte-paged artifact reads, and the two decision gates.
+- [`client-transport.md`](./client-transport.md): WebSocket JSON-RPC, core CLI, and inline TUI: catalog/revision binding, typed event frames, byte-paged artifact reads, and the two decision gates.
 - [`plugin-authoring.md`](./plugin-authoring.md): Third-party plugin author contract: package layout, tools/commands/views, state deactivation, revisions, and executable diagnostics. Runnable reference: `examples/tally-counter/`.
 
 ## Plugin entry docs

@@ -75,14 +75,12 @@ Documentation = "https://github.com/lei-jia-xing/voidcode#readme"
 Issues = "https://github.com/lei-jia-xing/voidcode/issues"
 
 [tool.hatch.build]
-artifacts = ["src/voidcode/_web_dist/**"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voidcode"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "frontend/**",
   "native/sandbox-adapter/**",
   "scripts",
   "src/voidcode",

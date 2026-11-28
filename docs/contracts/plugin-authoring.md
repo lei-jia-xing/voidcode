@@ -118,8 +118,7 @@ Clients render namespace dots as spaces (`/goal set`); CLI/RPC invocation and pe
   `CommandResult(status="error")` naming the schema violation.
 - `default_shortcut`, such as `alt+a`, is declarative catalog metadata, not a
   keyboard callback. The TUI binds a uniquely claimed, non-reserved chord;
-  conflicts bind nobody and name every claimant. Web clients expose action
-  buttons without taking browser shortcuts. Hidden commands can expose this
+  conflicts bind nobody and name every claimant. Hidden commands can expose this
   entry without adding a public slash command.
 
 All commands follow the same effects/read-only rules: there is no command

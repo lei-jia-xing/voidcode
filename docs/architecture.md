@@ -17,7 +17,7 @@ VoidCode is a local-first coding agent built as a small trusted **core**, a **pl
    Session history is an immutable, monotonic event stream in SQLite (schema v6). Views, transcripts, usage reports, and plugin-provided UI are projections of that stream. There is no fork, undo, revert, or checkout. A database at any other schema version (including legacy v5) is refused read-only; nothing is migrated or deleted automatically.
 
 5. **Declarative Clients**:
-   Clients (CLI, TUI, web) never hard-code product commands. They read the admitted command catalog and render bounded, typed plugin views, binding every action to the revision it was displayed under.
+   Clients (CLI, TUI) never hard-code product commands. They read the admitted command catalog and render bounded, typed plugin views, binding every action to the revision it was displayed under.
 
 ## Architecture Diagram
 
@@ -26,14 +26,13 @@ graph TD
     subgraph Clients["Clients"]
         CLI["Product CLI (run / resume / invoke / show / ...)"]
         TUI["Inline TUI (tui/)"]
-        Web["React Web client (frontend/src/core)"]
     end
 
     subgraph Outer["Outer product layer (src/voidcode/)"]
         CLIImpl["cli.py — entry point, subcommands"]
         Config["config.py — voidcode.toml schema"]
         Bootstrap["bootstrap.py — admission, adoption, bundled sources"]
-        Transport["transport/ — WebSocket RPC, health + served web bundle"]
+        Transport["transport/ — WebSocket RPC and health API"]
         TUIImpl["tui/ — terminal client"]
     end
 
@@ -59,7 +58,6 @@ graph TD
 
     CLI --> CLIImpl
     TUI --> TUIImpl
-    Web --> Transport
     TUIImpl --> Transport
     CLIImpl --> Bootstrap
     Bootstrap --> Engine
@@ -98,7 +96,7 @@ graph TD
 - **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command (in-process local TUI server, or `--server`/`--token` for a remote one). `show` is a config-free SQLite rescue reader.
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
 - **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the bundled plugin id list (`BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
-- **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, `server.py` binds loopback with a bearer token printed at launch, `static.py` locates the built web bundle served at `/`.
+- **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, and `server.py` binds loopback with a bearer token printed at launch.
 - **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. `client.py` streams events as a direct async generator over `httpx.AsyncClient`; the UI thread owns a worker loop with task cancellation and generation isolation.
 
 ### SDK (`src/voidcode/sdk/`)
@@ -187,10 +185,9 @@ declares `read`+`execute` and flows through the existing approval/read-only gate
 
 ## Client Surfaces
 
-- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `serve` serves loopback WebSocket RPC plus the built web bundle; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
+- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
 - **TUI**: inline scrollback with a commit-once ledger; local controls (`/tui help|sessions|session|new|views|cancel|quit`) that never shadow an admitted command.
 - **WebSocket RPC**: the generic `/api` contract — see [`contracts/client-transport.md`](./contracts/client-transport.md).
-- **Web client** (`frontend/src/core/`): the React core app, served at `/` when a bundle is built, rendering the same catalog, views, and event stream.
 
 ## State Directory
 

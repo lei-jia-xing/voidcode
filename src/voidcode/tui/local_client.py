@@ -166,7 +166,6 @@ class CoreLocalClient(SessionClient):
             revision_id=self._core.revision_id,
             launch_protocol=LAUNCH_PROTOCOL_VERSION,
             core_version=__version__,
-            web_bundle=None,
             generation=1,
             active_upgrade=None,
             model=HealthModel.from_payload(model),

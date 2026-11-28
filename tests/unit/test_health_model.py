@@ -91,7 +91,6 @@ def test_health_rejects_unknown_model_keys() -> None:
                 "revision_id": "r",
                 "launch_protocol": 1,
                 "core_version": "v",
-                "web_bundle": None,
                 "generation": 1,
                 "active_upgrade": None,
                 "model": {"raw": None, "bogus": 1},
@@ -116,7 +115,6 @@ def test_health_rejects_nonpositive_context_window() -> None:
                 "revision_id": "r",
                 "launch_protocol": 1,
                 "core_version": "v",
-                "web_bundle": None,
                 "generation": 1,
                 "active_upgrade": None,
                 "model": {

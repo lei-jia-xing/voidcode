@@ -27,13 +27,6 @@ VoidCode enforces clean boundaries across its backend layers:
 - Static type checking is enforced by ty (`mise run typecheck`).
 - **Tests**: Add or update tests when observable behavior changes. Assert meaningful outcomes, bounds, state transitions, and persisted effects. Use local loopback providers for real protocol paths, keeping routine verification deterministic and credential-free.
 
-## Frontend Standards
-
-- Built with Bun, Vite, and React 19 in `frontend/`.
-- Validate with `bun run lint` and `bun run typecheck`.
-- Core wire models are generated from the core transport's OpenAPI schema via `mise run frontend:api:generate`; do not hand-edit `frontend/src/lib/core/generated/api.d.ts`.
-- Preserve dual language support (English and zh-CN) when modifying UI copy.
-
 ## Commit Conventions
 
 VoidCode follows [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/):

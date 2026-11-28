@@ -685,3 +685,30 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
             (error,) = frames
             assert error["kind"] == "error"
             assert f"sequence={tip + 1}" in error["error"] and "core.user_message" in error["error"]
+
+
+def test_http_api_cors_preflight_401_headers_and_not_found(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1}), encoding="utf-8")
+    state = tmp_path / "state"
+    token = "cors-token"
+    with _listening_http(workspace, state, token) as base:
+        preflight = urllib.request.Request(base + "/api/health", method="OPTIONS")
+        preflight.add_header("Origin", "http://127.0.0.1:5173")
+        with urllib.request.urlopen(preflight, timeout=30) as response:
+            assert response.status == 204
+            assert response.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+        unauthorized = urllib.request.Request(base + "/api/health", method="GET")
+        unauthorized.add_header("Origin", "http://127.0.0.1:5173")
+        try:
+            urllib.request.urlopen(unauthorized, timeout=30)
+            raise AssertionError("expected HTTP 401")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 401
+            assert exc.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+        status, body = _http_request(base, "GET", "/api/does-not-exist", token=token)
+        assert status == 404
+        assert json.loads(body)["code"] == "not_found"

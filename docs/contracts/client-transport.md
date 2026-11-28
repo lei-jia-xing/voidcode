@@ -1,7 +1,7 @@
 # Client Transport Contract
 
 VoidCode has one typed `SessionClient` contract over one core authority. The
-local TUI calls the core directly. Remote TUI and web clients use JSON-RPC 2.0
+local TUI calls the core directly. Remote TUI clients use JSON-RPC 2.0
 on a persistent WebSocket; there are no business HTTP routes or SSE streams.
 
 ## Surfaces
@@ -11,13 +11,11 @@ on a persistent WebSocket; there are no business HTTP routes or SSE streams.
 | One-shot CLI | Direct core invocation; rescue `show` can read SQLite without a core. |
 | Local TUI | `CoreLocalClient`, implementing the SDK `SessionClient`. |
 | Remote TUI | `CoreRpcClient`, implementing the same contract over WebSocket. |
-| Web | Browser `CoreClient`, using the same RPC methods and session frames. |
-| HTTP | Static assets at `/`, authenticated `/api/health` and `/api/openapi.json` only. |
+| HTTP | Authenticated `/api/health` and `/api/openapi.json` only. |
 
 `serve` binds loopback only, including dynamic port 0 and bracketed IPv6 URLs.
-HTTP `/api` requests use `Authorization: Bearer <token>`. The web bundle itself
-is public. Business paths under `/api` return 404 and never fall through to the
-SPA. Explicit `allow_origin` restrictions apply to both HTTP and WebSocket.
+HTTP `/api` requests use `Authorization: Bearer <token>`. Unknown paths under `/api`
+return 404 JSON. Explicit `allow_origin` restrictions apply to both HTTP and WebSocket.
 
 ## Core CLI
 
@@ -35,7 +33,7 @@ SPA. Explicit `allow_origin` restrictions apply to both HTTP and WebSocket.
 | `drain <session_id> [--limit]` | Execute pending durable continuations. | `0` |
 | `usage <session_id> [--since-sequence --until-sequence]` | Print the truthful session usage report. | `0` |
 | *(bare command)* `[--server --token --session-id]` | Start the TUI (direct local core unless `--server` is given). | — |
-| `serve [--host --port --bearer-token] [--open]` | Run the WebSocket RPC server plus static web client at `/` (`--open` launches a browser). | — |
+| `serve [--host --port --bearer-token]` | Run the loopback WebSocket/HTTP RPC server. | — |
 
 Root options: `--workspace PATH` (default: current directory), `--state-dir PATH`. `invoke` arguments must be a JSON object. Every failure (including malformed arguments or a missing config) prints `{"status": "failed", "error": "..."}` and exits non-zero.
 
@@ -52,9 +50,9 @@ an interrupted non-success with typed `BudgetExhaustion`, not cancellation.
 
 Connect to `/api/rpc` with subprotocol `voidcode.rpc.v1`. Within ten seconds,
 send a request `connection.authenticate` with `{ "token": "..." }`; its result
-is `{ "protocol_version": 1 }`. Browser credentials travel in this first message,
-never in the WebSocket URL. Authentication failure closes with 1008, without
-starting a business call. The same versioned contract applies to Python clients.
+is `{ "protocol_version": 1 }`. Credentials travel in this first message, never
+in the WebSocket URL. Authentication failure closes with 1008, without starting
+a business call.
 
 Requests carry `jsonrpc: "2.0"`, `id`, `method`, and named-object `params`.
 Responses carry the same `id` and exactly one of `result` or `error`. IDs are
@@ -91,13 +89,12 @@ execute concurrently, so a long run never blocks session cancellation.
 remote client never resolves its own filesystem. `transport/rpc.py` owns the
 method registry; `transport/models.py` owns strict parameter models. Unknown fields and invalid types fail at ingress. The schema
 served at `/api/openapi.json` is the method table built straight from that
-registry: shared SDK DTOs, `x-rpc-methods`, and `x-rpc-notifications`. The
-frontend generator derives both DTOs and typed RPC method mappings from it.
+registry: shared SDK DTOs, `x-rpc-methods`, and `x-rpc-notifications`.
 
 Standard errors are -32700 (parse), -32600 (invalid request), -32601 (method),
 -32602 (parameters), and -32603 (internal failure). Application refusals use
--32000 with optional `data.code` and HTTP-equivalent `data.status`; the clients
-retain these as `CoreClientError.code`/`status_code` and `CoreApiError` fields.
+-32000 with optional `data.code` and HTTP-equivalent `data.status`; clients retain
+these as `CoreClientError.code` and `CoreClientError.status_code`.
 Authentication is -32001. Internal failures never expose raw inputs.
 
 A connection accepts at most 32 ordinary pending calls, with eight additional
@@ -134,7 +131,7 @@ applying a frame successfully; acknowledgements must be monotonic and no later
 than the sent cursor. Until credit is replenished the server pauses that
 subscription, while other subscriptions and RPC calls remain usable. Queue and
 message byte bounds apply in addition to event credit. This also bounds replay
-into a browser whose JavaScript consumer is slow, independently of TCP buffering.
+into a slow client, independently of TCP buffering.
 
 Clients resume using their own last applied per-session sequence, deduplicate
 replayed events, and never advance from an unprocessed frame or a server's
@@ -270,20 +267,7 @@ absent — and never map tool names to glyphs or re-resolve history from the
 live catalog. No font detection is promised: UTF-8 proves bytes travel, not
 that the font has the codepoint.
 
-## Web Client
-
-The built bundle is served by the core at `/` (an exact file when present, otherwise `index.html`, so client-side routes survive a reload). During frontend development, Vite serves the app on `127.0.0.1:5173` and proxies `/api` to the core (`VITE_BACKEND_URL`, default `http://127.0.0.1:8765`).
-
-The core app (`frontend/src/core/`) renders the same catalog and views with pure components in `frontend/src/core/views/`; markdown goes through `react-markdown` + `remark-gfm` and never evaluates raw HTML. Each view applies its own `style` as a validated inline `style` prop via the one shared converter (`componentStyle.ts`): color/border/background only, scoped to that component, no global CSS, no classnames from data, no separate UI protocol. Every response, view render, form draft, and SSE frame is bound to the session that issued it, and revision binding follows the HTTP rules above.
-
-TypeScript types are generated from the core transport's OpenAPI document:
-
-```bash
-mise run frontend:api:generate
-mise run frontend:api:check
-```
-
-Do not hand-edit `frontend/src/lib/core/generated/api.d.ts`.
+## Inline TUI Rendering & Command Flows
 
 The TUI renders committed failures/interruption from durable events only, in transcript order. Run receipts update activity state without duplicating history; transport/admission failures without a run id display a local error. Failures show their reason once in history; terminal status never lingers in the footer. Esc cancels an active run (completion popups consume Esc first); idle cancellation is silent. Ctrl+C clears the draft and arms exit for 1.5 seconds; a second Ctrl+C exits, including while a dialog is open. Ctrl+C does not decide an approval or confirmation. Ctrl+D quits on empty input and otherwise deletes at the insertion point. Submitting another prompt during a run preserves it as a draft and offers Esc to interrupt.
 
@@ -304,8 +288,7 @@ existing declarative view kinds. Interactive choices and forms mount under the
 invocation's captured revision, session, and transport scope. Historical replay
 renders the receipt (or passive presentation) without reopening interactions.
 A later receipt must not overwrite a pending approval, confirmation, or newer
-editor. Web command panels become unavailable on a session, transport, or
-revision change. Core command invocation and governed confirmation remain the
+editor. Core command invocation and governed confirmation remain the
 only mutation paths; UI presentations never authorize an effect by themselves.
 
 ### Prepared command input
@@ -318,7 +301,7 @@ advertising `has_input` support it. Preparation validates supplied keys/types
 against the command schema with top-level `required` removed, so bare `{}` still
 opens required-field forms; unknown or wrongly typed arguments are rejected
 before the handler runs. Both SessionClient implementations expose
-`command_input(arguments=...)`; the web client exposes `commandInput`.
+`command_input(arguments=...)`.
 
 `CommandPresentation` may carry advisory `refresh_after_ms` (250..60000): only
 presentations carrying it refresh, and only while their view is open. `Choices`
@@ -327,9 +310,7 @@ instead of invoking; markdown `ViewAction` may combine `prepare_input` with
 `arguments` for read-only navigation (Back/Next page/Refresh). Catalog
 descriptors may carry `default_shortcut` (canonical `modifier+...+base` chord,
 e.g. `alt+a`). The TUI binds non-reserved, uniquely claimed chords; a collision
-visibly disables the chord for every claimant. Chromium exposes accessible
-action buttons rather than taking browser/editor shortcuts; those buttons
-remain usable when their advisory chords conflict. Plugins declare catalog
+visibly disables the chord for every claimant. Plugins declare catalog
 metadata, not raw keyboard callbacks or a separate keybinding registry.
 
 A bare slash command uses this optional callback before schema-generated forms.

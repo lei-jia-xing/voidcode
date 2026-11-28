@@ -1,6 +1,6 @@
-# Product, Transport, Web & Engineering TODO
+# Product, Transport & Engineering TODO
 
-涵盖外层产品装配（`bootstrap.py`、`config.py`、`cli.py`）、传输与 Web 前端（`transport/`、`frontend/`）、文档与打包（`docs/`、`pyproject.toml`、`tests/`）。
+涵盖外层产品装配（`bootstrap.py`、`config.py`、`cli.py`）、传输服务（`transport/`）、文档与打包（`docs/`、`pyproject.toml`、`tests/`）。
 
 ## P0：开箱即用与能力接线
 
@@ -10,11 +10,10 @@
   - [x] bare CLI 交互式启动异常已改为向 stderr 打印明文错误，不再输出裸 JSON。
   - 不再在 CLI 新增 `init` / `doctor`：首次运行配置引导与完整诊断属于未来 TUI 的能力，将在 TUI 中实现。
 
-## P1：配置迁移、CLI 完整度与 Web 现状
+## P1：配置迁移、CLI 完整度与前端清理
 
-- [~] **Web 前端（`frontend/`）已停止维护与功能追赶。**
-  - 用户决策不再继续维护前端页面（维护成本过高）；原计划的 `reasoning`/`provider_progress`/`tool_progress` 流式输出、`isRunning` 排队追问、`pending_ask` 问答交互与图片上传等前端对等项**不再实施**。
-  - `[x]` `CoreApp.tsx` 已从持久 `TranscriptRun` 渲染 `failed` 运行失败态与 `interrupted` 详细原因；`transport/http.py` 仍作为底层 HTTP/RPC 入口保留，已修复 CORS `OPTIONS` 预检先于 Bearer 鉴权、`401` 响应附带 CORS 头、`frontend_dist` 缺 `index.html`/缺失 `assets/*` 误返 `200` 与 `ParkRevisionError` -> `409 stale_revision` 映射。
+- [x] **彻底移除 Web 前端（`frontend/`、静态包分发与前端 CI/hook）。**
+  - 已删除 `frontend/`、`transport/static.py`、`scripts/generate_frontend_api_types.py`、`scripts/verify_packaged_web_bundle.py`、`_web_dist` 打包逻辑、`serve --open` 与相关 pre-commit / mise / GitHub Actions 任务（保留通用场景夹具于 `tests/fixtures/artifact_scene.py`）；`transport/` 与 `voidcode serve` 收敛为纯 WebSocket/HTTP JSON-RPC API 与 `/api/health`、`/api/openapi.json`，保留 CORS `OPTIONS` 预检先于 Bearer 鉴权、`401` CORS 头与 `ParkRevisionError` -> `409 stale_revision` 修复。
 - [x] **产品配置直接切换为 TOML（`voidcode.toml`），不保留任何 JSON 过渡或历史包袱。**
   - `config.py` 新增标准库 `tomllib` 解析与 `dumps_toml` 规范序列化，`CONFIG_FILE_NAME = "voidcode.toml"`；支持 `tui.banner = false` 与 `providers.<name>.api_key = false` 原生 TOML 语义；同步更新 `bootstrap.py`、`cli.py`、`core/engine/__init__.py`、`tui/`、`plugins/`、示例、文档与全量测试。
 - [x] **补齐 `cli.py` 子命令参数与交互能力。**

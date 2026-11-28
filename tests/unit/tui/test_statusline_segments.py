@@ -46,7 +46,6 @@ def _health(workspace: str = "/srv/ws", model: HealthModel | None = None) -> Hea
         revision_id="rev-1",
         launch_protocol=1,
         core_version="test",
-        web_bundle=None,
         generation=1,
         active_upgrade=None,
         model=model,

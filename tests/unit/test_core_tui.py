@@ -83,7 +83,6 @@ def _health(*, fenced: bool = False) -> HealthStatus:
         revision_id="rev-1",
         launch_protocol=1,
         core_version="t",
-        web_bundle=None,
         generation=2,
         active_upgrade=None,
     )

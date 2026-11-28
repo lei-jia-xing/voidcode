@@ -8,7 +8,6 @@ Welcome, and thank you for your interest in contributing to VoidCode! VoidCode i
 
 - **Python**: Version 3.14
 - **uv**: Fast Python package installer and resolver
-- **Bun**: JavaScript runtime and package manager for frontend assets
 - **mise**: (Recommended) Polyglot toolchain and task runner
 
 ### Environment Setup
@@ -25,12 +24,7 @@ Welcome, and thank you for your interest in contributing to VoidCode! VoidCode i
    uv sync --extra dev --extra syntax
    ```
 
-3. Install frontend dependencies:
-   ```bash
-   mise run frontend:install
-   ```
-
-4. Install pre-commit hooks (optional but recommended):
+3. Install pre-commit hooks (optional but recommended):
    ```bash
    uv run pre-commit install
    ```
@@ -51,13 +45,8 @@ mise run typecheck       # Static typecheck with ty
 mise run test            # Run unit and integration tests
 mise run test:coverage   # Run tests with terminal coverage
 
-# Frontend
-mise run frontend:dev    # Start Vite dev server
-mise run frontend:lint   # Lint frontend code
-mise run frontend:test   # Run Vitest tests
-
 # Full Verification
-mise run check           # Run all lint, typecheck, schema, test, and frontend checks
+mise run check           # Run lint, typecheck, and Python tests
 mise run pre-commit      # Run all pre-commit hooks
 ```
 

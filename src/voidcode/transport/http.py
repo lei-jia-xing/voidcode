@@ -1,4 +1,4 @@
-"""WebSocket RPC application, with HTTP only for health, schema, and static assets."""
+"""WebSocket RPC application, with HTTP only for health and schema."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI, Request, WebSocket
 from pydantic import TypeAdapter, ValidationError
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
@@ -54,16 +54,15 @@ def _error(status: int, message: str, code: str | None = None, *, headers: Mappi
 
 async def _http_exception_handler(_request: Request, exc: HTTPException) -> Response:
     message = "not found" if exc.status_code == 404 else str(exc.detail)
-    return _error(exc.status_code, message)
+    code = "not_found" if exc.status_code == 404 else None
+    return _error(exc.status_code, message, code)
 
 
 def rpc_schema_document() -> dict[str, Any]:
     """The RPC method table served at ``GET /api/openapi.json``.
 
     Built straight from the :data:`METHODS` registry: every method's params and
-    result schemas, the shared DTOs the frontend generates types from, and the
-    ``x-rpc-*`` registries. ``scripts/generate_frontend_api_types.py`` consumes
-    this same document.
+    result schemas, shared DTOs, and ``x-rpc-*`` registries.
     """
     schemas: dict[str, Any] = {}
     view_classes = [
@@ -121,7 +120,6 @@ class CoreTransportApp(FastAPI):
         core_factory: Callable[[], Core | None],
         bearer_token: str | None = None,
         allow_origin: str | None = None,
-        frontend_dist: Path | None = None,
         workspace: Path | None = None,
         state_dir: Path | None = None,
     ) -> None:
@@ -140,13 +138,10 @@ class CoreTransportApp(FastAPI):
         self._allow_origin = allow_origin
         self._workspace = workspace
         self._state_dir = state_dir
-        self._frontend_dist = frontend_dist.resolve() if frontend_dist is not None and (frontend_dist / "index.html").is_file() else None
         self._rpc_calls: set[asyncio.Task[None]] = set()
         self.add_api_route("/api/health", self._handle_health, response_model=HealthStatus)
         self.add_api_route("/api/openapi.json", self._handle_schema, include_in_schema=False)
         self.add_api_websocket_route("/api/rpc", self._handle_rpc)
-        if self._frontend_dist is not None:
-            self.add_api_route("/{path:path}", self._handle_static, include_in_schema=False)
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[None]:
@@ -266,17 +261,6 @@ class CoreTransportApp(FastAPI):
             )
         )
 
-    async def _handle_static(self, path: str) -> Response:
-        dist = self._frontend_dist
-        if dist is None or path == "api" or path.startswith("api/"):
-            return _error(404, "not found", "not_found")
-        candidate = (dist / path).resolve()
-        if candidate.is_file() and candidate.is_relative_to(dist):
-            return FileResponse(candidate)
-        if path == "assets" or path.startswith("assets/"):
-            return _error(404, "not found", "not_found")
-        return FileResponse(dist / "index.html")
-
 
 def create_core_app(
     *,
@@ -284,7 +268,6 @@ def create_core_app(
     state_dir: Path | None = None,
     bearer_token: str | None = None,
     allow_origin: str | None = None,
-    frontend_dist: Path | None = None,
 ) -> CoreTransportApp:
     resolved_workspace = workspace.resolve(strict=True)
     resolved_state = None if state_dir is None else Path(state_dir)
@@ -296,7 +279,6 @@ def create_core_app(
         core_factory=factory,
         bearer_token=bearer_token,
         allow_origin=allow_origin,
-        frontend_dist=frontend_dist,
         workspace=resolved_workspace,
         state_dir=resolved_state,
     )

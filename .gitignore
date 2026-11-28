@@ -6,7 +6,6 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
-src/voidcode/_web_dist/
 src/voidcode/bin/
 *.egg-info/
 .env
@@ -20,7 +19,6 @@ coverage.xml
 htmlcov/
 .tox/
 .pre-commit-cache/
-.playwright-mcp/
 .coverage
 .voidcode/
 .opencode/
@@ -33,7 +31,5 @@ htmlcov/
 .codex
 .voidcode.json
 .claude/
-playwright-report/
 .codegraph/
-frontend/test-results/
 native/sandbox-adapter/target

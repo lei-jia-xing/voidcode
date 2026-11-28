@@ -38,7 +38,7 @@ def artifact_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[
     workspace, state = directory / "workspace", directory / "state"
     env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(_ROOT), str(_ROOT / "src")))}
     prepared = subprocess.run(
-        [sys.executable, str(_ROOT / "frontend/e2e/artifact_scene.py"), str(workspace), str(state)],
+        [sys.executable, str(_ROOT / "tests/fixtures/artifact_scene.py"), str(workspace), str(state)],
         cwd=_ROOT,
         env=env,
         capture_output=True,

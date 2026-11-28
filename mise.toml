@@ -1,6 +1,5 @@
 [tools]
 uv = "0.12.15"
-bun = "1.4.2"
 
 [env]
 _.python.venv = { path = ".venv" }
@@ -8,53 +7,6 @@ _.file = ".env"
 PYTHONPATH = "src"
 PYTHONUTF8 = "1"
 PYTHONIOENCODING = "utf-8"
-
-[tasks."frontend:install"]
-run = "bun install"
-dir = "frontend"
-
-[tasks."frontend:dev"]
-run = "bun run dev"
-dir = "frontend"
-
-[tasks."frontend:build"]
-run = "bun run build"
-dir = "frontend"
-
-[tasks."frontend:lint"]
-run = "bun run lint"
-dir = "frontend"
-
-[tasks."frontend:typecheck"]
-run = "bun run typecheck"
-dir = "frontend"
-
-[tasks."frontend:test"]
-run = "bun run test"
-dir = "frontend"
-
-[tasks."frontend:e2e"]
-depends = ["frontend:build"]
-run = "bun run test:e2e"
-dir = "frontend"
-
-[tasks."frontend:coverage"]
-run = "bun run test:coverage"
-dir = "frontend"
-
-[tasks."frontend:check"]
-depends = ["frontend:lint", "frontend:typecheck", "frontend:test"]
-
-[tasks."frontend:api:generate"]
-description = "Generate frontend/src/lib/core/generated/api.d.ts from the core transport's OpenAPI document"
-run = "uv run python -X utf8 scripts/generate_frontend_api_types.py"
-
-[tasks."frontend:api:check"]
-description = "Fail when the committed generated core API types no longer match the backend schema"
-run = "uv run python -X utf8 scripts/generate_frontend_api_types.py --check"
-
-[tasks."frontend:check:e2e"]
-depends = ["frontend:check", "frontend:e2e"]
 
 [tasks.lint]
 run = "uv run ruff check ."
@@ -77,14 +29,14 @@ run = "uv run python -X utf8 -m pytest --cov=voidcode --cov-report=term-missing"
 run = "uv build"
 
 [tasks."catalog:generate"]
-description = "Regenerate src/voidcode/plugins/providers/native/model_catalog_data.json from the upstream catalog mirror"
+description = "Regenerate src/voidcode/capabilities/providers/native/model_catalog_data.json from the upstream catalog mirror"
 run = "uv run python -X utf8 scripts/generate_model_catalog.py"
 
 [tasks.check]
-depends = ["lint", "typecheck", "test", "frontend:api:check", "frontend:check"]
+depends = ["lint", "typecheck", "test"]
 
 [tasks.ci]
-depends = ["lint", "typecheck", "test:coverage", "build", "frontend:api:check", "frontend:check", "frontend:build"]
+depends = ["lint", "typecheck", "test:coverage", "build"]
 
 [tasks.pre-commit]
 run = "uv run pre-commit run --all-files"

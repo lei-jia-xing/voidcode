@@ -1,7 +1,6 @@
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" /></a>
   <img src="https://img.shields.io/badge/python-3.14-blue.svg" alt="Python 3.14" />
-  <img src="https://img.shields.io/badge/bun-1.4.2-fbf0df.svg" alt="Bun 1.4.2" />
 </p>
 
 # VoidCode
@@ -14,7 +13,7 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 - **Plugin architecture**: every product mechanism — tools, commands, providers, hooks, views, and session state — is a plugin using the same public SDK a third-party plugin gets, and the core imports no concrete plugin. The core keeps only its own reserved control surface (`run`, `resume`, `show`, `status`, `help`, `core.reload`, and the `core_reload` tool), which a plugin can neither declare nor shadow.
 - **Trusted plugins, no ceremony**: a plugin is a Python package whose `create_plugin` returns its registration — tools, commands, hooks, views, and state schema in one place. Plugins are trusted code equal to the application; revisions identify configuration and composition, never code bytes.
 - **Append-only durability**: one immutable event stream per session. Views, transcripts, usage, and UI are projections; clients commit each fact exactly once and never rewind.
-- **Three client surfaces, one contract**: the product CLI executes commands directly, and the inline terminal UI and React web client speak the same WebSocket RPC contract — one command catalog, one set of declarative views, one event stream.
+- **Two client surfaces, one contract**: the product CLI executes commands directly, and the inline terminal UI speaks the WebSocket/JSON-RPC contract (locally via `CoreLocalClient` or remotely via `CoreRpcClient`) — one command catalog, one set of declarative views, one event stream.
 - **Agent-facing delegation**: the primary agent delegates focused work through the `task`/`task_batch` tools; there is no separate human task console.
 - **Explicit execution budgets**: fresh runs have no implicit 32-turn lifetime. Optional provider-turn caps and operator-granted root-action budgets are separate; finite root authorization is shared by descendants and survives restart without refilling.
 - **Immutable result recovery**: selected tool text is projected once; complete machine results and captured resources remain byte-page readable through local or authenticated RPC clients. Viewer/image-terminal presentation is a separate surface; current limits and SDK gaps are tracked in the [TUI](./src/voidcode/tui/TODO.md) and [SDK](./src/voidcode/sdk/TODO.md) TODOs.
@@ -23,12 +22,11 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 
 ### Prerequisites
 
-Python 3.14 with [`uv`](https://docs.astral.sh/uv/), and [Bun](https://bun.sh/) if you want the web client:
+Python 3.14 with [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 mise install
 uv sync --extra dev --extra syntax
-mise run frontend:install   # web client only
 ```
 
 ### Configure a workspace
@@ -65,7 +63,7 @@ voidcode run "Summarize this repository"
 # Interactive TUI with inline scrollback (in-process local server)
 voidcode
 
-# WebSocket RPC server plus the built web client at http://127.0.0.1:8000/
+# WebSocket/HTTP RPC server on loopback
 voidcode serve --port 8000
 
 # Every command documents itself
@@ -93,11 +91,11 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode drain <session_id>` | Execute pending durable continuations. |
 | `voidcode usage <session_id>` | Report session token usage. |
 | `voidcode` | Start the inline TUI (in-process local server, or `--server`/`--token` for a remote one). |
-| `voidcode serve` | Start the WebSocket RPC server and serve the web client (`--open` launches a browser). |
+| `voidcode serve` | Start the loopback WebSocket/HTTP RPC server. |
 
 ### In-session commands
 
-Every client dispatches commands from the admitted catalog. TUI and web use space-separated paths such as `/core reload` and `/goal set`; dotted slash spellings are not aliases. RPC invocation and the catalog keep the dotted catalog ID, for example `core.reload`; CLI `invoke` accepts either the ID or the quoted public path (`voidcode invoke <session_id> "core reload" --expected-revision <revision_id>`):
+Every client dispatches commands from the admitted catalog. The TUI projects namespace dots into spaces such as `/core reload` and `/goal set`; dotted slash spellings are not aliases. RPC invocation and the catalog keep the dotted catalog ID, for example `core.reload`; CLI `invoke` accepts either the ID or the quoted public path (`voidcode invoke <session_id> "core reload" --expected-revision <revision_id>`):
 
 | Plugin | Commands |
 |---|---|
@@ -126,7 +124,6 @@ The TUI opens on a quiet composer: no plugin views load until requested. Goal, p
 graph TD
     CLI["Product CLI (cli.py)"] --> Product["Product layer (config, bootstrap)"]
     TUI["Inline TUI (in-process server, or --server)"] --> Transport["Transport (WebSocket RPC, /api)"]
-    Web["Web client (served bundle)"] --> Transport
     Product --> Core["Core (governance, storage, activation, artifacts)"]
     Transport --> Core
     Core --> Plugins["Bundled plugins (tools, commands, providers, views)"]
@@ -145,11 +142,10 @@ For an in-depth explanation, see the [Architecture Overview](./docs/architecture
 ## Development & Testing
 
 ```bash
-mise run check            # lint, typecheck, Python tests, frontend checks
+mise run check            # lint, typecheck, Python tests
 uv run pre-commit run --all-files   # the same hooks the commit gate runs
 
 mise run test             # Python suite
-mise run frontend:test    # Vitest component tests
 ```
 
 ## Documentation

@@ -155,7 +155,6 @@ def health_payload(
         "revision_id": revision_id,
         "launch_protocol": LAUNCH_PROTOCOL_VERSION,
         "core_version": __version__,
-        "web_bundle": None,
         "generation": generation,
         "active_upgrade": None if upgrade_id is None else {"upgrade_id": upgrade_id, "stage": stage},
         "model": dict(model) if model is not None else None,

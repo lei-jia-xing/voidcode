@@ -2,8 +2,7 @@
 
 ``run/resume`` drive work and ``show`` reads durable session state without a core;
 ``create-session/sessions/catalog/invoke/confirm/views/drain/usage`` are client surfaces,
-bare ``voidcode`` attaches the terminal client, and ``serve`` serves the HTTP API and the built web
-client.
+bare ``voidcode`` attaches the terminal client, and ``serve`` serves the WebSocket/HTTP RPC API.
 """
 
 from __future__ import annotations
@@ -268,15 +267,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     policies_parser.add_argument("--revoke", metavar="RULE_ID", default=None, help="Revoke a policy rule id")
     serve = commands.add_parser(
         "serve",
-        help="Run HTTP API plus the web client",
-        description="Run the VoidCode HTTP API and serve the web client.",
+        help="Run WebSocket/HTTP RPC API server",
+        description="Run the VoidCode WebSocket/HTTP RPC API server on loopback.",
         epilog="Example:\n  voidcode serve --port 8000",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     serve.add_argument("--host", default="127.0.0.1", metavar="HOST", help="Loopback bind address (default: 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8000, metavar="PORT", help="Port, 0 for an ephemeral one (default: 8000)")
     serve.add_argument("--bearer-token", default=None, metavar="TOKEN", help="API bearer token, generated when absent")
-    serve.add_argument("--open", dest="open_browser", action="store_true", help="Open the served web client in a browser")
     args = parser.parse_args(remaining)
     bare_client = (
         args.server is not None
@@ -334,7 +332,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 host=args.host,
                 port=args.port,
                 bearer_token=args.bearer_token,
-                open_browser=args.open_browser,
             )
             return 0
         with open_core(workspace, state_dir=bare_directory) as core:

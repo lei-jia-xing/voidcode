@@ -28,7 +28,7 @@ graph LR
 - **Core (`src/voidcode/core/`)**:
   The minimal engine: `engine/` (`Core`) runs governed turns over append-only SQLite events with native tool batches, approvals, and confirmation gates; `activation.py` defines neutral execution configurations and state copies; `plugins.py` is the in-process plugin runtime that loads plugins and dispatches invocations synchronously; `services.py` binds scoped services to invocation leases; `processes.py` owns child processes and background jobs; `storage/` owns the append-only SQLite store and v6 schema; `coverage.py` projects tool results for the model and resolves resource paths; `history_renderer.py` renders the readable event projection the history services share. Core has zero product configuration or provider credential concepts and imports no outer adapters, no capabilities, and no concrete plugin.
 - **Outer product layer (`src/voidcode/`)**:
-  Product wiring: `cli.py` (CLI entry point for `voidcode` and `python -m voidcode`), `config.py` (product `voidcode.toml` schema and flat provider resolution), `bootstrap.py` (admission assembly, `open_core`, generation adoption, and bundled sources), `transport/` (WebSocket RPC server and web client bundle delivery), and `tui/` (terminal interface).
+  Product wiring: `cli.py` (CLI entry point for `voidcode` and `python -m voidcode`), `config.py` (product `voidcode.toml` schema and flat provider resolution), `bootstrap.py` (admission assembly, `open_core`, generation adoption, and bundled sources), `transport/` (WebSocket RPC server), and `tui/` (terminal interface).
 - **Bundled plugins (`src/voidcode/plugins/`)**:
   The official plugins ship with the product. All tools (files, exec, providers, etc.) exist only through admitted plugins: there are no fallback builtins in the core.
 ### Layer Rules
@@ -55,12 +55,11 @@ scope. See `docs/contracts/optional-queries.md`.
 | Product config & voidcode.toml parser | `src/voidcode/` | `config.py` (`Config`, `parse_config`) |
 | Product wiring, admission, adoption | `src/voidcode/` | `bootstrap.py` (`open_core`, `adopt_generation`) |
 | CLI entry point and subcommands | `src/voidcode/` | `cli.py` (`main`) |
-| WebSocket RPC transport and web client bundle | `src/voidcode/transport/` | `http.py`, `server.py`, `static.py` |
+| WebSocket RPC transport | `src/voidcode/transport/` | `http.py`, `server.py` |
 | Inline TUI client | `src/voidcode/tui/` | `terminal_app.py`, `client.py` |
 | SDK contracts (contracts only) | `src/voidcode/sdk/` | `plugin.py`, `tools.py`, `commands.py`, `services/` |
 | Capabilities (files, exec, providers, queries) | `src/voidcode/capabilities/` | `files/`, `exec/`, `providers/`, `workspace_queries.py` |
 | Bundled plugins | `src/voidcode/plugins/<plugin_id>/` | `__init__.py` exporting `create_plugin` |
-| Web client | `frontend/src/core/` | `CoreApp.tsx`, `views/` |
 
 ## Entry Points & Product Surfaces
 
@@ -69,10 +68,10 @@ One CLI serves every operation: `voidcode [OPTIONS] [COMMAND]` (or `python -m vo
 - **Agent runs**: `run "<prompt>" [--session-id] [--max-steps]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps]`.
 - **Session truth**: `create-session`, `sessions [--limit]`, `show <session_id> [--events]` (a rescue read directly from SQLite without starting a core).
 - **Capability surface**: `catalog`, `invoke <session_id> <name> --arguments JSON --expected-revision <id>`, `confirm <session_id> <request_id> --decision allow|deny --expected-revision <id>`, `views <session_id>`, `drain <session_id> [--limit]`, `usage <session_id> [--since-sequence] [--until-sequence]`.
-- **Clients**: bare `[--server URL --token TOKEN --session-id ID --no-border --footer full|compact|off --show-session]`, `serve [--host] [--port] [--bearer-token] [--open]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves WebSocket RPC API plus built web bundle at `/`).
+- **Clients**: bare `[--server URL --token TOKEN --session-id ID --no-border --footer full|compact|off --show-session]`, `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
 - **Root options**: `--workspace PATH` (default: current directory), `--state-dir PATH`.
 
-In-session commands come from the core command catalog: reserved core commands plus every plugin-declared command. TUI and web project namespace dots into spaces (`/core reload`, `/goal set`); CLI/RPC invocation retains canonical IDs (`core.reload`, `goal.set`). There is no client-side command table or dotted slash alias.
+In-session commands come from the core command catalog: reserved core commands plus every plugin-declared command. The TUI projects namespace dots into spaces (`/core reload`, `/goal set`); CLI/RPC invocation retains canonical IDs (`core.reload`, `goal.set`). There is no client-side command table or dotted slash alias.
 
 ## Plugin Anatomy
 
@@ -113,7 +112,7 @@ A plugin is a Python package directory whose `__init__.py` exports `create_plugi
 ## Developer Commands
 
 ```bash
-# Full gate: lint, typecheck, Python tests, frontend checks
+# Full gate: lint, typecheck, Python tests
 mise run check
 
 # Same hooks the commit gate runs
@@ -129,7 +128,7 @@ mise run test:coverage    # Python tests with coverage summary
 
 ## Code Navigation (CodeGraph)
 
-CodeGraph indexes Python and TypeScript symbols into `.codegraph/codegraph.db`:
+CodeGraph indexes symbols into `.codegraph/codegraph.db`:
 
 ```bash
 # Initialize index (one-time)

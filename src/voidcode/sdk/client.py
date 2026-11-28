@@ -165,7 +165,6 @@ class HealthStatus:
     revision_id: str
     launch_protocol: int
     core_version: str
-    web_bundle: str | None
     generation: int
     active_upgrade: Mapping[str, object] | None
     model: HealthModel | None = None

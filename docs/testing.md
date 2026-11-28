@@ -1,6 +1,6 @@
 # Testing Policy
 
-VoidCode uses Python and frontend tests to defend core contracts, plugin boundaries, execution lifecycles, and user-facing behavior. Python tests run with `pytest`; frontend component tests use Vitest. `mise` orchestrates project checks.
+VoidCode uses Python tests (`pytest`) orchestrated by `mise` to defend core contracts, plugin boundaries, execution lifecycles, and user-facing behavior.
 
 ## Test Suite Structure
 
@@ -12,9 +12,8 @@ Python coverage is organized around the core and its plugin seam:
   - `tests/unit/sdk/`: the shared contracts — command/tool/view models, strict codec behavior, history page bounds, and the import-direction guard that keeps the SDK free of implementation dependencies.
   - `tests/unit/test_core_tui.py`: the TUI's view widgets plus the app loop over stub clients — on-demand views, command results, decision gates, and reconnect. `tests/unit/core/test_tui_stream_cancel.py` proves quit/switch cancels a real idle HTTP follow stream with generation isolation. Real-terminal PTY acceptance (composer, overlays, scrollback, remote path) remains the manual run below.
 - **Integration tests (`tests/integration/`)**: multi-component workflows over a real core and real storage:
-  - `tests/integration/test_core_activation.py`, `test_core_governance.py`, `test_core_transport.py`, `test_core_vertical.py`, `test_core_first_boot.py`, `test_core_static.py`, plus facts (`test_sdk_facts.py`, `test_wakeup_facts.py`), transcript (`test_transcript.py`), optional queries (`test_optional_workspace_queries.py`), and the tally example (`test_tally_example.py`).
+  - `tests/integration/test_core_activation.py`, `test_core_governance.py`, `test_core_transport.py`, `test_core_vertical.py`, `test_core_first_boot.py`, plus facts (`test_sdk_facts.py`, `test_wakeup_facts.py`), transcript (`test_transcript.py`), optional queries (`test_optional_workspace_queries.py`), and the tally example (`test_tally_example.py`).
   - `tests/integration/test_*_plugin.py`: one end-to-end suite per product plugin (btw, compaction, cron, delegation, goal, hooks, plan, review, skills, todo, user_shell, mcp, lsp).
-- **Frontend (`frontend/`)**: Vitest component tests for the core app and its eight view renderers (`frontend/src/core/views.test.tsx`). See `frontend/README.md` for the frontend workflow.
 
 ## Core Testing Principles
 
@@ -50,7 +49,7 @@ Two former guards — live model discovery and the doctor's external `<tool> --v
 ## Running Tests
 
 ```bash
-# Full gate: lint, typecheck, Python tests, frontend checks
+# Full gate: lint, typecheck, Python tests
 mise run check
 
 # Same hooks the commit gate runs
@@ -59,9 +58,6 @@ uv run pre-commit run --all-files
 # Python suite
 mise run test
 mise run test:coverage
-
-# Frontend component tests
-mise run frontend:test
 ```
 
 Or run `pytest` directly:
@@ -82,15 +78,13 @@ uv run python -X utf8 -m pytest tests/unit/plugins/test_files.py
 
 - **CLI acceptance**: with a workspace that has a valid `voidcode.toml` and a reachable provider, run `uv run python -m voidcode run "read README.md"`; then inspect with `... sessions` and `... show <session_id> --events`.
 - **TUI acceptance**: `uv run python -m voidcode` (bare) in a real terminal exercises the inline composer, overlays, and commit-once scrollback; the same binary with `--server http://127.0.0.1:<port> --token <token>` exercises the remote client path. The automated form is a stdlib PTY smoke (real TUI binary, genuine providers loopback, external smoke plugin): it drives explicit views, form submit with exact-read prefill, choices dispatch, command confirmation allow, native approval allow with file effects, a second turn, quit/relaunch with no duplicate replay — locally (embedded client) and remotely (serve + WebSocket RPC). Both modes must show all markers plus `smoke_out.txt == "pty-hello"`, `smoke_confirmed.txt == "confirmed"`, and matching durable approval/confirmation decided pairs in SQLite.
-- **Transport acceptance**: `uv run python -m voidcode serve --port 8000`, then `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8000/api/health` and open `http://127.0.0.1:8000/` for the served web client (when a frontend bundle is built).
+- **Transport acceptance**: `uv run python -m voidcode serve --port 8000`, then `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8000/api/health`.
 
 RPC migration acceptance lives in `tests/integration/test_core_rpc.py`: real
 WebSocket authentication and schema, retired HTTP route refusal, strict errors
 and batches, concurrent cancellation, disconnect without mutation replay, and
 bounded subscriptions with acknowledged cursors. `test_session_client_conformance.py`
-drives the same SDK behavior locally and remotely. Browser reconnect acceptance
-is `frontend/e2e/rpc-reconnect.spec.ts`; `frontend/src/lib/core/client.test.ts`
-covers lost replies and malformed messages through a JSON-RPC peer.
+drives the same SDK behavior locally and remotely.
 
 
 ## Re-baselined green @ `a4436c11`

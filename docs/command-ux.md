@@ -44,9 +44,9 @@ passed. Each scenario needs client behavior tests or a recorded manual check.
 | `/goal` | `goal/goal_plugin.py`: empty state opens creation; existing goal shows bounded status/objective/usage details and applicable Edit/Pause/Resume/Clear actions. Edit prepares the prefilled form without mutation | Physical client acceptance for lifecycle actions and large-objective loading |
 | `/goal set`, `/goal edit` | Prepared multiline creation and prefilled editing; natural objective text via catalog `text_argument`; explicit JSON retained | Physical client acceptance for large objective loading and validation/refusal recovery |
 | `/goal pause`, `/goal resume`, `/goal clear`, `/goal load_objective` | Typed lifecycle commands / exact-read form helper | Actions offered from goal details; physical client acceptance remains; replacement confirmation and exact-read helper remain governed |
-| `/todo`, `/todo clear`, `/todo add`, `/todo edit` | Paged Markdown with Add/Edit actions, multiline creation and state-filtered task operations; the displayed list revision rejects another todo writer and bookkeeping-only churn is retried. Mutating ops require an explicit task/phase target; task text is escaped and delimited as untrusted data in context/reminders. Real Chromium and 80/40-column PTY cover creation, selection, passive replay and readable footer | Physical acceptance of every task operation, target-omission errors, and concurrent-edit recovery |
+| `/todo`, `/todo clear`, `/todo add`, `/todo edit` | Paged Markdown with Add/Edit actions, multiline creation and state-filtered task operations; the displayed list revision rejects another todo writer and bookkeeping-only churn is retried. Mutating ops require an explicit task/phase target; task text is escaped and delimited as untrusted data in context/reminders. 80/40-column PTY coverage includes creation, selection, passive replay and readable footer | Physical acceptance of every task operation, target-omission errors, and concurrent-edit recovery |
 | `/plan`, `/plan off`, `/plan status` | The core overlay is the only mode truth. Status reports `Plan mode: active`/`inactive` and notes a different read-only reason; reading status does not toggle. Unit interaction test covers enter/status/leave | Physical client acceptance incl. the empty-form Ctrl+S path; overlay, restart, concurrency, malformed-legacy-state, and frozen-policy integration tests remain authoritative |
-| `/skills`, `/skills show` | Choices and paged details show source/status/instructions, disabled/empty recovery, and broken entries with bounded diagnostics and recovery actions; Unicode bounds tested. Real Chromium covers page navigation and plugin disable after reload | Physical terminal acceptance of long skill details; actual enable/disable remains configuration admission |
+| `/skills`, `/skills show` | Choices and paged details show source/status/instructions, disabled/empty recovery, and broken entries with bounded diagnostics and recovery actions; Unicode bounds and page navigation are tested; plugin disable after reload remains an integration concern | Physical terminal acceptance of long skill details; actual enable/disable remains configuration admission |
 | `/workflow run` | Bare command prepares a configured workflow select and task editor; no preparation side effect. Natural name input and full structured JSON task remain available | Physical client acceptance of selecting, editing task, and starting only on submit |
 | `/workflow status`, `/workflow pause`, `/workflow resume`, `/workflow cancel` | Bare commands prepare state-filtered run selectors. Status shows paged nodes, readable UTF-8 result pages, and applicable Pause/Resume/Cancel actions; cancellation retains governed confirmation | Physical client acceptance of result paging, lifecycle actions and cancellation confirmation |
 | `/loop` | Bare command prepares a multiline editor with interval example/default; creation offers Browse/Cancel and reports expiry. `/loop list` pages schedules with actual next-fire status, `/loop delete` shares tool deletion/disarming and states that an in-flight run is not interrupted. Natural input remains available; prompts fire as ordinary user text, never slash dispatch; preparation does not schedule | Physical client acceptance for list/cancel and claimed-run semantics |
@@ -93,14 +93,12 @@ plugin command names.
   displayed revision and never silently retry under another revision.
 
 Real client acceptance is recorded in `tests/integration/test_tui_command_browsers.py`
-(ANSI PTY, 80/40 columns, light/dark palette hints, create and replay) and
-`frontend/e2e/command-browsers.spec.ts` (Chromium keyboard hierarchy, Todo editors,
-Skills pages, passive replay, catalog refresh and disabled command rejection).
+(ANSI PTY, 80/40 columns, light/dark palette hints, create and replay).
 
 ## Subagent monitor acceptance
 
 The monitor is a hidden, revision-bound live view (`subagents.monitor`, Alt+A
-in the TUI, action button in Chromium): a searchable roster of the bound
+in the TUI): a searchable roster of the bound
 session's whole descendant subtree plus one scrollable Markdown detail, with
 explicit subtree cancellation through the durable confirmation gate. Roster and
 detail refresh only from `command.input` reads carrying `refresh_after_ms`
@@ -114,40 +112,18 @@ Exercised on real surfaces (not mocks for the UI path):
   restores draft/caret by real edit; deny leaves the subtree running while
   allow settles it `interrupted`/`owner_cancel` with the requested (not
   stopped) receipt wording, sibling and root completing afterwards.
-- `frontend/e2e/monitor.spec.ts`: read-only open via `command.input` only with
-  zero invokes; controlled filter with Esc clear; close restores draft/focus;
-  reload never resurrects; disable removes button and panel; one gated live
-  scenario browses roster/detail, denies then allows with the completion
-  receipt in the transcript, verifies running/interrupted/completed states.
 - `tests/unit/tui/test_shortcut_bindings.py`,
-  `tests/unit/tui/test_live_command_input.py`, `tests/unit/test_core_tui.py`
-  choices/viewport cases, and `frontend/src/core/{slash,views}.test.tsx`
-  cover chord conflicts, filter/selection stability, refresh cadence and
+  `tests/unit/tui/test_live_command_input.py`, and `tests/unit/test_core_tui.py`
+  choices/viewport cases cover chord conflicts, filter/selection stability, refresh cadence and
   failure recovery, gate priority, and poll/navigation non-interference.
-- Native approval priority was exercised once per surface with throwaway
-  two-stage scripts (not permanent tests): first open the monitor with a draft
-  on an idle root, then start one real bundled `write` under policy ask. The
-  genuine approval arrives while the monitor is already open. TUI: Alt+A cannot
-  replace the gate across refresh; deny restores the monitor and draft/caret.
-  Chromium: the shortcut button stays disabled and the focused Deny button
-  retains focus across refresh; after deny, closing the monitor restores the
-  exact draft/caret. Both runs finish `completed`, with one approval request,
-  exactly one durable deny decision, and no target file.
-- A throwaway admitted conflict plugin claims `alt+a` alongside subagents.
-  Real TUI input names both claimants, dispatches neither, and retains draft/
-  caret. Chromium names the conflict while both command buttons still open their
-  own presentations. This does not claim browser-level Alt+A interception.
+- Native approval priority: open the monitor with a draft on an idle root,
+  then start one real bundled `write` under policy ask so approval arrives while
+  the monitor is open. Alt+A cannot replace the gate across refresh; deny
+  restores the monitor and draft/caret.
+- Conflict arbitration: when another plugin claims `alt+a` alongside subagents,
+  real TUI input names both claimants, dispatches neither, and retains draft/caret.
 
 Limits of the current proof: cancellation targets the child subtree in the
 exercises above; deeper multi-level queued-followup races and the backend's
 rare parked-registration races are backend-suite territory (see the subagents
 monitor integration tests), not re-proven here.
-
-The Chromium no-provider scenario additionally verifies review target preparation
-and server validation with draft retention; schedule creation, list and cancellation;
-usage after explicit hot reload; context empty states; MCP/LSP
-configuration recovery notices; goal creation without submitting; and passive
-replay after refresh. These checks do not establish non-empty server navigation,
-all goal lifecycle actions, workflow execution UI, or terminal acceptance.
-Hot reload now preserves the budget reader binding, verified by invoking `/usage`
-after a revision adoption in the same browser scenario.
