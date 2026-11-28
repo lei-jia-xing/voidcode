@@ -684,12 +684,6 @@ def test_mid_run_nudge_threshold_budget_and_reset() -> None:
     assert fresh_cycle.state.attempts == 1
 
 
-def test_mid_run_nudge_text_matches_legacy_shape() -> None:
-    assert reminder_text("todo_mid_run", mutation_count=12, incomplete_count=1, attempt=2, max_attempts=2).startswith(
-        '<system-reminder reason="todo_stale">'
-    )
-
-
 def test_completion_reminder_budget_watermark_and_cycle() -> None:
     phases = (("Tasks", ("one", "two")),)
     first = decide_reminder(

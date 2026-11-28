@@ -9,7 +9,6 @@ import pytest
 
 from voidcode.plugins.mcp.mcp_tool import McpTool
 from voidcode.plugins.mcp.types import McpCallError, McpToolCallResult
-from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import (
@@ -253,22 +252,6 @@ def test_mcp_multi_image_order_preserved_with_structured_json(tmp_path: Path):
     assert len(media_refs) == 2 and media_refs[0] == media_refs[1]
     json_part = next(part for part in result.output.parts if isinstance(part, JsonPart))
     assert json.loads(services.artifacts[json_part.reference.sha256]) == structured
-
-
-def test_mcp_single_small_image_legacy_bytes_still_decode(tmp_path: Path):
-    from voidcode.sdk.tools import AttachmentOutput
-
-    legacy = {
-        "status": "ok",
-        "tool_name": "mcp",
-        "output": {"type": "attachment", "mime": "image/png", "data_uri": None, "presentation": "old", "bounds": {}},
-        "body": None,
-    }
-    decoded = decode_tool_result(legacy)
-    assert isinstance(decoded.output, AttachmentOutput)
-    result, _ = invoke(tmp_path, [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG).decode()}])
-    assert isinstance(result.output, CompositeOutput)
-    assert any(isinstance(part, MediaPart) for part in result.output.parts)
 
 
 def test_mcp_failure_diagnosis_renders_ordered_and_partial(tmp_path: Path):

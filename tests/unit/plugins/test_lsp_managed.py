@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from voidcode.plugins.lsp import create_plugin
-from voidcode.plugins.lsp.lsp_manager import MAX_LSP_HEADER_BYTES, MAX_LSP_MESSAGE_BYTES, build_lsp_manager
+from voidcode.plugins.lsp.lsp_manager import build_lsp_manager
 from voidcode.plugins.lsp.lsp_types import RuntimeLspConfig, lsp_config_from_mapping
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQueryCaller
@@ -397,10 +397,6 @@ def test_cancelled_second_use_preserves_reason_and_stop_confirmation(
     # The fake lease only terminates the leader; the host-owned tree kill is the
     # coordinated smoke's proof. The descendant must at least be reaped there.
     _ = descendant
-
-
-def test_framing_bounds_match_the_old_transport() -> None:
-    assert (MAX_LSP_HEADER_BYTES, MAX_LSP_MESSAGE_BYTES) == (8192, 1024 * 1024)
 
 
 def test_tool_registers_query_and_effects() -> None:

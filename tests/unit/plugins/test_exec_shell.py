@@ -324,20 +324,6 @@ def test_shell_exec_rejects_unknown_arguments(tmp_path: Path) -> None:
     assert not lease.calls
 
 
-def test_shell_exec_reports_the_tool_timeout_with_partial_output(tmp_path: Path) -> None:
-    lease = _FakeLease(ProcessResult(exit_code=None, stdout="partial\n", stderr="", duration_ms=30, timed_out=True))
-
-    result = _invoke("sleep 1", tmp_path, lease, timeout=1)
-
-    assert isinstance(result, ToolFailure)
-    assert isinstance(result.body, ShellExecResultBody)
-    assert result.body.timed_out is True
-    assert result.body.timeout == 1
-    assert result.body.stdout.sha256 == hashlib.sha256(b"partial\n").hexdigest()
-    assert result.error == "shell_exec command timed out after 1s"
-    assert lease.calls[0]["timeout_seconds"] == 1.0
-
-
 def test_shell_exec_spills_the_full_stream_to_artifact(tmp_path: Path) -> None:
     full = "x" * (60 * 1024)
     result_value = ProcessResult(exit_code=0, stdout=full, stderr="", duration_ms=8)

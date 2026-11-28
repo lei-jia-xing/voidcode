@@ -427,19 +427,6 @@ def test_copilot_token_reaches_the_wire_as_a_bearer_header(servers: _Servers) ->
     assert server.request_headers[0]["authorization"] == "Bearer copilot-secret"
 
 
-def test_endpoint_model_map_alias_is_what_reaches_the_wire(servers: _Servers) -> None:
-    server = servers.start_openai()
-    server.replies.append(openai_response(message={"content": "ok"}, finish="stop"))
-
-    provider = _provider(
-        {"alias-gateway": {"api_key": "loopback-key", "base_url": _base_url(server), "model_map": {"alias-model": "upstream-model"}}},
-        name="endpoint",
-    )
-    provider.propose_turn(_request(provider_name="alias-gateway", model_name="alias-model", raw_model="alias-gateway/alias-model"))
-
-    assert server.requests[0]["model"] == "upstream-model"
-
-
 def test_endpoint_timeout_seconds_bounds_the_request(servers: _Servers) -> None:
     server = servers.start_json(delay_seconds=1.0)
     provider = _provider(

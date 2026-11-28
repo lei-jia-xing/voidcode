@@ -26,6 +26,10 @@ class OpenAILoopbackServer(ThreadingHTTPServer):
         #: Split streamed assistant content into deltas of at most this many chars.
         self.stream_chunk_chars = 0
 
+    def serve_forever(self, poll_interval: float = 0.01) -> None:
+        """Keep test-server teardown prompt; the stdlib default waits up to 0.5s."""
+        super().serve_forever(poll_interval=poll_interval)
+
 
 class _OpenAILoopbackHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:

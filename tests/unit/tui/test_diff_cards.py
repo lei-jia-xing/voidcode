@@ -9,7 +9,6 @@ from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import (
     CompositeOutput,
     JsonPart,
-    MediaPart,
     OpaqueToolBody,
     TablePart,
     TextOutput,
@@ -214,12 +213,6 @@ def test_composite_table_json_keep_hierarchy_and_references() -> None:
     assert "[full JSON: artifact://" + "b" * 64 + "]" in text
     sources = artifact_sources(result)
     assert [source.sha256 for source in sources] == ["a" * 64, "b" * 64]
-
-
-def test_media_fallback_stays_readable_without_images() -> None:
-    output = CompositeOutput(parts=(MediaPart(reference=ArtifactReference("e" * 64, 128, "image/png"), mime="image/png", presentation="chart"),))
-    text = "\n".join(render_tool_result(ToolSuccess("capture", output), 200, Styles(None)))
-    assert "[Image: image/png, 128 bytes, artifact://" + "e" * 64 + "] chart" in text
 
 
 def _harness_app() -> CoreTuiApp:

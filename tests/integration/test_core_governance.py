@@ -1,7 +1,7 @@
 """Independent runtime acceptance and crash harness for P2 core governance.
 
-Proves real boundaries across actual subprocess CLI, actual listening HTTP,
-listening loopback provider, in-process plugins, and SQLite storage.
+Proves real boundaries across the CLI entrypoint, actual subprocess crash paths,
+actual listening HTTP, loopback provider, in-process plugins, and SQLite storage.
 No fake services, no mocked forwards, no stubbed counts.
 
 Run only against a frozen tree; targeted postfix proofs:
@@ -44,6 +44,7 @@ from typing import Any, cast
 import pytest
 import uvicorn
 
+from tests.fixtures.cli import run_cli
 from tests.provider_loopback import OpenAILoopbackServer, _OpenAILoopbackHandler, openai_response
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
@@ -777,17 +778,19 @@ def _cli_catalog_revision(workspace: Path, state: Path) -> str:
     key = (workspace, state)
     cached = _CLI_REVISION_CACHE.get(key)
     if cached is None:
-        res = subprocess.run(_command(workspace, state, "catalog"), capture_output=True, text=True, timeout=60, check=False)
-        assert res.returncode == 0, res.stdout + res.stderr
-        cached = str(json.loads(res.stdout)["revision_id"])
+        status, stdout, stderr = run_cli(workspace, state, "catalog")
+        assert status == 0, stdout + stderr
+        cached = str(json.loads(stdout)["revision_id"])
         _CLI_REVISION_CACHE[key] = cached
     return cached
 
 
 def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict[str, Any]:
-    res = subprocess.run(_command(workspace, state, *arguments), capture_output=True, text=True, timeout=60, check=False)
-    assert res.returncode == code, f"CLI exited with {res.returncode} (expected {code}): stdout={res.stdout} stderr={res.stderr}"
-    return json.loads(res.stdout)
+    if arguments and arguments[0] in {"invoke", "confirm"} and "--expected-revision" not in arguments:
+        arguments = (*arguments, "--expected-revision", _cli_catalog_revision(workspace, state))
+    status, stdout, stderr = run_cli(workspace, state, *arguments)
+    assert status == code, f"CLI exited with {status} (expected {code}): stdout={stdout} stderr={stderr}"
+    return json.loads(stdout)
 
 
 def _free_port() -> int:

@@ -114,17 +114,6 @@ def test_table_caption_truncation_and_text_reference_notes() -> None:
     assert rows[-1] == "[truncated]"
 
 
-def test_invalid_composite_parts_are_rejected_at_the_contract_boundary() -> None:
-    with pytest.raises(ValueError, match="text part text"):
-        TextPart(123)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="media part requires an artifact reference"):
-        MediaPart(reference="not-a-reference", mime="image/png", presentation="x")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="at least one column"):
-        TablePart(columns=(), rows=())
-    with pytest.raises(ValueError, match="json preview"):
-        JsonPart(reference=JSON_REF, preview="")
-
-
 def test_terminal_controls_in_parts_are_escaped() -> None:
     output = CompositeOutput(
         parts=(

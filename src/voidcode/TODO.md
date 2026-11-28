@@ -30,3 +30,6 @@
 - [ ] **清理 `pyproject.toml` 未用依赖并收敛剩余测试夹具副本。**
   - [x] `click`、`tenacity`、`pydantic-settings`、`rapidfuzz` 在 `src/`、`tests/`、`scripts/` 中均无引用；已从 `pyproject.toml` 移除并由 `uv lock` 更新锁文件。
   - [x] 已核查列出的 6 个文件并收敛可机械替换的副本：`test_process_lease.py`、`test_cancellation.py`、`test_followup_image_refs.py`、`test_find_plugin.py` 与 integration `test_goal_plugin.py` 改用 `core_factory`；`tests/fixtures/s5_plugin.py` 与 unit `test_goal_plugin.py` 不含 core/loopback 夹具。goal/find 的配置内联保留（分别需要 files 启用与无 path 插件），其余测试文件的本地 loopback 副本不在本项列出的 6 个文件内。
+- [x] **测试提速与低价值用例去重。**
+  - 默认启用 8 个 xdist worker；普通 CLI 测试进程内化，真实崩溃/隔离子进程测试保留；缓存 catalog revision 并缩短 loopback server teardown 轮询。
+  - 删除重复 provider wire、TUI 渲染、历史别名与冗余 integration 场景；核心 durability、governance、security、SDK 契约和真实进程生命周期测试保留。

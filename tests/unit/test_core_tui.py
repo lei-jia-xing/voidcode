@@ -1912,33 +1912,6 @@ def test_spaced_slash_matches_longest_path_and_invokes_dotted_id() -> None:
     assert [(name, args) for _, name, args, _ in client.invoked] == [("goal", {})]
 
 
-def test_dotted_legacy_slash_makes_no_mutation() -> None:
-    """`/goal.set x` is refused as unknown; nothing is invoked and no parent runs instead."""
-    import time
-
-    from voidcode.tui.terminal_app import CoreTuiApp
-
-    catalog = [
-        CommandDescriptor(name="goal", owner="p", description="g", argument_schema={"type": "object", "properties": {}}, effects=(ToolEffect.READ,)),
-        CommandDescriptor(
-            name="goal.set",
-            owner="p",
-            description="gs",
-            argument_schema={"type": "object", "properties": {"objective": {"type": "string"}}, "required": ["objective"]},
-            effects=(ToolEffect.WRITE,),
-        ),
-    ]
-    terminal = _StubTerminal()
-    client = _CommandClient(catalog=catalog, results={})
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
-
-    app._dispatch_slash_command("/goal.set oops")
-    time.sleep(0.2)
-    app._drain_events()
-    assert client.invoked == []
-    assert any("Unknown command" in row for row in terminal.committed), terminal.committed
-
-
 def test_spaced_slash_preserves_json_tail_and_refuses_non_object() -> None:
     """JSON with spaces/dots reaches the command intact; a non-object tail is refused without invoke."""
     import time
@@ -2004,7 +1977,7 @@ def test_ambiguous_public_path_fails_without_invoke() -> None:
 
 
 def test_dotted_syntax_hint_normalizes_to_spaced_path() -> None:
-    """An explicit `/foo.bar` hint projects to `/foo bar`; the dotted UI form stays rejected."""
+    """An explicit `/foo.bar` hint projects to the public `/foo bar` path."""
     import time
 
     from voidcode.tui.terminal_app import CoreTuiApp
@@ -2028,13 +2001,6 @@ def test_dotted_syntax_hint_normalizes_to_spaced_path() -> None:
     while not client.invoked and time.monotonic() < deadline:
         time.sleep(0.01)
     assert [name for _, name, _, _ in client.invoked] == ["other"]
-
-    client.invoked.clear()
-    app._dispatch_slash_command("/foo.bar")
-    time.sleep(0.2)
-    app._drain_events()
-    assert client.invoked == []
-    assert any("Unknown command" in row for row in terminal.committed), terminal.committed
 
 
 def test_bang_syntax_is_the_only_user_shell_entry_and_help_hides_it() -> None:

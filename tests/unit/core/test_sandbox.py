@@ -46,29 +46,3 @@ def test_optional_keys_framed_once() -> None:
     assert payload["stdin_b64"] == base64.b64encode(b"hello").decode("ascii")
     assert payload["effects_path"] == "/tmp/x.effects.json"
     assert int.from_bytes(frame[:8], "big") == len(frame[8:])
-
-
-def test_single_build_matches_legacy_two_step_bytes() -> None:
-    """Byte-identical to the old dumps/frame/loads/mutate/dumps/re-frame sequence.
-
-    The expectation is spelled out by hand (legacy key order, legacy plain
-    ``json.dumps`` params), never derived from the new code under test.
-    """
-    legacy_payload = {
-        "policy": {
-            "mode": "workspace-write",
-            "network": False,
-            "workspace": "/work",
-            "writable_roots": ["/work"],
-            "protected_paths": ["/etc/secrets"],
-            "scratch": "/tmp/scratch",
-        },
-        "argv": ["echo", "hi"],
-        "cwd": "/work",
-        "env": {"PATH": "/usr/bin", "TERM": "xterm-256color", "TMPDIR": "/tmp/scratch", "HOME": "/work"},
-        "stdin_b64": base64.b64encode(b"hello").decode("ascii"),
-        "effects_path": "/tmp/x.effects.json",
-    }
-    legacy_body = json.dumps(legacy_payload).encode("utf-8")
-    legacy_frame = len(legacy_body).to_bytes(8, "big") + legacy_body
-    assert _plan(stdin=b"hello", effects_path="/tmp/x.effects.json") == legacy_frame

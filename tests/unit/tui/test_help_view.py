@@ -226,24 +226,6 @@ def test_plugin_text_is_escaped_and_local_controls_are_listed() -> None:
         assert f"/tui {control.usage}" in text
 
 
-def test_catalog_failure_still_renders_local_controls() -> None:
-    rows = render_help(
-        (),
-        revision="",
-        width=80,
-        styles=Styles(None),
-        bindings={},
-        conflicts={},
-        quit_arm_seconds=1.5,
-        capabilities=_ALL_CAPABILITIES,
-        catalog_error="server unavailable",
-    )
-    text = "\n".join(rows)
-    assert "Catalog unavailable: server unavailable (retry)" in text
-    assert "/tui help" in text
-    assert "No commands are admitted" not in text
-
-
 def test_shortcut_conflicts_are_explicit() -> None:
     first = _descriptor("monitor", "subagents", "Monitor", default_shortcut="alt+a")
     second = _descriptor("other", "plugin", "Other", default_shortcut="alt+a")

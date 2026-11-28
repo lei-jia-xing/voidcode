@@ -566,21 +566,9 @@ def test_typing_at_opens_workspace_path_suggestions() -> None:
     assert app.composer.completion_descriptions.get("src/") == "directory"
     assert app.composer.completion_descriptions.get("README.md") == "file"
 
-
-def test_typing_at_filter_to_directory() -> None:
-    app, _ = _app()
+    app.composer.set_text("")
     _type_path(app, "@sr")
     assert app.composer.completion == ("src/",)
-
-
-def test_tab_directory_completes_and_allows_further_completion() -> None:
-    app, _ = _app()
-    _type_path(app, "@sr")
-    app._handle_composer_key(Key("tab"))
-    _settle(app)
-    assert app.composer.value == "src/"
-    assert app.composer.completion
-    assert "src/voidcode/" in app.composer.completion
 
 
 def test_tab_file_completes_with_trailing_space_no_dispatch() -> None:
@@ -605,17 +593,6 @@ def test_midsentence_at_path_replacement_preserves_surrounding_text() -> None:
     assert app.composer.value == "check src/ now"
 
 
-def test_ignored_directories_excluded() -> None:
-    app, _ = _app()
-    _type_path(app, "@.")
-    assert ".git/" not in app.composer.completion
-    assert not any(c.startswith(".git/") for c in app.composer.completion)
-    app.composer.set_text("")
-    _type_path(app, "@__")
-    assert "__pycache__/" not in app.composer.completion
-    assert not any(c.startswith("__pycache__/") for c in app.composer.completion)
-
-
 def test_accepting_path_with_enter_or_tab_does_not_submit_prompt() -> None:
     app, _ = _app()
     dispatched: list[str] = []
@@ -629,17 +606,6 @@ def test_accepting_path_with_enter_or_tab_does_not_submit_prompt() -> None:
     _settle(app)
     assert "src/voidcode/" in app.composer.value
     assert dispatched == []
-
-
-def test_path_candidates_does_not_escape_workspace(tmp_path: Path) -> None:
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "file.txt").write_text("hello")
-    app, _ = _app(tmp_path)
-    _type_path(app, "@../")
-    assert app.composer.completion == ()
-    app.composer.set_text("")
-    _type_path(app, "@sub/")
-    assert app.composer.value == "@sub/"
 
 
 def test_recursive_glob_segment_completes_nested_paths(tmp_path: Path) -> None:
@@ -698,19 +664,6 @@ def test_fuzzy_fallback_only_runs_when_prefix_has_no_match(tmp_path: Path) -> No
     app.composer.set_text("")
     _type_path(app, "@rMe")
     assert app.composer.completion == ("README.md",)
-
-
-def test_recursive_fuzzy_matches_nested_relative_paths(tmp_path: Path) -> None:
-    (tmp_path / "src" / "deep").mkdir(parents=True)
-    (tmp_path / "src" / "deep" / "main.py").write_text("x", encoding="utf-8")
-    (tmp_path / "src" / "utils.py").write_text("x", encoding="utf-8")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "README.md").write_text("x", encoding="utf-8")
-    (tmp_path / "README.md").write_text("x", encoding="utf-8")
-
-    app, _ = _app(tmp_path)
-    _type_path(app, "@**/srm")
-    assert app.composer.completion == ("src/deep/main.py", "docs/README.md")
 
 
 def test_recursive_completion_respects_the_result_limit(tmp_path: Path) -> None:

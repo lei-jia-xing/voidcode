@@ -19,11 +19,11 @@ run = "uv run ty check src"
 
 [tasks.test]
 description = "Run the Python test suite"
-run = "uv run python -X utf8 -m pytest"
+run = "uv run python -X utf8 -m pytest -n 8"
 
 [tasks."test:coverage"]
 description = "Run the Python test suite with coverage"
-run = "uv run python -X utf8 -m pytest --cov=voidcode --cov-report=term-missing"
+run = "uv run python -X utf8 -m pytest -n 8 --cov=voidcode --cov-report=term-missing"
 
 [tasks.build]
 run = "uv build"

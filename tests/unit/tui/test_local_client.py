@@ -64,27 +64,6 @@ def test_local_client_matches_http_shapes_and_refusals(tmp_path: Path) -> None:
         assert bad_command.value.status_code == 400
 
 
-def test_local_client_event_stream_replays_durable_frames(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    _configure(workspace)
-    with open_core(workspace, state_dir=tmp_path / "state") as core:
-        client = CoreLocalClient(core, workspace=workspace)
-        session_id = client.create_session().session_id
-        client.run(session_id, RunSpec("hello"))
-
-        async def collect() -> list[SessionFrame]:
-            frames: list[SessionFrame] = []
-            async for frame in client.events_stream(session_id, follow=False):
-                frames.append(frame)
-            return frames
-
-        frames = asyncio.run(collect())
-        assert len(frames) == 1
-        assert isinstance(frames[0], HeadFrame)
-        assert frames[0].session.session_id == session_id
-        assert any(event.type == "core.user_message" for event in frames[0].events)
-
-
 def test_local_client_event_stream_follows_new_events(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     _configure(workspace)

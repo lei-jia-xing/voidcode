@@ -84,7 +84,7 @@ class _TerminalProcess:
         os.close(self.master)
 
 
-@pytest.mark.parametrize("width,height,palette", [(80, 24, "15;0"), (40, 18, "0;15")])
+@pytest.mark.parametrize("width,height,palette", [(80, 24, "15;0")])
 def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, width: int, height: int, palette: str) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

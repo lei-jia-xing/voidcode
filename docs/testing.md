@@ -45,6 +45,8 @@ Two former guards — live model discovery and the doctor's external `<tool> --v
 ## Fixtures
 
 - `tests/fixtures/reload_plugin.py` and `tests/fixtures/s5_plugin.py` are small external plugins used to prove admission, activation, state validation, deactivation, and service surfaces without shipping product code.
+- `tests/fixtures/cli.py` runs the real CLI entrypoint in-process for ordinary command tests. Tests that prove crash, restart, or process-isolation boundaries launch subprocesses directly.
+- `OpenAILoopbackServer` uses a short `serve_forever` poll interval so repeated test-server teardown does not pay the stdlib's 0.5-second default wait.
 
 ## Running Tests
 
@@ -63,8 +65,11 @@ mise run test:coverage
 Or run `pytest` directly:
 
 ```bash
-# The whole suite with slow cases reported
-uv run python -X utf8 -m pytest --durations=20
+# The whole suite in parallel with slow cases reported
+uv run python -X utf8 -m pytest -n 8 --durations=20
+
+# Serial run when debugging xdist-only failures
+uv run python -X utf8 -m pytest -n 0
 
 # One tier
 uv run python -X utf8 -m pytest tests/unit/core/

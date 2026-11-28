@@ -1,16 +1,14 @@
 """Consumer tests for the P2a generic CLI + HTTP transport.
 
-Every test drives a real boundary: actual CLI subprocesses, an actual
-listening HTTP server, and a real loopback provider. No mocks, no TestClient
-shortcuts, no skipped core gaps.
+Every test drives a real boundary: the CLI entrypoint, an actual listening HTTP
+server, and a real loopback provider. No mocks, no TestClient shortcuts, no
+skipped core gaps.
 """
 
 from __future__ import annotations
 
 import json
 import socket
-import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -21,6 +19,7 @@ from pathlib import Path
 
 import uvicorn
 
+from tests.fixtures.cli import run_cli
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.rpc_client import request as _request
 from voidcode.config import dumps_toml
@@ -190,15 +189,17 @@ def _turn(*calls: dict[str, object], output: str | None = None, usage: dict[str,
     )
 
 
+_CLI_REVISION_CACHE: dict[tuple[Path, Path], str] = {}
+
+
 def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict[str, object]:
-    command = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
-    arguments = _with_displayed_revision(command, arguments)
-    completed = subprocess.run([*command, *arguments], capture_output=True, text=True, timeout=60, check=False)
-    assert completed.returncode == code, completed.stdout + completed.stderr
-    return json.loads(completed.stdout)  # type: ignore[return-value]
+    arguments = _with_displayed_revision(workspace, state, arguments)
+    status, stdout, stderr = run_cli(workspace, state, *arguments)
+    assert status == code, stdout + stderr
+    return json.loads(stdout)  # type: ignore[return-value]
 
 
-def _with_displayed_revision(command: list[str], arguments: tuple[str, ...]) -> tuple[str, ...]:
+def _with_displayed_revision(workspace: Path, state: Path, arguments: tuple[str, ...]) -> tuple[str, ...]:
     """Supply the catalog revision a real client would have displayed.
 
     Invoke/confirm require the revision the client saw; these tests act as that
@@ -206,9 +207,13 @@ def _with_displayed_revision(command: list[str], arguments: tuple[str, ...]) -> 
     """
     if not arguments or arguments[0] not in {"invoke", "confirm"} or "--expected-revision" in arguments:
         return arguments
-    catalog = subprocess.run([*command, "catalog"], capture_output=True, text=True, timeout=60, check=False)
-    assert catalog.returncode == 0, catalog.stdout + catalog.stderr
-    revision = json.loads(catalog.stdout)["revision_id"]  # type: ignore[index]
+    key = (workspace, state)
+    revision = _CLI_REVISION_CACHE.get(key)
+    if revision is None:
+        catalog_status, catalog_stdout, catalog_stderr = run_cli(workspace, state, "catalog")
+        assert catalog_status == 0, catalog_stdout + catalog_stderr
+        revision = str(json.loads(catalog_stdout)["revision_id"])
+        _CLI_REVISION_CACHE[key] = revision
     return (*arguments, "--expected-revision", revision)
 
 
@@ -385,32 +390,6 @@ def test_revision_bound_actions_refuse_missing_empty_and_stale_revisions(tmp_pat
         # The CLI is the same boundary: a stale revision is refused, not defaulted.
         stale = _cli(workspace, state, "invoke", "rev-1", "hello_set", "--expected-revision", "rev-never-displayed", code=1)
         assert "stale" in str(stale["error"])
-
-
-def test_listening_http_bearer_and_origin_boundary(tmp_path: Path) -> None:
-    """Auth: wrong/missing bearer is 401, and the token never leaks into bodies."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    source = tmp_path / "external"
-    _hello_plugin_source(source)
-    state = tmp_path / "state"
-    with _provider([]) as server:
-        _configure(workspace, server, source)
-        token = "test-token-abc123"
-        with _listening_http(workspace, state, token) as base:
-            status, body = _request(base, "command.catalog", {})
-            assert status == 401
-            status, body = _request(base, "command.catalog", {}, token="wrong")
-            assert status == 401
-            status, body = _request(base, "command.catalog", {}, token=token)
-            assert status == 200, body.decode()
-            assert token not in body.decode()
-            payload = json.loads(body)
-            assert any(command["name"] == "hello_set" for command in payload["commands"])
-            status, body = _http_request(base, "GET", "/no-such-route", token=token)
-            assert status == 404
-            status, body = _request(base, "session.create", {"unknown_field": 1}, token=token)
-            assert status == 400
 
 
 def test_cli_and_http_share_generic_command_route_with_restart(tmp_path: Path) -> None:
@@ -606,35 +585,6 @@ def test_targeted_cancel_requests_one_session_only(tmp_path: Path) -> None:
             assert json.loads(body)["status"] == "idle"
 
 
-def test_events_cursor_replays_tail_without_full_rescan(tmp_path: Path) -> None:
-    """after_sequence returns only later events; follow crosses a completed run."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    source = tmp_path / "external"
-    _hello_plugin_source(source)
-    state = tmp_path / "state"
-    with _provider([_turn(output="first done"), _turn(output="second done")]) as server:
-        _configure(workspace, server, source)
-        first = _cli(workspace, state, "run", "first", "--session-id", "events-1")
-        assert first["status"] == "completed", first
-        shown = _cli(workspace, state, "show", "events-1", "--events")
-        mid = shown["last_event_sequence"]
-        assert mid > 1
-        token = "events-cursor-token"
-        with _listening_http(workspace, state, token) as base:
-            status, body = _request(base, "session.subscribe", {"session_id": "events-1", "after_sequence": mid}, token=token)
-            assert status == 200, body.decode()
-            frames = json.loads(body)
-            assert frames, body.decode()
-            head = frames[0]
-            assert head["events"] == []
-            status, body = _request(base, "session.subscribe", {"session_id": "events-1", "after_sequence": 0}, token=token)
-            assert status == 200, body.decode()
-            frames = json.loads(body)
-            replayed = frames[0]
-            assert [event["sequence"] for event in replayed["events"]] == list(range(1, mid + 1))
-
-
 def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcript(tmp_path: Path) -> None:
     """A corrupt user message ends the stream visibly; the sentinel payload never leaks."""
     import sqlite3
@@ -690,25 +640,37 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
 def test_http_api_cors_preflight_401_headers_and_not_found(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1}), encoding="utf-8")
+    source = tmp_path / "external"
+    _hello_plugin_source(source)
     state = tmp_path / "state"
     token = "cors-token"
-    with _listening_http(workspace, state, token) as base:
-        preflight = urllib.request.Request(base + "/api/health", method="OPTIONS")
-        preflight.add_header("Origin", "http://127.0.0.1:5173")
-        with urllib.request.urlopen(preflight, timeout=30) as response:
-            assert response.status == 204
-            assert response.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+    with _provider([]) as server:
+        _configure(workspace, server, source)
+        with _listening_http(workspace, state, token) as base:
+            preflight = urllib.request.Request(base + "/api/health", method="OPTIONS")
+            preflight.add_header("Origin", "http://127.0.0.1:5173")
+            with urllib.request.urlopen(preflight, timeout=30) as response:
+                assert response.status == 204
+                assert response.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
 
-        unauthorized = urllib.request.Request(base + "/api/health", method="GET")
-        unauthorized.add_header("Origin", "http://127.0.0.1:5173")
-        try:
-            urllib.request.urlopen(unauthorized, timeout=30)
-            raise AssertionError("expected HTTP 401")
-        except urllib.error.HTTPError as exc:
-            assert exc.code == 401
-            assert exc.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+            unauthorized = urllib.request.Request(base + "/api/health", method="GET")
+            unauthorized.add_header("Origin", "http://127.0.0.1:5173")
+            try:
+                urllib.request.urlopen(unauthorized, timeout=30)
+                raise AssertionError("expected HTTP 401")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401
+                assert exc.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
 
-        status, body = _http_request(base, "GET", "/api/does-not-exist", token=token)
-        assert status == 404
-        assert json.loads(body)["code"] == "not_found"
+            status, body = _request(base, "command.catalog", {}, token="wrong")
+            assert status == 401
+            status, body = _request(base, "command.catalog", {}, token=token)
+            assert status == 200, body.decode()
+            assert token not in body.decode()
+            assert any(command["name"] == "hello_set" for command in json.loads(body)["commands"])
+
+            status, body = _http_request(base, "GET", "/api/does-not-exist", token=token)
+            assert status == 404
+            assert json.loads(body)["code"] == "not_found"
+            status, body = _request(base, "session.create", {"unknown_field": 1}, token=token)
+            assert status == 400

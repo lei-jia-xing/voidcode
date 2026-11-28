@@ -17,7 +17,6 @@ from voidcode.plugins.cron.cron_plugin import (
     DEFAULT_RECURRING_EXPIRY_SECONDS,
     DELETE_IN_FLIGHT_NOTE,
     MAX_SCHEDULES_PER_SESSION,
-    MIN_EVERY_INTERVAL_SECONDS,
     SCHEMA_VERSION,
     CronCreateTool,
     CronDeleteTool,
@@ -1321,7 +1320,3 @@ def test_cron_factory_and_state_reject_coercion() -> None:
     payload["schedules"]["bad"]["kind"] = []  # type: ignore[index]
     with pytest.raises(ValueError, match="kind must be one of"):
         CronState.from_payload(payload)
-
-
-def test_loop_default_interval_is_documented_minimum_compatible() -> None:
-    assert int(DEFAULT_INTERVAL.rstrip("m")) >= MIN_EVERY_INTERVAL_SECONDS // 60
