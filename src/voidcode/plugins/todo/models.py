@@ -78,6 +78,12 @@ class ReminderPolicy:
     mutation_baseline: int = 0
     cycle_run_id: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind == TODO_REMINDER_KIND and (self.mutations or self.mutation_baseline):
+            raise ValueError("completion reminder policy cannot carry mid-run mutation counters")
+        if self.kind == TODO_MID_RUN_KIND and (self.awaiting_progress or self.progress_watermark):
+            raise ValueError("mid-run reminder policy cannot carry completion progress state")
+
 
 @dataclass(frozen=True, slots=True)
 class ReminderDecision[S]:

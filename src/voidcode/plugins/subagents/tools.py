@@ -35,11 +35,10 @@ from .constants import (
     MAX_OUTPUT_PAGE_BYTES,
 )
 from .notices import _acknowledge, stage_batch_spawned, stage_task_spawned
-from .output import _output_facts, _resource_caller, _structured_facts
+from .output import _outcome_projection, _resource_caller
 from .profiles.resolution import _load_profile, _load_registry, _resolve_subagent
 from .rendering import (
     _batch_text,
-    _budget_exhaustion_payload,
     _group_text,
     _header,
     _outcome_text,
@@ -334,9 +333,18 @@ class TaskTool:
             message = f"{_header(child_id, args.label, args.subagent_type)} was created, then the parent task was cancelled."
             return _stopped_failure(self.definition.name, message, body=_spawn_body(args, child_id, error=message))
         try:
-            budget_exhaustion = _budget_exhaustion_payload(outcome)
-            facts = _output_facts(outcome, services, _resource_caller(context), args.output_offset, args.output_limit)
-            structured = _structured_facts(args.result_schema, outcome, services)
+            projection = _outcome_projection(
+                operation="spawn",
+                task_id=child_id,
+                label=args.label,
+                subagent_type=args.subagent_type,
+                result_schema=args.result_schema,
+                outcome=outcome,
+                services=services,
+                caller=_resource_caller(context),
+                offset=args.output_offset,
+                limit=args.output_limit,
+            )
             _acknowledge(outcome, services)
         except (ValueError, PermissionError, RuntimeError) as exc:
             if _parent_stopped(context):
@@ -362,36 +370,12 @@ class TaskTool:
                     args.label,
                     outcome,
                     args.subagent_type,
-                    facts=facts,
-                    budget_exhaustion=budget_exhaustion,
-                    structured=structured,
+                    facts=projection.facts,
+                    budget_exhaustion=projection.budget_exhaustion,
+                    structured=projection.structured,
                 )
             ),
-            body=TaskBody(
-                operation="spawn",
-                task_id=child_id,
-                label=args.label,
-                status=outcome.status,
-                output=facts.output,
-                error=outcome.error,
-                stop_cause=outcome.stop_cause,
-                budget_exhaustion=budget_exhaustion,
-                subagent_type=args.subagent_type,
-                run_id=outcome.run_id,
-                output_uri=facts.output_uri,
-                output_offset=facts.output_offset,
-                output_bytes=facts.output_bytes,
-                next_output_offset=facts.next_output_offset,
-                output_preview=facts.output_preview,
-                output_error=outcome.output_error,
-                history_error=outcome.history_error,
-                data=structured.data,
-                parse_error=None if structured.parse_error is None else structured.parse_error.as_payload(),
-                structured_unavailable=structured.unavailable,
-                agent_uri=_agent_uri(child_id),
-                history_uri=_transcript_uri(child_id),
-                history_sha256=outcome.history_sha256,
-            ),
+            body=projection.body,
         )
 
     def _spawn_incomplete(
@@ -591,9 +575,18 @@ class TaskTool:
                     history_uri=_transcript_uri(task_id),
                 ),
             )
-        facts = _output_facts(outcome, services, _resource_caller(context), args.output_offset, args.output_limit)
-        budget_exhaustion = _budget_exhaustion_payload(outcome)
-        structured = _structured_facts(result_schema, outcome, services)
+        projection = _outcome_projection(
+            operation="output",
+            task_id=task_id,
+            label=label,
+            subagent_type=subagent_type,
+            result_schema=result_schema,
+            outcome=outcome,
+            services=services,
+            caller=_resource_caller(context),
+            offset=args.output_offset,
+            limit=args.output_limit,
+        )
         _acknowledge(outcome, services)
         if _parent_stopped(context):
             message = f"{_header(task_id, label, subagent_type)} result was ready, then the parent task was cancelled."
@@ -620,36 +613,12 @@ class TaskTool:
                     label,
                     outcome,
                     subagent_type,
-                    facts=facts,
-                    budget_exhaustion=budget_exhaustion,
-                    structured=structured,
+                    facts=projection.facts,
+                    budget_exhaustion=projection.budget_exhaustion,
+                    structured=projection.structured,
                 )
             ),
-            body=TaskBody(
-                operation="output",
-                task_id=task_id,
-                label=label,
-                status=outcome.status,
-                output=facts.output,
-                error=outcome.error,
-                stop_cause=outcome.stop_cause,
-                budget_exhaustion=budget_exhaustion,
-                subagent_type=subagent_type,
-                run_id=outcome.run_id,
-                output_uri=facts.output_uri,
-                output_offset=facts.output_offset,
-                output_bytes=facts.output_bytes,
-                next_output_offset=facts.next_output_offset,
-                output_preview=facts.output_preview,
-                output_error=outcome.output_error,
-                history_error=outcome.history_error,
-                data=structured.data,
-                parse_error=None if structured.parse_error is None else structured.parse_error.as_payload(),
-                structured_unavailable=structured.unavailable,
-                agent_uri=_agent_uri(task_id),
-                history_uri=_transcript_uri(task_id),
-                history_sha256=outcome.history_sha256,
-            ),
+            body=projection.body,
         )
 
 

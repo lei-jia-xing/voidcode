@@ -861,6 +861,18 @@ def test_reminder_state_parse_rejects_unknown_and_missing_fields() -> None:
         TodoState.from_payload(payload)
 
 
+def test_reminder_policy_rejects_fields_from_the_other_state_machine() -> None:
+    payload = _raw_state((), revision=0)
+    payload["reminders"]["todo"]["mutations"] = 1
+    with pytest.raises(ValueError, match="cannot carry mid-run mutation counters"):
+        TodoState.from_payload(payload)
+
+    payload = _raw_state((), revision=0)
+    payload["reminders"]["todo_mid_run"]["awaiting_progress"] = True
+    with pytest.raises(ValueError, match="cannot carry completion progress state"):
+        TodoState.from_payload(payload)
+
+
 def test_observer_mid_run_nudge_fires_once_at_the_threshold(tmp_path: Path) -> None:
     services = FakeServices()
     services.facts = [_request(1, "run-1")]

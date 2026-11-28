@@ -24,7 +24,7 @@ from voidcode.sdk.tools import (
 from .budget import _apply_budget
 from .continuations import _enqueue_pursuit
 from .objective import spill_objective_if_needed
-from .state import ActiveWindow, GoalState, _store
+from .state import ActiveWindow, GoalState, _store, close_open_windows
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +309,7 @@ class UpdateGoalTool:
             # 3 turns verified: transition to blocked
             usage_report = services.get_usage()
             end_seq = usage_report.through_sequence
-            updated_windows = [ActiveWindow(w.start_sequence, end_seq if w.end_sequence is None else w.end_sequence) for w in current.active_windows]
+            updated_windows = close_open_windows(current.active_windows, end_seq)
             new_goal = replace(
                 current,
                 status="blocked",
@@ -331,7 +331,7 @@ class UpdateGoalTool:
             # Mark achieved: close the accounting window and release the constraint.
             usage_report = services.get_usage()
             end_seq = usage_report.through_sequence
-            updated_windows = [ActiveWindow(w.start_sequence, end_seq if w.end_sequence is None else w.end_sequence) for w in current.active_windows]
+            updated_windows = close_open_windows(current.active_windows, end_seq)
             new_goal = replace(
                 current,
                 status="complete",

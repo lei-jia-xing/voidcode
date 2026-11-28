@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import ClassVar
 
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
-from voidcode.sdk.services import PluginServices, StateConflict
+from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
 from . import limits, text
 from .identity import TASK_ID_PATTERN
-from .mutations import apply_and_store
+from .mutations import apply_and_store, clear_and_store
 from .operations import TASK_UPDATE_OPS, TodoOp, _target_tasks, _TodoArgs, parse_args
 from .presentation import (
     duplicate_contents,
@@ -21,7 +21,7 @@ from .presentation import (
     todo_presentation,
 )
 from .rendering import render_phases
-from .state import TodoState, _store, todo_event_payload
+from .state import _store, todo_event_payload
 
 
 class TodoStatusCommand:
@@ -243,20 +243,13 @@ class TodoClearCommand:
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = invocation
-        for attempt in range(limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS):
-            state, version = _store(services).load()
-            if not state.phases:
-                services.cancel_continuations()
-                return CommandResult(status="ok", output="No todo list to clear.", data={"cleared": False}, presentation=todo_presentation(state))
-            revision = state.revision + 1
-            cleared = TodoState(revision=revision)
-            try:
-                _store(services).save(cleared, version)
-            except StateConflict:
-                if attempt + 1 >= limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS:
-                    return CommandResult(status="error", error="Todo state changed concurrently; retry the clear")
-                continue
+        try:
+            change = clear_and_store(services)
+        except ValueError as exc:
+            return CommandResult(status="error", error=str(exc))
+        if not change.mutated:
             services.cancel_continuations()
-            services.stage_event("todo_cleared", todo_event_payload(phases=(), revision=revision))
-            return CommandResult(status="ok", output="Todo list cleared.", data={"cleared": True}, presentation=todo_presentation(cleared))
-        raise AssertionError("todo clear state-conflict retry exhausted without a result")
+            return CommandResult(status="ok", output="No todo list to clear.", data={"cleared": False}, presentation=todo_presentation(change.state))
+        services.cancel_continuations()
+        services.stage_event("todo_cleared", todo_event_payload(phases=(), revision=change.state.revision))
+        return CommandResult(status="ok", output="Todo list cleared.", data={"cleared": True}, presentation=todo_presentation(change.state))

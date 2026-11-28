@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from voidcode.capabilities.plugin_state import PluginStateStore
@@ -145,6 +145,15 @@ class ActiveWindow:
         if end is not None and end < start:
             raise ValueError(f"ActiveWindow end_sequence {end!r} precedes start_sequence {start!r}")
         return cls(start_sequence=start, end_sequence=end)
+
+
+def close_open_windows(windows: tuple[ActiveWindow, ...], end_sequence: int) -> tuple[ActiveWindow, ...]:
+    """Close every open accounting window at one validated session sequence."""
+    if type(end_sequence) is not int or end_sequence < 0:
+        raise ValueError(f"Goal window end sequence must be a non-negative integer: {end_sequence!r}")
+    if any(window.end_sequence is None and window.start_sequence > end_sequence for window in windows):
+        raise ValueError(f"Goal window starts after the session event tip {end_sequence}: the window cannot close at an earlier point")
+    return tuple(replace(window, end_sequence=end_sequence) if window.end_sequence is None else window for window in windows)
 
 
 def _parse_goal_metric_int(data: Mapping[str, object], name: str) -> int | None:

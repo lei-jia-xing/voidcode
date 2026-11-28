@@ -13,6 +13,7 @@ from .state import (
     KNOWN_GOAL_STATE_FIELDS,
     GoalState,
     _unknown_state_field,
+    close_open_windows,
 )
 
 
@@ -53,6 +54,6 @@ def prepare_goal_deactivation(
     prepared = replace(
         goal,
         status="paused" if goal.status in DEACTIVATABLE_GOAL_STATUSES else goal.status,
-        active_windows=tuple(replace(window, end_sequence=tip_sequence) if window.end_sequence is None else window for window in goal.active_windows),
+        active_windows=close_open_windows(goal.active_windows, tip_sequence),
     )
     return prepared.to_dict()

@@ -7,9 +7,9 @@ from collections.abc import Mapping, Sequence
 from voidcode.sdk.resources import ResourceReadCaller
 from voidcode.sdk.services import ArtifactServices, ChildOutcome, ChildStatus, DescendantNode
 
-from .bodies import TaskBody, _BatchChild
+from .bodies import _BatchChild
 from .constants import OUTPUT_PAGE_BYTES
-from .output import _output_facts, _OutputFacts, _structured_facts, _StructuredFacts
+from .output import _outcome_projection, _OutputFacts, _StructuredFacts
 from .state import ChildRecord, DelegationState
 from .uris import _agent_uri, _artifact_uri, _transcript_uri
 
@@ -96,43 +96,28 @@ def _outcome_entry(
     services: ArtifactServices,
     caller: ResourceReadCaller,
 ) -> tuple[dict[str, object], str]:
-    budget_exhaustion = _budget_exhaustion_payload(outcome)
-    facts = _output_facts(outcome, services, caller, 0, OUTPUT_PAGE_BYTES)
-    structured = _structured_facts(record.result_schema, outcome, services)
-    body = TaskBody(
+    projection = _outcome_projection(
         operation="output",
         task_id=task_id,
         label=record.label,
-        status=outcome.status,
-        output=facts.output,
-        error=outcome.error,
-        stop_cause=outcome.stop_cause,
-        budget_exhaustion=budget_exhaustion,
         subagent_type=record.subagent_type,
-        run_id=outcome.run_id,
-        output_uri=facts.output_uri,
-        output_offset=facts.output_offset,
-        output_bytes=facts.output_bytes,
-        next_output_offset=facts.next_output_offset,
-        output_preview=facts.output_preview,
-        output_error=outcome.output_error,
-        history_error=outcome.history_error,
-        data=structured.data,
-        parse_error=None if structured.parse_error is None else structured.parse_error.as_payload(),
-        structured_unavailable=structured.unavailable,
-        agent_uri=_agent_uri(task_id),
-        history_uri=_transcript_uri(task_id),
-        history_sha256=outcome.history_sha256,
-    ).as_payload()
+        result_schema=record.result_schema,
+        outcome=outcome,
+        services=services,
+        caller=caller,
+        offset=0,
+        limit=OUTPUT_PAGE_BYTES,
+    )
+    body = projection.body.as_payload()
     body.pop("operation")
     return body, _outcome_text(
         task_id,
         record.label,
         outcome,
         record.subagent_type,
-        facts=facts,
-        budget_exhaustion=budget_exhaustion,
-        structured=structured,
+        facts=projection.facts,
+        budget_exhaustion=projection.budget_exhaustion,
+        structured=projection.structured,
     )
 
 

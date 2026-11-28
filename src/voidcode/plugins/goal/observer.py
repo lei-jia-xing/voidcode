@@ -18,7 +18,7 @@ from voidcode.sdk.services import PluginServices
 
 from .budget import _accum_float, _accum_int, _apply_budget, _fact_total_tokens, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
-from .state import _store, unbound_run_id
+from .state import _store, close_open_windows, unbound_run_id
 
 
 def goal_observer(fact: PluginFact, ctx: ToolContext, services: PluginServices) -> None:
@@ -143,7 +143,7 @@ def goal_observer(fact: PluginFact, ctx: ToolContext, services: PluginServices) 
         if paused_by_user_stop or paused_by_core_limit:
             new_status = "paused"
             stop_seq = fact.event_sequence
-            updated_windows = tuple(replace(w, end_sequence=stop_seq) if w.end_sequence is None else w for w in goal.active_windows)
+            updated_windows = close_open_windows(goal.active_windows, stop_seq)
 
         new_active_run_id = goal.active_run_id if new_status == "active" else None
         if new_status == "active":

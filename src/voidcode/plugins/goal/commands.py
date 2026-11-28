@@ -19,7 +19,7 @@ from voidcode.sdk.tools import ToolEffect
 from .budget import _apply_budget, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
 from .objective import read_full_objective, spill_objective_if_needed
-from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _store, unbound_run_id
+from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _store, close_open_windows, unbound_run_id
 from .views import GoalFormView
 
 
@@ -438,7 +438,7 @@ class GoalPauseCommand:
 
         usage_report = services.get_usage()
         end_seq = usage_report.through_sequence
-        updated_windows = tuple(replace(w, end_sequence=end_seq) if w.end_sequence is None else w for w in goal.active_windows)
+        updated_windows = close_open_windows(goal.active_windows, end_seq)
         now = int(time.time() * 1000)
         paused_goal = replace(
             goal,
@@ -484,7 +484,7 @@ class GoalResumeCommand:
         usage_report = services.get_usage()
         close_seq = usage_report.through_sequence
         # Resume opens new window only after closing old
-        closed_windows = tuple(replace(w, end_sequence=close_seq) if w.end_sequence is None else w for w in goal.active_windows)
+        closed_windows = close_open_windows(goal.active_windows, close_seq)
         now = int(time.time() * 1000)
 
         if goal.token_budget is None:

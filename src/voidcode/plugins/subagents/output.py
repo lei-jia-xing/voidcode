@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.child_schema import validate_child_text
@@ -12,8 +13,9 @@ from voidcode.sdk.resources import ResourceReadCaller
 from voidcode.sdk.services import ArtifactServices, ChildOutcome, StructuredQueryParseError
 from voidcode.sdk.tools import TextOutput
 
+from .bodies import TaskBody
 from .constants import _STRUCTURED_READ_PAGE_BYTES, MAX_STRUCTURED_OUTPUT_BYTES
-from .uris import _artifact_uri
+from .uris import _agent_uri, _artifact_uri, _transcript_uri
 
 
 def _default_structured_output_cap() -> int:
@@ -191,3 +193,60 @@ def _structured_facts(
         return _StructuredFacts(parse_error=error)
     assert data is not None
     return _StructuredFacts(data=data)
+
+
+@dataclass(frozen=True, slots=True)
+class _OutcomeProjection:
+    body: TaskBody
+    facts: _OutputFacts
+    structured: _StructuredFacts
+    budget_exhaustion: dict[str, object] | None
+
+
+def _outcome_projection(
+    *,
+    operation: Literal["spawn", "output"],
+    task_id: str,
+    label: str,
+    subagent_type: str | None,
+    result_schema: Mapping[str, object] | None,
+    outcome: ChildOutcome,
+    services: ArtifactServices,
+    caller: ResourceReadCaller,
+    offset: int,
+    limit: int,
+) -> _OutcomeProjection:
+    """Project one child outcome identically for spawn, output, and wait receipts."""
+    facts = _output_facts(outcome, services, caller, offset, limit)
+    structured = _structured_facts(result_schema, outcome, services)
+    budget = None if outcome.budget_exhaustion is None else outcome.budget_exhaustion.as_payload()
+    return _OutcomeProjection(
+        body=TaskBody(
+            operation=operation,
+            task_id=task_id,
+            label=label,
+            status=outcome.status,
+            output=facts.output,
+            error=outcome.error,
+            stop_cause=outcome.stop_cause,
+            budget_exhaustion=budget,
+            subagent_type=subagent_type,
+            run_id=outcome.run_id,
+            output_uri=facts.output_uri,
+            output_offset=facts.output_offset,
+            output_bytes=facts.output_bytes,
+            next_output_offset=facts.next_output_offset,
+            output_preview=facts.output_preview,
+            output_error=outcome.output_error,
+            history_error=outcome.history_error,
+            data=structured.data,
+            parse_error=None if structured.parse_error is None else structured.parse_error.as_payload(),
+            structured_unavailable=structured.unavailable,
+            agent_uri=_agent_uri(task_id),
+            history_uri=_transcript_uri(task_id),
+            history_sha256=outcome.history_sha256,
+        ),
+        facts=facts,
+        structured=structured,
+        budget_exhaustion=budget,
+    )
