@@ -26,6 +26,7 @@ from ._background import (
     _write_entry,
     stop_service_entries,
 )
+from ._capture import _RawCaptureSpec
 from ._exec import _decode_argv, _GroupTable, run_oneshot, stop_process
 from ._host import ProcessHost
 from ._procfs import process_start_identity
@@ -60,6 +61,7 @@ class ProcessRegistry:
         on_output: Callable[[ProcessStream, bytes], None] | None = None,
         sandbox: SandboxBackend | None = None,
         workspace: Path | None = None,
+        raw_capture: _RawCaptureSpec | None = None,
     ) -> ProcessResult:
         """Run one command to completion, a timeout, or a lease cancellation."""
         return run_oneshot(
@@ -74,6 +76,7 @@ class ProcessRegistry:
             on_output=on_output,
             sandbox=sandbox,
             workspace=workspace,
+            raw_capture=raw_capture,
         )
 
     def reap_all(self) -> None:

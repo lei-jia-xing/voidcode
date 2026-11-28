@@ -44,9 +44,10 @@
 - [x] **为插件补齐“只读受监管服务进程”核心机制（`spawn_query_service_process`）。**
   - `sdk/services/protocols.py`、`core/processes/` 与 `core/services/_processes.py` 现提供 `spawn_query_service_process`：允许只读工具租约启动 generation 托管的服务子进程（共享 `_readonly_sandbox()` 强制只读沙箱、禁止 hook 租约、`write_process`/`cancel_process` 对只读租约仅限其自身 `query_service=True` 句柄且不记录 mutating 观测），已供 `lsp` 直接复用。
 - [ ] **为插件补齐统一子进程托管与原始流捕获原语（供 `mcp` 等复用）。**
-  - `mcp` 仍在 `ProcessHost` 之外自行起 stdio 进程且丢弃 stderr 到 `/dev/null`，`sdk/services/processes.py` 的 `RawStreamCapture` 尚未接通运行时原始流捕获。
+  - `[x]` 一次性进程原始捕获已接通：spawn 前创建 stdout/stderr artifact spill，reader 直接写字节，store 失败转为 `RawStreamCapture.capture_error`，文本默认路径不变。
+  - 残留：`mcp` 仍在 `ProcessHost` 之外自行起 stdio 进程并丢弃 stderr；需要 generation-owned live stdio transport 后再迁移。
 - [ ] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
-  - `sdk/resources.py` 的 `ResourceSchemeCaps`/枚举搜索能力发现与 `sdk/foreground.py`/`RawStreamCapture` 当前尚无 Core 侧实现或分发路径。
+  - `sdk/resources.py` 的 `ResourceSchemeCaps`/枚举搜索能力发现与 `sdk/foreground.py` 当前尚无 Core 侧实现或分发路径。
 - [ ] **继续收敛大模块及核心内 `Any`。**
   - `core/engine`、`core/delegation/`、`core/plugins/`、`core/services/`、`core/processes/` 均已完成包化拆分；剩余 `core/storage/{continuations,sessions,state}.py` 仍偏大。
   - `src/voidcode/core/` 已消除全部 `# type: ignore` 与 `cast(...)`：terminal child status 用 `TypeGuard` 收窄，unstarted child birth record 在 recovery 边界一次解码为冻结类型。尚存 64 处 AST `Any` 引用待继续收敛。

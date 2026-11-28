@@ -1,8 +1,8 @@
 """Behavior tests for the exec plugin's shell tool on the core process lease.
 
 The lease owns the machine, so these tests drive a fake lease: it records the call the tool made
-and returns the scripted `ProcessResult` the host would have produced. What is under test is the
-tool's contract — the argv/cwd/timeout it asks for, complete captured-text references,
+and returns the scripted raw `ProcessResult` the host would have produced. What is under test is
+the tool's contract — argv/cwd/timeout/raw mode, byte-identical references, no post-run spill,
 and honest aggregate capture/timeout/cancellation flags.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ import pytest
 from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
 from voidcode.plugins.exec import create_plugin
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, ProcessFailure, ProcessResult
+from voidcode.sdk.services import ArtifactReference, ProcessFailure, ProcessResult, RawStreamCapture
 from voidcode.sdk.tools import EmptyOutput, ToolCall, ToolFailure, ToolSuccess
 
 _SHELL_WRAPPER = ["cmd.exe", "/c"] if os.name == "nt" else ["/bin/sh", "-c"]
@@ -45,7 +46,20 @@ class _FakeLease:
     """A scripted lease: records the call it received and returns the result it was given."""
 
     def __init__(self, result: ProcessResult | None = None) -> None:
-        self.result = result if result is not None else ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        supplied = result if result is not None else ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=1)
+        if supplied.raw:
+            self.result = supplied
+        else:
+            captures = tuple(
+                RawStreamCapture(
+                    stream=stream,
+                    bytes_captured=len(payload),
+                    bytes_dropped=0,
+                    artifact=ArtifactReference(hashlib.sha256(payload).hexdigest(), len(payload), "application/octet-stream"),
+                )
+                for stream, payload in (("stdout", supplied.stdout.encode()), ("stderr", supplied.stderr.encode()))
+            )
+            self.result = replace(supplied, stdout="", stderr="", raw=captures)
         self.calls: list[dict[str, object]] = []
         self.spills: list[dict[str, object]] = []
 
@@ -59,6 +73,8 @@ class _FakeLease:
         timeout_seconds: object = None,
         max_output_bytes: object = 262144,
         on_output: object = None,
+        raw_capture: object = False,
+        raw_media_type: object = "application/octet-stream",
     ) -> ProcessResult:
         self.calls.append(
             {
@@ -69,6 +85,8 @@ class _FakeLease:
                 "timeout_seconds": timeout_seconds,
                 "max_output_bytes": max_output_bytes,
                 "on_output": on_output,
+                "raw_capture": raw_capture,
+                "raw_media_type": raw_media_type,
             }
         )
         return self.result
@@ -83,6 +101,8 @@ class _FakeLease:
         timeout_seconds: object = None,
         max_output_bytes: object = 262144,
         on_output: object = None,
+        raw_capture: object = False,
+        raw_media_type: object = "application/octet-stream",
     ) -> ProcessResult:
         return self.run_process(
             argv,
@@ -92,6 +112,8 @@ class _FakeLease:
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
             on_output=on_output,
+            raw_capture=raw_capture,
+            raw_media_type=raw_media_type,
         )
 
     def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
@@ -148,7 +170,7 @@ def test_shell_exec_runs_in_the_workspace_and_reports_success(tmp_path: Path) ->
 
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.output, EmptyOutput)
-    assert result.output.presentation is not None and "Captured stdout:" in result.output.presentation
+    assert result.output.presentation is not None and "Captured raw stdout:" in result.output.presentation
     body = result.body
     assert isinstance(body, ShellExecResultBody)
     assert body.command == command
@@ -158,16 +180,64 @@ def test_shell_exec_runs_in_the_workspace_and_reports_success(tmp_path: Path) ->
     assert body.truncated is False
     assert body.stdout.sha256 == hashlib.sha256(f"{tmp_path.resolve()}\n".encode()).hexdigest()
     assert body.stderr.bytes == 0
-    assert lease.spills == [
-        {"data": f"{tmp_path.resolve()}\n".encode(), "media_type": "text/plain; charset=utf-8"},
-        {"data": b"", "media_type": "text/plain; charset=utf-8"},
-    ]
+    assert lease.spills == []
     assert body.as_payload()["exit_code"] == 0
     call = lease.calls[0]
     assert call["argv"] == [*_SHELL_WRAPPER, command]
     assert call["cwd"] == tmp_path.resolve()
     assert call["timeout_seconds"] == 120.0
     assert call["max_output_bytes"] == 128 * 1024 * 1024
+    assert call["raw_capture"] is True
+    assert call["raw_media_type"] == "text/plain; charset=utf-8"
+
+
+def test_shell_exec_preserves_non_utf8_raw_bytes(tmp_path: Path) -> None:
+    payload = b"raw\x00\xff\r\n"
+    reference = ArtifactReference(hashlib.sha256(payload).hexdigest(), len(payload), "text/plain; charset=utf-8")
+    empty = ArtifactReference(hashlib.sha256(b"").hexdigest(), 0, "application/octet-stream")
+    lease = _FakeLease(
+        ProcessResult(
+            exit_code=0,
+            stdout="",
+            stderr="",
+            duration_ms=1,
+            raw=(
+                RawStreamCapture("stdout", len(payload), 0, reference),
+                RawStreamCapture("stderr", 0, 0, empty),
+            ),
+        )
+    )
+
+    result = _invoke("emit bytes", tmp_path, lease)
+
+    assert isinstance(result, ToolSuccess)
+    assert isinstance(result.body, ShellExecResultBody)
+    assert result.body.stdout == reference
+    assert lease.spills == []
+
+
+def test_shell_exec_surfaces_raw_capture_failure(tmp_path: Path) -> None:
+    empty = ArtifactReference(hashlib.sha256(b"").hexdigest(), 0, "application/octet-stream")
+    lease = _FakeLease(
+        ProcessResult(
+            exit_code=0,
+            stdout="",
+            stderr="",
+            duration_ms=1,
+            truncated=True,
+            raw=(
+                RawStreamCapture("stdout", 0, 5, None, capture_error="disk full"),
+                RawStreamCapture("stderr", 0, 0, empty),
+            ),
+        )
+    )
+
+    result = _invoke("emit bytes", tmp_path, lease)
+
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None
+    assert result.diagnostics.details["reason"] == "process_capture_failed"
+    assert "disk full" in result.error
 
 
 def test_shell_exec_nonzero_exit_keeps_streams_apart(tmp_path: Path) -> None:
@@ -177,7 +247,7 @@ def test_shell_exec_nonzero_exit_keeps_streams_apart(tmp_path: Path) -> None:
 
     assert isinstance(result, ToolFailure)
     assert isinstance(result.output, EmptyOutput)
-    assert result.output.presentation is not None and "Captured stdout:" in result.output.presentation
+    assert result.output.presentation is not None and "Captured raw stdout:" in result.output.presentation
     assert "Command exited with code 7" in result.error
     assert isinstance(result.body, ShellExecResultBody)
     assert result.body.exit_code == 7
@@ -273,10 +343,7 @@ def test_shell_exec_timeout_returns_a_partial_body_with_its_artifact(tmp_path: P
     assert result.timeout_seconds == 1
     assert lease.calls[0]["timeout_seconds"] == 1.0
     assert body.stderr.bytes == 0
-    assert lease.spills == [
-        {"data": b"partial\n", "media_type": "text/plain; charset=utf-8"},
-        {"data": b"", "media_type": "text/plain; charset=utf-8"},
-    ]
+    assert lease.spills == []
 
 
 def test_shell_exec_cancellation_reports_the_abort_signal(tmp_path: Path) -> None:
@@ -289,7 +356,7 @@ def test_shell_exec_cancellation_reports_the_abort_signal(tmp_path: Path) -> Non
     assert isinstance(result, ToolFailure)
     assert result.error == "User aborted the command."
     assert isinstance(result.output, EmptyOutput)
-    assert result.output.presentation is not None and result.output.presentation.startswith("User aborted the command.\n\nCaptured stdout:")
+    assert result.output.presentation is not None and result.output.presentation.startswith("User aborted the command.\n\nCaptured raw stdout:")
     body = result.body
     assert isinstance(body, ShellExecResultBody)
     assert body.cancelled is True
@@ -324,7 +391,7 @@ def test_shell_exec_rejects_unknown_arguments(tmp_path: Path) -> None:
     assert not lease.calls
 
 
-def test_shell_exec_spills_the_full_stream_to_artifact(tmp_path: Path) -> None:
+def test_shell_exec_reuses_raw_artifacts_without_post_run_spills(tmp_path: Path) -> None:
     full = "x" * (60 * 1024)
     result_value = ProcessResult(exit_code=0, stdout=full, stderr="", duration_ms=8)
     lease = _FakeLease(result_value)
@@ -336,10 +403,7 @@ def test_shell_exec_spills_the_full_stream_to_artifact(tmp_path: Path) -> None:
     assert isinstance(body, ShellExecResultBody)
     assert body.stdout.sha256 == hashlib.sha256(full.encode()).hexdigest()
     assert isinstance(result.output, EmptyOutput)
-    assert lease.spills == [
-        {"data": full.encode(), "media_type": "text/plain; charset=utf-8"},
-        {"data": b"", "media_type": "text/plain; charset=utf-8"},
-    ]
+    assert lease.spills == []
     assert result.output.bounds.reference == body.stdout
     assert result.output.presentation is not None and full not in result.output.presentation
 

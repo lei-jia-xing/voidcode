@@ -26,7 +26,12 @@ def test_capture_truncated_and_payload() -> None:
 
 
 def test_capture_round_trip() -> None:
-    capture = RawStreamCapture(stream="stderr", bytes_captured=10, bytes_dropped=3, artifact=REF)
+    capture = RawStreamCapture(
+        stream="stderr",
+        bytes_captured=10,
+        bytes_dropped=3,
+        artifact=ArtifactReference(sha256="ab" * 32, bytes=10, media_type="application/octet-stream"),
+    )
     assert RawStreamCapture.from_payload(capture.as_payload()) == capture
     failed = RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=5, artifact=None, capture_error="append refused")
     assert RawStreamCapture.from_payload(failed.as_payload()) == failed
@@ -54,6 +59,13 @@ def test_capture_rejects_bad_stream_artifact_and_error() -> None:
         RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=0, artifact=None, capture_error="")
 
 
+def test_capture_rejects_mismatched_artifact_and_error_counts() -> None:
+    with pytest.raises(ValueError, match="artifact bytes"):
+        RawStreamCapture(stream="stdout", bytes_captured=3, bytes_dropped=0, artifact=REF)
+    with pytest.raises(ValueError, match="bytes_captured=0"):
+        RawStreamCapture(stream="stdout", bytes_captured=1, bytes_dropped=0, artifact=None, capture_error="disk full")
+
+
 def test_capture_from_payload_is_strict() -> None:
     good = RawStreamCapture(stream="stdout", bytes_captured=4, bytes_dropped=0, artifact=REF).as_payload()
     with pytest.raises(ValueError, match="unknown"):
@@ -68,7 +80,12 @@ def test_capture_from_payload_is_strict() -> None:
 
 def test_process_result_raw_pair_rules() -> None:
     out = RawStreamCapture(stream="stdout", bytes_captured=4, bytes_dropped=0, artifact=REF)
-    err = RawStreamCapture(stream="stderr", bytes_captured=0, bytes_dropped=0, artifact=REF)
+    err = RawStreamCapture(
+        stream="stderr",
+        bytes_captured=0,
+        bytes_dropped=0,
+        artifact=ArtifactReference(sha256="cd" * 32, bytes=0, media_type="application/octet-stream"),
+    )
     assert ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3).raw == ()
     paired = ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=[out, err])
     assert paired.raw == (out, err)
@@ -82,3 +99,8 @@ def test_process_result_raw_pair_rules() -> None:
         ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=(out, out))
     with pytest.raises(ValueError, match="RawStreamCapture"):
         ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=("x",))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="text empty"):
+        ProcessResult(exit_code=0, stdout="text", stderr="", duration_ms=3, raw=(out, err))
+    dropped = RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=1, artifact=None, capture_error="full")
+    with pytest.raises(ValueError, match="requires truncated=True"):
+        ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=(dropped, err))

@@ -6,7 +6,8 @@
   - Ordinary `PluginServices.invoke_tool` remains receipt-only. No SDK contract retains or reconstructs an active Python frame across foreground suspension.
   - Expose a separately governed foreground composition lifecycle only if its owner, approval, lease, cancellation, persistence, and restart semantics can be represented without bypassing the ordinary tool pipeline.
 - [ ] **Streaming/raw process-output capture.**
-  - Shell artifacts should preserve byte-identical raw stdout/stderr without redundant string replacement copies.
+  - `[x]` `run_process`/`run_query_process` 接通 `raw_capture`/`raw_media_type`；`shell_exec` 直接使用 stdout/stderr raw artifact，不再完整 decode/re-encode。
+  - 残留：`user_shell` 仍走文本捕获；迁移前需明确取消时是否保留 partial raw artifact，避免改变现有“取消只留 preview”语义。
 - [ ] **资源能力发现/枚举与更多只读资源服务。**
   - 为 `read`、资源检索提供统一的能力发现与枚举契约，保持只读和 caller-scoped 隔离。
 - [x] **模型发起的持久化用户问答契约（运行时已落，补齐客户端侧）。**

@@ -1,9 +1,9 @@
 """The `shell_exec` tool: one workspace command run under the core's process lease.
 
-The lease owns the machine: it bounds each stream's in-memory decoded capture, stops the group on
-timeout or lease cancellation, and returns captured text (not byte-identical raw output). This tool
-stores each captured stream once and returns typed references/status. The host projects a text
-viewport; neither tool events nor clients receive another copy of a large capture.
+The lease owns the machine: it bounds each raw stream, stops the group on timeout or lease
+cancellation, and stores stdout/stderr byte-identically once. This tool returns those typed
+artifact references/status without decoding and re-encoding the full capture. The host projects a
+text viewport; neither tool events nor clients receive another copy of a large capture.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, ArtifactServices, PluginServices, ProcessFailure, ProcessStream
+from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult, ProcessStream
 from voidcode.sdk.tools import (
     EmptyOutput,
     OutputBounds,
@@ -38,10 +38,9 @@ from .args import NonEmptyCommand, OptionalDescription
 DEFAULT_TIMEOUT_SECONDS = 120
 MAX_TIMEOUT_SECONDS = 600
 
-#: Chosen per-stream in-memory capture policy under the process service's 256 MiB ceiling.
-#: The service buffers bytes then joins/decodes them; this is not an output/UI transport threshold.
+#: Chosen per-stream raw capture policy under the process service's 256 MiB ceiling.
 SHELL_CAPTURE_BYTES: Final[int] = 128 * 1024 * 1024
-_ARTIFACT_MIME = "text/plain; charset=utf-8"
+_RAW_ARTIFACT_MIME = "text/plain; charset=utf-8"
 _PROGRESS_CHUNK_CHARS = 12_000
 #: Progress is observational. Forward every chunk up to this eager prefix, then sample at
 #: a bounded rate so a slow event sink cannot backpressure the process pipe reader and
@@ -132,9 +131,18 @@ def shell_argv(command: str) -> list[str]:
     return ["/bin/sh", "-c", command]
 
 
-def _spill_stream(services: ArtifactServices, text: str) -> ArtifactReference:
-    """Store all captured UTF-8 text, including an honestly empty stream."""
-    return services.spill_artifact(text, media_type=_ARTIFACT_MIME)
+def _raw_reference(result: ProcessResult, stream: ProcessStream) -> ArtifactReference:
+    capture = next(entry for entry in result.raw if entry.stream == stream)
+    if capture.artifact is None:
+        raise_tool_diagnostic(
+            message=f"shell_exec failed while capturing raw {stream}: {capture.capture_error}",
+            error_kind="tool_execution_error",
+            reason="process_capture_failed",
+            retry_guidance="The command may have run; inspect the workspace before retrying with a narrower command.",
+            details={"stream": stream, "error": capture.capture_error},
+        )
+    reference = capture.artifact
+    return ArtifactReference(sha256=reference.sha256, bytes=reference.bytes, media_type=_RAW_ARTIFACT_MIME)
 
 
 def _progress_sink(context: ToolContext) -> Callable[[ProcessStream, bytes], None] | None:
@@ -208,6 +216,8 @@ class ShellExecTool:
                 timeout_seconds=float(timeout_seconds),
                 max_output_bytes=SHELL_CAPTURE_BYTES,
                 on_output=_progress_sink(context),
+                raw_capture=True,
+                raw_media_type=_RAW_ARTIFACT_MIME,
             )
         except ProcessFailure as exc:
             failure = str(exc)
@@ -242,11 +252,11 @@ class ShellExecTool:
                 retry_guidance="Check the command and workspace permissions, then retry.",
                 details={"error": str(exc)},
             )
-        stdout = _spill_stream(services, result.stdout)
-        stderr = _spill_stream(services, result.stderr)
+        stdout = _raw_reference(result, "stdout")
+        stderr = _raw_reference(result, "stderr")
         output_limit_exceeded = result.truncated
         primary = stderr if result.exit_code != 0 and stderr.bytes else stdout
-        output = f"Captured stdout: {stdout.uri}; stderr: {stderr.uri}. Read the referenced captured text for full output."
+        output = f"Captured raw stdout: {stdout.uri}; stderr: {stderr.uri}. Read the referenced captured bytes for full output."
         body = ShellExecResultBody(
             command=command_text,
             cwd=str(workspace_root),

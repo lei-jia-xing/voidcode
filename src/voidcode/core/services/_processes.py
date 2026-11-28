@@ -12,6 +12,8 @@ from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.resources import ResourceProcessStatus
 from voidcode.sdk.services import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream
 
+from ..artifacts import normalize_media_type
+from ..processes._capture import _RawCaptureSpec
 from ._lease import ServiceLease
 
 if TYPE_CHECKING:
@@ -45,6 +47,19 @@ class ProcessServices(ServiceLease):
         if sandbox is not None and (sandbox.policy.mode != "read-only" or sandbox.policy.writable_roots):
             return replace(sandbox, policy=replace(sandbox.policy, mode="read-only", writable_roots=()))
         return sandbox
+
+    def _raw_capture_spec(self, lease: LeaseContext, enabled: bool, media_type: str) -> _RawCaptureSpec | None:
+        if type(enabled) is not bool:
+            raise ValueError("raw_capture must be a boolean")
+        if not enabled:
+            return None
+        if not isinstance(media_type, str):
+            raise ValueError("raw_media_type must be a string")
+        return _RawCaptureSpec(
+            store=self._runtime.require_artifacts(),
+            owner=lease.identity.token,
+            media_type=normalize_media_type(media_type),
+        )
 
     def _stage_observations(self, lease: LeaseContext, effects: ObservedEffects | None) -> None:
         """Append confined changes to the lease; the engine merges them into result.changes.
@@ -104,6 +119,8 @@ class ProcessServices(ServiceLease):
         timeout_seconds: float | None = None,
         max_output_bytes: int = 262144,
         on_output: Callable[[ProcessStream, bytes], None] | None = None,
+        raw_capture: bool = False,
+        raw_media_type: str = "application/octet-stream",
     ) -> ProcessResult:
         lease = self._active_lease()
         if lease.identity.hook or lease.identity.readonly:
@@ -111,6 +128,7 @@ class ProcessServices(ServiceLease):
         resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"run_process cwd is not a directory: {resolved_cwd}")
+        raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
         result = self._runtime.processes.run(
             argv,
             cwd=resolved_cwd,
@@ -122,6 +140,7 @@ class ProcessServices(ServiceLease):
             on_output=on_output,
             sandbox=self._runtime.sandbox_backend,
             workspace=self._runtime.workspace,
+            raw_capture=raw_spec,
         )
         self._stage_observations(lease, result.effects)
         return result
@@ -136,12 +155,15 @@ class ProcessServices(ServiceLease):
         timeout_seconds: float | None = None,
         max_output_bytes: int = 262144,
         on_output: Callable[[ProcessStream, bytes], None] | None = None,
+        raw_capture: bool = False,
+        raw_media_type: str = "application/octet-stream",
     ) -> ProcessResult:
         lease = self._active_lease()
         self._check_hook("run_query_process")
         resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"run_query_process cwd is not a directory: {resolved_cwd}")
+        raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
         return self._runtime.processes.run(
             argv,
             cwd=resolved_cwd,
@@ -153,6 +175,7 @@ class ProcessServices(ServiceLease):
             on_output=on_output,
             sandbox=self._readonly_sandbox(),
             workspace=self._runtime.workspace,
+            raw_capture=raw_spec,
         )
 
     def spawn_process(

@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from voidcode.sdk.observed_effects import ObservedEffects
-from voidcode.sdk.services import ProcessFailure, ProcessResult, ProcessStream
+from voidcode.sdk.services import ProcessFailure, ProcessResult, ProcessStream, RawStreamCapture
 
 from ..sandbox import SandboxBackend, build_plan, native_backend, read_effects_file, scratch_dir
-from ._capture import MAX_CAPTURE_BYTES, _read_stream, _StreamCapture, _write_stdin
+from ._capture import MAX_CAPTURE_BYTES, _RawCapturePair, _RawCaptureSpec, _RawStreamCapture, _read_stream, _StreamCapture, _write_stdin
 from ._procfs import _kill_group
 from ._timing import _CANCEL_RESPONSE_SECONDS, _POLL_SECONDS, _READER_GRACE_SECONDS
 
@@ -89,6 +89,7 @@ def run_oneshot(
     on_output: Callable[[ProcessStream, bytes], None] | None = None,
     sandbox: SandboxBackend | None = None,
     workspace: Path | None = None,
+    raw_capture: _RawCaptureSpec | None = None,
 ) -> ProcessResult:
     """Run one command to completion, a timeout, or a lease cancellation."""
     command = _decode_argv(argv)
@@ -97,22 +98,29 @@ def run_oneshot(
     if max_output_bytes <= 0:
         raise ValueError("run_process max_output_bytes must be positive")
     limit = min(int(max_output_bytes), MAX_CAPTURE_BYTES)
+    raw_pair = None if raw_capture is None else _RawCapturePair(raw_capture, limit)
     # A backend means the helper's argv replaces the caller's argv; None means today's
     # host path with effects=None.
     if sandbox is not None:
-        return _run_confined(
-            groups,
-            sandbox,
-            command,
-            cwd=cwd,
-            env=env,
-            workspace=workspace,
-            stdin=stdin,
-            timeout_seconds=timeout_seconds,
-            max_output_bytes=limit,
-            cancel_event=cancel_event,
-            on_output=on_output,
-        )
+        try:
+            return _run_confined(
+                groups,
+                sandbox,
+                command,
+                cwd=cwd,
+                env=env,
+                workspace=workspace,
+                stdin=stdin,
+                timeout_seconds=timeout_seconds,
+                max_output_bytes=limit,
+                cancel_event=cancel_event,
+                on_output=on_output,
+                raw_capture=raw_pair,
+            )
+        except BaseException:
+            if raw_pair is not None:
+                raw_pair.discard()
+            raise
     child_env = None if env is None else {**os.environ, **{str(key): str(value) for key, value in env.items()}}
 
     started = time.monotonic()
@@ -128,12 +136,14 @@ def run_oneshot(
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     except OSError as exc:
+        if raw_pair is not None:
+            raw_pair.discard()
         raise ProcessFailure("start_failed", f"failed to start process: {exc}") from exc
 
     groups.add(process)
 
-    stdout_capture = _StreamCapture(limit)
-    stderr_capture = _StreamCapture(limit)
+    stdout_capture = raw_pair.stdout if raw_pair is not None else _StreamCapture(limit)
+    stderr_capture = raw_pair.stderr if raw_pair is not None else _StreamCapture(limit)
     reader_errors: list[BaseException] = []
     stdin_payload = stdin.encode("utf-8") if isinstance(stdin, str) else stdin
     stdin_thread = threading.Thread(
@@ -201,10 +211,22 @@ def run_oneshot(
     groups.discard(process.pid)
 
     if reader_errors:
+        if raw_pair is not None:
+            raw_pair.discard()
         first = reader_errors[0]
         raise ProcessFailure("capture_failed", f"failed while reading process output: {type(first).__name__}: {first}")
-    stdout, stdout_truncated = stdout_capture.snapshot()
-    stderr, stderr_truncated = stderr_capture.snapshot()
+    raw: tuple[RawStreamCapture, ...] = ()
+    if raw_pair is not None:
+        raw = raw_pair.finish()
+        stdout = ""
+        stderr = ""
+        stdout_truncated = raw[0].truncated
+        stderr_truncated = raw[1].truncated
+    else:
+        assert isinstance(stdout_capture, _StreamCapture)
+        assert isinstance(stderr_capture, _StreamCapture)
+        stdout, stdout_truncated = stdout_capture.snapshot()
+        stderr, stderr_truncated = stderr_capture.snapshot()
     return ProcessResult(
         # A process the runtime stopped has no exit status of its own: None here is honest,
         # and `timed_out`/`cancelled` say which stop it was.
@@ -216,6 +238,7 @@ def run_oneshot(
         timed_out=timed_out,
         cancelled=cancelled,
         capture_issue=None if drained else "reader_drain_timeout",
+        raw=raw,
     )
 
 
@@ -232,6 +255,7 @@ def _run_confined(
     max_output_bytes: int,
     cancel_event: threading.Event | None,
     on_output: Callable[[ProcessStream, bytes], None] | None,
+    raw_capture: _RawCapturePair | None,
 ) -> ProcessResult:
     """Run one command under the helper: its argv IS the child; effects ride report.json.
 
@@ -265,12 +289,14 @@ def _run_confined(
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     except OSError as exc:
+        if raw_capture is not None:
+            raw_capture.discard()
         raise ProcessFailure("start_failed", f"sandbox run failed to start the helper: {exc}") from exc
     groups.add(process)
     helper_pid = process.pid
     backend_name = "unconfined" if sandbox.policy.mode == "danger-full-access" else native_backend()
-    stdout_capture = _StreamCapture(max_output_bytes)
-    stderr_capture = _StreamCapture(max_output_bytes)
+    stdout_capture = raw_capture.stdout if raw_capture is not None else _StreamCapture(max_output_bytes)
+    stderr_capture = raw_capture.stderr if raw_capture is not None else _StreamCapture(max_output_bytes)
     reader_errors: list[BaseException] = []
     stdin_thread = threading.Thread(target=_write_stdin, args=(process, frame), name="core-stdin", daemon=True)
     readers = [
@@ -323,6 +349,8 @@ def _run_confined(
     duration_ms = int((time.monotonic() - started) * 1000)
     groups.discard(process.pid)
     if reader_errors:
+        if raw_capture is not None:
+            raw_capture.discard()
         first = reader_errors[0]
         raise ProcessFailure("capture_failed", f"sandbox run failed while reading helper output: {type(first).__name__}: {first}")
     effects, helper_exit = _read_exec_report(helper_pid, helper_env, scratch_dir(anchor), backend_name)
@@ -334,11 +362,29 @@ def _run_confined(
     elif helper_exit is not None:
         exit_code = helper_exit
     elif process.returncode != 0:
-        raise ProcessFailure("sandbox_failed", f"sandbox helper failed (exit {process.returncode}): {stderr_capture.text()[:2000]}")
+        if raw_capture is not None:
+            raw_capture.discard()
+        if raw_capture is not None:
+            assert isinstance(stderr_capture, _RawStreamCapture)
+            detail = stderr_capture.preview_text()
+        else:
+            assert isinstance(stderr_capture, _StreamCapture)
+            detail = stderr_capture.text()
+        raise ProcessFailure("sandbox_failed", f"sandbox helper failed (exit {process.returncode}): {detail[:2000]}")
     else:
         exit_code = process.returncode
-    stdout, stdout_truncated = stdout_capture.snapshot()
-    stderr, stderr_truncated = stderr_capture.snapshot()
+    raw: tuple[RawStreamCapture, ...] = ()
+    if raw_capture is not None:
+        raw = raw_capture.finish()
+        stdout = ""
+        stderr = ""
+        stdout_truncated = raw[0].truncated
+        stderr_truncated = raw[1].truncated
+    else:
+        assert isinstance(stdout_capture, _StreamCapture)
+        assert isinstance(stderr_capture, _StreamCapture)
+        stdout, stdout_truncated = stdout_capture.snapshot()
+        stderr, stderr_truncated = stderr_capture.snapshot()
     return ProcessResult(
         exit_code=exit_code,
         stdout=stdout,
@@ -349,6 +395,7 @@ def _run_confined(
         cancelled=cancelled,
         effects=effects,
         capture_issue=None if drained else "reader_drain_timeout",
+        raw=raw,
     )
 
 

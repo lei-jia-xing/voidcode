@@ -13,6 +13,7 @@ Historical verification entries describe the tree at the time. References to the
 - The TUI samples terminal geometry only on the UI thread after SIGWINCH, restores the documented short-session footer, wraps status reasons instead of clipping them, and commits control-safe failures for follow-ups, live views, reconnects, malformed session events, and model-config reads.
 - Interactive `todo.update` now targets the selected stable task id, so duplicate task wording cannot update the wrong task. Todo commands rely on their internal CAS retries instead of declaring a redundant core retry loop; clear shares the same CAS path, and reminder policies reject fields from the other state machine.
 - Subagents spawn/output/wait receipts share one outcome projector, and goal tool/command/observer/deactivation paths share one validated open-window closer.
+- `run_process`/`run_query_process` now support byte-identical raw artifact capture. `shell_exec` consumes those references directly, preserving invalid UTF-8/NUL/CRLF bytes and avoiding full decode/re-encode copies; store failures remain typed capture failures.
 - Core delegation recovery decodes birth records into typed values before use; the core package now has no `cast(...)` calls. Current docs no longer describe the removed web client or HTTP/SSE transport.
 
 ### C1 image slices: magic raster ingress and OpenAI tool structure

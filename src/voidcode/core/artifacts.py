@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import stat
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -82,6 +83,7 @@ class ArtifactStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._spills: dict[str, Spill] = {}
+        self._spills_lock = threading.Lock()
 
     def start_spill(self, media_type: str, *, owner: str) -> tuple[str, Spill]:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -89,13 +91,21 @@ class ArtifactStore:
         # The temporary name is dot-prefixed and is not a digest, so it can never be read back
         # as an artifact, even while the write is still in flight.
         path = self.root / f".spill-{spill_id}"
-        spill = Spill(owner=owner, path=path, media_type=media_type, handle=path.open("xb"))
-        os.chmod(path, _MODE)
-        self._spills[spill_id] = spill
+        handle = path.open("xb")
+        try:
+            os.chmod(path, _MODE)
+        except BaseException:
+            handle.close()
+            path.unlink(missing_ok=True)
+            raise
+        spill = Spill(owner=owner, path=path, media_type=media_type, handle=handle)
+        with self._spills_lock:
+            self._spills[spill_id] = spill
         return spill_id, spill
 
     def spill(self, spill_id: str) -> Spill:
-        spill = self._spills.get(spill_id)
+        with self._spills_lock:
+            spill = self._spills.get(spill_id)
         if spill is None:
             raise ArtifactError(f"unknown spill: {spill_id!r}")
         return spill
@@ -103,7 +113,8 @@ class ArtifactStore:
     def finish(self, spill_id: str) -> tuple[str, int, str]:
         """Publish the spill under its digest and return `(sha256, bytes, media_type)`."""
         spill = self.spill(spill_id)
-        self._spills.pop(spill_id, None)
+        with self._spills_lock:
+            self._spills.pop(spill_id, None)
         try:
             spill.handle.flush()
             os.fsync(spill.handle.fileno())
@@ -161,16 +172,18 @@ class ArtifactStore:
             os.close(fd)
 
     def discard(self, spill_id: str) -> None:
-        spill = self._spills.pop(spill_id, None)
+        with self._spills_lock:
+            spill = self._spills.pop(spill_id, None)
         if spill is not None:
             spill.close()
             spill.path.unlink(missing_ok=True)
 
     def discard_owner(self, token: str) -> None:
         """Drop the unfinished spills of one lease; a lease can never outlive its own bytes."""
-        for spill_id, spill in tuple(self._spills.items()):
-            if spill.owner == token:
-                self.discard(spill_id)
+        with self._spills_lock:
+            owned = [spill_id for spill_id, spill in self._spills.items() if spill.owner == token]
+        for spill_id in owned:
+            self.discard(spill_id)
 
     def resolve(self, sha256: str) -> Path:
         """The path of one stored artifact, refused for anything that is not a digest."""

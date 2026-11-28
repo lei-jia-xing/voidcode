@@ -115,8 +115,12 @@ class RawStreamCapture:
             raise ValueError("raw stream capture requires exactly one of artifact or capture_error")
         if self.artifact is not None and not isinstance(self.artifact, ArtifactReference):
             raise ValueError("raw stream capture artifact must be an ArtifactReference or None")
+        if self.artifact is not None and self.artifact.bytes != self.bytes_captured:
+            raise ValueError("raw stream capture artifact bytes must equal bytes_captured")
         if self.capture_error is not None and (not isinstance(self.capture_error, str) or not self.capture_error):
             raise ValueError("raw stream capture capture_error must be non-empty text or None")
+        if self.capture_error is not None and self.bytes_captured != 0:
+            raise ValueError("raw stream capture with capture_error must report bytes_captured=0")
 
     @property
     def truncated(self) -> bool:
@@ -176,6 +180,10 @@ class RawStreamCapture:
             if not isinstance(sha256, str) or type(total) is not int or not isinstance(media_type, str):
                 raise ValueError("raw stream capture artifact fields have the wrong types")
             reference = ArtifactReference(sha256=sha256, bytes=total, media_type=media_type)
+        if reference is not None and reference.bytes != captured:
+            raise ValueError("raw stream capture artifact bytes must equal bytes_captured")
+        if error is not None and captured != 0:
+            raise ValueError("raw stream capture with capture_error must report bytes_captured=0")
         return RawStreamCapture(
             stream=stream,
             bytes_captured=captured,
@@ -199,7 +207,8 @@ class ProcessResult:
     #: Bounded observed-effects report when this execution ran confined; None on the
     #: unconfined/absent path. Failed/cancelled/timed-out runs still carry the prefix.
     effects: ObservedEffects | None = None
-    #: Raw byte captures: empty in text mode (today); exactly (stdout, stderr) when requested.
+    #: Raw byte captures: empty in text mode; exactly (stdout, stderr) when requested.
+    #: Raw mode leaves ``stdout``/``stderr`` empty and ignores their text fields.
     raw: tuple[RawStreamCapture, ...] = ()
     #: Why capture is a partial prefix. ``reader_drain_timeout`` means the child exited but a
     #: pipe reader had not reached EOF before the bounded post-exit drain deadline; stdout and
@@ -215,6 +224,10 @@ class ProcessResult:
             raise ValueError("process result raw must be empty or exactly its stdout/stderr pair")
         if len(raw) == 2 and (raw[0].stream != "stdout" or raw[1].stream != "stderr"):
             raise ValueError("process result raw captures must arrive in stdout/stderr order")
+        if raw and (self.stdout or self.stderr):
+            raise ValueError("raw process results must leave stdout and stderr text empty")
+        if raw and any(entry.truncated for entry in raw) and not self.truncated:
+            raise ValueError("raw process result with dropped bytes requires truncated=True")
         if self.capture_issue not in (None, "reader_drain_timeout"):
             raise ValueError(f"unknown process capture issue: {self.capture_issue!r}")
         if self.capture_issue is not None and not self.truncated:
