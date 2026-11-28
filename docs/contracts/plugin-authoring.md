@@ -237,6 +237,11 @@ never reconstruct a cursor from trimmed display text.
   is the owner shutdown that stops them. Their logs use the stable
   `state_dir/process-spool` root, and exited entries are retained only up to a
   small per-owner/session cap.
+  `live_stdio=True` additionally tees stdout byte-identically to the spool and
+  `open_service_process_transport(process_id)`; the returned transport has
+  bounded `read`/`write`, `close_input`, and `close`. Opening rebinds the exact
+  service to the current invocation's cancellation lease. Closing unblocks live
+  readers and closes stdin, while Core continues draining stdout into the spool.
   Poll `ToolContext.abort_signal` and cancel explicitly; never retain a
   `PluginServices` object past its invocation.
 - Long-running owner drivers: `Plugin.background_action` registers one callback

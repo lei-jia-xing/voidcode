@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.resources import ResourceProcessStatus
-from voidcode.sdk.services import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream
+from voidcode.sdk.services import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
 
 from ..artifacts import normalize_media_type
 from ..processes._capture import _RawCaptureSpec
@@ -224,7 +224,10 @@ class ProcessServices(ServiceLease):
         caller: str,
         sandbox: SandboxBackend | None,
         query_service: bool,
+        live_stdio: bool,
     ) -> ProcessHandle:
+        if type(live_stdio) is not bool:
+            raise ValueError("live_stdio must be a boolean")
         lease = self._active_lease()
         identifier = process_id or f"svc-{uuid4().hex[:16]}"
         resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
@@ -247,6 +250,7 @@ class ProcessServices(ServiceLease):
             process_id=identifier,
             service=True,
             query_service=query_service,
+            live_stdio=live_stdio,
             sandbox=sandbox,
             workspace=self._runtime.workspace,
         )
@@ -260,6 +264,7 @@ class ProcessServices(ServiceLease):
         cwd: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
         self._require_writable_stance("start service processes")
         return self._spawn_service(
@@ -270,6 +275,7 @@ class ProcessServices(ServiceLease):
             caller="spawn_service_process",
             sandbox=self._runtime.sandbox_backend,
             query_service=False,
+            live_stdio=live_stdio,
         )
 
     def spawn_query_service_process(
@@ -279,6 +285,7 @@ class ProcessServices(ServiceLease):
         cwd: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
         self._active_lease()
         self._check_hook("spawn_query_service_process")
@@ -290,6 +297,17 @@ class ProcessServices(ServiceLease):
             caller="spawn_query_service_process",
             sandbox=self._readonly_sandbox(),
             query_service=True,
+            live_stdio=live_stdio,
+        )
+
+    def open_service_process_transport(self, process_id: str) -> ServiceProcessTransport:
+        lease = self._require_writable_or_query_service("open service process transport", str(process_id))
+        self._mark_active_process(str(process_id))
+        return self._runtime.processes.open_transport(
+            str(process_id),
+            owner=lease.identity.owner,
+            session_id=lease.identity.session_id,
+            cancel_event=self._runtime.cancel_event_for(lease),
         )
 
     def write_process(self, process_id: str, data: bytes | str) -> int:

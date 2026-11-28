@@ -17,6 +17,7 @@ from ..sandbox import SandboxBackend, build_plan, scratch_dir
 from ._background import (
     _Background,
     _cancel_entry,
+    _close_entry_input,
     _drain_bucket,
     _entry_effects,
     _entry_settled,
@@ -31,6 +32,7 @@ from ._exec import _decode_argv, _GroupTable, run_oneshot, stop_process
 from ._host import ProcessHost
 from ._procfs import process_start_identity
 from ._timing import _READER_GRACE_SECONDS
+from ._transport import _LiveStdio, _ServiceProcessTransport
 
 
 class ProcessRegistry:
@@ -111,6 +113,7 @@ class ProcessRegistry:
         process_id: str | None = None,
         service: bool = False,
         query_service: bool = False,
+        live_stdio: bool = False,
         sandbox: SandboxBackend | None = None,
         workspace: Path | None = None,
     ) -> ProcessHandle:
@@ -122,6 +125,10 @@ class ProcessRegistry:
         """
         if query_service and not service:
             raise ValueError("query_service requires service=True")
+        if type(live_stdio) is not bool:
+            raise ValueError("live_stdio must be a boolean")
+        if live_stdio and not service:
+            raise ValueError("live_stdio requires a generation-owned service process")
         identifier = process_id or f"{'svc' if service else 'proc'}-{uuid4().hex[:16]}"
         self._ensure_identifier_available(identifier, owner=owner, session_id=session_id)
         if not service:
@@ -174,6 +181,7 @@ class ProcessRegistry:
             frame=frame,
             effects_path=effects_path,
             query_service=query_service,
+            live_stdio=live_stdio,
         )
 
     def _ensure_identifier_available(self, identifier: str, *, owner: str, session_id: str) -> None:
@@ -203,26 +211,43 @@ class ProcessRegistry:
         frame: bytes | None = None,
         effects_path: Path | None = None,
         query_service: bool = False,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
         """Start one service child in its own session."""
+        out = None
+        err = None
         try:
-            with stdout_path.open("ab") as out, stderr_path.open("ab") as err:
-                server = subprocess.Popen(
-                    command,
-                    cwd=None if cwd is None else str(cwd),
-                    env=child_env,
-                    stdin=subprocess.PIPE,
-                    stdout=out,
-                    stderr=err,
-                    start_new_session=True,
-                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                )
+            out = stdout_path.open("ab")
+            err = stderr_path.open("ab")
+            server = subprocess.Popen(
+                command,
+                cwd=None if cwd is None else str(cwd),
+                env=child_env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE if live_stdio else out,
+                stderr=err,
+                start_new_session=True,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
         except OSError as exc:
+            if out is not None:
+                out.close()
+            if err is not None:
+                err.close()
             raise ValueError(f"failed to start service process: {exc}") from exc
+        if not live_stdio:
+            out.close()
+        err.close()
         if frame is not None:
             # Services keep the stdin pipe (frame first, then caller bytes): the helper
             # reads its one frame and the supervisor forwards the rest to the child.
-            _feed_frame(server, frame)
+            try:
+                _feed_frame(server, frame)
+            except BaseException:
+                stop_process(server, drain_until=time.monotonic() + _READER_GRACE_SECONDS)
+                if live_stdio:
+                    out.close()
+                raise
         entry = _Background(
             process_id=identifier,
             owner=owner,
@@ -236,6 +261,19 @@ class ProcessRegistry:
             query_service=bool(query_service),
             effects_path=effects_path,
         )
+        if live_stdio:
+            assert out is not None
+            try:
+                entry.live = _LiveStdio(
+                    server,
+                    out,
+                    lambda data, cancel_event: _write_entry(identifier, entry, data, deadline=None, cancel_event=cancel_event),
+                    lambda: _close_entry_input(entry),
+                )
+            except BaseException:
+                stop_process(server, drain_until=time.monotonic() + _READER_GRACE_SECONDS)
+                out.close()
+                raise
         with self._lock:
             replaced = self._services.get(identifier)
             if replaced is not None:
@@ -259,6 +297,22 @@ class ProcessRegistry:
         if entry is None or entry.owner != owner or entry.session_id != session_id:
             return None
         return entry
+
+    def open_transport(
+        self,
+        process_id: str,
+        *,
+        owner: str,
+        session_id: str,
+        cancel_event: threading.Event | None,
+    ) -> _ServiceProcessTransport:
+        entry = self.service_entry(process_id, owner=owner, session_id=session_id)
+        if entry is None or entry.live is None:
+            raise ValueError(f"service process {process_id!r} has no live stdio transport for this owner/session")
+        if entry.process.poll() is not None:
+            raise ValueError(f"service process {process_id!r} has exited; read its spool instead")
+        entry.live.bind_cancel_event(cancel_event)
+        return _ServiceProcessTransport(handle=entry.handle(), _live=entry.live)
 
     def is_query_service(self, process_id: str, *, owner: str, session_id: str) -> bool:
         """Whether `process_id` names a read-only query service owned by `(owner, session_id)`."""

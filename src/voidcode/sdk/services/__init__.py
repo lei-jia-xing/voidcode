@@ -46,6 +46,7 @@ from .processes import (
     ProcessResult,
     ProcessStream,
     RawStreamCapture,
+    ServiceProcessTransport,
 )
 from .projections import (
     CancelSubtreeReceipt,
@@ -116,6 +117,7 @@ __all__ = [
     "ProcessHandle",
     "ProcessOutput",
     "RawStreamCapture",
+    "ServiceProcessTransport",
     "ProcessResult",
     "SessionInfo",
     "ToolInvocationReceipt",

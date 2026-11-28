@@ -17,7 +17,7 @@ from .artifacts import (
 from .budgets import PluginBudget, SessionUsageReport
 from .common import PAGE_BYTES
 from .model_query import StructuredModelResult
-from .processes import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream
+from .processes import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
@@ -650,8 +650,14 @@ class ProcessServices(Protocol):
         cwd: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
-        """Start a supervised service process tied to the lifetime of this runtime generation."""
+        """Start a supervised service process tied to the lifetime of this runtime generation.
+
+        ``live_stdio`` tees stdout byte-identically to the private spool and a live
+        transport while stderr remains in its spool. Opening the transport rebinds
+        the service to the current invocation's cancellation lease.
+        """
         ...
 
     def spawn_query_service_process(
@@ -661,6 +667,7 @@ class ProcessServices(Protocol):
         cwd: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
         """Start a read-only supervised service process tied to this runtime generation."""
         ...
@@ -677,6 +684,15 @@ class ProcessServices(Protocol):
         process_id: str | None = None,
     ) -> ProcessHandle:
         """Start a long-lived supervised process that outlives the current invocation."""
+        ...
+
+    def open_service_process_transport(self, process_id: str) -> ServiceProcessTransport:
+        """Open live stdio for one service started with ``live_stdio=True``.
+
+        The process must belong to this lease's owner/session. Opening marks it
+        active for the current invocation, so cancellation stops the exact service
+        while a read or write is blocked.
+        """
         ...
 
     def write_process(self, process_id: str, data: bytes | str) -> int:

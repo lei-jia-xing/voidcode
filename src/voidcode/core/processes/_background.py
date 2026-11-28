@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.services import ProcessHandle
@@ -18,6 +18,9 @@ from ..artifacts import MAX_PAGE_BYTES
 from ..sandbox import native_backend, read_effects_file
 from ._procfs import _descendant_pids, _group_pids, _kill_group, _pid_alive, _signal_pid
 from ._timing import _POLL_SECONDS, _STOP_GRACE_SECONDS, _WRITE_DEADLINE_SECONDS, _WRITE_POLL_SECONDS
+
+if TYPE_CHECKING:
+    from ._transport import _LiveStdio
 
 
 @dataclass(slots=True)
@@ -38,6 +41,8 @@ class _Background:
     tree_pids: tuple[int, ...] = ()
     #: Supervisor effects sidecar path for confined spawns; None when unconfined.
     effects_path: Path | None = None
+    #: Live stdout tee for services spawned with ``live_stdio=True``.
+    live: _LiveStdio | None = None
 
     def running(self) -> bool:
         return self.process.poll() is None
@@ -168,6 +173,16 @@ def _write_entry(
     return written
 
 
+def _close_entry_input(entry: _Background) -> None:
+    pipe = entry.process.stdin
+    if pipe is None:
+        return
+    try:
+        pipe.close()
+    except BrokenPipeError, OSError, ValueError:
+        pass
+
+
 def _read_entry_output(
     process_id: str,
     entry: _Background,
@@ -196,6 +211,8 @@ def _read_entry_output(
 
 def _cancel_entry(entry: _Background) -> bool:
     """Stop one supervised entry and its owned descendants."""
+    if entry.live is not None:
+        entry.live.close()
     descendants = _refresh_tree(entry)
     leader_alive = entry.process.poll() is None or _pid_alive(entry.pid)
     if leader_alive:
@@ -255,6 +272,8 @@ def _drain_bucket(lock: threading.Lock, bucket: dict[str, _Background]) -> list[
 def stop_service_entries(entries: list[_Background], drain_until: float) -> None:
     """TERM every generation-owned service tree, then KILL what survives the shared budget."""
     for entry in entries:
+        if entry.live is not None:
+            entry.live.close()
         descendants = _refresh_tree(entry)
         if entry.process.poll() is None or _pid_alive(entry.pid):
             _signal_entry(entry, descendants, signal.SIGTERM)

@@ -583,7 +583,7 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
         )
     )
     rw_services = RuntimeServices(runtime, rw_lease)
-    writable_svc = rw_services.spawn_service_process(_python("import time; time.sleep(30)"), process_id="rw-svc")
+    writable_svc = rw_services.spawn_service_process(_python("import time; time.sleep(30)"), process_id="rw-svc", live_stdio=True)
     bg_job = rw_services.spawn_process(_python("import time; time.sleep(30)"), stdin=True, process_id="rw-bg")
 
     ro_lease = LeaseContext(
@@ -607,6 +607,8 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
     with pytest.raises(PermissionError, match="only touch their own query services"):
         ro_services.cancel_process(writable_svc.process_id)
     with pytest.raises(PermissionError, match="only touch their own query services"):
+        ro_services.open_service_process_transport(writable_svc.process_id)
+    with pytest.raises(PermissionError, match="only touch their own query services"):
         ro_services.write_process(bg_job.process_id, "x\n")
     with pytest.raises(PermissionError, match="only touch their own query services"):
         ro_services.cancel_process(bg_job.process_id)
@@ -614,9 +616,12 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
     query_svc = ro_services.spawn_query_service_process(
         _python("import sys; line = sys.stdin.readline(); print('pong:' + line.strip(), flush=True)"),
         process_id="ro-query-svc",
+        live_stdio=True,
     )
     try:
-        assert ro_services.write_process(query_svc.process_id, "ping\n") == 5
+        transport = ro_services.open_service_process_transport(query_svc.process_id)
+        assert transport.write(b"ping\n") == 5
+        assert transport.read(10) == b"pong:ping\n"
         deadline = time.monotonic() + 10
         text = ""
         while time.monotonic() < deadline:
@@ -648,7 +653,10 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
             hook_services.write_process(query_svc.process_id, "no\n")
         with pytest.raises(PermissionError, match="hook"):
             hook_services.cancel_process(query_svc.process_id)
+        with pytest.raises(PermissionError, match="hook"):
+            hook_services.open_service_process_transport(query_svc.process_id)
 
+        transport.close()
         assert ro_services.cancel_process(query_svc.process_id) is True
     finally:
         rw_services.cancel_process(writable_svc.process_id)

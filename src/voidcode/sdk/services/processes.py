@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from .artifacts import ArtifactReference
 
@@ -69,6 +69,26 @@ class ProcessHandle:
             "running": self.running,
             "exit_code": self.exit_code,
         }
+
+
+class ServiceProcessTransport(Protocol):
+    """Live stdio for one Core-owned service process.
+
+    ``close`` stops live delivery and closes stdin, but Core keeps draining stdout
+    into the private spool until the process exits. The handle is a snapshot; use
+    ``read_process_output`` for durable paged logs after the transport closes.
+    """
+
+    @property
+    def handle(self) -> ProcessHandle: ...
+
+    def read(self, size: int) -> bytes: ...
+
+    def write(self, data: bytes) -> int: ...
+
+    def close_input(self) -> None: ...
+
+    def close(self) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)

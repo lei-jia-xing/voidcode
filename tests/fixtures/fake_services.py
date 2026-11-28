@@ -774,8 +774,9 @@ class FakeServices(PluginServices):
         cwd: Path | str | None = None,
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
+        live_stdio: bool = False,
     ) -> ProcessHandle:
-        _ = argv, cwd, env
+        _ = argv, cwd, env, live_stdio
         pid = process_id or f"proc-{uuid.uuid4().hex[:8]}"
         handle = ProcessHandle(process_id=pid, pid=1234, start_time_ms=0, stdout_path="/dev/null", stderr_path="/dev/null")
         self.processes[pid] = handle
@@ -803,6 +804,9 @@ class FakeServices(PluginServices):
         )
         self.processes[pid] = handle
         return handle
+
+    def open_service_process_transport(self, process_id: str):
+        raise ValueError(f"fake service process {process_id!r} has no live stdio transport")
 
     def write_process(self, process_id: str, data: bytes | str) -> int:
         _ = process_id
