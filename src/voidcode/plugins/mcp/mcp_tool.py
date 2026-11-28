@@ -123,6 +123,7 @@ class McpTool:
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
+        session_id = context.require_session_id()
         server_name, tool_name, arguments = _call_arguments(call.arguments)
         try:
             result = self._manager.call_tool(
@@ -130,6 +131,8 @@ class McpTool:
                 tool_name=tool_name,
                 arguments=arguments,
                 workspace=workspace,
+                session_id=session_id,
+                process_services=services,
                 abort_signal=context.abort_signal,
             )
         except McpCallError as exc:

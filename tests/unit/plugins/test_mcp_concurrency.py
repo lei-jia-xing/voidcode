@@ -13,9 +13,18 @@ from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
 from voidcode.plugins.mcp.types import McpCallError, McpCallStage
 
+_KEY = ("test-session", "demo")
+
 
 def _fake_running(server_name="demo"):
-    return SimpleNamespace(server_name=server_name, io_lock=asyncio.Lock(), session=SimpleNamespace())
+    return SimpleNamespace(
+        key=("test-session", server_name),
+        server_name=server_name,
+        io_lock=asyncio.Lock(),
+        session=SimpleNamespace(),
+        process_id=None,
+        transport=None,
+    )
 
 
 def _tool(name, schema):
@@ -26,11 +35,11 @@ def _tool(name, schema):
 
 def _paged_manager(monkeypatch, session):
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
-    running = SimpleNamespace(server_name="demo", io_lock=asyncio.Lock(), session=session)
+    running = SimpleNamespace(key=_KEY, server_name="demo", io_lock=asyncio.Lock(), session=session, process_id=None, transport=None)
 
     async def _install():
-        manager._running_servers["demo"] = running
-        manager._set_server_state_owned(key="demo", status="running")
+        manager._running_servers[_KEY] = running
+        manager._set_server_state_owned(key=_KEY, status="running")
 
     manager._submit(_install())
 
@@ -53,8 +62,8 @@ def setup_manager(monkeypatch):
     replacement = _fake_running()
 
     async def _install():
-        manager._running_servers["demo"] = old
-        manager._set_server_state_owned(key="demo", status="running")
+        manager._running_servers[_KEY] = old
+        manager._set_server_state_owned(key=_KEY, status="running")
 
     manager._submit(_install())
     terminated = []
@@ -81,11 +90,11 @@ def test_failed_old_call_does_not_stop_or_poison_a_replacement(monkeypatch):
             return manager._submit(manager._call_sdk_owned(old, stage=McpCallStage.CALL, method="tools/call", operation=fail_after_replacement))
 
         async def _replace():
-            manager._running_servers["demo"] = replacement
-            manager._set_server_state_owned(key="demo", status="running")
+            manager._running_servers[_KEY] = replacement
+            manager._set_server_state_owned(key=_KEY, status="running")
 
         async def _current():
-            return manager._running_servers["demo"]
+            return manager._running_servers[_KEY]
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(_old_call)
@@ -106,7 +115,7 @@ def test_queued_stale_call_is_not_sent(monkeypatch):
     try:
 
         async def _replace():
-            manager._running_servers["demo"] = replacement
+            manager._running_servers[_KEY] = replacement
 
         manager._submit(_replace())
         sent = []
@@ -128,14 +137,14 @@ def test_cleanup_finishing_after_restart_preserves_new_running_state(monkeypatch
 
         async def restart_during_cleanup(running):
             assert running is old
-            manager._running_servers["demo"] = replacement
-            manager._set_server_state_owned(key="demo", status="running")
+            manager._running_servers[_KEY] = replacement
+            manager._set_server_state_owned(key=_KEY, status="running")
 
         async def _current():
-            return manager._running_servers["demo"]
+            return manager._running_servers[_KEY]
 
         monkeypatch.setattr(manager, "_terminate_running_server_owned", restart_during_cleanup)
-        manager._submit(manager._stop_running_server_owned("demo", expected=old))
+        manager._submit(manager._stop_running_server_owned(_KEY, expected=old))
         assert manager._submit(_current()) is replacement
         assert manager.current_state().servers["demo"].status == "running"
     finally:
@@ -150,7 +159,7 @@ def test_old_discovery_response_cannot_replace_new_connection_inventory(monkeypa
         marker = object()
 
         async def _seed():
-            manager._tool_descriptors_by_server["demo"] = {"new": marker}
+            manager._tool_descriptors_by_server[_KEY] = {"new": marker}
             manager._discovered_tools["demo"] = ()
 
         manager._submit(_seed())
@@ -161,12 +170,14 @@ def test_old_discovery_response_cannot_replace_new_connection_inventory(monkeypa
 
         async def old_response(*args, **kwargs):
             _ = args, kwargs
-            manager._running_servers["demo"] = replacement
+            manager._running_servers[_KEY] = replacement
             return ListToolsResult(tools=[Tool.model_validate({"name": "old", "inputSchema": {"type": "object"}})])
 
         monkeypatch.setattr(manager, "_ensure_running_owned", _old_server)
         monkeypatch.setattr(manager, "_call_sdk_owned", old_response)
-        descriptors = manager._submit(manager._list_tools_for_server_owned(server_name="demo", workspace=tmp_path))
+        descriptors = manager._submit(
+            manager._list_tools_for_server_owned(server_name="demo", workspace=tmp_path, session_id=_KEY[0], process_services=None)
+        )
         assert descriptors[0].tool_name == "old"
         assert manager.cached_surface(workspace=tmp_path).servers["demo"] == ()
         assert manager.descriptor_for(server_name="demo", tool_name="new") is marker
@@ -186,7 +197,7 @@ def test_startup_preserves_control_exception_groups(monkeypatch, tmp_path):
 
         monkeypatch.setattr(manager, "_open_session_owned", interrupted_open)
         with pytest.raises(BaseExceptionGroup) as caught:
-            manager._submit(manager._ensure_running_owned(server_name="demo", workspace=tmp_path))
+            manager._submit(manager._ensure_running_owned(server_name="demo", workspace=tmp_path, session_id=_KEY[0], process_services=None))
         assert caught.value is interrupt
         assert manager.current_state().servers["demo"].status == "stopped"
     finally:
@@ -209,7 +220,7 @@ def test_discovery_reads_every_page_and_caches_complete_surface(monkeypatch, tmp
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        tools = manager.list_tools(workspace=tmp_path)
+        tools = manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         assert [tool.tool_name for tool in tools] == ["first", "second"]
         assert [tool.tool_name for tool in manager.cached_surface(workspace=tmp_path).servers["demo"]] == ["first", "second"]
         assert cursors == [None, "page-2"]
@@ -246,9 +257,9 @@ def test_page_two_tool_is_schema_validated_before_dispatch(monkeypatch, tmp_path
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(ValueError, match=r"MCP\[demo/second\]"):
-            manager.call_tool(server_name="demo", tool_name="second", arguments={}, workspace=tmp_path)
+            manager.call_tool(server_name="demo", tool_name="second", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert calls == []
     finally:
         manager.shutdown()
@@ -268,9 +279,9 @@ def test_unknown_tool_is_rejected_after_refresh(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(ValueError, match="tool not discovered"):
-            manager.call_tool(server_name="demo", tool_name="missing", arguments={}, workspace=tmp_path)
+            manager.call_tool(server_name="demo", tool_name="missing", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert calls == []
     finally:
         manager.shutdown()
@@ -285,7 +296,7 @@ def test_repeated_discovery_cursor_fails_visibly(monkeypatch, tmp_path):
     manager = _paged_manager(monkeypatch, Session())
     try:
         with pytest.raises(ValueError, match="repeated cursor"):
-            manager.list_tools(workspace=tmp_path)
+            manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         assert manager.cached_surface(workspace=tmp_path).servers == {}
     finally:
         manager.shutdown()
@@ -306,7 +317,7 @@ def test_discovery_page_cap_fails_visibly(monkeypatch, tmp_path):
     manager = _paged_manager(monkeypatch, Session())
     try:
         with pytest.raises(ValueError, match="exceeded 2 pages"):
-            manager.list_tools(workspace=tmp_path)
+            manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         assert manager.cached_surface(workspace=tmp_path).servers == {}
     finally:
         manager.shutdown()
@@ -327,8 +338,8 @@ def test_raw_remote_tool_name_is_used_for_dispatch(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
-        result = manager.call_tool(server_name="demo", tool_name=raw_name, arguments={}, workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        result = manager.call_tool(server_name="demo", tool_name=raw_name, arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert result.content == []
         assert calls and calls[0][0] == raw_name
     finally:
@@ -350,13 +361,16 @@ def test_server_state_is_starting_until_initialize_completes(monkeypatch, tmp_pa
 
     async def _open(**kwargs):
         _ = kwargs
-        return Context(), Context(), Session(), None
+        return Context(), Context(), Session(), None, None
 
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
     monkeypatch.setattr(manager, "_open_session_owned", _open)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(manager._submit, manager._ensure_running_owned(server_name="demo", workspace=tmp_path))
+            future = pool.submit(
+                manager._submit,
+                manager._ensure_running_owned(server_name="demo", workspace=tmp_path, session_id=_KEY[0], process_services=None),
+            )
             assert entered.wait(timeout=5)
             assert manager.current_state().servers["demo"].status == "starting"
             release.set()
@@ -384,20 +398,24 @@ def test_shutdown_stops_other_servers_when_one_teardown_hangs(monkeypatch):
             finished.append(self.label)
 
     manager = ManagedMcpManager(_mcp_config({"servers": {"hang": {"command": ["unused"]}, "ok": {"command": ["unused"]}}}))
-    manager._running_servers["hang"] = SimpleNamespace(
+    manager._running_servers[("test-session", "hang")] = SimpleNamespace(
+        key=("test-session", "hang"),
         server_name="hang",
         session_context=Context("hang-session", True),
         transport_context=Context("hang-transport", False),
-        stderr_log=None,
+        process_id=None,
+        transport=None,
     )
-    manager._running_servers["ok"] = SimpleNamespace(
+    manager._running_servers[("test-session", "ok")] = SimpleNamespace(
+        key=("test-session", "ok"),
         server_name="ok",
         session_context=Context("ok-session", False),
         transport_context=Context("ok-transport", False),
-        stderr_log=None,
+        process_id=None,
+        transport=None,
     )
-    manager._set_server_state_owned(key="hang", status="running")
-    manager._set_server_state_owned(key="ok", status="running")
+    manager._set_server_state_owned(key=("test-session", "hang"), status="running")
+    manager._set_server_state_owned(key=("test-session", "ok"), status="running")
 
     manager.shutdown()
 
@@ -433,7 +451,7 @@ def test_abort_cancels_in_flight_call_without_waiting_for_timeout(monkeypatch, t
     manager = _paged_manager(monkeypatch, Session())
     abort = Abort()
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
                 manager.call_tool,
@@ -441,6 +459,7 @@ def test_abort_cancels_in_flight_call_without_waiting_for_timeout(monkeypatch, t
                 tool_name="slow",
                 arguments={},
                 workspace=tmp_path,
+                session_id=_KEY[0],
                 abort_signal=abort,
             )
             assert started.wait(timeout=5)
@@ -471,9 +490,9 @@ def test_timeout_after_send_is_typed_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
-            manager.call_tool(server_name="demo", tool_name="slow", arguments={}, workspace=tmp_path)
+            manager.call_tool(server_name="demo", tool_name="slow", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "in_flight"
         assert caught.value.request_may_have_started is True
         assert caught.value.timed_out is True
@@ -494,9 +513,9 @@ def test_invalid_post_send_result_is_typed_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
-            manager.call_tool(server_name="demo", tool_name="bad-result", arguments={}, workspace=tmp_path)
+            manager.call_tool(server_name="demo", tool_name="bad-result", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "in_flight"
         assert caught.value.request_may_have_started is True
         assert caught.value.cancelled is False
@@ -515,9 +534,9 @@ def test_pre_send_validation_failure_is_not_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
-            manager.call_tool(server_name="demo", tool_name="needs", arguments={}, workspace=tmp_path)
+            manager.call_tool(server_name="demo", tool_name="needs", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "pre_send"
         assert caught.value.request_may_have_started is False
         assert caught.value.cancelled is False

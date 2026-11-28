@@ -59,7 +59,7 @@ class _ShutdownMixin(_ManagerState):
         )
         for key, result in zip(keys, results, strict=True):
             if isinstance(result, BaseException):
-                message = f"MCP[{key}]: teardown failed: {type(result).__name__}: {result}"
+                message = f"MCP[{key[1]}]: teardown failed: {type(result).__name__}: {result}"
                 logger.warning(message)
                 self._set_server_state_owned(key=key, status="failed", error=message)
         return self._snapshot_owned()
@@ -68,7 +68,9 @@ class _ShutdownMixin(_ManagerState):
         return _ShutdownSnapshot(
             state=McpManagerState(mode="managed", configuration=self._configuration, servers=dict(self._server_states)),
             surface=McpCachedToolSurface(servers=dict(self._discovered_tools)),
-            descriptors={server: dict(descriptors) for server, descriptors in self._tool_descriptors_by_server.items()},
+            descriptors={
+                server: {descriptor.tool_name: descriptor for descriptor in discovered} for server, discovered in self._discovered_tools.items()
+            },
         )
 
     def _fallback_shutdown_snapshot(self) -> _ShutdownSnapshot:

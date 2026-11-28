@@ -7,15 +7,14 @@ page within fixed caps, while startup failures remain inspectable state.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import IO, Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Implementation, PaginatedRequestParams, Tool
 from referencing import Registry
@@ -29,6 +28,7 @@ from ._runtime import (
     _OwnedAsyncContext,
     _RunningMcpServer,
 )
+from ._stdio import core_stdio_transport
 from .types import (
     MCP_CLIENT_NAME,
     MCP_CLIENT_VERSION,
@@ -39,6 +39,9 @@ from .types import (
     McpToolDescriptor,
     McpToolSafety,
 )
+
+if TYPE_CHECKING:
+    from voidcode.sdk.services import ProcessServices, ServiceProcessTransport
 
 _MAX_DISCOVERY_TOOLS = 10_000
 
@@ -87,35 +90,39 @@ class _SessionMixin(_ManagerState):
         *,
         server_name: str,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
     ) -> _RunningMcpServer:
-        """Ensure MCP server is running, start if needed."""
+        """Ensure one session's MCP server is running, start if needed."""
         server_config = self._configuration.servers.get(server_name)
+        key = (session_id, server_name)
         if server_config is None:
             message = f"MCP[{server_name}]: server not found in configuration. Available servers: {list(self._configuration.servers.keys())}"
-            self._set_server_state_owned(key=server_name, status="failed", error=message)
+            self._set_server_state_owned(key=key, status="failed", error=message)
             raise ValueError(message)
 
-        running = self._running_servers.get(server_name)
+        running = self._running_servers.get(key)
         if running is not None:
             return running
 
         async with self._startup_lock:
-            running = self._running_servers.get(server_name)
+            running = self._running_servers.get(key)
             if running is not None:
                 return running
 
             transport = server_config.transport
-            key = server_name
             workspace_root = workspace.resolve()
-            stderr_log: IO[str] | None = None
+            process_id: str | None = None
+            live_transport: ServiceProcessTransport | None = None
             transport_context: _OwnedAsyncContext | None = None
             session_context: _OwnedAsyncContext | None = None
 
             try:
-                transport_context, session_context, session, stderr_log = await self._open_session_owned(
+                transport_context, session_context, session, process_id, live_transport = await self._open_session_owned(
                     server_name=server_name,
                     server_config=server_config,
                     workspace_root=workspace_root,
+                    process_services=process_services,
                 )
                 self._set_server_state_owned(key=key, status="starting")
                 await session.initialize()
@@ -124,16 +131,14 @@ class _SessionMixin(_ManagerState):
                 await self._close_partial_server_owned(
                     session_context=session_context,
                     transport_context=transport_context,
-                    stderr_log=stderr_log,
+                    process_id=process_id,
+                    process_services=process_services,
                 )
                 if transport == STDIO_TRANSPORT:
                     message = f"MCP[{server_name}]: failed to start server - cmd not found (command not found): {server_config.command[0]}"
                     self._set_server_state_owned(key=key, status="failed", error=message)
                 else:
-                    message = self._report_remote_connect_failure_owned(
-                        key=key,
-                        server_name=server_name,
-                    )
+                    message = self._report_remote_connect_failure_owned(key=key, server_name=server_name)
                 raise ValueError(message) from exc
             except BaseExceptionGroup as exc:
                 # SDK transport failures may be grouped. Control exceptions must
@@ -141,48 +146,39 @@ class _SessionMixin(_ManagerState):
                 await self._close_partial_server_owned(
                     session_context=session_context,
                     transport_context=transport_context,
-                    stderr_log=stderr_log,
+                    process_id=process_id,
+                    process_services=process_services,
                 )
                 if not isinstance(exc, Exception):
                     raise
                 leaf = _flatten_exception_group(exc)
                 if transport == REMOTE_HTTP_TRANSPORT and _is_connection_error(leaf):
-                    message = self._report_remote_connect_failure_owned(
-                        key=key,
-                        server_name=server_name,
-                    )
+                    message = self._report_remote_connect_failure_owned(key=key, server_name=server_name)
                 else:
-                    message = self._message_for_exception(
-                        leaf,
-                        fallback=f"MCP[{server_name}]: failed to initialize server",
-                    )
+                    message = self._message_for_exception(leaf, fallback=f"MCP[{server_name}]: failed to initialize server")
                     self._set_server_state_owned(key=key, status="failed", error=message)
                 raise ValueError(message) from exc
             except Exception as exc:
                 await self._close_partial_server_owned(
                     session_context=session_context,
                     transport_context=transport_context,
-                    stderr_log=stderr_log,
+                    process_id=process_id,
+                    process_services=process_services,
                 )
                 if transport == REMOTE_HTTP_TRANSPORT and _is_connection_error(exc):
-                    message = self._report_remote_connect_failure_owned(
-                        key=key,
-                        server_name=server_name,
-                    )
+                    message = self._report_remote_connect_failure_owned(key=key, server_name=server_name)
                 else:
-                    message = self._message_for_exception(
-                        exc,
-                        fallback=f"MCP[{server_name}]: failed to initialize server",
-                    )
+                    message = self._message_for_exception(exc, fallback=f"MCP[{server_name}]: failed to initialize server")
                     self._set_server_state_owned(key=key, status="failed", error=message)
                 raise ValueError(message) from exc
 
             running = _RunningMcpServer(
-                server_name=server_name,
+                key=key,
                 transport_context=transport_context,
                 session_context=session_context,
                 session=session,
-                stderr_log=stderr_log,
+                process_id=process_id,
+                transport=live_transport,
             )
             self._running_servers[key] = running
             return running
@@ -193,10 +189,11 @@ class _SessionMixin(_ManagerState):
         server_name: str,
         server_config: McpServerConfig,
         workspace_root: Path,
-    ) -> tuple[_OwnedAsyncContext, _OwnedAsyncContext, ClientSession, IO[str] | None]:
+        process_services: ProcessServices | None,
+    ) -> tuple[_OwnedAsyncContext, _OwnedAsyncContext, ClientSession, str | None, ServiceProcessTransport | None]:
         """Enter the transport and session contexts for one server start."""
-        _ = server_name
-        stderr_log: IO[str] | None = None
+        process_id: str | None = None
+        live_transport: ServiceProcessTransport | None = None
         transport_context: _OwnedAsyncContext | None = None
         session_context: _OwnedAsyncContext | None = None
         try:
@@ -206,28 +203,30 @@ class _SessionMixin(_ManagerState):
                 transport_context = _OwnedAsyncContext(streamable_http_client(server_config.url))
                 read_stream, write_stream = _read_write_streams(await transport_context.enter())
             else:
-                stderr_log = open(
-                    os.devnull,
-                    "w",
-                    encoding="utf-8",
-                )
-                params = StdioServerParameters(
-                    command=server_config.command[0],
-                    args=list(server_config.command[1:]),
-                    env={**os.environ, **server_config.env},
-                    cwd=workspace_root,
-                )
-                transport_context = _OwnedAsyncContext(stdio_client(params, errlog=stderr_log))
+                if process_services is None:
+                    raise ValueError(f"MCP[{server_name}]: stdio requires Core process services")
+                process_id = f"mcp-{uuid4().hex}"
+                try:
+                    handle = process_services.spawn_service_process(
+                        list(server_config.command),
+                        cwd=workspace_root,
+                        env=server_config.env,
+                        process_id=process_id,
+                        live_stdio=True,
+                    )
+                except ValueError as exc:
+                    if isinstance(exc.__cause__, FileNotFoundError):
+                        raise FileNotFoundError(str(exc)) from exc
+                    raise
+                live_transport = process_services.open_service_process_transport(handle.process_id)
+                transport_context = _OwnedAsyncContext(core_stdio_transport(live_transport))
                 read_stream, write_stream = _read_write_streams(await transport_context.enter())
             session_context = _OwnedAsyncContext(
                 ClientSession(
                     read_stream,
                     write_stream,
                     read_timeout_seconds=self._request_timeout_seconds,
-                    client_info=Implementation(
-                        name=MCP_CLIENT_NAME,
-                        version=MCP_CLIENT_VERSION,
-                    ),
+                    client_info=Implementation(name=MCP_CLIENT_NAME, version=MCP_CLIENT_VERSION),
                 )
             )
             session = await session_context.enter()
@@ -238,15 +237,16 @@ class _SessionMixin(_ManagerState):
             if transport_context is not None:
                 with suppress(BaseException):
                     await transport_context.exit()
-            if stderr_log is not None:
-                stderr_log.close()
+            if live_transport is not None:
+                with suppress(BaseException):
+                    live_transport.close()
             raise
-        return transport_context, session_context, session, stderr_log
+        return transport_context, session_context, session, process_id, live_transport
 
     def _report_remote_connect_failure_owned(
         self,
         *,
-        key: str,
+        key: tuple[str, str],
         server_name: str,
     ) -> str:
         """Record the startup failure for an unreachable remote-http endpoint.
@@ -261,12 +261,21 @@ class _SessionMixin(_ManagerState):
         self,
         *,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
         server_name: str | None,
     ) -> tuple[McpToolDescriptor, ...]:
         server_names = (server_name,) if server_name is not None else tuple(self._configuration.servers)
         tools: list[McpToolDescriptor] = []
         for name in server_names:
-            tools.extend(await self._list_tools_for_server_owned(server_name=name, workspace=workspace))
+            tools.extend(
+                await self._list_tools_for_server_owned(
+                    server_name=name,
+                    workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
+                )
+            )
         return tuple(tools)
 
     def _descriptor_from_sdk_tool(self, *, server_name: str, tool: Tool) -> McpToolDescriptor:
@@ -307,17 +316,26 @@ class _SessionMixin(_ManagerState):
         *,
         server_name: str,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
     ) -> tuple[McpToolDescriptor, ...]:
         server_config = self._configuration.servers.get(server_name)
+        key = (session_id, server_name)
         if server_config is None:
             message = f"MCP[{server_name}]: server not found in configuration. Available servers: {list(self._configuration.servers.keys())}"
-            self._set_server_state_owned(key=server_name, status="failed", error=message)
+            self._set_server_state_owned(key=key, status="failed", error=message)
             raise ValueError(message)
-        running = await self._ensure_running_owned(server_name=server_name, workspace=workspace)
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
         try:
             sdk_tools = await self._list_tools_pages_owned(
                 running,
                 server_name=server_name,
+                process_services=process_services,
                 suppress_failure_event_when=_is_discovery_connection_closed,
             )
         except ValueError as exc:
@@ -331,9 +349,14 @@ class _SessionMixin(_ManagerState):
             # discovery once with a fresh connection before failing. The
             # failure event was suppressed on the probe attempt and is only
             # recorded if the retry also fails.
-            await self._stop_running_server_owned(server_name, expected=running)
-            running = await self._ensure_running_owned(server_name=server_name, workspace=workspace)
-            sdk_tools = await self._list_tools_pages_owned(running, server_name=server_name)
+            await self._stop_running_server_owned(key, expected=running, process_services=process_services)
+            running = await self._ensure_running_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+            )
+            sdk_tools = await self._list_tools_pages_owned(running, server_name=server_name, process_services=process_services)
         server_descriptors: dict[str, McpToolDescriptor] = {}
         descriptors: list[McpToolDescriptor] = []
         for tool in sdk_tools:
@@ -341,8 +364,8 @@ class _SessionMixin(_ManagerState):
             server_descriptors[descriptor.tool_name] = descriptor
             descriptors.append(descriptor)
         discovered = tuple(descriptors)
-        if self._running_servers.get(server_name) is running:
-            self._tool_descriptors_by_server[server_name] = server_descriptors
+        if self._running_servers.get(key) is running:
+            self._tool_descriptors_by_server[key] = server_descriptors
             self._discovered_tools[server_name] = discovered
         return discovered
 
@@ -351,6 +374,7 @@ class _SessionMixin(_ManagerState):
         running: _RunningMcpServer,
         *,
         server_name: str,
+        process_services: ProcessServices | None,
         suppress_failure_event_when: Callable[[Exception], bool] | None = None,
     ) -> list[Tool]:
         """Read every ``tools/list`` page, bounded by page and tool caps."""
@@ -364,6 +388,7 @@ class _SessionMixin(_ManagerState):
                 stage=McpCallStage.DISCOVERY,
                 method="tools/list",
                 operation=lambda params=params: running.session.list_tools(params=params),
+                process_services=process_services,
                 suppress_failure_event_when=suppress_failure_event_when,
             )
             tools.extend(result.tools)

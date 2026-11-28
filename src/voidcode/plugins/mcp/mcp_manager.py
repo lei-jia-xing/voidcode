@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from voidcode.sdk.provider import ProviderAbortSignal
 
@@ -19,6 +20,10 @@ from ._session import _SessionMixin
 from ._session import _validate_call_arguments_against_schema as _validate_call_arguments_against_schema
 from ._session import _validate_input_schema as _validate_input_schema
 from ._shutdown import _ShutdownMixin, _ShutdownSnapshot
+
+if TYPE_CHECKING:
+    from voidcode.sdk.services import ProcessServices
+
 from .types import (
     McpCachedToolSurface,
     McpCallError,
@@ -51,9 +56,11 @@ class DisabledMcpManager:
         self,
         *,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         server_name: str | None = None,
     ) -> tuple[McpToolDescriptor, ...]:
-        _ = workspace, server_name
+        _ = workspace, session_id, process_services, server_name
         raise ValueError("MCP support is disabled")
 
     def cached_surface(
@@ -80,9 +87,11 @@ class DisabledMcpManager:
         tool_name: str,
         arguments: dict[str, object],
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> McpToolCallResult:
-        _ = server_name, tool_name, arguments, workspace, abort_signal
+        _ = server_name, tool_name, arguments, workspace, session_id, process_services, abort_signal
         raise McpCallError(
             "MCP support is disabled",
             boundary="pre_send",
@@ -106,10 +115,10 @@ class ManagedMcpManager(
         config: McpConfig,
     ) -> None:
         self._configuration = McpConfigState.from_config(config)
-        self._running_servers: dict[str, _RunningMcpServer] = {}
+        self._running_servers: dict[tuple[str, str], _RunningMcpServer] = {}
         self._server_states = {name: McpServerRuntimeState() for name in self._configuration.servers}
         self._request_timeout_seconds = config.request_timeout_seconds or DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS
-        self._tool_descriptors_by_server: dict[str, dict[str, McpToolDescriptor]] = {}
+        self._tool_descriptors_by_server: dict[tuple[str, str], dict[str, McpToolDescriptor]] = {}
         self._discovered_tools: dict[str, tuple[McpToolDescriptor, ...]] = {}
         self._startup_lock = asyncio.Lock()
         self._shutdown_called = False
@@ -137,6 +146,8 @@ class ManagedMcpManager(
         self,
         *,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         server_name: str | None = None,
     ) -> tuple[McpToolDescriptor, ...]:
         """Discover tools, connecting to configured servers.
@@ -144,7 +155,14 @@ class ManagedMcpManager(
         ``server_name`` narrows discovery to one server so an on-demand MCP
         tool call only pays for the server it actually needs.
         """
-        return self._submit(self._list_tools_owned(workspace=workspace, server_name=server_name))
+        return self._submit(
+            self._list_tools_owned(
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                server_name=server_name,
+            )
+        )
 
     def cached_surface(
         self,

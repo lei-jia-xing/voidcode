@@ -69,8 +69,14 @@ def test_http_call_and_shutdown_delete_the_server_session(tmp_path: Path):
         manager = manager_for(url)
         try:
             assert manager.cached_surface(workspace=tmp_path).servers == {}
-            assert [tool.tool_name for tool in manager.list_tools(workspace=tmp_path)] == ["echo"]
-            result = manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "http"}, workspace=tmp_path)
+            assert [tool.tool_name for tool in manager.list_tools(workspace=tmp_path, session_id="http-session")] == ["echo"]
+            result = manager.call_tool(
+                server_name="demo",
+                tool_name="echo",
+                arguments={"text": "http"},
+                workspace=tmp_path,
+                session_id="http-session",
+            )
             assert result.content[0]["text"] == "echo: http"
             assert manager.current_state().servers["demo"].status == "running"
         finally:
@@ -86,7 +92,7 @@ def test_refused_http_connection_keeps_failure_inspectable(tmp_path: Path):
         manager = manager_for(f"http://127.0.0.1:{reserved.getsockname()[1]}/mcp")
         try:
             with pytest.raises(ValueError, match="failed to connect to remote server"):
-                manager.list_tools(workspace=tmp_path)
+                manager.list_tools(workspace=tmp_path, session_id="http-session")
             state = manager.current_state().servers["demo"]
             assert state.status == "failed"
             assert state.error is not None
@@ -99,16 +105,22 @@ def test_http_call_failure_is_retained_and_next_call_reconnects(tmp_path: Path):
     with server() as (url, failures, responses):
         manager = manager_for(url)
         try:
-            manager.list_tools(workspace=tmp_path)
+            manager.list_tools(workspace=tmp_path, session_id="http-session")
             failures["posts"] = True
             with pytest.raises(ValueError):
-                manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "fail"}, workspace=tmp_path)
+                manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "fail"}, workspace=tmp_path, session_id="http-session")
             failed = manager.current_state().servers["demo"]
             assert failed.status == "failed"
             assert failed.error
             assert ("POST", 503) in responses
             failures["posts"] = False
-            recovered = manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "recovered"}, workspace=tmp_path)
+            recovered = manager.call_tool(
+                server_name="demo",
+                tool_name="echo",
+                arguments={"text": "recovered"},
+                workspace=tmp_path,
+                session_id="http-session",
+            )
             assert recovered.content[0]["text"] == "echo: recovered"
             assert manager.current_state().servers["demo"].status == "running"
         finally:

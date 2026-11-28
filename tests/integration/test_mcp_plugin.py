@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from threading import Thread
 
 import pytest
 
+from tests.fixtures.mcp_processes import CoreMcpProcessServices
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -36,40 +38,115 @@ def _server_source(tmp_path: Path, *, expose_tool: bool = True) -> tuple[Path, P
 def test_stdio_discovery_call_passive_inventory_and_shutdown(tmp_path: Path, expose_tool: bool) -> None:
     source, pid_file = _server_source(tmp_path, expose_tool=expose_tool)
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
         assert manager.cached_surface(workspace=tmp_path).servers == {}
-        tools = manager.list_tools(workspace=tmp_path)
+        tools = manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         assert [tool.tool_name for tool in tools] == (["echo"] if expose_tool else [])
         assert manager.cached_surface(workspace=tmp_path).servers == {"demo": tools}
         if expose_tool:
-            result = manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "hello"}, workspace=tmp_path)
+            result = manager.call_tool(
+                server_name="demo",
+                tool_name="echo",
+                arguments={"text": "hello"},
+                workspace=tmp_path,
+                session_id=processes.session_id,
+                process_services=processes,
+            )
             assert result.is_error is False
             assert result.content[0]["text"] == "echo: hello"
     finally:
         manager.shutdown()
+        processes.close()
     assert manager.current_state().servers["demo"].status == "stopped"
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
 
 
+def test_stdio_sessions_use_independent_core_processes(tmp_path: Path) -> None:
+    source, _pid_file = _server_source(tmp_path)
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    first = CoreMcpProcessServices(tmp_path / "spool-a", session_id="session-a")
+    second = CoreMcpProcessServices(tmp_path / "spool-b", session_id="session-b")
+    try:
+        manager.list_tools(workspace=tmp_path, session_id=first.session_id, process_services=first)
+        manager.list_tools(workspace=tmp_path, session_id=second.session_id, process_services=second)
+        first_handle = first.registry.list_background(owner=first.owner, session_id=first.session_id)[0]
+        second_handle = second.registry.list_background(owner=second.owner, session_id=second.session_id)[0]
+        assert first_handle.pid != second_handle.pid
+
+        assert first.cancel_process(first_handle.process_id)
+        result = manager.call_tool(
+            server_name="demo",
+            tool_name="echo",
+            arguments={"text": "still alive"},
+            workspace=tmp_path,
+            session_id=second.session_id,
+            process_services=second,
+        )
+        assert result.content[0]["text"] == "echo: still alive"
+        assert manager.current_state().servers["demo"].status == "running"
+    finally:
+        manager.shutdown()
+        first.close()
+        second.close()
+
+
+def test_stdio_stderr_is_retained_in_the_core_spool(tmp_path: Path) -> None:
+    source, _pid_file = _server_source(tmp_path)
+    source.write_text("import sys\nsys.stderr.write('core-spool-trace\\n')\n" + source.read_text(encoding="utf-8"), encoding="utf-8")
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
+    try:
+        manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        handle = processes.registry.list_background(owner=processes.owner, session_id=processes.session_id)[0]
+        assert "core-spool-trace" in Path(handle.stderr_path).read_text(encoding="utf-8")
+    finally:
+        manager.shutdown()
+        processes.close()
+
+
+def test_partial_stdio_initialization_failure_leaves_no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp import ClientSession
+
+    source, _pid_file = _server_source(tmp_path)
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
+
+    async def fail_initialize(self, *args, **kwargs):
+        _ = self, args, kwargs
+        raise RuntimeError("initialize refused")
+
+    monkeypatch.setattr(ClientSession, "initialize", fail_initialize)
+    try:
+        with pytest.raises(ValueError, match="initialize refused"):
+            manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        assert all(not handle.running for handle in processes.registry.list_background(owner=processes.owner, session_id=processes.session_id))
+    finally:
+        manager.shutdown()
+        processes.close()
+
+
 def test_failed_server_start_keeps_an_inspectable_error(tmp_path: Path) -> None:
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [str(tmp_path / "missing-executable")]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
         with pytest.raises(ValueError, match="failed to start server"):
-            manager.list_tools(workspace=tmp_path)
+            manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         state = manager.current_state().servers["demo"]
         assert state.status == "failed"
         assert "missing-executable" in (state.error or "")
         assert manager.cached_surface(workspace=tmp_path).servers == {}
     finally:
         manager.shutdown()
+        processes.close()
 
 
 def test_unknown_server_discovery_is_a_visible_error(tmp_path: Path) -> None:
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, "-c", "pass"]}}}))
     try:
         with pytest.raises(ValueError, match="server not found in configuration"):
-            manager.list_tools(workspace=tmp_path, server_name="missing")
+            manager.list_tools(workspace=tmp_path, session_id="missing-session", server_name="missing")
         state = manager.current_state().servers["missing"]
         assert state.status == "failed"
         assert "missing" in (state.error or "")
@@ -79,7 +156,7 @@ def test_unknown_server_discovery_is_a_visible_error(tmp_path: Path) -> None:
 
 
 def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Path) -> None:
-    source, _ = _server_source(tmp_path)
+    source, pid_file = _server_source(tmp_path)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     server = OpenAILoopbackServer(
@@ -122,6 +199,18 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
             result = core.invoke_command(session_id, "mcp", {}, expected_revision=core.revision_id)
             assert result.status == "ok"
             assert "echo" in (result.output or "")
+            old_pid = int(pid_file.read_text())
+            reloaded = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.revision_id)
+            assert reloaded.status == "ok"
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(old_pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("MCP service survived generation retirement")
     finally:
         server.shutdown()
         worker.join(timeout=5)
@@ -139,18 +228,34 @@ def test_connection_loss_preserves_failure_and_next_call_restarts(tmp_path: Path
         encoding="utf-8",
     )
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
         with pytest.raises(ValueError):
-            manager.call_tool(server_name="demo", tool_name="crash", arguments={}, workspace=tmp_path)
+            manager.call_tool(
+                server_name="demo",
+                tool_name="crash",
+                arguments={},
+                workspace=tmp_path,
+                session_id=processes.session_id,
+                process_services=processes,
+            )
         state = manager.current_state().servers["demo"]
         assert state.status == "failed"
         assert state.error
-        result = manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "restarted"}, workspace=tmp_path)
+        result = manager.call_tool(
+            server_name="demo",
+            tool_name="echo",
+            arguments={"text": "restarted"},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
         assert result.content[0]["text"] == "restarted"
         assert manager.current_state().servers["demo"].status == "running"
         assert manager.current_state().servers["demo"].error is None
     finally:
         manager.shutdown()
+        processes.close()
 
 
 def test_recoverable_rpc_error_keeps_connection_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,17 +279,33 @@ def test_recoverable_rpc_error_keeps_connection_running(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(ClientSession, "call_tool", fail_bad_call)
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        manager.list_tools(workspace=tmp_path)
+        manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         pid = pid_file.read_text()
         with pytest.raises(ValueError, match="invalid params"):
-            manager.call_tool(server_name="demo", tool_name="bad", arguments={}, workspace=tmp_path)
+            manager.call_tool(
+                server_name="demo",
+                tool_name="bad",
+                arguments={},
+                workspace=tmp_path,
+                session_id=processes.session_id,
+                process_services=processes,
+            )
         assert manager.current_state().servers["demo"].status == "running"
-        result = manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "still alive"}, workspace=tmp_path)
+        result = manager.call_tool(
+            server_name="demo",
+            tool_name="echo",
+            arguments={"text": "still alive"},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
         assert result.content[0]["text"] == "echo: still alive"
         assert pid_file.read_text() == pid
     finally:
         manager.shutdown()
+        processes.close()
 
 
 def test_sdk_resource_uris_are_projected_as_wire_json(tmp_path: Path) -> None:
@@ -203,10 +324,19 @@ server.run()
         encoding="utf-8",
     )
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        result = manager.call_tool(server_name="demo", tool_name="blob", arguments={}, workspace=tmp_path)
+        result = manager.call_tool(
+            server_name="demo",
+            tool_name="blob",
+            arguments={},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
         assert result.is_error is False
         assert result.content == [{"type": "resource", "resource": {"uri": "custom://bytes", "blob": "YQ=="}}]
         assert json.loads(json.dumps(result.content)) == result.content
     finally:
         manager.shutdown()
+        processes.close()

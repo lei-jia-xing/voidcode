@@ -127,9 +127,9 @@ missing piece — there is no silent degrade to unconfined. `danger-full-access`
 supervisor unconfined: its observations are labeled best-effort, not ground truth, and no
 isolation is claimed.
 
-V1 boundary (honest, not hidden): hooks executor commands, review git diagnostics, and
-MCP stdio servers stay host-side with zero plugin changes and are NEVER claimed
-confined. Hook commands are trusted host-side code with the core process environment:
+V1 boundary (honest, not hidden): hooks executor commands and review git diagnostics
+stay host-side with zero plugin changes and are NEVER claimed confined. Hook commands
+are trusted host-side code with the core process environment:
 they run unconfined, outside the sandbox supervisor and approval gate, and declare no
 tool effects (see the [hooks protocol](../src/voidcode/plugins/hooks/README.md)).
 File tools stay host-side and self-report; the engine dedups overlap with
@@ -235,10 +235,12 @@ argument validation.
 Inner `plugins.mcp.config.enabled: false` keeps the plugin admitted but reports
 MCP support as disabled; use `plugins.mcp.enabled: false` to remove the tool and
 command. MCP is tools-only: resources and prompts are not exposed. Stdio servers
-are host-side and unconfined. Normal close/reload stops them; a core SIGKILL can
-leave a server that ignores stdin EOF, with no parent-death mechanism. Calls
-observe the invocation abort signal; post-send failures/timeouts/cancellation are
-reported as `UnconfirmedStop`, while pre-send failures are confirmed.
+run as Core generation-owned service processes, so the configured sandbox and
+network policy apply. Normal close/reload stops their exact process groups; a core
+SIGKILL can still leave a server alive, with no parent-death mechanism. Stdout/stderr
+remain in private process spools. Calls observe the invocation abort signal;
+post-send failures/timeouts/cancellation are reported as `UnconfirmedStop`, while
+pre-send failures are confirmed.
 
 ### LSP servers
 

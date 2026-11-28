@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 if TYPE_CHECKING:
     from voidcode.sdk.provider import ProviderAbortSignal
+    from voidcode.sdk.services import ProcessServices
 
 
 class McpCallStage(StrEnum):
@@ -219,6 +220,8 @@ class McpManager(Protocol):
         self,
         *,
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         server_name: str | None = None,
     ) -> tuple[McpToolDescriptor, ...]: ...
 
@@ -242,6 +245,8 @@ class McpManager(Protocol):
         tool_name: str,
         arguments: dict[str, Any],
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> McpToolCallResult: ...
 

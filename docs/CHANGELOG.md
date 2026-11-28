@@ -15,6 +15,7 @@ Historical verification entries describe the tree at the time. References to the
 - Subagents spawn/output/wait receipts share one outcome projector, and goal tool/command/observer/deactivation paths share one validated open-window closer.
 - `run_process`/`run_query_process` now support byte-identical raw artifact capture. `shell_exec` consumes those references directly, preserving invalid UTF-8/NUL/CRLF bytes and avoiding full decode/re-encode copies; store failures remain typed capture failures.
 - Generation-owned services now support `live_stdio`: stdout is tee'd unchanged to the durable spool and a bounded live transport, stderr remains captured, and `ServiceProcessTransport` provides bounded write, EOF, close-unblock, and current-lease cancellation rebinding.
+- MCP stdio now uses that Core transport instead of the SDK's own subprocess. Manager connections, descriptors, and cleanup are scoped by `(session, server)`; stderr is retained in private spools, and reload/close/cancellation stops the exact service group.
 - Core delegation recovery decodes birth records into typed values before use; the core package now has no `cast(...)` calls. Current docs no longer describe the removed web client or HTTP/SSE transport.
 
 ### C1 image slices: magic raster ingress and OpenAI tool structure

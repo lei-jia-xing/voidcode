@@ -43,10 +43,10 @@
 
 - [x] **为插件补齐“只读受监管服务进程”核心机制（`spawn_query_service_process`）。**
   - `sdk/services/protocols.py`、`core/processes/` 与 `core/services/_processes.py` 现提供 `spawn_query_service_process`：允许只读工具租约启动 generation 托管的服务子进程（共享 `_readonly_sandbox()` 强制只读沙箱、禁止 hook 租约、`write_process`/`cancel_process` 对只读租约仅限其自身 `query_service=True` 句柄且不记录 mutating 观测），已供 `lsp` 直接复用。
-- [ ] **为插件补齐统一子进程托管与原始流捕获原语（供 `mcp` 等复用）。**
+- [x] **为插件补齐统一子进程托管与原始流捕获原语（供 `mcp` 等复用）。**
   - `[x]` 一次性进程原始捕获已接通：spawn 前创建 stdout/stderr artifact spill，reader 直接写字节，store 失败转为 `RawStreamCapture.capture_error`，文本默认路径不变。
   - `[x]` generation-owned `live_stdio` 原语已接通：stdout 同时原样写 spool/live buffer，stderr 保留，transport 支持有界 write、EOF、close 解锁与当前 lease cancellation rebind；foreign session 和非 live service 均拒绝。
-  - 残留：`mcp` 仍在 `ProcessHost` 之外自行起 stdio 进程并丢弃 stderr；迁移需要把 manager 连接、descriptor 缓存和清理身份一起改为 `(session, server)`。
+  - `[x]` MCP stdio 已迁移到 Core service transport；manager 连接、descriptor 缓存与清理身份按 `(session, server)` 隔离，stderr 进入 private spool，reload/close/cancellation 停止 exact process group。
 - [ ] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
   - `sdk/resources.py` 的 `ResourceSchemeCaps`/枚举搜索能力发现与 `sdk/foreground.py` 当前尚无 Core 侧实现或分发路径。
 - [ ] **继续收敛大模块及核心内 `Any`。**

@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, suppress
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx2
 from mcp import ClientSession
@@ -30,6 +30,8 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from voidcode.sdk.services import ProcessServices, ServiceProcessTransport
+
     from ._shutdown import _ShutdownSnapshot
 
 logger = logging.getLogger("voidcode.plugins.mcp.mcp_manager")
@@ -41,6 +43,8 @@ _MCP_REQUEST_TIMEOUT_CODES = frozenset({-32001, 408})
 _MCP_CONNECTION_CLOSED_CODE = -32000
 
 _T = TypeVar("_T")
+
+type _ServerKey = tuple[str, str]
 
 
 def _flatten_exception_group(exc: BaseExceptionGroup) -> BaseException:
@@ -146,17 +150,20 @@ class _RunningMcpServer:
     def __init__(
         self,
         *,
-        server_name: str,
+        key: _ServerKey,
         transport_context: _OwnedAsyncContext,
         session_context: _OwnedAsyncContext,
         session: ClientSession,
-        stderr_log: IO[str] | None,
+        process_id: str | None,
+        transport: ServiceProcessTransport | None,
     ) -> None:
-        self.server_name = server_name
+        self.key = key
+        self.server_name = key[1]
         self.transport_context = transport_context
         self.session_context = session_context
         self.session = session
-        self.stderr_log = stderr_log
+        self.process_id = process_id
+        self.transport = transport
         # The Python SDK ClientSession is shared per configured server process.
         # Serialize list/call operations per server so concurrent loop tasks do
         # not interleave mutable SDK session state.
@@ -185,10 +192,10 @@ class _ManagerState:
     """
 
     _configuration: McpConfigState
-    _running_servers: dict[str, _RunningMcpServer]
+    _running_servers: dict[_ServerKey, _RunningMcpServer]
     _server_states: dict[str, McpServerRuntimeState]
     _request_timeout_seconds: float
-    _tool_descriptors_by_server: dict[str, dict[str, McpToolDescriptor]]
+    _tool_descriptors_by_server: dict[_ServerKey, dict[str, McpToolDescriptor]]
     _discovered_tools: dict[str, tuple[McpToolDescriptor, ...]]
     _startup_lock: asyncio.Lock
     _shutdown_called: bool
@@ -198,7 +205,7 @@ class _ManagerState:
 
     if TYPE_CHECKING:
 
-        def _set_server_state_owned(self, *, key: str, status: McpServerStatus, error: str | None = None) -> None: ...
+        def _set_server_state_owned(self, *, key: _ServerKey, status: McpServerStatus, error: str | None = None) -> None: ...
 
         def _message_for_exception(self, exc: BaseException, *, fallback: str) -> str: ...
 
@@ -209,20 +216,26 @@ class _ManagerState:
             *,
             session_context: _OwnedAsyncContext | None,
             transport_context: _OwnedAsyncContext | None,
-            stderr_log: IO[str] | None,
+            process_id: str | None,
+            process_services: ProcessServices | None,
         ) -> None: ...
 
         async def _stop_running_server_owned(
             self,
-            key: str,
+            key: _ServerKey,
             *,
             expected: _RunningMcpServer | None = None,
             timeout: float | None = None,
+            process_services: ProcessServices | None = None,
         ) -> None: ...
 
-        async def _ensure_running_owned(self, *, server_name: str, workspace: Path) -> _RunningMcpServer: ...
+        async def _ensure_running_owned(
+            self, *, server_name: str, workspace: Path, session_id: str, process_services: ProcessServices | None
+        ) -> _RunningMcpServer: ...
 
-        async def _list_tools_for_server_owned(self, *, server_name: str, workspace: Path) -> tuple[McpToolDescriptor, ...]: ...
+        async def _list_tools_for_server_owned(
+            self, *, server_name: str, workspace: Path, session_id: str, process_services: ProcessServices | None
+        ) -> tuple[McpToolDescriptor, ...]: ...
 
         async def _call_sdk_owned(
             self,
@@ -233,6 +246,7 @@ class _ManagerState:
             operation: Callable[[], Coroutine[Any, Any, _T]],
             suppress_failure_event_when: Callable[[Exception], bool] | None = None,
             attempt: _CallAttempt | None = None,
+            process_services: ProcessServices | None = None,
         ) -> _T: ...
 
         def _max_discovery_pages(self) -> int: ...
@@ -276,10 +290,18 @@ class _ServerRuntimeMixin(_ManagerState):
         return McpCachedToolSurface(servers=dict(self._discovered_tools))
 
     async def _descriptor_for_owned(self, *, server_name: str, tool_name: str) -> McpToolDescriptor | None:
-        return self._tool_descriptors_by_server.get(server_name, {}).get(tool_name)
+        for (_session, candidate_server), descriptors in self._tool_descriptors_by_server.items():
+            if candidate_server == server_name and tool_name in descriptors:
+                return descriptors[tool_name]
+        return None
 
-    def _set_server_state_owned(self, *, key: str, status: McpServerStatus, error: str | None = None) -> None:
-        self._server_states[key] = McpServerRuntimeState(status=status, error=error)
+    def _set_server_state_owned(self, *, key: _ServerKey, status: McpServerStatus, error: str | None = None) -> None:
+        server_name = key[1]
+        another_running = any(candidate[1] == server_name for candidate in self._running_servers)
+        if status != "running" and another_running:
+            self._server_states[server_name] = McpServerRuntimeState(status="running")
+            return
+        self._server_states[server_name] = McpServerRuntimeState(status=status, error=error)
 
     def _message_for_exception(self, exc: BaseException, *, fallback: str) -> str:
         if self._is_timeout_error(exc):
@@ -301,7 +323,8 @@ class _ServerRuntimeMixin(_ManagerState):
         *,
         session_context: _OwnedAsyncContext | None,
         transport_context: _OwnedAsyncContext | None,
-        stderr_log: IO[str] | None,
+        process_id: str | None,
+        process_services: ProcessServices | None,
     ) -> None:
         if session_context is not None:
             with suppress(BaseException):
@@ -309,15 +332,17 @@ class _ServerRuntimeMixin(_ManagerState):
         if transport_context is not None:
             with suppress(BaseException):
                 await transport_context.exit()
-        if stderr_log is not None:
-            stderr_log.close()
+        if process_id is not None and process_services is not None:
+            with suppress(BaseException):
+                process_services.cancel_process(process_id)
 
     async def _stop_running_server_owned(
         self,
-        key: str,
+        key: _ServerKey,
         *,
         expected: _RunningMcpServer | None = None,
         timeout: float | None = None,
+        process_services: ProcessServices | None = None,
     ) -> None:
         running = self._running_servers.get(key)
         if running is None or (expected is not None and running is not expected):
@@ -333,8 +358,13 @@ class _ServerRuntimeMixin(_ManagerState):
             errors = (f"teardown timed out after {timeout or 0.0:.1f}s",)
         except Exception as exc:
             errors = (f"teardown failed: {type(exc).__name__}: {exc}",)
+        if running.process_id is not None and process_services is not None:
+            try:
+                process_services.cancel_process(running.process_id)
+            except Exception as exc:
+                errors = (*errors, f"process stop failed: {type(exc).__name__}: {exc}")
         if errors:
-            message = f"MCP[{key}]: {'; '.join(errors)}"
+            message = f"MCP[{key[1]}]: {'; '.join(errors)}"
             logger.warning(message)
             if key not in self._running_servers:
                 self._set_server_state_owned(key=key, status="failed", error=message)
@@ -353,11 +383,11 @@ class _ServerRuntimeMixin(_ManagerState):
                 raise
             except BaseException as exc:
                 errors.append(f"{label} teardown failed: {type(exc).__name__}: {exc}")
-        if running.stderr_log is not None:
+        if running.transport is not None:
             try:
-                running.stderr_log.close()
+                running.transport.close()
             except KeyboardInterrupt, SystemExit:
                 raise
             except BaseException as exc:
-                errors.append(f"stderr log close failed: {type(exc).__name__}: {exc}")
+                errors.append(f"transport close failed: {type(exc).__name__}: {exc}")
         return tuple(errors)

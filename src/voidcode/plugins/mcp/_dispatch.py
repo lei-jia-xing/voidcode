@@ -13,7 +13,7 @@ from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
 
@@ -23,6 +23,9 @@ from voidcode.sdk.provider import ProviderAbortSignal
 from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer
 from ._session import _validate_call_arguments_against_schema
 from .types import McpCallError, McpCallStage, McpToolCallResult
+
+if TYPE_CHECKING:
+    from voidcode.sdk.services import ProcessServices
 
 _MCP_ABORT_POLL_SECONDS = 0.05
 _RECOVERABLE_MCP_CALL_ERROR_CODES = frozenset(
@@ -44,6 +47,8 @@ class _DispatchMixin(_ManagerState):
         tool_name: str,
         arguments: dict[str, object],
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> McpToolCallResult:
         if self._configuration.servers.get(server_name) is None:
@@ -67,6 +72,8 @@ class _DispatchMixin(_ManagerState):
                     tool_name=tool_name,
                     arguments=arguments,
                     workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
                     attempt=attempt,
                 ),
                 self._loop,
@@ -134,13 +141,26 @@ class _DispatchMixin(_ManagerState):
         tool_name: str,
         arguments: dict[str, object],
         workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> McpToolCallResult:
-        running = await self._ensure_running_owned(server_name=server_name, workspace=workspace)
-        descriptor = self._tool_descriptors_by_server.get(server_name, {}).get(tool_name)
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
+        key = (session_id, server_name)
+        descriptor = self._tool_descriptors_by_server.get(key, {}).get(tool_name)
         if descriptor is None:
-            _ = await self._list_tools_for_server_owned(server_name=server_name, workspace=workspace)
-            descriptor = self._tool_descriptors_by_server.get(server_name, {}).get(tool_name)
+            _ = await self._list_tools_for_server_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+            )
+            descriptor = self._tool_descriptors_by_server.get(key, {}).get(tool_name)
 
         if descriptor is None:
             raise ValueError(f"MCP[{server_name}/{tool_name}]: tool not discovered on this server")
@@ -172,6 +192,7 @@ class _DispatchMixin(_ManagerState):
             method="tools/call",
             operation=_call_remote,
             attempt=attempt,
+            process_services=process_services,
         )
         call_result = result
         try:
@@ -204,11 +225,16 @@ class _DispatchMixin(_ManagerState):
         operation: Callable[[], Coroutine[Any, Any, T]],
         suppress_failure_event_when: Callable[[Exception], bool] | None = None,
         attempt: _CallAttempt | None = None,
+        process_services: ProcessServices | None = None,
     ) -> T:
         async with running.io_lock:
-            if self._running_servers.get(running.server_name) is not running:
+            if self._running_servers.get(running.key) is not running:
                 raise ValueError(f"MCP[{running.server_name}]: connection was replaced before {method}; the request was not sent")
             try:
+                if running.process_id is not None:
+                    if process_services is None:
+                        raise ValueError(f"MCP[{running.server_name}]: stdio requires Core process services")
+                    process_services.open_service_process_transport(running.process_id)
                 return await operation()
             except Exception as exc:
                 message = self._message_for_exception(
@@ -216,10 +242,10 @@ class _DispatchMixin(_ManagerState):
                     fallback=f"MCP[{running.server_name}]: {method} failed",
                 )
                 if not self._is_recoverable_call_error(exc, stage=stage):
-                    await self._stop_running_server_owned(running.server_name, expected=running)
+                    await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
                     if suppress_failure_event_when is None or not suppress_failure_event_when(exc):
-                        if running.server_name not in self._running_servers:
-                            self._set_server_state_owned(key=running.server_name, status="failed", error=message)
+                        if running.key not in self._running_servers:
+                            self._set_server_state_owned(key=running.key, status="failed", error=message)
                 if stage is McpCallStage.CALL:
                     started = attempt is not None and attempt.request_may_have_started
                     raise McpCallError(
