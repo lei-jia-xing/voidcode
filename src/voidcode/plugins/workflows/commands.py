@@ -14,7 +14,7 @@ from voidcode.sdk.tools import ToolEffect
 from .artifacts import _result_page, _run_result_page
 from .constants import _NO_CONFIG, _TERMINAL_RUN, STATUS_NODE_LIMIT
 from .driver import _refuse_live_driver
-from .nodes import _cancel_run_children, _cancellation_note
+from .nodes import _cancel_run_children, _cancellation_note, _settled_open_nodes
 from .notices import _notify_terminal
 from .source import snapshot_workflow_source
 from .state import _state_lock, _store
@@ -450,12 +450,8 @@ class WorkflowCancelCommand(_WorkflowRunInput):
                 return CommandResult(status="error", error=f"unknown workflow run: {raw!r}")
             if run.status in _TERMINAL_RUN:
                 return CommandResult(status="ok", output=f"run {raw} already {run.status}", data={"run_id": raw, "status": run.status})
-            nodes = tuple(
-                replace(node, status="cancelled", budget_exhaustion=None) if node.status in ("pending", "running", "waiting", "interrupted") else node
-                for node in run.nodes
-            )
             error = "owner cancellation" + _cancellation_note(failures)
-            run = replace(run.with_status("cancelled", error), nodes=nodes)
+            run = _settled_open_nodes(run, "cancelled").with_status("cancelled", error)
             try:
                 _store(services).save(state.with_run(run), version)
             except (ValueError, RuntimeError) as exc:

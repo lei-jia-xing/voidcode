@@ -24,24 +24,28 @@ def _read_full_artifact(services: ArtifactServices, sha256: str) -> str:
 
 
 def _run_result_page(services: ArtifactServices, run: WorkflowRun, offset: int) -> tuple[str, int]:
-    if run.result is not None:
-        raw = run.result.encode("utf-8")
-        return _utf8_page(raw, offset), len(raw)
-    if run.result_sha256 is None:
-        return "", 0
-    text = _read_artifact_page(services, run.result_sha256, offset)
-    total = run.result_bytes if run.result_bytes is not None else offset + len(text.encode("utf-8"))
-    return text, total
+    return _stored_result_page(services, inline=run.result, sha256=run.result_sha256, total_bytes=run.result_bytes, offset=offset)
 
 
 def _result_page(services: ArtifactServices, node: WorkflowNode, offset: int) -> tuple[str, int]:
-    if node.output is not None:
-        raw = node.output.encode("utf-8")
+    return _stored_result_page(services, inline=node.output, sha256=node.output_sha256, total_bytes=node.output_bytes, offset=offset)
+
+
+def _stored_result_page(
+    services: ArtifactServices,
+    *,
+    inline: str | None,
+    sha256: str | None,
+    total_bytes: int | None,
+    offset: int,
+) -> tuple[str, int]:
+    if inline is not None:
+        raw = inline.encode("utf-8")
         return _utf8_page(raw, offset), len(raw)
-    if node.output_sha256 is None:
+    if sha256 is None:
         return "", 0
-    text = _read_artifact_page(services, node.output_sha256, offset)
-    total = node.output_bytes if node.output_bytes is not None else offset + len(text.encode("utf-8"))
+    text = _read_artifact_page(services, sha256, offset)
+    total = total_bytes if total_bytes is not None else offset + len(text.encode("utf-8"))
     return text, total
 
 

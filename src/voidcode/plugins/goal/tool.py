@@ -23,8 +23,8 @@ from voidcode.sdk.tools import (
 
 from .budget import _apply_budget
 from .continuations import _enqueue_pursuit
-from .objective import spill_objective_if_needed
-from .state import ActiveWindow, GoalState, _store, close_open_windows
+from .creation import build_goal_state
+from .state import _store, close_open_windows
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,27 +140,20 @@ class CreateGoalTool:
                     output=TextOutput("goal budgets must be positive when provided"),
                 )
             token_budget = raw_budget
-        prompt_obj, file_ref, sha256 = spill_objective_if_needed(services, objective)
-
         usage_report = services.get_usage()
         start_seq = usage_report.through_sequence
         now = int(time.time() * 1000)
         goal_id = uuid4().hex
 
-        new_goal = GoalState(
+        new_goal = build_goal_state(
+            services,
+            objective=objective,
+            token_budget=token_budget,
+            start_sequence=start_seq,
+            now_ms=now,
             goal_id=goal_id,
-            status="active",
-            objective=prompt_obj,
-            objective_file_ref=file_ref,
-            objective_file_sha256=sha256,
-            created_at=now,
-            updated_at=now,
             active_run_id=context.run_id,
             retired_run_id=None,
-            token_budget=token_budget,
-            window_allowance=token_budget,
-            active_windows=(ActiveWindow(start_sequence=start_seq),),
-            last_blocked_logical_turn=None,
         )
 
         _apply_budget(services, since_sequence=start_seq, max_total_tokens=token_budget)
@@ -168,7 +161,7 @@ class CreateGoalTool:
         _enqueue_pursuit(services, goal_id=goal_id, trigger=f"create:{context.invocation_id}")
         services.stage_event(
             "goal_created",
-            {"goal_id": goal_id, "objective": prompt_obj, "token_budget": token_budget},
+            {"goal_id": goal_id, "objective": new_goal.objective, "token_budget": token_budget},
         )
         _store(services).save(new_goal, version)
 

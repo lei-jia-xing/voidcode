@@ -18,6 +18,7 @@ from voidcode.sdk.tools import ToolEffect
 
 from .budget import _apply_budget, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
+from .creation import build_goal_state
 from .objective import read_full_objective, spill_objective_if_needed
 from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _store, close_open_windows, unbound_run_id
 from .views import GoalFormView
@@ -222,27 +223,21 @@ class GoalSetCommand:
                 return CommandResult(status="error", error="Goal token_budget must be a positive integer")
             token_budget = raw_budget
 
-        prompt_obj, file_ref, sha256 = spill_objective_if_needed(services, objective)
         usage_report = services.get_usage()
         start_seq = usage_report.through_sequence
         now = int(time.time() * 1000)
         goal_id = uuid4().hex
         retired_run_id = _retired_run_id(existing) or invocation.context.run_id
 
-        new_goal = GoalState(
+        new_goal = build_goal_state(
+            services,
+            objective=objective,
+            token_budget=token_budget,
+            start_sequence=start_seq,
+            now_ms=now,
             goal_id=goal_id,
-            status="active",
-            objective=prompt_obj,
-            created_at=now,
-            updated_at=now,
             active_run_id=unbound_run_id(goal_id),
             retired_run_id=retired_run_id,
-            objective_file_ref=file_ref,
-            objective_file_sha256=sha256,
-            token_budget=token_budget,
-            window_allowance=token_budget,
-            active_windows=(ActiveWindow(start_sequence=start_seq),),
-            last_blocked_logical_turn=None,
         )
 
         _apply_budget(services, since_sequence=start_seq, max_total_tokens=token_budget)
@@ -251,7 +246,7 @@ class GoalSetCommand:
         _enqueue_pursuit(services, goal_id=goal_id, trigger=f"set:{invocation.context.invocation_id}")
         services.stage_event(
             "goal_created",
-            {"goal_id": goal_id, "objective": prompt_obj, "token_budget": token_budget},
+            {"goal_id": goal_id, "objective": new_goal.objective, "token_budget": token_budget},
         )
         new_version = _store(services).save(new_goal, version)
         return CommandResult(

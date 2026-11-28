@@ -24,7 +24,8 @@
 - [ ] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
   - 四者已完成包化拆分；`[x]` subagents 的 spawn/output/wait outcome 投影收敛到单一 `_outcome_projection`；`[x]` goal 的 open-window 关闭收敛到 `close_open_windows`；`[x]` todo clear 与普通 mutation 共用 `_commit_state` CAS，reminder policy 拒绝另一种状态机的字段。
   - `[x]` `todo.update` 保留稳定 `task_id` 直到 mutation 边界，重复内容不再误选；`todo.clear`/`add`/`update` 移除永远不会触发的 Core retry 声明，保留内部 CAS 重试并补 clear 冲突测试。
-  - 残留：goal creation 与 finite-budget remainder helper、workflows artifact/page/cancel helper，以及仅供测试 monkeypatch 的 facade 导出。
+  - `[x]` goal creation 共用 `build_goal_state`；workflows cancellation 复用 `_settled_open_nodes`，run/node result paging 共用 `_stored_result_page`。
+  - 残留：goal finite-budget remainder helper、workflows whole-artifact read helper，以及仅供测试 monkeypatch 的 facade 导出。
 
 ## P0/P1：安全、正确性与能力缺口
 
