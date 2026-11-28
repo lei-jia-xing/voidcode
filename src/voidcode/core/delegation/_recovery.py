@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import cast
+from dataclasses import dataclass
 
 from ...sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from ..events import EventType, child_completion_notice_id
@@ -18,6 +18,17 @@ from ..storage.store import (
 from ._base import _CHILD_RECOVERY_ERROR_BYTES
 from ._controls import _DelegationControls
 from ._outcomes import _utf8_preview
+
+
+@dataclass(frozen=True, slots=True)
+class _RecoveredChildBirth:
+    root_id: str
+    root_action_budget: int | None
+    prompt: str
+    max_steps: int | None
+    label: str
+    notify_on_completion: bool
+    record: Mapping[str, object]
 
 
 class _DelegationRecovery(_DelegationControls):
@@ -86,92 +97,107 @@ class _DelegationRecovery(_DelegationControls):
         birth: Mapping[str, object] | None,
     ) -> tuple[str, str] | None:
         """Continue one pristine accepted spawn, or publish a bounded failure cause."""
-        reason = self._unstarted_child_blocker(child, birth)
-        if reason is None:
-            assert birth is not None
+        recovered, reason = self._recoverable_child_birth(child, birth)
+        if recovered is not None:
             try:
-                if birth.get("readonly") is True and "read-only" not in self.core.store.session_overlays(child.session_id):
+                if recovered.record.get("readonly") is True and "read-only" not in self.core.store.session_overlays(child.session_id):
                     self.core.store.set_session_overlay(child.session_id, "core")
-                self._ensure_child_spawn_fact(parent, child, birth)
+                self._ensure_child_spawn_fact(parent, child, recovered)
             except Exception as exc:  # Recovery turns any mapping failure into a visible outcome
                 reason = f"spawn mapping could not be recovered: {type(exc).__name__}: {exc}"
             else:
-                prompt = cast(str, birth["prompt"])
-                raw_steps = birth.get("max_steps")
-                max_steps = cast(int | None, raw_steps)
-                label = cast(str, birth.get("label", ""))
-                notify = bool(birth.get("notify_on_completion"))
                 try:
-                    self._start_child_run(parent.session_id, child.session_id, prompt, max_steps, label, notify)
+                    self._start_child_run(
+                        parent.session_id,
+                        child.session_id,
+                        recovered.prompt,
+                        recovered.max_steps,
+                        recovered.label,
+                        recovered.notify_on_completion,
+                    )
                 except Exception as exc:  # A failed submit must not leave the reservation silent
                     reason = f"child driver could not be submitted: {type(exc).__name__}: {exc}"
                 else:
                     return None
-        return self._fail_unstarted_child(parent, child, birth, reason)
+        return self._fail_unstarted_child(parent, child, birth, reason or "child reservation could not be recovered")
 
-    def _unstarted_child_blocker(self, child: SessionRecord, birth: Mapping[str, object] | None) -> str | None:
-        """Why this idle reservation cannot be safely driven, or None when it can."""
+    def _recoverable_child_birth(
+        self,
+        child: SessionRecord,
+        birth: Mapping[str, object] | None,
+    ) -> tuple[_RecoveredChildBirth | None, str | None]:
+        """Validate one idle reservation once and return its typed driver input."""
         if child.active_revision_id != self.core.revision_id:
-            return "child session revision does not match the active revision"
+            return None, "child session revision does not match the active revision"
         if birth is None:
-            return "child reservation has no birth record"
+            return None, "child reservation has no birth record"
         if birth.get("parent_session_id") != child.parent_session_id:
-            return "child birth record does not name its parent session"
+            return None, "child birth record does not name its parent session"
         if birth.get("depth") != child.depth:
-            return "child birth record depth does not match the session"
+            return None, "child birth record depth does not match the session"
         root_id = birth.get("root_id")
         if not isinstance(root_id, str) or not root_id:
-            return "child birth record has no captured root action identity"
+            return None, "child birth record has no captured root action identity"
         if "root_action_budget" not in birth:
-            return "child birth record has no captured root budget state"
+            return None, "child birth record has no captured root budget state"
         budget = birth.get("root_action_budget")
         if budget is not None and (type(budget) is not int or budget < 0):
-            return "child birth record has an invalid captured root budget"
+            return None, "child birth record has an invalid captured root budget"
         root_state = self.core.store.root_budget_state(root_id)
         if budget is None:
             if root_state is not None:
-                return "captured uncapped root authorization conflicts with a finite budget row"
+                return None, "captured uncapped root authorization conflicts with a finite budget row"
         elif root_state is None or root_state[0] < budget:
-            return "captured finite root authorization has no matching durable budget row"
+            return None, "captured finite root authorization has no matching durable budget row"
         prompt = birth.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > CHILD_PROMPT_MAX_BYTES:
-            return "child birth record has no recoverable spawn prompt"
+            return None, "child birth record has no recoverable spawn prompt"
         if "max_steps" not in birth:
-            return "child birth record has no captured spawn max_steps"
+            return None, "child birth record has no captured spawn max_steps"
         max_steps = birth.get("max_steps")
         if max_steps is not None and (type(max_steps) is not int or max_steps < 1):
-            return "child birth record has an invalid spawn max_steps"
+            return None, "child birth record has an invalid spawn max_steps"
         label = birth.get("label", "")
         if not isinstance(label, str) or len(label.encode("utf-8")) > MAX_CHILD_LABEL_BYTES:
-            return "child birth record has an invalid spawn label"
-        if type(birth.get("notify_on_completion")) is not bool:
-            return "child birth record has no notify_on_completion"
-        return None
+            return None, "child birth record has an invalid spawn label"
+        notify = birth.get("notify_on_completion")
+        if type(notify) is not bool:
+            return None, "child birth record has no notify_on_completion"
+        return (
+            _RecoveredChildBirth(
+                root_id=root_id,
+                root_action_budget=budget if type(budget) is int else None,
+                prompt=prompt,
+                max_steps=max_steps if type(max_steps) is int else None,
+                label=label,
+                notify_on_completion=notify,
+                record=birth,
+            ),
+            None,
+        )
 
-    def _ensure_child_spawn_fact(self, parent: SessionRecord, child: SessionRecord, birth: Mapping[str, object]) -> None:
+    def _ensure_child_spawn_fact(self, parent: SessionRecord, child: SessionRecord, birth: _RecoveredChildBirth) -> None:
         """Repair a crash-window parent mapping before the recovered driver publishes."""
         if self._spawned_fact(parent.session_id, child.session_id) is not None:
             return
-        root_id = cast(str, birth["root_id"])
-        budget = birth.get("root_action_budget")
         payload: dict[str, object] = {
             "child_session_id": child.session_id,
-            "root_id": root_id,
-            "root_action_budget": budget,
-            "label": cast(str, birth.get("label", "")),
+            "root_id": birth.root_id,
+            "root_action_budget": birth.root_action_budget,
+            "label": birth.label,
             "depth": child.depth,
             "tool_allowlist": None if child.tool_allowlist is None else list(child.tool_allowlist),
-            "notify_on_completion": bool(birth.get("notify_on_completion")),
+            "notify_on_completion": birth.notify_on_completion,
         }
         for key in ("result_schema", "spawn_owner", "idempotency_key", "spec_hash"):
-            if key in birth:
-                payload[key] = birth[key]
+            if key in birth.record:
+                payload[key] = birth.record[key]
         try:
             self.core.commit_public_fact(
                 parent.session_id,
                 EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", payload),
-                root_action_id=root_id,
-                initial_root_budget=budget if isinstance(budget, int) else None,
+                root_action_id=birth.root_id,
+                initial_root_budget=birth.root_action_budget,
             )
         except StoreConflict:
             if self._spawned_fact(parent.session_id, child.session_id) is None:

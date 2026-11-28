@@ -11,6 +11,7 @@
 - [ ] **让 URI 成为跨工具的资源身份，而不只是一条 `read` 特例。**
 - [ ] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
   - [x] `subagents` 提供可供客户端渲染的实时子任务状态投影（`SubagentStatusView`，含运行/审批/排队/失败状态、最近活动、已用时间 `elapsed_ms` 及 `Alt+A monitor` 入口）。
+  - [x] parent→child 的 `send`、当前 run 的 `wait`/`output`、durable completion notice 与 `agent://<child>` 已形成可寻址结果闭环；残留仅剩 child 主动发起的对话协议，当前没有 SDK/Core 契约。
 - [x] **提供工作区路径补全查询。**
   - files 能力经 `workspace.path_completion` 回答路径前缀/模糊匹配，支持递归深度、默认/嵌套 `.gitignore` 与根 `.git/info/exclude` 忽略、隐藏项显式请求、确定排序与 64 KiB 结果上限；模糊模式匹配请求目录下的相对路径，便于递归命中嵌套文件；路径始终相对服务端工作区，越界符号链接不返回。插件禁用即 `QueryUnavailable`，客户端不再直接读本地文件系统。
 - [ ] **统一有限命令、后台任务与长期服务的使用和收尾体验。**
@@ -20,7 +21,9 @@
 - [ ] **把 LSP 语义重构、安全编辑和诊断连成一次可靠操作（部分完成）。**
   - `[x]` `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
   - 残留：仍需补齐端到端重构编辑协同体验，避免大改动编辑链路割裂。
-- [ ] **削平四大巨石插件（`workflows`、`subagents`、`goal`、`todo`）的重复实现与历史包袱。**
+- [ ] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
+  - 四者已完成包化拆分；残留是 subagents 三份 outcome 投影、goal creation/window/budget helper、todo clear CAS 路径与 reminder policy 联合形状、workflows artifact/page/cancel helper，以及仅供测试 monkeypatch 的 facade 导出。
+  - `[x]` `todo.update` 保留稳定 `task_id` 直到 mutation 边界，重复内容不再误选；`todo.clear`/`add`/`update` 移除永远不会触发的 Core retry 声明，保留内部 CAS 重试并补 clear 冲突测试。
 
 ## P0/P1：安全、正确性与能力缺口
 

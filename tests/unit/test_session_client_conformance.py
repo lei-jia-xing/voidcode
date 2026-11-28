@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
+from tests.fixtures.core_factory import loopback_server
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -95,15 +96,8 @@ def _write_replies() -> list[dict[str, object]]:
 
 @contextmanager
 def _provider(script: list[dict[str, object]] | None = None) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(_replies() if script is None else script)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
+    with loopback_server(_replies() if script is None else script) as server:
         yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 def _configure(

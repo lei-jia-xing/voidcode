@@ -339,18 +339,26 @@ class InputActions:
             self._commit_attachment_failure(f"At most {MAX_PENDING_IMAGES} images can be attached to one prompt; remove one first")
             return
         self.status_line = "Reading image from clipboard…"
+        session_id = self.session_id
+        generation = self._generation
 
         def worker() -> None:
             try:
                 image = read_clipboard_image()
             except ClipboardImageUnavailable as exc:
-                self.event_queue.put(events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}"))
+                self.event_queue.put(
+                    events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}", session_id=session_id, generation=generation)
+                )
             except AttachmentError as exc:
-                self.event_queue.put(events.ClipboardImageEvent(error=f"Clipboard image rejected: {exc}"))
+                self.event_queue.put(
+                    events.ClipboardImageEvent(error=f"Clipboard image rejected: {exc}", session_id=session_id, generation=generation)
+                )
             except Exception as exc:  # noqa: BLE001 - the UI must surface every clipboard failure
-                self.event_queue.put(events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}"))
+                self.event_queue.put(
+                    events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}", session_id=session_id, generation=generation)
+                )
             else:
-                self.event_queue.put(events.ClipboardImageEvent(image=image))
+                self.event_queue.put(events.ClipboardImageEvent(image=image, session_id=session_id, generation=generation))
 
         self._work.submit("ClipboardImage", worker)
 

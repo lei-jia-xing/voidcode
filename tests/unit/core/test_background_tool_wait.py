@@ -6,14 +6,14 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -405,19 +405,6 @@ def create_plugin(config):
 
 def _turn(output: str) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": output, "tool_calls": []}, finish="stop")
-
-
-@contextmanager
-def _server(replies: list[dict[str, object]] | None = None) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies or [])
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 def _configure(tmp_path: Path, server: OpenAILoopbackServer, *, approval: str = "yolo") -> Path:

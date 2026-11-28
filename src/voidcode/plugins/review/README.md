@@ -11,7 +11,7 @@ tools.
   arguments: `focus` (reviewer focus; alone it reviews as a custom target),
   `target` (`uncommitted` default | `base_branch` | `commit` | `custom`),
   `branch` (required for `base_branch`), `sha` (required for `commit`).
-- Bare `/review` in TUI/Web opens a target selector and focus editor without
+- Bare `/review` in the TUI opens a target selector and focus editor without
   inspecting Git or starting a child. Branch/commit requirements appear in the
   form labels; explicit `/review <focus>` and structured CLI/RPC arguments
   retain direct invocation.

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from . import limits, text
-from .identity import new_task_id
+from .identity import new_task_id, valid_task_id
 from .models import TERMINAL_STATUSES, TodoPhase, TodoStatus, TodoTask
 from .state import parse_phases
 
@@ -37,6 +37,7 @@ class _TodoArgs:
     op: TodoOp
     list_: tuple[object, ...] | None = None
     task: str | None = None
+    task_id: str | None = None
     phase: str | None = None
     items: tuple[str, ...] | None = None
     reason: str | None = None
@@ -74,10 +75,14 @@ def parse_args(arguments: Mapping[str, object]) -> _TodoArgs:
     if raw_list is not None and not isinstance(raw_list, tuple):
         raise ValueError("todo list must be an array")
     raw_items = arguments.get("items")
+    task_id = _optional_str(arguments.get("task_id"), field="task_id")
+    if task_id is not None and not valid_task_id(task_id):
+        raise ValueError("todo task_id must be a 32-character lowercase hex id")
     return _TodoArgs(
         op=op,
         list_=raw_list,
         task=_optional_str(arguments.get("task"), field="task"),
+        task_id=task_id,
         phase=_optional_str(arguments.get("phase"), field="phase"),
         items=None if raw_items is None else _item_strings(raw_items),
         reason=_optional_str(arguments.get("reason"), field="reason"),
@@ -114,12 +119,20 @@ def _phase_by_name(phases: list[TodoPhase], name: str) -> TodoPhase | None:
 def _target_tasks(
     phases: list[TodoPhase],
     *,
-    task: str | None,
-    phase: str | None,
+    task: str | None = None,
+    task_id: str | None = None,
+    phase: str | None = None,
 ) -> list[TodoTask]:
     """Resolve one explicit target; there is intentionally no implicit all-task scope."""
     if task is not None and phase is not None:
         raise ValueError("todo operation accepts either task or phase, not both")
+    if task_id is not None and (task is not None or phase is not None):
+        raise ValueError("todo task_id cannot be combined with task or phase")
+    if task_id is not None:
+        matches = [item for phase_ in phases for item in phase_["tasks"] if item["id"] == task_id]
+        if not matches:
+            raise ValueError("Todo task is no longer available; reopen /todo")
+        return matches
     if task is not None:
         matches = _task_locations(phases, task)
         if not matches:
@@ -191,10 +204,11 @@ def _op_view(args: _TodoArgs, phases: list[TodoPhase]) -> None:
 
 
 def _op_start(args: _TodoArgs, phases: list[TodoPhase]) -> None:
-    task_name = args.task.strip() if args.task is not None else None
-    if task_name is None:
-        raise ValueError("start requires task")
-    target = _target_tasks(phases, task=task_name, phase=None)[0]
+    if args.phase is not None:
+        raise ValueError("start requires a task or task_id, not a phase")
+    task = args.task.strip() if args.task is not None else None
+    target = _target_tasks(phases, task=task, task_id=args.task_id, phase=None)[0]
+    task_name = target["content"]
     status = target["status"]
     if status == "blocked":
         raise ValueError(f'Task "{task_name}" is blocked; unblock it before starting')
@@ -209,7 +223,7 @@ def _op_start(args: _TodoArgs, phases: list[TodoPhase]) -> None:
 
 
 def _terminal_transition(args: _TodoArgs, phases: list[TodoPhase], *, desired: TodoStatus) -> None:
-    for target in _target_tasks(phases, task=args.task, phase=args.phase):
+    for target in _target_tasks(phases, task=args.task, task_id=args.task_id, phase=args.phase):
         status = target["status"]
         if status == desired:
             continue
@@ -228,7 +242,7 @@ def _op_drop(args: _TodoArgs, phases: list[TodoPhase]) -> None:
 
 
 def _op_block(args: _TodoArgs, phases: list[TodoPhase]) -> None:
-    targets = _target_tasks(phases, task=args.task, phase=args.phase)
+    targets = _target_tasks(phases, task=args.task, task_id=args.task_id, phase=args.phase)
     reason = " ".join((args.reason or "").split())
     text.require_text_bytes(reason, field="task blocker", limit=limits.MAX_TODO_BLOCKER_BYTES)
     for target in targets:
@@ -241,7 +255,7 @@ def _op_block(args: _TodoArgs, phases: list[TodoPhase]) -> None:
 
 
 def _op_unblock(args: _TodoArgs, phases: list[TodoPhase]) -> None:
-    for target in _target_tasks(phases, task=args.task, phase=args.phase):
+    for target in _target_tasks(phases, task=args.task, task_id=args.task_id, phase=args.phase):
         if target["status"] == "blocked":
             target["status"] = "pending"
             target.pop("blocker", None)
@@ -250,8 +264,10 @@ def _op_unblock(args: _TodoArgs, phases: list[TodoPhase]) -> None:
 def _op_rm(args: _TodoArgs, phases: list[TodoPhase]) -> None:
     if args.task is not None and args.phase is not None:
         raise ValueError("rm accepts either task or phase, not both")
-    if args.task is not None:
-        target = _target_tasks(phases, task=args.task, phase=None)[0]
+    if args.task_id is not None and args.phase is not None:
+        raise ValueError("rm task_id cannot be combined with phase")
+    if args.task is not None or args.task_id is not None:
+        target = _target_tasks(phases, task=args.task, task_id=args.task_id, phase=None)[0]
         for phase in phases:
             phase["tasks"] = [item for item in phase["tasks"] if item is not target]
         return

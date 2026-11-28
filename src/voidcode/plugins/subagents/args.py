@@ -279,7 +279,7 @@ def _merge_batch_prompt(shared_context: str | None, prompt: str) -> str:
 
 
 class BatchArgsModel(BaseModel):
-    """Validated task_batch arguments; unknown keys fail closed with the legacy message."""
+    """Validated task_batch arguments; unknown keys fail closed with the stable message."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -359,7 +359,7 @@ class WaitArgsModel(BaseModel):
 
 
 def _model_args[T: BaseModel](model: type[T], arguments: Mapping[str, object]) -> T:
-    """Validate tool arguments; surface the first failure with its legacy message."""
+    """Validate tool arguments; surface the first failure with its stable message."""
     try:
         return model.model_validate(dict(arguments))
     except ValidationError as exc:

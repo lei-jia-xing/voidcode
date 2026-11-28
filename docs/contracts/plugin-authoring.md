@@ -323,7 +323,7 @@ readable details. Keep `output` as the human receipt for CLI/history consumers.
 Presentations cannot carry confirmations: governed confirmation still uses
 `ConfirmationRequest` and its durable request id.
 
-TUI and web mount interactive presentations only from a direct command reply,
+The TUI mounts interactive presentations only from a direct command reply,
 bound to the revision used for that invocation. Historical events retain the
 presentation as a fact but must never reopen an interactive dialog on replay.
 An unavailable or stale action is a visible failure, never an automatic retry
@@ -357,8 +357,8 @@ invoke the command, consume notices, or replace an active approval/form.
 Text form fields may declare `options` as a sequence of `ChoiceOption(id, label)`.
 `None` means free text; an explicit option list restricts the submitted value to
 one of its ids. Required fields still require a selection, optional untouched
-fields remain absent, and labels never become submitted values. TUI supports
-Left/Right/Space selection and web uses a native select. The final action still
+fields remain absent, and labels never become submitted values. The TUI supports
+Left/Right/Space selection. The final action still
 passes through the command schema, effects, busy policy, and confirmation gate.
 
 A `CommandDefinition.text_argument` may name a declared string property. Clients

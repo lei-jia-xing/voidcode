@@ -173,7 +173,7 @@ never be papered over); during ordinary replay it surfaces visibly and stays pen
 
 ## Client contract
 
-- `GET /api/commands` and the session views return `revision_id` captured together with their data.
+- `command.catalog` and `session.views` return `revision_id` captured together with their data.
 - Mutating invokes and confirmations send that `expected_revision`; a mismatch is a visible stale
   error with no side effect. An omitted expected revision is an error, never "current".
 - `core.activation_committed` (`from_revision_id`, `to_revision_id`,

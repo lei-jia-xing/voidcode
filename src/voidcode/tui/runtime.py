@@ -131,16 +131,28 @@ class RuntimeActions:
         self._input_stop.clear()
 
         def worker() -> None:
+            input_failed = False
             while not self._input_stop.is_set():
                 try:
                     with self._terminal_read_lock:
                         chunk = self.terminal.read_bytes(timeout=_INPUT_READ_SLICE_SECONDS)
                         replies = list(self.terminal.drain_kitty_replies())
-                except Exception:
+                except Exception as exc:
                     if self._input_stop.is_set():
                         return
+                    if not input_failed:
+                        self.event_queue.put(
+                            events.NoticeEvent(
+                                text=f"Terminal input unavailable ({type(exc).__name__}); retrying",
+                                tone="warning",
+                                session_id=self.session_id,
+                                generation=self._generation,
+                            )
+                        )
+                    input_failed = True
                     time.sleep(_INPUT_RETRY_SECONDS)
                     continue
+                input_failed = False
                 if not chunk and not replies:
                     if self._input_stop.is_set():
                         return

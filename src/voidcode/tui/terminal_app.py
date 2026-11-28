@@ -35,7 +35,7 @@ from .attachments import (
 from .command_actions import CommandActions
 from .completion import CompletionCatalog, CompletionController
 from .composer import Composer
-from .formatting import StatusLineKind
+from .formatting import StatusLineKind, safe
 from .input_actions import InputActions
 from .keys import KeyDecoder
 from .overlay_actions import OverlayActions
@@ -134,6 +134,7 @@ class CoreTuiApp(
         self._live_refresh_at: float = 0.0
         #: Active plugin live views (`live=True`) projected above the composer.
         self._live_views: tuple[PluginViewDescriptor, ...] = ()
+        self._live_views_error: str | None = None
         self._live_views_inflight: bool = False
         self._live_views_refresh_at: float = 0.0
         #: Typed pending gates (the reducer truth) plus decided-id tombstones.
@@ -198,11 +199,11 @@ class CoreTuiApp(
 
     @status_line.setter
     def status_line(self, value: str) -> None:
-        self._status_line = value
+        self._status_line = safe(value)
         self._status_line_kind = StatusLineKind.NOTICE
 
     def set_loading_status(self, text: str) -> None:
-        self._status_line = text
+        self._status_line = safe(text)
         self._status_line_kind = StatusLineKind.LOADING
 
     def clear_loading_status(self) -> None:
@@ -210,7 +211,7 @@ class CoreTuiApp(
             self.status_line = ""
 
     def set_followup_queued_status(self, text: str) -> None:
-        self._status_line = text
+        self._status_line = safe(text)
         self._status_line_kind = StatusLineKind.FOLLOWUP_QUEUED
 
     def clear_followup_queued_status(self) -> None:

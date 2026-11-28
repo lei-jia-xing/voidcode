@@ -270,7 +270,7 @@ def _activation_committed(app: CoreTuiApp, payload: Mapping[str, object], rows: 
         app._close_live_input()
         app._overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
-    catalog.load(app)
+    catalog.load(app, rows=rows)
     app._refresh_health_async()
     app._present_queued_confirmation()
     if dropped:

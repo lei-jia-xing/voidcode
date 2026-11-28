@@ -1,8 +1,8 @@
 # Slash command interaction acceptance
 
-Command IDs, schemas, effects, and revision checks remain authoritative. TUI
-and web name commands by their public path: the primary command, then exactly
-one space per subcommand level (`/goal set`, `/core reload`, `/workflow run`).
+Command IDs, schemas, effects, and revision checks remain authoritative. The TUI
+names commands by their public path: the primary command, then exactly one space
+per subcommand level (`/goal set`, `/core reload`, `/workflow run`).
 CLI/RPC accept the same structured arguments as before. Interaction is a client
 presentation of those contracts.
 
@@ -31,7 +31,7 @@ separators. Clients never keep their own command table.
 `CommandResult.presentation` provides a validated, bounded declarative view.
 Only a direct successful reply may open choices or an editor. Historical replay
 must render the receipt without reopening an editor or dispatching its action.
-Both clients submit actions under the revision that produced the presentation.
+The TUI submits actions under the revision that produced the presentation.
 
 ## Bundled command inventory
 

@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import json
 import shutil
-import threading
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 
+from tests.fixtures.core_factory import loopback_server as _provider
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -68,19 +67,6 @@ def _configure(workspace: Path, server: OpenAILoopbackServer, plugin: Path) -> N
 
 def _call(identity: str, name: str, **arguments: object) -> dict[str, object]:
     return {"id": identity, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
-
-
-@contextmanager
-def _provider(replies: list[dict[str, object]]) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 def test_example_command_and_tool_share_durable_session_state(tmp_path: Path) -> None:

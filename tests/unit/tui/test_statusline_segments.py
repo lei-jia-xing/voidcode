@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from voidcode.sdk.client import ClientCapabilities, CommandCatalog, HealthModel, HealthStatus
+from voidcode.tui.formatting import footer_row
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
@@ -82,6 +83,37 @@ def test_footer_shows_server_workspace_model_effort_no_run_state() -> None:
     assert "session-abcdef" not in text and "session-" not in text
 
 
+def test_footer_show_session_uses_the_short_current_id() -> None:
+    terminal = _StubTerminal()
+    app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, show_session=True)  # type: ignore[arg-type]
+    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.status_line = ""
+
+    app._render_frame()
+    assert "/srv/ws · abc12345 · openai/gpt-5.2 · xhigh" in _frame_text(terminal)
+    assert "abc12345-rest" not in _frame_text(terminal)
+
+    app.session_id = "fedcba98-next"
+    app._render_frame()
+    assert "/srv/ws · fedcba98 · openai/gpt-5.2 · xhigh" in _frame_text(terminal)
+    assert "abc12345" not in _frame_text(terminal)
+
+
+def test_footer_drops_session_before_model_context_at_narrow_width() -> None:
+    text = footer_row(
+        "/very/long/workspace/path/that/keeps/going",
+        "openai/gpt-5.2",
+        "xhigh",
+        "5.2k/200k",
+        session="abc12345",
+        width=45,
+        compact=False,
+    )
+    assert "abc12345" not in text
+    assert "openai/gpt-5.2 · xhigh · 5.2k/200k" in text
+    assert "going · openai/gpt-5.2" in text
+
+
 def test_footer_context_window_is_typed_and_unknown_stays_honest() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
@@ -132,24 +164,24 @@ def test_narrow_width_drops_workspace_before_model() -> None:
 
 def test_compact_footer_is_model_effort_only() -> None:
     terminal = _StubTerminal()
-    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal, footer="compact")  # type: ignore[arg-type]
+    app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, footer="compact", show_session=True)  # type: ignore[arg-type]
     app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = ""
     app._render_frame()
     text = _frame_text(terminal)
     assert "openai/gpt-5.2 · xhigh" in text
-    assert "/srv/ws" not in text
+    assert "/srv/ws" not in text and "abc12345" not in text
 
 
 def test_footer_off_hides_context_but_notice_still_shows() -> None:
     terminal = _StubTerminal()
-    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal, footer="off")  # type: ignore[arg-type]
+    app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, footer="off", show_session=True)  # type: ignore[arg-type]
     app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = "Tool approval required: write"
     app._render_frame()
     text = _frame_text(terminal)
     assert "Tool approval required: write" in text
-    assert "/srv/ws" not in text and "openai/gpt-5.2" not in text
+    assert "/srv/ws" not in text and "openai/gpt-5.2" not in text and "abc12345" not in text
 
 
 def test_border_spinner_animates_while_running_clean_when_idle() -> None:

@@ -176,12 +176,11 @@ def switch_model(
     generation: int,
 ) -> ModelSwitchDoneEvent:
     config_path = workspace / CONFIG_FILE_NAME
-    if config_path.is_symlink():
-        return ModelSwitchDoneEvent(
-            ok=False, stage="config", error=f"not a regular file: {CONFIG_FILE_NAME}", session_id=session_id, generation=generation
-        )
-    previous_bytes = config_path.read_bytes() if config_path.is_file() else None
+    previous_bytes: bytes | None = None
     try:
+        if config_path.is_symlink():
+            raise ValueError(f"not a regular file: {CONFIG_FILE_NAME}")
+        previous_bytes = config_path.read_bytes() if config_path.is_file() else None
         update_model_section(workspace, field, value)
         written_bytes = config_path.read_bytes() if config_path.is_file() and not config_path.is_symlink() else None
     except Exception as exc:

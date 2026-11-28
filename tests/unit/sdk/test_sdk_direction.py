@@ -41,7 +41,7 @@ def test_semantic_consumers_use_public_facts_instead_of_private_event_parsers() 
     violations: list[str] = []
     for name in (
         "skills/skills_plugin.py",
-        "todo/todo_plugin.py",
+        "todo/observer.py",
         "cron/cron_plugin.py",
         "compaction/compaction_plugin.py",
         "compaction/projection.py",

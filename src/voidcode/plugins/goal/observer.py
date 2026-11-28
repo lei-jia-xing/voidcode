@@ -126,7 +126,7 @@ def goal_observer(fact: PluginFact, ctx: ToolContext, services: PluginServices) 
         # A terminal fact is authoritative only while its run has not been retired by a
         # goal replacement/resume. Production writers record the immediately replaced
         # run id, so a late old-run limit/user-stop cannot touch a newer goal. A None
-        # retired id is the legacy/unbound form used by direct unit fixtures.
+        # retired id is the normal unbound state before any run has been retired.
         if goal.retired_run_id is not None and fact.run_id == goal.retired_run_id:
             return
 

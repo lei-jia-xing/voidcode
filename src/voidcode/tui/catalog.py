@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from voidcode.sdk.commands import CommandDescriptor
 
-from .formatting import safe, shortcut_bindings
+from .formatting import prefixed_rows, safe, shortcut_bindings
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
@@ -28,22 +28,24 @@ def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: st
         app._sync_slash_completion()
 
 
-def unavailable(app: CoreTuiApp, detail: str | None = None) -> None:
+def unavailable(app: CoreTuiApp, detail: str | None = None, *, rows: list[str] | None = None) -> None:
     """One visible, retryable status for every catalog-dependent action."""
     if detail is not None:
         app._catalog_error = detail
     if app._catalog_error is None:
         app._catalog_error = "unknown error"
     app.status_line = f"Catalog unavailable: {safe(app._catalog_error)} (retry)"
+    if rows is not None:
+        rows.extend(prefixed_rows("Error: command catalog:", f"{app._catalog_error} (retry)", app.styles, slot="error"))
 
 
-def load(app: CoreTuiApp) -> bool:
+def load(app: CoreTuiApp, *, rows: list[str] | None = None) -> bool:
     """Fetch the command catalog; failures are visible, never raised into the loop."""
     try:
         catalog = app.client.command_catalog()
     except Exception as exc:
         logger.warning("command catalog unavailable", exc_info=True)
-        unavailable(app, safe(exc) or type(exc).__name__)
+        unavailable(app, safe(exc) or type(exc).__name__, rows=rows)
         return False
     cache(app, catalog.commands, catalog.revision_id)
     return True

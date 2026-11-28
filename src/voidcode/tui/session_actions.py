@@ -86,6 +86,7 @@ class SessionActions:
         self._queued_followups = ()
         self._followup_withdrawing = False
         self._live_views = ()
+        self._live_views_error = None
         self._live_views_inflight = False
         self._live_views_refresh_at = 0.0
         self._commands_in_flight = 0

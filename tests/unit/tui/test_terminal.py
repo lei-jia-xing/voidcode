@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 
 import pytest
@@ -18,6 +19,7 @@ from voidcode.tui.term import Terminal
 
 
 def test_terminal_restores_real_pty_termios(monkeypatch) -> None:
+    original_winch = signal.getsignal(signal.SIGWINCH)
     master, slave = pty.openpty()
     input_stream = os.fdopen(os.dup(slave), "rb", buffering=0)
     output_stream = os.fdopen(os.dup(slave), "w", encoding="utf-8", buffering=1)
@@ -39,6 +41,26 @@ def test_terminal_restores_real_pty_termios(monkeypatch) -> None:
         os.close(master)
 
     assert restored == original
+    assert signal.getsignal(signal.SIGWINCH) == original_winch
+
+
+def test_winch_marks_dirty_until_the_ui_thread_samples_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    terminal = Terminal(size=(80, 24))
+    monkeypatch.setattr("voidcode.tui.term_session._detect_size", lambda _fd: (120, 30))
+
+    terminal._on_winch(signal.SIGWINCH, None)
+
+    assert terminal._resize is True
+    assert terminal.width == 80
+    assert terminal.height == 24
+
+    # A paint may consume the dirty flag after the handler arrived. The next UI
+    # poll must still sample the new size and schedule a corrective frame.
+    terminal._is_tty = True
+    assert terminal._geometry_stale() is True
+    assert terminal.resize_pending() is True
+    assert terminal.width == 120
+    assert terminal.height == 30
 
 
 @pytest.mark.parametrize(("no_color", "expected"), [(None, ColorSystem.EIGHT_BIT), ("", None), ("1", None)])

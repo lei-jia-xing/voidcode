@@ -45,6 +45,7 @@ import pytest
 import uvicorn
 
 from tests.fixtures.cli import run_cli
+from tests.fixtures.core_factory import loopback_server as _provider
 from tests.provider_loopback import OpenAILoopbackServer, _OpenAILoopbackHandler, openai_response
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
@@ -695,19 +696,6 @@ def _turn(*calls: dict[str, object], output: str | None = None, usage: dict[str,
         finish="tool_calls" if calls else "stop",
         usage=usage,
     )
-
-
-@contextmanager
-def _provider(replies: list[dict[str, object]]) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 #: Cold start admits the whole bundled plugin set and loads the plugin runtime before the run can

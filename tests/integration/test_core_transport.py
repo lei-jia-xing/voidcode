@@ -20,6 +20,7 @@ from pathlib import Path
 import uvicorn
 
 from tests.fixtures.cli import run_cli
+from tests.fixtures.core_factory import loopback_server as _provider
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.rpc_client import request as _request
 from voidcode.config import dumps_toml
@@ -166,19 +167,6 @@ def _configure(workspace: Path, server: OpenAILoopbackServer, source: Path, **po
         "plugins": {_HELLO_ID: {"path": str(source)}},
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
-
-
-@contextmanager
-def _provider(replies: list[dict[str, object]]) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 def _turn(*calls: dict[str, object], output: str | None = None, usage: dict[str, object] | None | bool = True) -> dict[str, object]:

@@ -122,7 +122,7 @@ class HealthEvent(TuiEvent):
 class ReconcileFailure:
     """One optional read that failed during connection reconciliation."""
 
-    stage: Literal["catalog", "session_status"]
+    stage: Literal["health", "catalog", "session_status"]
     detail: str
 
     def __str__(self) -> str:

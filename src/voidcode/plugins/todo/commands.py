@@ -143,7 +143,6 @@ class TodoUpdateCommand:
             "additionalProperties": False,
         },
         effects=frozenset({ToolEffect.SESSION}),
-        retry_state_conflict=True,
     )
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
@@ -158,9 +157,7 @@ class TodoUpdateCommand:
         if op not in TASK_UPDATE_OPS:
             return CommandResult(status="error", error="Choose a valid task operation")
         try:
-            state, _ = _store(services).load()
-            task = task_from_id(state, invocation.arguments.get("task_id"))
-            args = parse_args({**invocation.arguments, "task": task["content"]})
+            args = parse_args(invocation.arguments)
             change = apply_and_store(args, services, expected_revision=revision)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
@@ -187,7 +184,6 @@ class TodoAddCommand:
             "additionalProperties": False,
         },
         effects=frozenset({ToolEffect.SESSION}),
-        retry_state_conflict=True,
     )
 
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
@@ -243,7 +239,6 @@ class TodoClearCommand:
         # a run is busy. The list CAS is retried and owner-scoped queue cancellation
         # makes it safe against observer bookkeeping churn.
         busy_gate=False,
-        retry_state_conflict=True,
     )
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:

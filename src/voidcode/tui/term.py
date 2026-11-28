@@ -203,16 +203,10 @@ class Terminal(KittyGraphicsControl, LiveRegionPainting, TerminalSessionControl)
     def _read_input_chunk(self, timeout: float | None) -> bytes | None:
         if self._input_fd is None:
             return b""
-        try:
-            ready, _, _ = select.select([self._input_fd], [], [], timeout)
-        except OSError, TypeError, ValueError:
-            return b""
+        ready, _, _ = select.select([self._input_fd], [], [], timeout)
         if not ready:
             return None
-        try:
-            return os.read(self._input_fd, _READ_CHUNK)
-        except OSError:
-            return b""
+        return os.read(self._input_fd, _READ_CHUNK)
 
     def resize_pending(self) -> bool:
         """Whether a native resize has arrived since the last frame."""

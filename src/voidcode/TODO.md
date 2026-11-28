@@ -21,15 +21,16 @@
 
 ## P2：配置收敛、文档一致性与工程卫生
 
-- [ ] **清理 `bootstrap.py`、`config.py`、`cli.py` 的配置多重投影与重复解析。**
+- [x] **清理 `bootstrap.py`、`config.py`、`cli.py` 的配置多重投影与重复解析。**
   - `[x]` `cli.py` 已复用 `transport/projection.py` 的 `session_payload`，移除重复 `_session_payload`。
-  - 残留：进一步收敛 `bootstrap.py` 与 `config.py` 中重复的 provider/plugin 装配校验路径。
-- [ ] **修正过时与自相矛盾的文档。**
-  - `[x]` 已修复 `docs/README.md:45` 与 `README.md:20` 失效链接、`docs/configuration.md` provider 描述、`docs/command-ux.md` 重复 `skills, skills.show` 条目。
-  - `[x]` 已修复 `docs/README.md:45`、`README.md:20`、`docs/configuration.md:65` 与 `docs/command-ux.md` 过时/矛盾描述；仅剩 `docs/CHANGELOG.md:276` 历史记录条目标注。
-- [ ] **清理 `pyproject.toml` 未用依赖并收敛剩余测试夹具副本。**
+  - `[x]` `admit_live` 与 `restore_admission` 共用 `_build_admission`，provider 校验只绑定一次；adoption 也复用 admission 自带的校验入口，不再单独拼接 provider 名字集合。
+- [x] **修正过时与自相矛盾的文档。**
+  - `[x]` 已修复失效链接、provider 描述、重复命令条目与前端清理后的 transport/client 文案。
+  - `[x]` 删除 `testing.md` 的旧全量基线，补回 fixture/xdist 说明；CHANGELOG 顶部明确前端、静态服务、生成类型与串行测试记录属于历史。
+- [x] **清理 `pyproject.toml` 未用依赖并收敛剩余测试夹具副本。**
   - [x] `click`、`tenacity`、`pydantic-settings`、`rapidfuzz` 在 `src/`、`tests/`、`scripts/` 中均无引用；已从 `pyproject.toml` 移除并由 `uv lock` 更新锁文件。
-  - [x] 已核查列出的 6 个文件并收敛可机械替换的副本：`test_process_lease.py`、`test_cancellation.py`、`test_followup_image_refs.py`、`test_find_plugin.py` 与 integration `test_goal_plugin.py` 改用 `core_factory`；`tests/fixtures/s5_plugin.py` 与 unit `test_goal_plugin.py` 不含 core/loopback 夹具。goal/find 的配置内联保留（分别需要 files 启用与无 path 插件），其余测试文件的本地 loopback 副本不在本项列出的 6 个文件内。
+  - [x] 已核查列出的 6 个文件并收敛可机械替换的副本：`test_process_lease.py`、`test_cancellation.py`、`test_followup_image_refs.py`、`test_find_plugin.py` 与 integration `test_goal_plugin.py` 改用 `core_factory`；`tests/fixtures/s5_plugin.py` 与 unit `test_goal_plugin.py` 不含 core/loopback 夹具。goal/find 的配置内联保留（分别需要 files 启用与无 path 插件）。
+  - [x] integration governance/transport/activation/vertical、tally、child structured、subagents monitor、workflows restart、background actions/tool-wait 与 session conformance 的普通 loopback 生命周期均改用 `core_factory.loopback_server`；带门控/延迟的专用夹具保留。
 - [x] **测试提速与低价值用例去重。**
   - 默认启用 8 个 xdist worker；普通 CLI 测试进程内化，真实崩溃/隔离子进程测试保留；缓存 catalog revision 并缩短 loopback server teardown 轮询。
   - 删除重复 provider wire、TUI 渲染、历史别名与冗余 integration 场景；核心 durability、governance、security、SDK 契约和真实进程生命周期测试保留。

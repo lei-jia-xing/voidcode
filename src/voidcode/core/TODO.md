@@ -47,5 +47,6 @@
   - `mcp` 仍在 `ProcessHost` 之外自行起 stdio 进程且丢弃 stderr 到 `/dev/null`，`sdk/services/processes.py` 的 `RawStreamCapture` 尚未接通运行时原始流捕获。
 - [ ] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
   - `sdk/resources.py` 的 `ResourceSchemeCaps`/枚举搜索能力发现与 `sdk/foreground.py`/`RawStreamCapture` 当前尚无 Core 侧实现或分发路径。
-- [ ] **继续收敛大模块及核心内 `Any` / `cast`。**
-  - `core/engine`、`core/delegation/`、`core/plugins/`、`core/services/`、`core/processes/` 均已完成包化拆分；剩余 `core/storage/{continuations,sessions,state}.py` 仍偏大；`src/voidcode/core/` 现已消除全部 `# type: ignore`（`_invocation.py` 最后 1 处已清除），尚存 64 处 AST `Any` 引用与 7 处 `cast(...)`（主要在 `core/delegation/`）待继续收敛。
+- [ ] **继续收敛大模块及核心内 `Any`。**
+  - `core/engine`、`core/delegation/`、`core/plugins/`、`core/services/`、`core/processes/` 均已完成包化拆分；剩余 `core/storage/{continuations,sessions,state}.py` 仍偏大。
+  - `src/voidcode/core/` 已消除全部 `# type: ignore` 与 `cast(...)`：terminal child status 用 `TypeGuard` 收窄，unstarted child birth record 在 recovery 边界一次解码为冻结类型。尚存 64 处 AST `Any` 引用待继续收敛。

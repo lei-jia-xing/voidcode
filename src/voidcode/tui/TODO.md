@@ -80,14 +80,17 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **修复浮层交互、升级态计数、切会话历史与模型切换回滚细节。**
   - `InteractiveApproval.reason_mode` 同时支持 `esc`/`escape` 退出原因输入；`AskMultiSelect` 同时支持 `x` 与 `space` 切换；`RESERVED_SHORTCUTS` 补齐 `ctrl+a`/`ctrl+e`/`ctrl+u`/`ctrl+k`。
   - `_invoke_async` 在 `upgrade_pending` 拒绝时同样回收 `_commands_in_flight`；`_switch_session` 按会话保留/恢复 composer 输入历史；`switch_model` 在 `core.reload` 失败时原子回滚（或清理新建）`voidcode.toml` 并清空状态行；`_handle_followup_withdrawn` 在已有草稿时不丢弃撤回文本（改为记入 transcript）；移除 `terminal_app.py` 7 个冗余死常量。
-- [ ] **补齐非 PNG 内嵌解码与信号/废弃参数收口（已确认不需要 `Ctrl+R` 历史搜索）。**
+- [x] **补齐非 PNG 内嵌解码与信号/显示参数收口（已确认不需要 `Ctrl+R` 历史搜索）。**
   - [x] 基于 `pillow` 与 `capabilities/images.py` 扩展 `artifact_viewer.py` 对 PNG/JPEG/WebP/GIF（含 EXIF 方向）的 Kitty Graphics 预览渲染与原字节打开。
-  - 残留：收口 `terminal_app.py` SIGWINCH 重绘/状态协同与已失效的 `show_session` CLI/配置选项。
+  - [x] SIGWINCH 只标记脏状态，尺寸由 UI 线程在布局前采样，避免信号中断帧布局造成混合几何；补确定性测试与 handler 恢复断言。
+  - [x] `show_session` 恢复文档承诺：full footer 显示当前会话前 8 位，compact/off 不显示，窄宽度优先丢弃 session，切会话即时更新。
 
 ## 后续重点：用户友好性与定制交互式 TUI
 
-- [ ] **强化全链路报错可见性与可读性。**
-  - 排查连接断开、provider/工具校验失败、权限拒绝、配置/TOML 解析错误、后台任务与剪贴板/附件错误在 TUI 中的呈现：统一提炼人类可读错误与下一步动作提示，确保关键原因直接落入滚动历史且不被截断或静默吞掉。
+- [x] **强化全链路报错可见性与可读性。**
+  - 连接断开/恢复、reconcile health 失败、排队追问、live view/catalog 刷新、模型配置读取、终端输入与剪贴板/附件失败均可见；关键原因使用控制字符安全的 multiline rows 进入滚动历史，status 仅作短摘要且窄宽度换行不丢尾部。
+  - live view 刷新失败清空过期状态并按 outage 去重；畸变 session event 在 UI 边界隔离，记录 sequence/type/exception class 后继续；慢剪贴板回复带 session/generation，切会话后丢弃。
+  - TUI 启动前的 config/core/connect 失败仍走明确 stderr 边界：此时没有可用 session transcript，不伪造持久事件。
 - [ ] **精简 Slash Commands，减少命令堆叠。**
   - 审计内置 `/tui *` 与各插件斜杠命令：合并冗余或低频命令入口，收窄用户需要记忆的命令树，由少量语义明确的主入口替代平铺式命令堆叠。
 - [ ] **建设定制交互式 TUI 面板与向导。**

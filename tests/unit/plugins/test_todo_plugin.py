@@ -790,7 +790,7 @@ def test_create_plugin_registers_tool_commands_and_context() -> None:
     commands = {command.definition.name: command.definition for command in plugin.commands}
     assert commands["todo.clear"].busy_gate is False
     for name in ("todo.clear", "todo.add", "todo.update"):
-        assert commands[name].retry_state_conflict is True
+        assert commands[name].retry_state_conflict is False
 
 
 # --- Reminder wiring ---
@@ -1115,6 +1115,49 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     stale = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
     assert stale.status == "error" and "changed" in stale.error
     assert services.get_state() == before
+
+
+def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: Path) -> None:
+    from voidcode.plugins.todo.todo_plugin import TodoEditCommand, TodoUpdateCommand
+    from voidcode.sdk.views import FormViewData, validate_form_submission
+
+    services = FakeServices()
+    _invoke(services, tmp_path, {"op": "init", "list": [{"phase": "A", "items": ["same"]}, {"phase": "B", "items": ["same"]}]})
+    ids = _task_ids(services)
+    context = _context(tmp_path)
+    editor = TodoEditCommand().invoke(CommandInvocation(context, "todo.edit", {"task_id": ids[1]}), services)
+    assert editor.status == "ok"
+    form = FormViewData.from_payload(editor.presentation.data)
+    update_args = validate_form_submission(form, {"op": "done"})
+
+    updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
+
+    assert updated.status == "ok"
+    phases = _stored(services).phases
+    assert [phase["tasks"][0]["status"] for phase in phases] == ["in_progress", "completed"]
+    assert _task_ids(services) == ids
+
+
+def test_clear_command_retries_internal_state_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    services = FakeServices()
+    _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
+    original = services.replace_state
+    conflicts = {"remaining": 1}
+
+    def churn(self: FakeServices, state, expected_version, scope="session", owner=None):  # type: ignore[no-untyped-def]
+        if conflicts["remaining"]:
+            conflicts["remaining"] -= 1
+            current, version = self.read_state(scope, owner=owner)
+            self.states[(self.session_id, owner or self.owner, scope)] = (version + 1, dict(current or {}))
+            raise StateConflict("observer bookkeeping churn")
+        return original(state, expected_version, scope=scope, owner=owner)
+
+    monkeypatch.setattr(services, "replace_state", churn.__get__(services, FakeServices))
+    result = TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
+
+    assert result.status == "ok"
+    assert _stored(services).phases == ()
+    assert conflicts["remaining"] == 0
 
 
 def test_todo_presentation_is_paged_and_keeps_large_task_ids_bounded(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from voidcode.sdk.client import CoreClientError, ErrorFrame, EventFrame, HeadFra
 from .events import (
     AbortToken,
     HealthEvent,
+    NoticeEvent,
     ReconciledEvent,
     ReconcileFailure,
     ServerRestartEvent,
@@ -122,6 +123,7 @@ class SessionFollower:
 
         async def stream_worker() -> None:
             first_connection = True
+            disconnected = False
             while not self._stop_event.is_set() and epoch == self._epoch:
                 after_seq = self._cursors.get(session_id, 0)
                 if not first_connection:
@@ -136,6 +138,16 @@ class SessionFollower:
                                 return
                             if isinstance(frame, HeadFrame):
                                 self._queue.put(StreamHeadEvent(frame=frame, session_id=session_id, generation=epoch))
+                                if disconnected:
+                                    self._queue.put(
+                                        NoticeEvent(
+                                            text="Event stream reconnected; refreshing session state",
+                                            tone="info",
+                                            session_id=session_id,
+                                            generation=epoch,
+                                        )
+                                    )
+                                    disconnected = False
                             elif isinstance(frame, EventFrame):
                                 self._queue.put(StreamEventEvent(frame=frame, session_id=session_id, generation=epoch))
                             elif isinstance(frame, RestartFrame):
@@ -153,6 +165,12 @@ class SessionFollower:
                         self._queue.put(StreamErrorEvent(error=str(exc), session_id=session_id, generation=epoch))
                         return
                     logger.debug("session event stream reconnecting after: %s", exc)
+                    if not disconnected:
+                        detail = "Connection lost; reconnecting automatically"
+                        if isinstance(exc, CoreClientError) and exc.code == "outcome_unknown":
+                            detail += "; inspect session history before retrying an operation"
+                        self._queue.put(NoticeEvent(text=detail, tone="warning", session_id=session_id, generation=epoch))
+                    disconnected = True
                     await asyncio.sleep(1.0)
 
         def run_worker() -> None:
@@ -187,11 +205,12 @@ class SessionFollower:
         generation = self._epoch
 
         def worker() -> None:
+            failures: list[ReconcileFailure] = []
+            health = None
             try:
                 health = self._client.health()
-            except Exception:
-                return  # handoff gap: keep last known identity, stay silent
-            failures: list[ReconcileFailure] = []
+            except Exception as exc:
+                failures.append(ReconcileFailure(stage="health", detail=str(exc)))
             try:
                 catalog = self._client.command_catalog()
             except Exception as exc:
@@ -202,7 +221,8 @@ class SessionFollower:
             except Exception as exc:
                 session_status = ""
                 failures.append(ReconcileFailure(stage="session_status", detail=str(exc)))
-            self._queue.put(HealthEvent(health=health, token=token, session_id=session_id, generation=generation))
+            if health is not None:
+                self._queue.put(HealthEvent(health=health, token=token, session_id=session_id, generation=generation))
             self._queue.put(
                 ReconciledEvent(
                     catalog=catalog,

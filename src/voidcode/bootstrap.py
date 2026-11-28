@@ -177,6 +177,25 @@ def _execution_config(config: Config) -> ExecutionConfig:
     )
 
 
+def _build_admission(
+    config: Config,
+    inputs: _PluginInputs,
+    *,
+    revision_id: str,
+    payload: Mapping[str, object],
+    snapshot: Mapping[str, object],
+) -> Admission:
+    """Build the neutral admission and bind its one provider-validation path."""
+    return Admission(
+        revision_id=revision_id,
+        plugins=inputs.plugins,
+        revision_payload=payload,
+        private_snapshot=snapshot,
+        config=_execution_config(config),
+        validate=lambda registered: validate_providers(config, registered, providers=inputs.providers),
+    )
+
+
 def admit_live(
     config: Config,
     *,
@@ -219,13 +238,12 @@ def admit_live(
         "plugins": sorted(plugin.plugin_id for plugin in inputs.plugins),
         "private_config_sha256": hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest(),
     }
-    return Admission(
+    return _build_admission(
+        config,
+        inputs,
         revision_id=uuid4().hex if revision_id is None else revision_id,
-        plugins=inputs.plugins,
-        revision_payload=payload,
-        private_snapshot=snapshot,
-        config=_execution_config(config),
-        validate=lambda registered: validate_providers(config, registered, providers=inputs.providers),
+        payload=payload,
+        snapshot=snapshot,
     )
 
 
@@ -271,14 +289,7 @@ def restore_admission(
         raise ValueError("revision payload has no plugin composition")
     if set(recorded) != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
-    return Admission(
-        revision_id=revision_id,
-        plugins=inputs.plugins,
-        revision_payload=payload,
-        private_snapshot=snapshot,
-        config=_execution_config(config),
-        validate=lambda registered: validate_providers(config, registered, providers=inputs.providers),
-    )
+    return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
 
 
 def state_directory(workspace: Path) -> Path:
@@ -524,7 +535,10 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                     revision_id="adopt-target",
                     store=None,
                 )
-                validate_providers(config, candidate_runtime.providers, providers=config.providers)
+                validate = admission.validate
+                if validate is None:
+                    raise RuntimeError("admitted generation has no provider validator")
+                validate(candidate_runtime.providers)
                 fact_observers = dict(candidate_runtime.observer_owners)
                 session_ids = [record.session_id for record in store.sessions(workspace=str(workspace), limit=None)]
                 states = candidate_runtime.state_metadata()

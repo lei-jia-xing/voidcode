@@ -236,7 +236,8 @@ class TerminalSessionControl:
         self._leave_raw_mode()
 
     def _on_winch(self, _signum: int, _frame: Any) -> None:
-        self._refresh_size()
+        # Signal handlers only mark work. Sampling geometry here can mutate the
+        # size halfway through a frame; the UI thread samples it on its next poll.
         self._resize = True
 
     def _refresh_size(self) -> None:

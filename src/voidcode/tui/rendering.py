@@ -26,7 +26,7 @@ from .attachments import MAX_PENDING_IMAGES, PendingImage, format_bytes
 from .formatting import effort_segment, footer_row, json_safe, model_segment, prefixed_rows, safe, short_workspace
 from .region import TuiFrame
 from .styles import SPINNER_FRAMES, Styles
-from .term import clamp_row, escape_terminal_controls, visible_width
+from .term import clamp_row, escape_terminal_controls, visible_width, wrap_row
 from .views import (
     InteractiveChoices,
     InteractiveMarkdown,
@@ -432,6 +432,7 @@ def footer_context(app: CoreTuiApp, width: int) -> str:
         effort_segment(model),
         context_segment,
         usage_segment,
+        session=app.session_id[:8] if app.show_session and app.session_id else None,
         width=width,
         compact=app.footer_mode == "compact",
     )
@@ -470,8 +471,9 @@ def render_frame(app: CoreTuiApp) -> None:
     context = footer_context(app, width)
     context_row = (app.styles.fg("text", context) if context else "",)
     notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
+    notice_rows = tuple(wrap_row(notice, width)) if notice else ()
     quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if time.monotonic() - app._quit_armed_at < QUIT_ARM_SECONDS else ""
-    footer_rows = tuple(row for row in (*context_row, notice, quit_hint) if row)
+    footer_rows = tuple(row for row in (*context_row, *notice_rows, quit_hint) if row)
     if app.pending_approval is not None:
         rows = app.pending_approval.render_rows(width, app.styles)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*rows, *footer_rows), cursor=None))

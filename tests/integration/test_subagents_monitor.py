@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.core_factory import register_core
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -27,19 +28,6 @@ _SUBAGENTS_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "pl
 
 def _turn(*, output: str | None = None) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": output, "tool_calls": []}, finish="stop")
-
-
-@contextmanager
-def _server(replies: list[dict[str, object]]) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:

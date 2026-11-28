@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, TypeGuard
 
 from ...sdk.codec import decode_provider_result
 from ...sdk.hooks import StopCause, is_stop_cause
@@ -244,7 +244,11 @@ class _ChildRunFacts:
     output_error: str | None = None
 
 
-_TERMINAL_CHILD_FACT_STATUSES: tuple[str, ...] = ("completed", "failed", "interrupted", "cancelled")
+type _TerminalChildStatus = Literal["completed", "failed", "interrupted", "cancelled"]
+
+
+def _is_terminal_child_status(value: str) -> TypeGuard[_TerminalChildStatus]:
+    return value in ("completed", "failed", "interrupted", "cancelled")
 
 
 def _required_fact_str(payload: Mapping[str, object], field: str, subject: str) -> str:
@@ -279,7 +283,7 @@ def _decode_child_outcome(child_id: str, payload: Mapping[str, object]) -> Child
     if fact_child != child_id:
         raise StoreConflict(f"{subject} names child {fact_child!r}")
     status = _required_fact_str(payload, "status", subject)
-    if status not in _TERMINAL_CHILD_FACT_STATUSES:
+    if not _is_terminal_child_status(status):
         raise StoreConflict(f"{subject} has an unknown status: {status!r}")
     run_id = _required_fact_str(payload, "run_id", subject)
     stop_cause = _optional_fact_str(payload, "stop_cause", subject)
@@ -297,7 +301,7 @@ def _decode_child_outcome(child_id: str, payload: Mapping[str, object]) -> Child
         raise StoreConflict(f"{subject} has a non-boolean history truncation: {truncated!r}")
     return ChildOutcome(
         child_session_id=child_id,
-        status=cast(Literal["completed", "failed", "interrupted", "cancelled"], status),
+        status=status,
         output=_optional_fact_str(payload, "output", subject),
         error=_optional_fact_str(payload, "error", subject),
         stop_cause=stop_cause,
@@ -344,7 +348,7 @@ def _decode_terminal_run_capture(child_id: str, event: StoredEvent) -> TerminalR
     if fact_child != child_id:
         raise StoreConflict(f"{subject} names child {fact_child!r}")
     status = _required_fact_str(payload, "status", subject)
-    if status not in _TERMINAL_CHILD_FACT_STATUSES:
+    if not _is_terminal_child_status(status):
         raise StoreConflict(f"{subject} has an unknown status: {status!r}")
     run_id = _required_fact_str(payload, "run_id", subject)
     stop_cause = _optional_fact_str(payload, "stop_cause", subject)
@@ -358,7 +362,7 @@ def _decode_terminal_run_capture(child_id: str, event: StoredEvent) -> TerminalR
     return TerminalRunCapture(
         run_id=run_id,
         terminal_sequence=event.sequence,
-        status=cast(Literal["completed", "failed", "interrupted", "cancelled"], status),
+        status=status,
         capture=_terminal_capture_kind(
             status=status,
             output=output,

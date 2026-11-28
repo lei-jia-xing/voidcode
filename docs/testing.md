@@ -10,7 +10,7 @@ Python coverage is organized around the core and its plugin seam:
   - `tests/unit/core/`: core behavior — activation, storage schema and append semantics, runtime lifecycle, process leases, pre/post-tool gates, lifecycle hooks, read observations and model projections, overlays, request windows, delegation bounds, nested tools, history rendering, transcript contracts, generation edges, bundled-source boot, and CLI/TUI seams (`test_cli_arguments.py`, `test_tui_stream_cancel.py`).
   - `tests/unit/plugins/`: bundled plugin behavior asserted through each plugin's declared tools and commands — files, exec, web, providers (catalog, dispatch, reasoning/auth/streaming contracts, panels, lifecycle, usage), todo, skills, review, delegation, agent profiles, btw, cron, compaction, hooks, user_shell, and goal. `ast_grep` has contract tests plus real-binary coverage skipped only when the `ast-grep` executable is absent. `mcp` has dedicated configuration/schema tests and real SDK stdio integration coverage for discovery, calls, shutdown, startup failure and core admission. `lsp` is covered by `tests/unit/plugins/test_lsp_managed.py` and `tests/integration/test_lsp_managed.py`.
   - `tests/unit/sdk/`: the shared contracts — command/tool/view models, strict codec behavior, history page bounds, and the import-direction guard that keeps the SDK free of implementation dependencies.
-  - `tests/unit/test_core_tui.py`: the TUI's view widgets plus the app loop over stub clients — on-demand views, command results, decision gates, and reconnect. `tests/unit/core/test_tui_stream_cancel.py` proves quit/switch cancels a real idle HTTP follow stream with generation isolation. Real-terminal PTY acceptance (composer, overlays, scrollback, remote path) remains the manual run below.
+  - `tests/unit/test_core_tui.py`: the TUI's view widgets plus the app loop over stub clients — on-demand views, command results, decision gates, and reconnect. `tests/unit/core/test_tui_stream_cancel.py` proves quit/switch cancels a real idle HTTP follow stream with generation isolation. Automated PTY coverage uses the stdlib harness; manual real-terminal acceptance is described below.
 - **Integration tests (`tests/integration/`)**: multi-component workflows over a real core and real storage:
   - `tests/integration/test_core_activation.py`, `test_core_governance.py`, `test_core_transport.py`, `test_core_vertical.py`, `test_core_first_boot.py`, plus facts (`test_sdk_facts.py`, `test_wakeup_facts.py`), transcript (`test_transcript.py`), optional queries (`test_optional_workspace_queries.py`), and the tally example (`test_tally_example.py`).
   - `tests/integration/test_*_plugin.py`: one end-to-end suite per product plugin (btw, compaction, cron, delegation, goal, hooks, plan, review, skills, todo, user_shell, mcp, lsp).
@@ -45,7 +45,9 @@ Two former guards — live model discovery and the doctor's external `<tool> --v
 ## Fixtures
 
 - `tests/fixtures/reload_plugin.py` and `tests/fixtures/s5_plugin.py` are small external plugins used to prove admission, activation, state validation, deactivation, and service surfaces without shipping product code.
+- `tests/fixtures/core_factory.py` centralizes real-core/loopback setup and teardown; prefer it over new local fixture copies.
 - `tests/fixtures/cli.py` runs the real CLI entrypoint in-process for ordinary command tests. Tests that prove crash, restart, or process-isolation boundaries launch subprocesses directly.
+- `tests/fixtures/tui_pty.py` provides the stdlib PTY harness, and `tests/fixtures/artifact_scene.py` is the Python-only artifact scene used by TUI acceptance.
 - `OpenAILoopbackServer` uses a short `serve_forever` poll interval so repeated test-server teardown does not pay the stdlib's 0.5-second default wait.
 
 ## Running Tests
@@ -61,6 +63,8 @@ uv run pre-commit run --all-files
 mise run test
 mise run test:coverage
 ```
+
+`mise run test` and `mise run test:coverage` use eight xdist workers. Use the direct serial command below when debugging.
 
 Or run `pytest` directly:
 
@@ -90,8 +94,3 @@ WebSocket authentication and schema, retired HTTP route refusal, strict errors
 and batches, concurrent cancellation, disconnect without mutation replay, and
 bounded subscriptions with acknowledged cursors. `test_session_client_conformance.py`
 drives the same SDK behavior locally and remotely.
-
-
-## Re-baselined green @ `a4436c11`
-
-The full suite passes with zero failures: `python -m pytest tests/unit tests/integration/test_review_plugin.py -q -p no:cacheprovider --tb=no -rf` → 1850 passed, 1 skipped. The 33 known-red failures recorded here since `f16de0d1` (established by running the same unit command on tree and HEAD `3cd6afa1` with identical 33/33 failure IDs) are resolved by this slice's test and product fixes; the ID list is retired.

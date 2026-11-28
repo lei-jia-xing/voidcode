@@ -274,45 +274,56 @@ def footer_row(
     context: str | None = None,
     usage: str | None = None,
     *,
+    session: str | None = None,
     width: int,
     compact: bool,
 ) -> str:
-    """Context row with width degrade: drop usage → crop workspace → drop workspace → drop context → model."""
+    """Drop usage, crop workspace, drop session, crop/drop workspace, then context."""
     sep = " · "
     if compact:
         return clamp_row(sep.join([s for s in (model, effort) if s]), width)
 
-    # 1. Full: workspace · model · effort · context · usage
-    full_segments = [s for s in (workspace, model, effort, context, usage) if s]
+    # 1. Full: workspace · session · model · effort · context · usage
+    full_segments = [s for s in (workspace, session, model, effort, context, usage) if s]
     text = sep.join(full_segments)
     if visible_width(text) <= width:
         return text
 
-    # 2. If too wide, drop usage: workspace · model · effort · context
+    # 2. If too wide, drop usage.
     if usage:
-        segments = [s for s in (workspace, model, effort, context) if s]
+        segments = [s for s in (workspace, session, model, effort, context) if s]
         text = sep.join(segments)
         if visible_width(text) <= width:
             return text
 
-    # 3. If too wide, crop workspace or drop workspace: model · effort · context
-    tail_with_ctx = [s for s in (model, effort, context) if s]
-    rest = sep.join(tail_with_ctx)
+    # 3. Crop the workspace while retaining the optional session and model context.
     if workspace:
+        rest = sep.join(s for s in (session, model, effort, context) if s)
         rest_w = visible_width(sep + rest) if rest else 0
         room = max(0, width - rest_w)
         if room >= 8 and visible_width(workspace) > room:
             return crop_row_right(workspace, room) + (sep + rest if rest else "")
 
+    # 4. Drop the session before sacrificing workspace or model context.
+    if session:
+        segments = [s for s in (workspace, model, effort, context) if s]
+        text = sep.join(segments)
+        if visible_width(text) <= width:
+            return text
+        if workspace:
+            rest = sep.join(s for s in (model, effort, context) if s)
+            rest_w = visible_width(sep + rest) if rest else 0
+            room = max(0, width - rest_w)
+            if room >= 8 and visible_width(workspace) > room:
+                return crop_row_right(workspace, room) + (sep + rest if rest else "")
+
+    # 5. Drop workspace, then context; the model is the final clamped fallback.
+    tail_with_ctx = [s for s in (model, effort, context) if s]
     text = sep.join(tail_with_ctx)
     if visible_width(text) <= width:
         return text
-
-    # 4. If too wide, drop context: model · effort
     tail = [s for s in (model, effort) if s]
     text = sep.join(tail)
     if visible_width(text) <= width:
         return text
-
-    # 5. If too wide (40 cols), model (clamped)
     return clamp_row(model, width)

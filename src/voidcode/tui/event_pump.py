@@ -7,10 +7,12 @@ the state owner; handlers call its state and rendering methods directly.
 
 from __future__ import annotations
 
+import logging
 import queue
 import time
 from typing import TYPE_CHECKING
 
+from voidcode.sdk.client import StreamEvent
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, PluginViewDescriptor, parse_view_data
 
 from . import catalog
@@ -73,6 +75,8 @@ from .views import InteractiveChoices, InteractiveConfirmation, InteractiveForm,
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
+
+logger = logging.getLogger(__name__)
 
 
 def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
@@ -218,11 +222,20 @@ def _handle_kitty(app: CoreTuiApp, frame: KittyReplyEvent, _rows: list[str]) -> 
     app._apply_kitty_reply(frame.reply)
 
 
+def _report_stream_event_error(app: CoreTuiApp, event: StreamEvent, rows: list[str], error: Exception) -> None:
+    logger.warning("discarding malformed session event %s at sequence %s", event.type, event.sequence, exc_info=error)
+    detail = f"sequence={event.sequence} type={event.type} error={type(error).__name__}"
+    rows.extend(prefixed_rows("Error: session event:", detail, app.styles, slot="error"))
+
+
 def _handle_stream_head(app: CoreTuiApp, frame: StreamHeadEvent, rows: list[str]) -> None:
     if frame.frame.events:
         app._welcomed_sessions.add(app.session_id)
     for event in frame.frame.events:
-        handle_stream_event(app, event, rows)
+        try:
+            handle_stream_event(app, event, rows)
+        except Exception as exc:
+            _report_stream_event_error(app, event, rows, exc)
     app._refresh_followups()
     app._refresh_live_views()
 
@@ -230,7 +243,10 @@ def _handle_stream_head(app: CoreTuiApp, frame: StreamHeadEvent, rows: list[str]
 def _handle_stream_event(app: CoreTuiApp, frame: StreamEventEvent, rows: list[str]) -> None:
     app._welcomed_sessions.add(app.session_id)
     event = frame.frame.event
-    handle_stream_event(app, event, rows)
+    try:
+        handle_stream_event(app, event, rows)
+    except Exception as exc:
+        _report_stream_event_error(app, event, rows, exc)
     if event.type in {
         "core.child_spawned",
         "core.child_finished",
@@ -276,11 +292,13 @@ def _handle_reconciled(app: CoreTuiApp, frame: ReconciledEvent, rows: list[str])
     elif frame.failures and not app.catalog_revision:
         failure = next((item for item in frame.failures if item.stage == "catalog"), None)
         if failure is not None:
-            catalog.unavailable(app, failure.detail)
+            catalog.unavailable(app, failure.detail, rows=rows)
     if frame.session_status:
         app.status_line = f"Run {frame.session_status}" if frame.session_status in ("running", "waiting") else app.status_line
-    if frame.failures:
-        rows.append(app.styles.fg("warning", f"[Reconnect refresh incomplete: {', '.join(map(str, frame.failures))}]"))
+    remaining = [item for item in frame.failures if not (item.stage == "catalog" and not app.catalog_revision)]
+    if remaining:
+        detail = "\n".join(str(item) for item in remaining)
+        rows.extend(prefixed_rows("Warning: reconnect refresh:", detail, app.styles, slot="warning"))
     app._refresh_followups()
     app._refresh_live_views()
 
@@ -349,14 +367,18 @@ def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: 
     cadence = live.refresh_after_ms if live.refresh_after_ms is not None else refresh_after_ms
     view = frame.view
     if frame.error or not isinstance(view, PluginViewDescriptor):
-        app.status_line = f"Refresh failed: {safe(frame.error or 'unavailable')} · reopen to retry"
+        detail = frame.error or "view unavailable"
+        rows.extend(prefixed_rows("Error: live view refresh:", detail, app.styles, slot="error"))
+        app.status_line = "Refresh failed · reopen to retry"
         if isinstance(cadence, int):
             app._live_refresh_at = time.monotonic() + cadence / 1000.0
         return
     try:
         data = parse_view_data(view.view_type, view.data)
     except Exception as exc:
-        app.status_line = f"Refresh failed: {safe(exc)} · reopen to retry"
+        logger.warning("live view refresh returned invalid data", exc_info=True)
+        rows.extend(prefixed_rows("Error: live view refresh:", f"invalid view data ({type(exc).__name__})", app.styles, slot="error"))
+        app.status_line = "Refresh failed · reopen to retry"
         if isinstance(cadence, int):
             app._live_refresh_at = time.monotonic() + cadence / 1000.0
         return
@@ -462,10 +484,11 @@ def _handle_clipboard_image(app: CoreTuiApp, frame: ClipboardImageEvent, rows: l
         app._announce_pending_images("Attached clipboard image")
 
 
-def _handle_followup_failed(app: CoreTuiApp, frame: FollowupFailedEvent, _rows: list[str]) -> None:
+def _handle_followup_failed(app: CoreTuiApp, frame: FollowupFailedEvent, rows: list[str]) -> None:
     if not app.composer.value.strip():
         app.composer.set_text(frame.prompt)
         app._restore_attachments(frame.images)
+    rows.extend(prefixed_rows("Error: follow-up:", frame.error, app.styles, slot="error"))
     app.status_line = f"Error: {frame.error}"
 
 
@@ -473,9 +496,10 @@ def _handle_followups_loaded(app: CoreTuiApp, frame: FollowupsLoadedEvent, _rows
     app._queued_followups = frame.followups
 
 
-def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEvent, _rows: list[str]) -> None:
+def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEvent, rows: list[str]) -> None:
+    rows.extend(prefixed_rows("Warning: queued follow-ups:", frame.error, app.styles, slot="warning"))
     if not app.status_line:
-        app.status_line = f"Warning: could not load queued follow-ups: {frame.error}"
+        app.status_line = "Warning: could not load queued follow-ups"
 
 
 def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, rows: list[str]) -> None:
@@ -493,9 +517,10 @@ def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, r
     app.status_line = "Recalled follow-up shown in transcript (composer already has a draft)"
 
 
-def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFailedEvent, _rows: list[str]) -> None:
+def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFailedEvent, rows: list[str]) -> None:
     app._followup_withdrawing = False
-    app.status_line = f"Could not withdraw follow-up: {frame.error}"
+    rows.extend(prefixed_rows("Error: follow-up withdrawal:", frame.error, app.styles, slot="error"))
+    app.status_line = "Could not withdraw follow-up"
     app._refresh_followups()
 
 
@@ -558,15 +583,26 @@ def _handle_views_failed(app: CoreTuiApp, frame: ViewsFailedEvent, rows: list[st
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:
     app._live_views_inflight = False
     app._live_views = tuple(view for view in frame.views if view.live)
+    app._live_views_error = None
+    if app.status_line.startswith("Live views unavailable"):
+        app.status_line = ""
     if app._run_active or app._active_tools or app._live_views:
         app._live_views_refresh_at = time.monotonic() + 1.0
     else:
         app._live_views_refresh_at = 0.0
 
 
-def _handle_live_views_failed(app: CoreTuiApp, _frame: LiveViewsFailedEvent, _rows: list[str]) -> None:
+def _handle_live_views_failed(app: CoreTuiApp, frame: LiveViewsFailedEvent, rows: list[str]) -> None:
     app._live_views_inflight = False
-    if app._run_active or app._active_tools or app._live_views:
+    changed = app._live_views_error != frame.error
+    app._live_views_error = frame.error
+    app._live_views = ()  # never present stale child state as current
+    retrying = app._run_active or bool(app._active_tools)
+    if changed:
+        next_action = "retrying while activity continues" if retrying else "will retry on next session activity"
+        rows.extend(prefixed_rows("Warning: live views:", f"{frame.error} · {next_action}", app.styles, slot="warning"))
+    app.status_line = "Live views unavailable · " + ("retrying" if retrying else "retry on next activity")
+    if retrying:
         app._live_views_refresh_at = time.monotonic() + 2.0
     else:
         app._live_views_refresh_at = 0.0

@@ -12,11 +12,11 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
@@ -160,19 +160,6 @@ def _write_plugin(source: Path) -> None:
 
 def _turn(output: str | None = None) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": output, "tool_calls": []}, finish="stop")
-
-
-@contextmanager
-def _server(replies: list[dict[str, object]]) -> Iterator[OpenAILoopbackServer]:
-    server = OpenAILoopbackServer(replies)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        worker.join(timeout=5)
-        server.server_close()
 
 
 _CREATED: list[Core] = []

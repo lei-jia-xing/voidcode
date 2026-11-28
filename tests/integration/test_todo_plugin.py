@@ -46,8 +46,7 @@ def _core(
             }
         },
         "plugins": {
-            # The bundled files plugin is not under test here and is rewritten by another P4
-            # lane; booting it would make this suite depend on their in-flight tree.
+            # The bundled files plugin is not under test here.
             "files": {"enabled": False},
             "todo": todo_entry,
         },
