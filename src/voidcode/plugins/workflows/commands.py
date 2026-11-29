@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import ClassVar
+from typing import Any, ClassVar
 from uuid import uuid4
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, PydanticCommand
 from voidcode.sdk.services import BackgroundActionStatus, PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -22,20 +25,30 @@ from .tool import _parse_run_arguments, _run_row, _start_run
 from .views import WorkflowRunFormView
 
 
-class WorkflowRunCommand:
+class _WorkflowRunArgs(Arguments):
+    workflow: str = Field(min_length=1)
+    task: Any = None
+
+
+class _WorkflowStatusArgs(Arguments):
+    run_id: str = Field(min_length=1)
+    node_offset: int = Field(default=0, ge=0)
+    result_key: str | None = None
+    result_offset: int = Field(default=0, ge=0)
+
+
+class _WorkflowRunIdArgs(Arguments):
+    run_id: str = Field(min_length=1)
+
+
+class WorkflowRunCommand(PydanticCommand[_WorkflowRunArgs]):
+    args_model = _WorkflowRunArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.run",
         text_argument="workflow",
         description="Start a configured workflow script in the background; returns a stable run receipt.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "workflow": {"type": "string", "description": "Configured workflow name."},
-                "task": {"description": "Fixed JSON task for this run; a plain string is passed through verbatim."},
-            },
-            "required": ["workflow"],
-            "additionalProperties": False,
-        },
+        argument_schema=_WorkflowRunArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
@@ -55,7 +68,8 @@ class WorkflowRunCommand:
         view = WorkflowRunFormView(self._workflows).render(invocation.context.session_id, services)
         return CommandPresentation(title=view.title, view_type="form", data=view.data)
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _WorkflowRunArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = args
         try:
             workflow, task = _parse_run_arguments(invocation.arguments)
             workspace = invocation.context.require_workspace()
@@ -119,36 +133,25 @@ class _WorkflowRunInput:
         )
 
 
-class WorkflowStatusCommand(_WorkflowRunInput):
+class WorkflowStatusCommand(PydanticCommand[_WorkflowStatusArgs], _WorkflowRunInput):
+    args_model = _WorkflowStatusArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.status",
         description="Read one workflow run's graph and bounded node results.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "run_id": {"type": "string", "description": "Workflow run id."},
-                "node_offset": {"type": "integer", "minimum": 0, "description": "First node in the interactive graph page."},
-                "result_key": {"type": "string", "description": "Optional node key whose result page to read."},
-                "result_offset": {"type": "integer", "minimum": 0, "description": "Byte offset into the node result."},
-            },
-            "required": ["run_id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_WorkflowStatusArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
         client_syntax="/workflow status",
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw = invocation.arguments.get("run_id")
-        if not isinstance(raw, str) or not raw:
-            return CommandResult(status="error", error="workflow.status requires a non-empty 'run_id'")
-        result_key = invocation.arguments.get("result_key")
-        if result_key is not None and (not isinstance(result_key, str) or not result_key):
+    def invoke_args(self, args: _WorkflowStatusArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw = args.run_id
+        result_key = args.result_key
+        result_offset = args.result_offset
+        if result_key is not None and not result_key:
             return CommandResult(status="error", error="workflow.status 'result_key' must be a non-empty string")
-        result_offset = invocation.arguments.get("result_offset", 0)
-        if not isinstance(result_offset, int) or isinstance(result_offset, bool) or result_offset < 0:
-            return CommandResult(status="error", error="workflow.status 'result_offset' must be a non-negative integer")
         try:
             state = _store(services).load()[0]
         except ValueError as exc:
@@ -219,8 +222,8 @@ class WorkflowStatusCommand(_WorkflowRunInput):
             data["driver"] = None if action is None else action.as_payload()
             if action is not None:
                 lines.append(f"driver: {action.status}" + (f" error={action.error}" if action.error else ""))
-        node_offset = invocation.arguments.get("node_offset", 0)
-        if type(node_offset) is not int or not 0 <= node_offset <= len(run.nodes):
+        node_offset = args.node_offset
+        if node_offset < 0 or node_offset > len(run.nodes):
             return CommandResult(status="error", error="Node offset is beyond the graph; reopen workflow status.")
         actions: list[dict[str, object]] = [{"label": "Refresh status", "action": "workflow.status", "arguments": {"run_id": raw}}]
         if run.status not in _TERMINAL_RUN:
@@ -276,26 +279,22 @@ class WorkflowStatusCommand(_WorkflowRunInput):
         )
 
 
-class WorkflowPauseCommand(_WorkflowRunInput):
+class WorkflowPauseCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInput):
+    args_model = _WorkflowRunIdArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.pause",
         description="Park a workflow driver; running children keep running.",
-        argument_schema={
-            "type": "object",
-            "properties": {"run_id": {"type": "string", "description": "Workflow run id."}},
-            "required": ["run_id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
         client_syntax="/workflow pause",
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw = invocation.arguments.get("run_id")
-        if not isinstance(raw, str) or not raw:
-            return CommandResult(status="error", error="workflow.pause requires a non-empty 'run_id'")
+    def invoke_args(self, args: _WorkflowRunIdArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw = args.run_id
         with _state_lock(invocation.context.session_id):
             try:
                 state, version = _store(services).load()
@@ -320,16 +319,13 @@ class WorkflowPauseCommand(_WorkflowRunInput):
         )
 
 
-class WorkflowResumeCommand(_WorkflowRunInput):
+class WorkflowResumeCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInput):
+    args_model = _WorkflowRunIdArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.resume",
         description="Resume a paused or parked run with the same script, input, and node keys.",
-        argument_schema={
-            "type": "object",
-            "properties": {"run_id": {"type": "string", "description": "Workflow run id."}},
-            "required": ["run_id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
@@ -339,10 +335,9 @@ class WorkflowResumeCommand(_WorkflowRunInput):
     def __init__(self, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
         self._workflows = workflows
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw = invocation.arguments.get("run_id")
-        if not isinstance(raw, str) or not raw:
-            return CommandResult(status="error", error="workflow.resume requires a non-empty 'run_id'")
+    def invoke_args(self, args: _WorkflowRunIdArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw = args.run_id
         with _state_lock(invocation.context.session_id):
             try:
                 workspace = invocation.context.require_workspace()
@@ -384,26 +379,22 @@ class WorkflowResumeCommand(_WorkflowRunInput):
         )
 
 
-class WorkflowCancelCommand(_WorkflowRunInput):
+class WorkflowCancelCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInput):
+    args_model = _WorkflowRunIdArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.cancel",
         description="Stop a workflow driver and every child it owns; no new node is accepted afterward.",
-        argument_schema={
-            "type": "object",
-            "properties": {"run_id": {"type": "string", "description": "Workflow run id."}},
-            "required": ["run_id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
         client_syntax="/workflow cancel",
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw = invocation.arguments.get("run_id")
-        if not isinstance(raw, str) or not raw:
-            return CommandResult(status="error", error="workflow.cancel requires a non-empty 'run_id'")
+    def invoke_args(self, args: _WorkflowRunIdArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw = args.run_id
         with _state_lock(invocation.context.session_id):
             try:
                 state, version = _store(services).load()
