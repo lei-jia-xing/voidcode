@@ -5,8 +5,11 @@ from __future__ import annotations
 from concurrent.futures import CancelledError
 from typing import ClassVar
 
+from pydantic import Field, ValidationError
+
 from voidcode.capabilities.exec.shell_exec import SHELL_CAPTURE_BYTES, shell_argv
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult
 from voidcode.sdk.tools import ToolEffect
@@ -171,25 +174,18 @@ def _preview_output(
     return output, preview_truncated
 
 
-class ShellCommand:
+class _ShellCommandArgs(Arguments):
+    command: str | None = None
+    timeout: int = Field(default=DEFAULT_TIMEOUT_SECONDS, ge=1, le=MAX_TIMEOUT_SECONDS)
+
+
+class ShellCommand(PydanticCommand[_ShellCommandArgs]):
+    args_model = _ShellCommandArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="shell",
         description="Run a shell command on the core workspace (the `!` escape).",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "minLength": 1, "description": "Shell command line to run."},
-                "timeout": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_TIMEOUT_SECONDS,
-                    "default": DEFAULT_TIMEOUT_SECONDS,
-                    "description": "Timeout in seconds (max 600).",
-                },
-            },
-            "required": ["command"],
-            "additionalProperties": False,
-        },
+        argument_schema=_ShellCommandArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE}),
         busy_gate=False,
         client_syntax="!",
@@ -203,10 +199,24 @@ class ShellCommand:
     )
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        command = _command_text(invocation.arguments.get("command"))
+        try:
+            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
+        except ValidationError:
+            command = _command_text(invocation.arguments.get("command"))
+            timeout = _timeout_seconds(invocation.arguments.get("timeout"))
+            if command is None:
+                return _failure(ShellErrorCode.EMPTY_COMMAND, data=_base_data("", None))
+            if timeout is None:
+                return _failure(ShellErrorCode.INVALID_TIMEOUT, data=_base_data(command, None))
+            return CommandResult(status="error", error="shell rejected invalid arguments")
+        return self.invoke_args(args, invocation, services)
+
+    def invoke_args(self, args: _ShellCommandArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        command = _command_text(args.command)
         if command is None:
             return _failure(ShellErrorCode.EMPTY_COMMAND, data=_base_data("", None))
-        timeout = _timeout_seconds(invocation.arguments.get("timeout"))
+        timeout = _timeout_seconds(args.timeout)
         if timeout is None:
             return _failure(ShellErrorCode.INVALID_TIMEOUT, data=_base_data(command, None))
         try:
