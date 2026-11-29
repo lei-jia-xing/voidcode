@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from voidcode.sdk.arguments import NoArguments
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -38,43 +39,36 @@ CRON_DELETE_DESCRIPTION = "Cancel a scheduled cron job by ID. A run already in f
 CRON_LIST_DESCRIPTION = "List scheduled cron jobs in this session."
 
 
-class CronCreateTool:
+class _CronCreateArgs(Arguments):
+    schedule: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+
+
+class _CronDeleteArgs(Arguments):
+    id: str = Field(min_length=1)
+
+
+class CronCreateTool(PydanticTool[_CronCreateArgs]):
     """Agent tool to create a scheduled prompt."""
+
+    args_model = _CronCreateArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="cron_create",
         icon=Icon(glyph="◷"),
         description=CRON_CREATE_DESCRIPTION,
-        input_schema={
-            "type": "object",
-            "properties": {
-                "schedule": {
-                    "type": "string",
-                    "description": (
-                        "Schedule expression: 'every <N><s|m|h|d>' (minimum 1 minute, shorter than 7 days; e.g. 'every 10m'), "
-                        "'at <ISO-8601>' (e.g. 'at 2026-10-18T10:00:00'), "
-                        "'cron <min> <hour> <day> <month> <dow>' (e.g. 'cron */5 * * * *'), or 'once'."
-                    ),
-                },
-                "prompt": {
-                    "type": "string",
-                    "description": "The prompt to enqueue and execute on each fire.",
-                },
-            },
-            "required": ["schedule", "prompt"],
-            "additionalProperties": False,
-        },
+        input_schema=_CronCreateArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: _CronCreateArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         context.require_session_id()
-        raw_schedule = call.arguments.get("schedule")
-        raw_prompt = call.arguments.get("prompt")
-        if not isinstance(raw_schedule, str) or not raw_schedule.strip():
+        raw_schedule = args.schedule
+        raw_prompt = args.prompt
+        if not raw_schedule.strip():
             return _failure(self.definition.name, "Schedule expression must be a non-empty string.")
-        if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+        if not raw_prompt.strip():
             return _failure(self.definition.name, "Prompt must be a non-empty string.")
         schedule_text = raw_schedule.strip()
         prompt = raw_prompt.strip()
@@ -114,32 +108,24 @@ class CronCreateTool:
         )
 
 
-class CronDeleteTool:
+class CronDeleteTool(PydanticTool[_CronDeleteArgs]):
     """Agent tool to cancel a scheduled prompt by ID."""
+
+    args_model = _CronDeleteArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="cron_delete",
         icon=Icon(glyph="◷"),
         description=CRON_DELETE_DESCRIPTION,
-        input_schema={
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "description": "Schedule/job ID to cancel.",
-                },
-            },
-            "required": ["id"],
-            "additionalProperties": False,
-        },
+        input_schema=_CronDeleteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: _CronDeleteArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         context.require_session_id()
-        raw_id = call.arguments.get("id")
-        if not isinstance(raw_id, str) or not raw_id.strip():
+        raw_id = args.id
+        if not raw_id.strip():
             return _failure(self.definition.name, "Schedule id must be a non-empty string.")
         schedule_id = raw_id.strip()
         try:
