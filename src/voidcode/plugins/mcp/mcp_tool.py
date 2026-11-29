@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object, own_json_object
@@ -26,6 +27,7 @@ from voidcode.sdk.tools import (
     MediaPart,
     OpaqueToolBody,
     OutputBounds,
+    PydanticTool,
     TextOutput,
     TextPart,
     ToolCall,
@@ -115,7 +117,20 @@ def _json_artifact(services: PluginServices, payload: Mapping[str, object]) -> A
     return services.spill_artifact(result_json, media_type="application/json")
 
 
-class McpTool:
+class _McpToolArgs(Arguments):
+    operation: object = None
+    server: object = None
+    tool: object = None
+    arguments: object = None
+    uri: object = None
+
+
+class McpTool(PydanticTool[_McpToolArgs]):
+    args_model = _McpToolArgs
+
+    def argument_schema(self) -> dict[str, object]:
+        return json_wire_object(self.definition.input_schema)
+
     """Call one tool or list/read resources on one configured MCP server."""
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
@@ -172,6 +187,13 @@ class McpTool:
 
     def __init__(self, *, manager: McpManager) -> None:
         self._manager = manager
+
+    def invoke_args(self, args: _McpToolArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        return self.invoke(
+            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True)),
+            context=context,
+            services=services,
+        )
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
