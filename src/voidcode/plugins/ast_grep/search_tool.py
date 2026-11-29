@@ -8,9 +8,8 @@ from typing import Any, ClassVar
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import OpaqueToolBody, ToolCall, ToolDefinition, ToolEffect, ToolResult, ToolSuccess
+from voidcode.sdk.tools import OpaqueToolBody, PydanticTool, ToolDefinition, ToolEffect, ToolResult, ToolSuccess
 
 from .args import AstGrepArgs
 from .language import (
@@ -26,54 +25,25 @@ from .rendering import _match_result_output, _search_budget, _warnings_block, _w
 from .targets import _resolve_search_candidate
 
 
-class AstGrepTool:
+class AstGrepTool(PydanticTool[AstGrepArgs]):
+    args_model = AstGrepArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="ast_grep",
         icon=Icon(glyph="⌕"),
         description="Structural code search and rewrite preview with ast-grep (read-only query).",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "mode": {"type": "string", "enum": ["search", "preview"], "description": "AST operation to perform."},
-                "pattern": {"type": "string", "minLength": 1, "description": "ast-grep pattern."},
-                "path": {"type": "string", "minLength": 1, "description": "Workspace-relative or absolute file or directory path."},
-                "rewrite": {"type": "string", "description": "Optional rewrite template (required for preview mode)."},
-                "lang": {"type": "string", "description": "Language identifier; required for directory searches and previews."},
-                "include": {"type": "array", "items": {"type": "string"}, "description": "Optional ast-grep --globs include patterns."},
-                "exclude": {"type": "array", "items": {"type": "string"}, "description": "Optional ast-grep --globs exclude patterns."},
-                "include_hidden": {
-                    "type": "boolean",
-                    "description": "Include hidden files and directories (name starts with '.'); defaults to true, matching grep and glob.",
-                },
-                "respect_gitignore": {
-                    "type": "boolean",
-                    "description": (
-                        "Respect the search root's VCS ignore stack; defaults to false, matching grep and glob. "
-                        "Only VCS/root ignore sources are retained."
-                    ),
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 5000,
-                    "description": "Maximum matches to return; defaults to 200. The full native JSONL stays in the artifact.",
-                },
-            },
-            "required": ["mode", "pattern", "path"],
-            "additionalProperties": False,
-        },
+        input_schema=AstGrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="never",
         path_argument_keys=("path",),
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: AstGrepArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
-        return self._invoke(call, workspace=workspace, timeout_seconds=30, services=services)
+        return self._invoke(args, workspace=workspace, timeout_seconds=30, services=services)
 
-    def _invoke(self, call: ToolCall, *, workspace: Path, timeout_seconds: int, services: PluginServices) -> ToolResult:
-        args = AstGrepArgs.model_validate(json_wire_object(call.arguments))
+    def _invoke(self, args: AstGrepArgs, *, workspace: Path, timeout_seconds: int, services: PluginServices) -> ToolResult:
         if args.mode == "search":
             return self._invoke_search(args, services=services, workspace=workspace, timeout_seconds=timeout_seconds)
         return self._invoke_preview(args, services=services, workspace=workspace, timeout_seconds=timeout_seconds)

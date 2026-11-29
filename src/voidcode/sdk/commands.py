@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
+from .arguments import Arguments, validation_error_message
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .services import PluginServices
@@ -361,6 +363,29 @@ class Command(Protocol):
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult: ...
 
 
+class PydanticCommand[Args: Arguments](ABC):
+    """Command adapter whose declared model is both schema and parsing authority."""
+
+    args_model: type[Args]
+
+    @property
+    @abstractmethod
+    def definition(self) -> CommandDefinition: ...
+
+    def argument_schema(self) -> dict[str, object]:
+        return self.args_model.model_json_schema()
+
+    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        try:
+            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
+        except ValidationError as exc:
+            return CommandResult(status="error", error=validation_error_message(invocation.name, exc))
+        return self.invoke_args(args, invocation=invocation, services=services)
+
+    @abstractmethod
+    def invoke_args(self, args: Args, invocation: CommandInvocation, services: PluginServices) -> CommandResult: ...
+
+
 @runtime_checkable
 class CommandInput(Protocol):
     """Optional command input preparation, called with strictly read-only services."""
@@ -378,6 +403,7 @@ __all__ = [
     "CommandInputSnapshot",
     "CommandResult",
     "CommandPresentation",
+    "PydanticCommand",
     "ConfirmationRequest",
     "ConfirmationUIType",
     "normalize_default_shortcut",

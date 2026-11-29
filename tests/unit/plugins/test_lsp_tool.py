@@ -9,7 +9,7 @@ from voidcode.plugins.lsp.lsp_manager import LspRequestResult
 from voidcode.plugins.lsp.lsp_tool import LspTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import ToolCall
+from voidcode.sdk.tools import ToolCall, ToolFailure
 
 
 class Services:
@@ -48,8 +48,9 @@ def invoke(tmp_path, arguments, manager):
 )
 def test_invalid_arguments_fail_before_server_request(tmp_path: Path, extra: dict[str, object]):
     manager = Manager([])
-    with pytest.raises(ValueError):
-        invoke(tmp_path, {"operation": "hover", "path": "file.py", "line": 1, "character": 1, **extra}, manager)
+    result = invoke(tmp_path, {"operation": "hover", "path": "file.py", "line": 1, "character": 1, **extra}, manager)
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
     assert manager.requests == []
 
 

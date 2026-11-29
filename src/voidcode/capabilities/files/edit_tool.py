@@ -4,17 +4,17 @@ import hashlib
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import Field, TypeAdapter
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -110,9 +110,7 @@ def _replace(
     return content.replace(old_string, new_string, -1 if replace_all else 1), match_count if replace_all else 1
 
 
-class _Replacement(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class _Replacement(Arguments):
     oldString: str
     newString: str
     replaceAll: bool = False
@@ -123,9 +121,7 @@ class _SingleEdit(_Replacement):
     expectedHash: str = Field(description="SHA-256 of the current file bytes, as reported by read or read(hash_only=true).")
 
 
-class _BatchEdit(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class _BatchEdit(Arguments):
     path: str = Field(min_length=1, pattern=r"\S")
     expectedHash: str = Field(description="SHA-256 of the current file bytes, as reported by read or read(hash_only=true).")
     edits: list[_Replacement] = Field(min_length=1)
@@ -144,7 +140,9 @@ _EDIT_DESCRIPTION = (
 )
 
 
-class EditTool:
+class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
+    args_adapter = _EDIT_ARGS
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="edit",
         icon=Icon(glyph="✎"),
@@ -155,14 +153,13 @@ class EditTool:
     )
 
     @expected_failures
-    def invoke(
+    def invoke_args(
         self,
-        call: ToolCall,
+        args: _SingleEdit | _BatchEdit | _RangeEditArgs,
         *,
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
-        args = _EDIT_ARGS.validate_python(json_wire_object(call.arguments))
         if isinstance(args, _RangeEditArgs):
             return apply_range_edits(args, context=context, services=services)
         return self._invoke_replacements(args, context=context)

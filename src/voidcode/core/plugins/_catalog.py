@@ -12,7 +12,7 @@ from typing import Any, get_args
 
 import jsonschema
 
-from voidcode.sdk.commands import CommandDescriptor, CommandInput
+from voidcode.sdk.commands import CommandDescriptor, CommandInput, PydanticCommand
 from voidcode.sdk.hooks import (
     ObservedFactKind,
 )
@@ -24,12 +24,18 @@ from voidcode.sdk.provider import (
     StreamableTurnProvider,
 )
 from voidcode.sdk.tools import (
+    PydanticTool,
     ToolDefinition,
 )
 
 from ._base import RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
 from ._contracts import PluginSource
 from ._state import PluginState
+
+
+def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
+    if json_wire_object(declared) != json_wire_object(generated):
+        raise ValueError(f"Plugin {owner} {name} argument schema must match its Pydantic declaration")
 
 
 class PluginCatalog(PluginState):
@@ -88,6 +94,8 @@ class PluginCatalog(PluginState):
                 raise ValueError(f"Tool '{name}' in plugin {plugin_id} is a reserved tool name")
             if name in seen_tools or name in self._tools:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate tool name: {name}")
+            if isinstance(tool, PydanticTool):
+                _check_model_schema(plugin_id, f"tool {name}", tool.definition.input_schema, tool.argument_schema())
             seen_tools.add(name)
             self._tools[name] = (tool, plugin_id)
 
@@ -98,6 +106,8 @@ class PluginCatalog(PluginState):
                 raise ValueError(f"Command '{name}' in plugin {plugin_id} is a reserved command name or prefix")
             if name in seen_commands or name in self._commands:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate command name: {name}")
+            if isinstance(command, PydanticCommand):
+                _check_model_schema(plugin_id, f"command {name}", command.definition.argument_schema, command.argument_schema())
             if isinstance(command, CommandInput):
                 _check_arity(command.prepare_input, 2, f"Plugin {plugin_id} command {name} input preparation")
             seen_commands.add(name)

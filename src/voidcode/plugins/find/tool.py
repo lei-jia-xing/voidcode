@@ -20,8 +20,8 @@ from voidcode.sdk.services import PluginServices, QueryContractError, QueryUnava
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
@@ -64,7 +64,9 @@ _PROVIDER_FAILURE_GUIDANCE: dict[str, str] = {
 }
 
 
-class FindTool:
+class FindTool(PydanticTool[FindArgs]):
+    args_model = FindArgs
+
     # NOTE: effects are declared for the whole tool, not per operation. Literal
     # mode is model-free READ; auto mode adds one provider (NETWORK) call. The
     # tool-level union is the current honest approximation. Fine-grained
@@ -85,8 +87,7 @@ class FindTool:
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        args = FindArgs.model_validate(dict(call.arguments))
+    def invoke_args(self, args: FindArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         if _cancelled(context):
             return self._cancelled_result()
         try:

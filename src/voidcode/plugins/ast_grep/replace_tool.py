@@ -10,15 +10,14 @@ from voidcode.capabilities.files._common import MAX_MUTATION_CONTENT_BYTES
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices, ProcessResult
 from voidcode.sdk.tools import (
     Change,
     ConfirmedStop,
     OpaqueToolBody,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
@@ -43,7 +42,9 @@ from .rendering import _match_result_output, _select_matches_for_budget, _warnin
 from .targets import _file_digest, _load_replace_target, _raise_stale_edit, _ReplaceTarget, _resolve_replace_candidate
 
 
-class AstGrepReplaceTool:
+class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
+    args_model = AstGrepReplaceArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="ast_grep_replace",
         icon=Icon(glyph="⌕"),
@@ -51,45 +52,18 @@ class AstGrepReplaceTool:
             "Structural rewrite with ast-grep. Mutates one regular file inside the workspace and requires the "
             "current 64-character SHA-256 expectedHash; directory, multi-file, symlink, and external targets are refused."
         ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "minLength": 1, "description": "ast-grep pattern."},
-                "rewrite": {"type": "string", "description": "Rewrite template for matched AST nodes."},
-                "path": {"type": "string", "minLength": 1, "description": "One workspace-relative or absolute regular file."},
-                "lang": {"type": "string", "description": "Optional language identifier; inferred from a file target when omitted."},
-                "apply": {"type": "boolean", "enum": [True], "description": "Must be True; omitted or false is rejected."},
-                "expectedHash": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$",
-                    "minLength": 64,
-                    "maxLength": 64,
-                    "description": "Current SHA-256 of the target file's bytes, from read or read(hash_only=true).",
-                },
-                "include_hidden": {
-                    "type": "boolean",
-                    "description": "Accepted for surface parity with ast_grep; explicit file targets are always read.",
-                },
-                "respect_gitignore": {
-                    "type": "boolean",
-                    "description": "Accepted for surface parity with ast_grep; explicit file targets are always read.",
-                },
-            },
-            "required": ["pattern", "rewrite", "path", "apply", "expectedHash"],
-            "additionalProperties": False,
-        },
+        input_schema=AstGrepReplaceArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         replay_policy="never",
         path_argument_keys=("path",),
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: AstGrepReplaceArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
-        return self._invoke(call, workspace=workspace, timeout_seconds=30, services=services)
+        return self._invoke(args, workspace=workspace, timeout_seconds=30, services=services)
 
-    def _invoke(self, call: ToolCall, *, workspace: Path, timeout_seconds: int, services: PluginServices) -> ToolResult:
-        args = AstGrepReplaceArgs.model_validate(json_wire_object(call.arguments))
+    def _invoke(self, args: AstGrepReplaceArgs, *, workspace: Path, timeout_seconds: int, services: PluginServices) -> ToolResult:
         candidate, display_path = _resolve_replace_candidate(workspace=workspace, path_text=args.path)
         target = _load_replace_target(candidate, display_path)
         if args.expectedHash != target.source_hash:

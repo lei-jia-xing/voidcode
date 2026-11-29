@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
@@ -42,19 +43,21 @@ def _status_output(active: bool, session_read_only: bool) -> str:
     return "Plan mode: inactive"
 
 
-class PlanCommand:
+class PlanCommand(PydanticCommand[NoArguments]):
     """Enter plan mode: tighten the session with this owner's read-only overlay."""
+
+    args_model = NoArguments
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan",
         description="Enter plan mode: read-only exploration plus a structured plan.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         if services.overlay_active():
             return CommandResult(status="ok", output=ENABLED_OUTPUT, data={"active": True, "changed": False}, presentation=_mode_action(True))
         services.set_overlay(tier="read-only")
@@ -62,19 +65,21 @@ class PlanCommand:
         return CommandResult(status="ok", output=ENABLED_OUTPUT, data={"active": True, "changed": True}, presentation=_mode_action(True))
 
 
-class PlanOffCommand:
+class PlanOffCommand(PydanticCommand[NoArguments]):
     """Leave plan mode: revoke this owner's overlay only."""
+
+    args_model = NoArguments
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan.off",
         description="Leave plan mode.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         cleared = services.clear_overlay()
         if cleared:
             services.stage_event("plan_mode_disabled", {})
@@ -82,17 +87,19 @@ class PlanOffCommand:
         return CommandResult(status="ok", output=output, data={"active": False, "changed": cleared}, presentation=_mode_action(False))
 
 
-class PlanStatusCommand:
+class PlanStatusCommand(PydanticCommand[NoArguments]):
+    args_model = NoArguments
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan.status",
         description="Show whether plan mode is active.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         active = services.overlay_active()
         session_read_only = services.session_read_only()
         return CommandResult(

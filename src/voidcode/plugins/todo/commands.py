@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -24,23 +27,25 @@ from .rendering import render_phases
 from .state import _store, todo_event_payload
 
 
-class TodoStatusCommand:
+class _TodoStatusArgs(Arguments):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=10, ge=1, le=10)
+
+
+class TodoStatusCommand(PydanticCommand[_TodoStatusArgs]):
+    args_model = _TodoStatusArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo",
         description="Show the current todo list.",
-        argument_schema={
-            "type": "object",
-            "properties": {"offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}},
-            "additionalProperties": False,
-        },
+        argument_schema=_TodoStatusArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        offset, limit = invocation.arguments.get("offset", 0), invocation.arguments.get("limit", 10)
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 10:
-            return CommandResult(status="error", error="offset must be non-negative and limit must be between 1 and 10")
+    def invoke_args(self, args: _TodoStatusArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        offset, limit = args.offset, args.limit
         state, _ = _store(services).load()
         if offset > state.summary["total"]:
             return CommandResult(status="error", error="Todo offset is beyond the end of the list")

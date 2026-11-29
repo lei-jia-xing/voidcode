@@ -9,16 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -59,9 +60,7 @@ class WriteResultBody:
         return payload
 
 
-class _WriteArgs(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class _WriteArgs(Arguments):
     path: str = Field(min_length=1, description="Path relative to the workspace.")
     content: str = Field(description="Complete UTF-8 file contents (at most 64 KiB of UTF-8 bytes).")
     expectedHash: str | None = Field(
@@ -140,7 +139,9 @@ def _commit_overwrite(
         temp_path.unlink(missing_ok=True)
 
 
-class WriteTool:
+class WriteTool(PydanticTool[_WriteArgs]):
+    args_model = _WriteArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="write",
         icon=Icon(glyph="✚"),
@@ -155,14 +156,13 @@ class WriteTool:
     )
 
     @expected_failures
-    def invoke(
+    def invoke_args(
         self,
-        call: ToolCall,
+        args: _WriteArgs,
         *,
         context: ToolContext,
         services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
     ) -> ToolResult:
-        args = _WriteArgs.model_validate(dict(call.arguments))
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(
                 self.definition.name,

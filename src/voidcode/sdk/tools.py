@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import math
 import re
+from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, Protocol, TypeIs, get_args, runtime_checkable
 
+from pydantic import TypeAdapter, ValidationError
+
+from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
@@ -642,6 +646,63 @@ class ToolFailure[Body: ToolBody]:
 
 
 type ToolResult = ToolSuccess[Any] | ToolFailure[Any]
+
+
+def tool_input_validation_failure(tool_name: str, error: ValidationError) -> ToolFailure:
+    """Convert a Pydantic argument failure into the public tool result shape."""
+    errors: list[dict[str, str]] = []
+    for item in error.errors(include_url=False):
+        location = ".".join(str(part) for part in item.get("loc", ())) or "<arguments>"
+        errors.append(
+            {
+                "loc": location,
+                "msg": str(item.get("msg", "invalid value")),
+                "type": str(item.get("type", "value_error")),
+            }
+        )
+    message = validation_error_message(tool_name, error)
+    return ToolFailure(
+        tool_name=tool_name,
+        error=message,
+        output=TextOutput(text=message),
+        diagnostics=ToolDiagnostics(
+            kind="tool_input_validation",
+            summary=message,
+            details={"reason": "invalid_arguments", "errors": errors[:8]},
+            guidance="Retry with arguments that satisfy the tool input schema.",
+        ),
+    )
+
+
+class PydanticTool[Args](ABC):
+    """Tool adapter whose declared model or union is both schema and parsing authority."""
+
+    args_model: type[Args] | None = None
+    args_adapter: TypeAdapter[Args] | None = None
+
+    @property
+    @abstractmethod
+    def definition(self) -> ToolDefinition: ...
+
+    def argument_adapter(self) -> TypeAdapter[Args]:
+        if self.args_adapter is not None:
+            return self.args_adapter
+        if self.args_model is None:
+            raise TypeError(f"Tool {self.definition.name} declares no argument model")
+        return TypeAdapter(self.args_model)
+
+    def argument_schema(self) -> dict[str, Any]:
+        return {"type": "object", **self.argument_adapter().json_schema()}
+
+    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        try:
+            args = self.argument_adapter().validate_python(json_wire_object(call.arguments))
+        except ValidationError as exc:
+            return tool_input_validation_failure(self.definition.name, exc)
+        return self.invoke_args(args, context=context, services=services)
+
+    @abstractmethod
+    def invoke_args(self, args: Args, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
 
 
 @runtime_checkable

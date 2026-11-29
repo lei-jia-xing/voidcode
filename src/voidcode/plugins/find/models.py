@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Required, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
 from voidcode.capabilities.files._common import validate_glob_patterns, validate_non_empty
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.tools import ToolDiagnosticKind
 
 #: Bounds the per-keyword grep fan-out of one find invocation; extra query
@@ -109,9 +110,7 @@ _FIND_STATUS_JUDGE_UNAVAILABLE: JudgeFailureStatus = "judge_unavailable"
 _FIND_STATUS_JUDGE_ERROR: JudgeFailureStatus = "judge_error"
 
 
-class FindArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class FindArgs(Arguments):
     query: str = Field(max_length=_MAX_QUERY_CHARS)
     path: str = "."
     mode: Literal["auto", "literal"] = "auto"

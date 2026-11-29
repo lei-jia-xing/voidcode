@@ -14,8 +14,8 @@ from voidcode.sdk.services import PluginServices, ProcessAlreadyRunningError, Pr
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
@@ -26,7 +26,7 @@ from voidcode.sdk.tools import (
 )
 
 from . import background_limits as _limits
-from .background_args import _ARGS_ADAPTER, _LogsArgs, _SendArgs, _StartArgs, _StopArgs
+from .background_args import _ARGS_ADAPTER, _LogsArgs, _PsArgs, _SendArgs, _StartArgs, _StopArgs
 from .background_models import (
     BackgroundProcessListBody,
     BackgroundProcessLogsBody,
@@ -55,7 +55,9 @@ from .shell_exec import shell_argv
 
 
 @final
-class BackgroundProcessTool:
+class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _LogsArgs | _SendArgs | _StopArgs]):
+    args_adapter = _ARGS_ADAPTER
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="background_process",
         icon=Icon(glyph="◷"),
@@ -69,7 +71,13 @@ class BackgroundProcessTool:
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(
+        self,
+        args: _StartArgs | _PsArgs | _LogsArgs | _SendArgs | _StopArgs,
+        *,
+        context: ToolContext,
+        services: PluginServices,
+    ) -> ToolResult:
         workspace = context.require_workspace().resolve()
         context.require_session_id()
         if not workspace.is_dir():
@@ -79,7 +87,6 @@ class BackgroundProcessTool:
                 reason="invalid_workspace",
                 retry_guidance="Retry from an existing workspace directory.",
             )
-        args = _ARGS_ADAPTER.validate_python(dict(call.arguments))
         if _is_aborted(context):
             message = f"background_process {args.op} aborted before execution"
             return ToolFailure(

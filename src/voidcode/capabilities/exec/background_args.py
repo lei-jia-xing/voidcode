@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import Field, TypeAdapter
+
+from voidcode.sdk.arguments import Arguments
 
 from .args import NonEmptyCommand, NonEmptyProcessId, OptionalDescription
 from .background_limits import MAX_SEND_BYTES
 
 
-class _StrictArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class _StrictArgs(Arguments):
+    pass
 
 
 class _StartArgs(_StrictArgs):

@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest, PositionEncoding
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -53,9 +54,7 @@ from .mutation import (
 _TOOL_NAME = "edit"
 
 
-class _RangeTextEdit(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class _RangeTextEdit(Arguments):
     path: str = Field(min_length=1, pattern=r"\S")
     startLine: int = Field(ge=1)
     startCharacter: int = Field(ge=1)
@@ -66,9 +65,7 @@ class _RangeTextEdit(BaseModel):
     version: int | None = Field(default=None, description="Document-state provider version; must match the active provider's answer when supplied.")
 
 
-class _RangeEditArgs(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class _RangeEditArgs(Arguments):
     mode: Literal["range"]
     positionEncoding: Literal["utf-8", "utf-16", "utf-32"] | None = Field(
         default=None, description="Document-state provider position encoding; defaults to the active provider's negotiated encoding or UTF-16."

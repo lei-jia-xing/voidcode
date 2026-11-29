@@ -186,14 +186,16 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
     ],
 )
 def test_webfetch_rejects_bad_input_before_http(tool_context: ToolContext, arguments: dict[str, object]) -> None:
-    with pytest.raises(ValueError):
-        _run(tool_context, FakeServices(), arguments)
+    result = _run(tool_context, FakeServices(), arguments)
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
 
 
 def test_webfetch_rejects_credentials_without_echo(tool_context: ToolContext) -> None:
-    with pytest.raises(ValueError) as excinfo:
-        _run(tool_context, FakeServices(), {"url": "https://user:s3cret@example.com/"})
-    assert "s3cret" not in str(excinfo.value)
+    result = _run(tool_context, FakeServices(), {"url": "https://user:s3cret@example.com/"})
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
+    assert "s3cret" not in result.error
 
 
 def test_webfetch_renders_html_to_markdown_with_usable_links_and_full_artifact(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -520,9 +522,10 @@ def test_web_reader_returns_none_for_unknown_digest(tool_context: ToolContext, m
 )
 def test_webfetch_rejects_ssrf_restricted_targets(tool_context: ToolContext, restricted_url: str) -> None:
     services = FakeServices()
-    with pytest.raises(ValueError) as excinfo:
-        _run(tool_context, services, {"url": restricted_url})
-    assert "restricted/private network address" in str(excinfo.value)
+    result = _run(tool_context, services, {"url": restricted_url})
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
+    assert "restricted/private network address" in result.error
 
 
 def test_webfetch_fails_closed_when_dns_resolution_fails(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,8 +533,10 @@ def test_webfetch_fails_closed_when_dns_resolution_fails(tool_context: ToolConte
         raise socket.gaierror("unresolvable")
 
     monkeypatch.setattr("voidcode.plugins.web.web_fetch.socket.getaddrinfo", fail)
-    with pytest.raises(ValueError, match="could not be resolved"):
-        _run(tool_context, FakeServices(), {"url": "http://unresolvable.example/page"})
+    result = _run(tool_context, FakeServices(), {"url": "http://unresolvable.example/page"})
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
+    assert "could not be resolved" in result.error
 
 
 @pytest.mark.parametrize("location", ["http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/"])

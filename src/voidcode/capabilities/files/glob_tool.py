@@ -6,16 +6,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
@@ -31,14 +32,27 @@ from .gitignore import GitIgnoreMatcher
 LIMIT = 100
 
 
-class GlobArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    pattern: str
-    path: str = "."
-    include_hidden: bool = True
-    respect_gitignore: bool = False
-    limit: int = Field(default=LIMIT, ge=1, le=MAX_RESULT_LIMIT)
+class GlobArgs(Arguments):
+    pattern: str = Field(description="The glob pattern to match files against")
+    path: str = Field(default=".", description="Directory to search; relative paths are based at the workspace root.")
+    include_hidden: bool = Field(
+        default=True,
+        description="Include hidden files and directories (name starts with '.'); defaults to true, matching grep.",
+    )
+    respect_gitignore: bool = Field(
+        default=False,
+        description=(
+            "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
+            ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
+            "defaults to false. Global excludes are not read."
+        ),
+    )
+    limit: int = Field(
+        default=LIMIT,
+        ge=1,
+        le=MAX_RESULT_LIMIT,
+        description="Maximum number of files to return after sorting newest first; defaults to 100.",
+    )
 
     @field_validator("pattern", "path")
     @classmethod
@@ -72,7 +86,9 @@ class GlobResultBody:
         return payload
 
 
-class GlobTool:
+class GlobTool(PydanticTool[GlobArgs]):
+    args_model = GlobArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="glob",
         icon=Icon(glyph="❋"),
@@ -82,33 +98,7 @@ class GlobTool:
             "at any depth; pass one explicitly as path to search inside it. Hidden entries are included and "
             ".gitignore is not applied unless you ask for it, matching grep's defaults."
         ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "The glob pattern to match files against"},
-                "path": {"type": "string", "description": "Directory to search; relative paths are based at the workspace root."},
-                "include_hidden": {
-                    "type": "boolean",
-                    "description": "Include hidden files and directories (name starts with '.'); defaults to true, matching grep.",
-                },
-                "respect_gitignore": {
-                    "type": "boolean",
-                    "description": (
-                        "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
-                        ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
-                        "defaults to false. Global excludes are not read."
-                    ),
-                },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 5000,
-                    "description": "Maximum number of files to return after sorting newest first; defaults to 100.",
-                },
-            },
-            "required": ["pattern"],
-            "additionalProperties": False,
-        },
+        input_schema=GlobArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )
@@ -183,15 +173,14 @@ class GlobTool:
         return collected(), matched_count > limit, None
 
     @expected_failures
-    def invoke(
+    def invoke_args(
         self,
-        call: ToolCall,
+        args: GlobArgs,
         *,
         context: ToolContext,
         services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
     ) -> ToolResult:
         workspace = context.require_workspace()
-        args = GlobArgs.model_validate(dict(call.arguments))
         pattern_value = args.pattern
         include_hidden, respect_gitignore, limit = args.include_hidden, args.respect_gitignore, args.limit
         workspace_root = workspace.resolve()

@@ -85,6 +85,40 @@ arguments against the registered schema before dispatch; a schema failure is
   `TextOutput`/`EmptyOutput`/`AttachmentOutput`); results cross only the
   storage/HTTP boundary as strict JSON (`sdk/codec.py`), never a plugin RPC.
 
+### Pydantic tool and command arguments
+
+`Arguments` is the strict, frozen argument base (`extra="forbid"`, no coercion).
+`PydanticTool[Args]` parses once and hands `invoke_args` the typed model;
+`PydanticCommand[Args]` does the same for commands. The admitted schema must
+equal the model's generated schema, so declaration and parsing cannot drift.
+
+```python
+from voidcode.sdk import Arguments, Field, PydanticTool, TextOutput, ToolCall, ToolDefinition, ToolSuccess
+
+
+class EchoArgs(Arguments):
+    text: str = Field(min_length=1, description="Text to echo.")
+
+
+class EchoTool(PydanticTool[EchoArgs]):
+    args_model = EchoArgs
+    definition = ToolDefinition(
+        name="echo",
+        description="Echo one string.",
+        input_schema=EchoArgs.model_json_schema(),
+    )
+
+    def invoke_args(self, args: EchoArgs, *, context, services):
+        return ToolSuccess("echo", output=TextOutput(args.text))
+```
+
+Use `NoArguments` for an explicitly empty object. A discriminated union can
+declare `args_adapter = TypeAdapter(ArgsUnion)` and publish
+`{"type": "object", **ArgsAdapter.json_schema()}`. Raw `Tool`/`Command`
+implementations remain available for dynamic contracts; they must declare an
+explicit object JSON Schema, which Core validates before dispatch. The bundled
+MCP proxy follows this rule for both its envelope and discovered descriptors.
+
 The model receives `TextOutput.text` as the authoritative selected page, not
 another copy of its `ToolBody`. The complete structured result is recoverable
 through the core-owned `result_reference`; the core publishes it before omitting

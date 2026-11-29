@@ -108,8 +108,9 @@ def _assert_single_result(result: ToolResult, source: str, item: WebSearchItem) 
 
 
 def test_websearch_tool_rejects_empty_query(tool_context: ToolContext) -> None:
-    with pytest.raises(ValueError):
-        _run_search(tool_context, {"query": "   "})
+    result = _run_search(tool_context, {"query": "   "})
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
 
 
 @pytest.mark.parametrize(
@@ -122,8 +123,9 @@ def test_websearch_tool_rejects_empty_query(tool_context: ToolContext) -> None:
     ],
 )
 def test_websearch_rejects_invalid_arguments_before_http(tool_context: ToolContext, arguments: dict[str, object]) -> None:
-    with pytest.raises(ValueError):
-        _run_search(tool_context, arguments)
+    result = _run_search(tool_context, arguments)
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
 
 
 def test_web_tool_descriptions_label_untrusted_content() -> None:

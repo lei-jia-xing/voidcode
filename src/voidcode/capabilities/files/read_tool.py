@@ -13,9 +13,10 @@ from io import DEFAULT_BUFFER_SIZE
 from pathlib import Path
 from typing import BinaryIO, ClassVar, NoReturn, final
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES, format_resource_text
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceContractError, ResourceReadRequest, ResourceUnavailable
@@ -26,9 +27,9 @@ from voidcode.sdk.tools import (
     ConfirmedStop,
     OpaqueToolBody,
     OutputBounds,
+    PydanticTool,
     ReadObservation,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -43,9 +44,7 @@ from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._common import resolve_workspace_path, validate_non_empty
 
 
-class ReadArgs(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
+class ReadArgs(Arguments):
     path: str = Field(description="File path or a resource URI.")
     offset: int | None = Field(
         default=None,
@@ -764,8 +763,10 @@ def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | ReadHas
 
 
 @final
-class ReadTool:
+class ReadTool(PydanticTool[ReadArgs]):
     """Read a regular file or a resource URI."""
+
+    args_model = ReadArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="read",
@@ -780,8 +781,7 @@ class ReadTool:
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        args = ReadArgs.model_validate(dict(call.arguments))
+    def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -122,23 +125,30 @@ class CronLoopCommand:
         )
 
 
-class CronListCommand:
+class _CronListArgs(Arguments):
+    offset: int = Field(default=0, ge=0)
+
+
+class CronListCommand(PydanticCommand[_CronListArgs]):
+    args_model = _CronListArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.list",
         description="Browse this session's scheduled prompts.",
-        argument_schema={"type": "object", "properties": {"offset": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
+        argument_schema=_CronListArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _CronListArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         try:
             state, _ = _store(services).load()
         except ValueError as exc:
             return CommandResult(status="error", error=f"Cron state is invalid: {exc}")
         entries = list(state.schedules.items())
-        offset = invocation.arguments.get("offset", 0)
-        if type(offset) is not int or not 0 <= offset <= len(entries):
+        offset = args.offset
+        if offset > len(entries):
             return CommandResult(status="error", error="Schedule list changed; reopen /loop list.")
         lines = [f"Schedules {offset}–{min(offset + 10, len(entries))} of {len(entries)}"]
         actions: list[dict[str, object]] = [{"label": "Create repeating prompt", "action": "loop", "prepare_input": True}]

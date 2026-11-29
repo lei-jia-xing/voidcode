@@ -16,16 +16,17 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Final, final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult, ProcessStream
 from voidcode.sdk.tools import (
     EmptyOutput,
     OutputBounds,
-    ToolCall,
+    PydanticTool,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -116,9 +117,7 @@ SHELL_EXEC_RESULT_SCHEMA: Mapping[str, object] = {
 }
 
 
-class ShellExecArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class ShellExecArgs(Arguments):
     timeout: int = Field(default=DEFAULT_TIMEOUT_SECONDS, ge=1, le=MAX_TIMEOUT_SECONDS, description="Timeout in seconds (max 600).")
     command: NonEmptyCommand = Field(description="Shell command to execute in the workspace.")
     description: OptionalDescription = Field(default=None, description="Human-readable description of the command.")
@@ -184,7 +183,9 @@ def _progress_sink(context: ToolContext) -> Callable[[ProcessStream, bytes], Non
 
 
 @final
-class ShellExecTool:
+class ShellExecTool(PydanticTool[ShellExecArgs]):
+    args_model = ShellExecArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="shell_exec",
         icon=Icon(glyph="⌁"),
@@ -195,9 +196,8 @@ class ShellExecTool:
     )
 
     @expected_failures
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: ShellExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
-        args = ShellExecArgs.model_validate(dict(call.arguments))
         command_text = args.command
         workspace_root = Path(workspace).resolve()
         if not workspace_root.is_dir():

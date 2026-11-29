@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -153,21 +154,23 @@ def model_panel(
     return "\n".join(lines), data
 
 
-class ProvidersCommand:
+class ProvidersCommand(PydanticCommand[NoArguments]):
     """Read-only ledger of the workspace provider configuration."""
+
+    args_model = NoArguments
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="providers",
         description="List configured providers with their shipped table row, catalog size.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
     )
 
     def __init__(self, facts: ProviderFacts) -> None:
         self._facts = facts
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = (invocation, services)
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation, services)
         output, data = providers_panel(self._facts)
         return CommandResult(status="ok", output=output, data=data)
 

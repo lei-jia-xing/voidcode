@@ -7,6 +7,7 @@ still applies: this package imports only the standard library plus
 ``pydantic``/``jsonschema``.
 """
 
+from .arguments import Arguments, NoArguments, validation_error_message
 from .ask import (
     AskAlreadyParked,
     AskAnswer,
@@ -78,6 +79,7 @@ from .commands import (
     CommandResult,
     ConfirmationRequest,
     ConfirmationUIType,
+    PydanticCommand,
 )
 from .foreground import (
     CompositionDraft,
@@ -242,6 +244,7 @@ from .tools import (
     MediaPart,
     OpaqueToolBody,
     OutputBounds,
+    PydanticTool,
     ReadObservation,
     TablePart,
     TextOutput,
@@ -265,6 +268,7 @@ from .tools import (
     denied_under_restriction,
     has_external_mutations,
     is_read_tier,
+    tool_input_validation_failure,
 )
 from .transcript import (
     ContextHistory,
@@ -315,6 +319,7 @@ from .views import (
 )
 
 __all__ = [
+    "Arguments",
     "BudgetExhaustion",
     "DIAGNOSTIC_DEPTH",
     "DIAGNOSTIC_ITEMS",
@@ -419,6 +424,7 @@ __all__ = [
     "ObservedDenial",
     "ObservedEffects",
     "ObservedFactKind",
+    "NoArguments",
     "OpaqueToolBody",
     "OutputBounds",
     "ParkError",
@@ -443,6 +449,8 @@ __all__ = [
     "ToolServices",
     "PluginView",
     "PluginViewDescriptor",
+    "PydanticCommand",
+    "PydanticTool",
     "ProcessHandle",
     "ProcessOutput",
     "ProcessResult",
@@ -594,8 +602,10 @@ __all__ = [
     "own_json_value",
     "parse_session_frame",
     "resolve_output_schema",
+    "tool_input_validation_failure",
     "try_validate_tool_body",
     "validate_tool_body",
     "validate_ask_answer",
     "validate_view_data",
+    "validation_error_message",
 ]

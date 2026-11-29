@@ -8,17 +8,17 @@ from itertools import islice
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -42,19 +42,30 @@ MAX_MATCHES = 200
 _MAX_LINE_CHARS = 64 * 1024
 
 
-class GrepArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    pattern: str
-    path: str = "."
-    regex: bool = False
-    ignore_case: bool = False
-    context: int = Field(default=0, ge=0, le=100)
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-    include_hidden: bool = True
-    respect_gitignore: bool = False
-    limit: int = Field(default=MAX_MATCHES, ge=1, le=MAX_RESULT_LIMIT)
+class GrepArgs(Arguments):
+    pattern: str = Field(description="Text to search for; treated literally unless regex=true.")
+    path: str = Field(default=".", description="File or directory to search, relative to the workspace; defaults to workspace root.")
+    regex: bool = Field(default=False, description="Treat pattern as a regular expression; defaults to false.")
+    ignore_case: bool = Field(default=False, description="Match case-insensitively; defaults to false.")
+    context: int = Field(default=0, ge=0, le=100, description="Number of surrounding lines per match (max 100).")
+    include: list[str] | None = Field(
+        default=None,
+        description="Optional glob filters for files to include; matches workspace-relative paths (so '*.py' matches at any depth).",
+    )
+    exclude: list[str] | None = Field(default=None, description="Optional glob filters for files to exclude.")
+    include_hidden: bool = Field(
+        default=True,
+        description="Include hidden files and directories (name starts with '.'); defaults to true, matching glob.",
+    )
+    respect_gitignore: bool = Field(
+        default=False,
+        description=(
+            "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
+            ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
+            "defaults to false. Global excludes are not read."
+        ),
+    )
+    limit: int = Field(default=MAX_MATCHES, ge=1, le=MAX_RESULT_LIMIT, description="Maximum matching lines to return; defaults to 200.")
 
     _non_empty = field_validator("pattern", "path", mode="after")(validate_non_empty)
     _glob_patterns = field_validator("include", "exclude", mode="after")(validate_glob_patterns)
@@ -107,7 +118,9 @@ class GrepResultBody:
         }
 
 
-class GrepTool:
+class GrepTool(PydanticTool[GrepArgs]):
+    args_model = GrepArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="grep",
         icon=Icon(glyph="⌕"),
@@ -119,37 +132,7 @@ class GrepTool:
             "applied unless you ask for it, matching glob's defaults. Files that are not UTF-8 text are skipped "
             "and reported."
         ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "Text to search for; treated literally unless regex=true."},
-                "path": {"type": "string", "description": "File or directory to search, relative to the workspace; defaults to workspace root."},
-                "regex": {"type": "boolean", "description": "Treat pattern as a regular expression; defaults to false."},
-                "ignore_case": {"type": "boolean", "description": "Match case-insensitively; defaults to false."},
-                "context": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Number of surrounding lines per match (max 100)."},
-                "include": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional glob filters for files to include; matches workspace-relative paths (so '*.py' matches at any depth).",
-                },
-                "exclude": {"type": "array", "items": {"type": "string"}, "description": "Optional glob filters for files to exclude."},
-                "include_hidden": {
-                    "type": "boolean",
-                    "description": "Include hidden files and directories (name starts with '.'); defaults to true, matching glob.",
-                },
-                "respect_gitignore": {
-                    "type": "boolean",
-                    "description": (
-                        "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
-                        ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
-                        "defaults to false. Global excludes are not read."
-                    ),
-                },
-                "limit": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "Maximum matching lines to return; defaults to 200."},
-            },
-            "required": ["pattern"],
-            "additionalProperties": False,
-        },
+        input_schema=GrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )
@@ -268,15 +251,14 @@ class GrepTool:
                 pass
 
     @expected_failures
-    def invoke(
+    def invoke_args(
         self,
-        call: ToolCall,
+        args: GrepArgs,
         *,
         context: ToolContext,
         services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
     ) -> ToolResult:
         workspace = context.require_workspace()
-        args = GrepArgs.model_validate(json_wire_object(call.arguments))
 
         workspace_root = workspace.resolve()
         try:

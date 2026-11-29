@@ -14,7 +14,16 @@ from typing import Final, Literal, NoReturn, TypeIs, get_args
 
 from pydantic import ValidationError
 
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDiagnosticKind, ToolDiagnostics, ToolFailure, ToolResult
+from voidcode.sdk.tools import (
+    TextOutput,
+    ToolCall,
+    ToolDefinition,
+    ToolDiagnosticKind,
+    ToolDiagnostics,
+    ToolFailure,
+    ToolResult,
+    tool_input_validation_failure,
+)
 
 #: Every reason a bundled tool attaches to its typed diagnostic details. The wire
 #: ``details`` object stays open; this alias types the value tools branch on.
@@ -142,34 +151,6 @@ def _call_from(args: Sequence[object], kwargs: Mapping[str, object]) -> ToolCall
     return None
 
 
-def _validation_failure(tool_name: str, exc: ValidationError) -> ToolFailure:
-    errors: list[dict[str, str]] = []
-    for item in exc.errors(include_url=False):
-        location = ".".join(str(part) for part in item.get("loc", ())) or "<arguments>"
-        errors.append(
-            {
-                "loc": location,
-                "msg": str(item.get("msg", "invalid value")),
-                "type": str(item.get("type", "value_error")),
-            }
-        )
-    first = errors[0]
-    message = f"{tool_name} rejected invalid arguments: {first['loc']}: {first['msg']}"
-    if len(errors) > 1:
-        message += f" (+{len(errors) - 1} more)"
-    return ToolFailure(
-        tool_name=tool_name,
-        error=message,
-        output=TextOutput(text=message),
-        diagnostics=ToolDiagnostics(
-            kind="tool_input_validation",
-            summary=message,
-            details={"reason": "invalid_arguments", "errors": errors[:8]},
-            guidance="Retry with arguments that satisfy the tool input schema.",
-        ),
-    )
-
-
 def expected_failures[**P](invoke: Callable[P, ToolResult]) -> Callable[P, ToolResult]:
     """Turn expected public-tool failures into typed results; programming errors still raise.
 
@@ -182,11 +163,18 @@ def expected_failures[**P](invoke: Callable[P, ToolResult]) -> Callable[P, ToolR
     @wraps(invoke)
     def boundary(*args: P.args, **kwargs: P.kwargs) -> ToolResult:
         call = _call_from(args, kwargs)
-        tool_name = call.tool_name if call is not None else getattr(invoke, "__name__", "tool")
+        owner = args[0] if args else kwargs.get("self")
+        definition = getattr(owner, "definition", None)
+        if call is not None:
+            tool_name = call.tool_name
+        elif isinstance(definition, ToolDefinition):
+            tool_name = definition.name
+        else:
+            tool_name = getattr(invoke, "__name__", "tool")
         try:
             return invoke(*args, **kwargs)
         except ValidationError as exc:
-            return _validation_failure(tool_name, exc)
+            return tool_input_validation_failure(tool_name, exc)
         except ToolDiagnosticError as exc:
             return ToolFailure(
                 tool_name=tool_name,

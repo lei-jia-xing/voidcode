@@ -12,18 +12,18 @@ from urllib.request import url2pathname
 
 from lsprotocol import converters as lsp_converters
 from lsprotocol import types as lsp_types
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ArtifactServices, PluginServices
 from voidcode.sdk.tools import (
     OpaqueToolBody,
     OutputBounds,
+    PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -113,70 +113,39 @@ def _bound_requester(manager: LspManager) -> LspRequester:
     return request
 
 
-class _LspArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class _LspArgs(Arguments):
+    operation: LspToolOperation = Field(
+        description=(
+            "LSP operation. Preferred names include diagnostics, goToDefinition, findReferences, hover, documentSymbol, "
+            "workspaceSymbol, goToImplementation, incomingCalls, and outgoingCalls."
+        )
+    )
+    path: str = Field(description="Workspace-relative file path used for target selection and server resolution.")
+    line: int | None = Field(default=None, ge=1, description="1-based line number as shown in editors. Required for position-based operations.")
+    character: int | None = Field(
+        default=None, ge=1, description="1-based character number as shown in editors. Required for position-based operations."
+    )
+    query: str | None = Field(default=None, description="Optional workspaceSymbol search query. Empty string requests all symbols.")
+    server: str | None = Field(default=None, description="Optional configured LSP server name.")
+    newName: str | None = Field(default=None, min_length=1, description="Replacement symbol name for rename.")
+    newPath: str | None = Field(default=None, min_length=1, description="Destination workspace-relative path for willRenameFiles.")
+    endLine: int | None = Field(default=None, ge=1, description="Optional 1-based end line for codeAction; defaults to line.")
+    endCharacter: int | None = Field(default=None, ge=1, description="Optional 1-based end character for codeAction; defaults to character.")
+    diagnostics: list[dict[str, object]] = Field(default_factory=list, description="Optional LSP diagnostics used as codeAction context.")
+    offset: int = Field(default=1, ge=1, description="1-based result page offset.")
+    limit: int = Field(default=50, ge=1, le=50, description="Maximum results to render per page.")
 
-    operation: LspToolOperation
-    path: str
-    line: int | None = Field(default=None, ge=1)
-    character: int | None = Field(default=None, ge=1)
-    query: str | None = None
-    server: str | None = None
-    newName: str | None = Field(default=None, min_length=1)
-    newPath: str | None = Field(default=None, min_length=1)
-    endLine: int | None = Field(default=None, ge=1)
-    endCharacter: int | None = Field(default=None, ge=1)
-    diagnostics: list[dict[str, object]] = Field(default_factory=list)
-    offset: int = Field(default=1, ge=1)
-    limit: int = Field(default=50, ge=1, le=50)
 
-
-class LspTool:
+class LspTool(PydanticTool[_LspArgs]):
     """Filesystem-nonmutating adapter over the plugin-owned LSP manager; this class also owns the invocation schema/effects."""
+
+    args_model = _LspArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="lsp",
         icon=Icon(glyph="λ"),
         description="LSP client for basic code intelligence lookups.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "operation": {
-                    "type": "string",
-                    "enum": list(_LSP_OPERATIONS),
-                    "description": (
-                        "LSP operation. Preferred names include diagnostics, goToDefinition, findReferences, hover, documentSymbol, "
-                        "workspaceSymbol, goToImplementation, incomingCalls, and outgoingCalls."
-                    ),
-                },
-                "path": {"type": "string", "description": "Workspace-relative file path used for target selection and server resolution."},
-                "line": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "1-based line number as shown in editors. Required for position-based operations.",
-                },
-                "character": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "1-based character number as shown in editors. Required for position-based operations.",
-                },
-                "query": {"type": "string", "description": "Optional workspaceSymbol search query. Empty string requests all symbols."},
-                "server": {"type": "string", "description": "Optional configured LSP server name."},
-                "newName": {"type": "string", "minLength": 1, "description": "Replacement symbol name for rename."},
-                "newPath": {"type": "string", "minLength": 1, "description": "Destination workspace-relative path for willRenameFiles."},
-                "endLine": {"type": "integer", "minimum": 1, "description": "Optional 1-based end line for codeAction; defaults to line."},
-                "endCharacter": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional 1-based end character for codeAction; defaults to character.",
-                },
-                "diagnostics": {"type": "array", "items": {"type": "object"}, "description": "Optional LSP diagnostics used as codeAction context."},
-                "offset": {"type": "integer", "minimum": 1, "default": 1, "description": "1-based result page offset."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50, "description": "Maximum results to render per page."},
-            },
-            "required": ["operation", "path"],
-            "additionalProperties": False,
-        },
+        input_schema=_LspArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )
@@ -213,11 +182,9 @@ class LspTool:
     def _request_failure(self, exc: ValueError) -> ToolFailure:
         return ToolFailure(tool_name=self.definition.name, error=str(exc))
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-
+    def invoke_args(self, args: _LspArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
         requester = self._requester
-        args = _LspArgs.model_validate(json_wire_object(call.arguments))
         file_path = args.path
         line_value, character_value = args.line, args.character
         query, server, new_name, new_path = args.query, args.server, args.newName, args.newPath
