@@ -10,6 +10,7 @@ from voidcode.capabilities.agent_queries import AgentDefinition
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import ChildOutcome, ChildServices, ChildSpawnIncomplete, HistoryServices, PluginServices
 from voidcode.sdk.tools import (
     PydanticTool,
@@ -132,7 +133,12 @@ TASK_BATCH_DESCRIPTION = (
 )
 
 
-class TaskTool:
+class TaskTool(PydanticTool[TaskArgsModel]):
+    args_model = TaskArgsModel
+
+    def argument_schema(self) -> dict[str, object]:
+        return json_wire_object(self.definition.input_schema)
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="task",
         icon=Icon(glyph="⧉"),
@@ -243,6 +249,13 @@ class TaskTool:
         if args.operation is not None:
             return self._control(args, state, context, services)
         return self._spawn(args, state, version, context, services)
+
+    def invoke_args(self, args: TaskArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        return self.invoke(
+            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True)),
+            context=context,
+            services=services,
+        )
 
     def _spawn(self, args: TaskArgsModel, state: DelegationState, version: int, context: ToolContext, services: PluginServices) -> ToolResult:
         prompt = args.prompt or ""
@@ -622,7 +635,12 @@ class TaskTool:
         )
 
 
-class TaskBatchTool:
+class TaskBatchTool(PydanticTool[BatchArgsModel]):
+    args_model = BatchArgsModel
+
+    def argument_schema(self) -> dict[str, object]:
+        return json_wire_object(self.definition.input_schema)
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="task_batch",
         icon=Icon(glyph="⧉"),
@@ -706,6 +724,13 @@ class TaskBatchTool:
         if args.operation is not None:
             return self._group_output(args.parallel_group_id or "", state, context, services)
         return self._spawn_group(args.tasks, state, version, context, services, shared_context=args.context)
+
+    def invoke_args(self, args: BatchArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        return self.invoke(
+            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True)),
+            context=context,
+            services=services,
+        )
 
     def _spawn_group(
         self,
