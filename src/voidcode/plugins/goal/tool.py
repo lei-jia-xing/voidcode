@@ -5,17 +5,16 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, replace
-from typing import ClassVar
+from typing import ClassVar, Literal
 from uuid import uuid4
 
-from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -67,7 +66,18 @@ class GetGoalTool(PydanticTool[NoArguments]):
         )
 
 
-class CreateGoalTool:
+class _CreateGoalArgs(Arguments):
+    objective: str
+    token_budget: int | None = None
+
+
+class _UpdateGoalArgs(Arguments):
+    status: Literal["complete", "blocked"]
+
+
+class CreateGoalTool(PydanticTool[_CreateGoalArgs]):
+    args_model = _CreateGoalArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="create_goal",
         icon=Icon(glyph="◎"),
@@ -76,35 +86,12 @@ class CreateGoalTool:
             "do not infer goals from ordinary tasks. Set token_budget only when an explicit token budget "
             "is requested. Fails if an unfinished goal exists; use update_goal only for status."
         ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "objective": {
-                    "type": "string",
-                    "description": (
-                        "Required. The concrete objective to start pursuing. This starts a new active "
-                        "goal when no goal exists or replaces the current goal when it is complete."
-                    ),
-                },
-                "token_budget": {
-                    "type": "integer",
-                    "description": "Positive token budget for the new goal. Omit unless explicitly requested.",
-                },
-            },
-            "required": ["objective"],
-            "additionalProperties": False,
-        },
+        input_schema=_CreateGoalArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
 
-    def invoke(
-        self,
-        call: ToolCall,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
+    def invoke_args(self, args: _CreateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         existing, version = _store(services).load()
 
         if existing is not None and existing.status != "complete":
@@ -114,26 +101,22 @@ class CreateGoalTool:
                 output=TextOutput("cannot create a new goal because this thread has an unfinished goal; complete the existing goal first"),
             )
 
-        args = call.arguments
-        raw_objective = args.get("objective")
-        if not isinstance(raw_objective, str) or not raw_objective.strip():
+        objective = args.objective
+        if not isinstance(objective, str) or not objective.strip():
             return ToolFailure(
                 tool_name=self.definition.name,
                 error="goal objective must not be empty",
                 output=TextOutput("goal objective must not be empty"),
             )
-        objective = raw_objective
 
-        raw_budget = args.get("token_budget")
-        token_budget: int | None = None
-        if raw_budget is not None:
-            if not isinstance(raw_budget, int) or isinstance(raw_budget, bool) or raw_budget <= 0:
+        token_budget = args.token_budget
+        if token_budget is not None:
+            if isinstance(token_budget, bool) or token_budget <= 0:
                 return ToolFailure(
                     tool_name=self.definition.name,
                     error="goal budgets must be positive when provided",
                     output=TextOutput("goal budgets must be positive when provided"),
                 )
-            token_budget = raw_budget
         usage_report = services.get_usage()
         start_seq = usage_report.through_sequence
         now = int(time.time() * 1000)
@@ -167,7 +150,9 @@ class CreateGoalTool:
         )
 
 
-class UpdateGoalTool:
+class UpdateGoalTool(PydanticTool[_UpdateGoalArgs]):
+    args_model = _UpdateGoalArgs
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="update_goal",
         icon=Icon(glyph="◎"),
@@ -178,34 +163,12 @@ class UpdateGoalTool:
             "goal turns, counting the original/user-triggered turn and any automatic continuations, and the agent "
             "cannot make meaningful progress without user input or an external-state change."
         ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "status": {
-                    "type": "string",
-                    "enum": ["complete", "blocked"],
-                    "description": (
-                        "Required. Set to complete only when the objective is achieved and no required work remains. "
-                        "Set to blocked only after the same blocking condition has recurred for at least three "
-                        "consecutive goal turns and the agent is at an impasse. After a previously blocked goal "
-                        "is resumed, the resumed run starts a fresh blocked audit."
-                    ),
-                },
-            },
-            "required": ["status"],
-            "additionalProperties": False,
-        },
+        input_schema=_UpdateGoalArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
 
-    def invoke(
-        self,
-        call: ToolCall,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
+    def invoke_args(self, args: _UpdateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         current, version = _store(services).load()
         if current is None:
             return ToolFailure(
@@ -214,7 +177,7 @@ class UpdateGoalTool:
                 output=TextOutput("cannot update goal because this thread has no goal"),
             )
 
-        status = call.arguments.get("status")
+        status = args.status
         if status not in {"complete", "blocked"}:
             return ToolFailure(
                 tool_name=self.definition.name,
