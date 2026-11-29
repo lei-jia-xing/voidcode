@@ -35,7 +35,7 @@ RESETTING_OPS: frozenset[TodoOp] = frozenset({TodoOp.INIT, TodoOp.RM})
 @dataclass(frozen=True, slots=True)
 class _TodoArgs:
     op: TodoOp
-    list_: tuple[object, ...] | None = None
+    list_: list[object] | tuple[object, ...] | None = None
     task: str | None = None
     task_id: str | None = None
     phase: str | None = None
@@ -52,7 +52,7 @@ def _optional_str(value: object, *, field: str) -> str | None:
 
 
 def _item_strings(raw_items: object) -> tuple[str, ...]:
-    if not isinstance(raw_items, tuple):
+    if not isinstance(raw_items, (list, tuple)):
         raise ValueError("todo items must be an array")
     items: list[str] = []
     for item in raw_items:
@@ -72,7 +72,7 @@ def parse_args(arguments: Mapping[str, object]) -> _TodoArgs:
     except ValueError as exc:
         raise ValueError(f"todo op must be one of {', '.join(op.value for op in TodoOp)}") from exc
     raw_list = arguments.get("list")
-    if raw_list is not None and not isinstance(raw_list, tuple):
+    if raw_list is not None and not isinstance(raw_list, (list, tuple)):
         raise ValueError("todo list must be an array")
     raw_items = arguments.get("items")
     task_id = _optional_str(arguments.get("task_id"), field="task_id")

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import PydanticTool, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 from . import limits
 from .models import TodoPhase, TodoSummary, todo_summary
@@ -52,7 +56,21 @@ TODO_DESCRIPTION = (
 )
 
 
-class TodoTool:
+class _TodoToolArgs(Arguments):
+    op: Any = None
+    list_: Any = Field(default=None, alias="list")
+    task: Any = None
+    phase: Any = None
+    items: Any = None
+    reason: Any = None
+
+
+class TodoTool(PydanticTool[_TodoToolArgs]):
+    args_model = _TodoToolArgs
+
+    def argument_schema(self) -> dict[str, Any]:
+        return json_wire_object(self.definition.input_schema)
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="todo",
         icon=Icon(glyph="☑"),
@@ -117,17 +135,17 @@ class TodoTool:
         replay_policy="never",
     )
 
-    def invoke(
+    def invoke_args(
         self,
-        call: ToolCall,
+        args: _TodoToolArgs,
         *,
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
         context.require_session_id()
         try:
-            args = parse_args(call.arguments)
-            change = apply_and_store(args, services)
+            parsed = parse_args(args.model_dump(by_alias=True))
+            change = apply_and_store(parsed, services)
         except ValueError as exc:
             message = str(exc)
             return ToolFailure(tool_name=self.definition.name, error=message, output=TextOutput(text=message))
@@ -135,11 +153,11 @@ class TodoTool:
         phases = list(change.state.phases)
         return ToolSuccess(
             tool_name=self.definition.name,
-            output=TextOutput(render_phases(phases, args.op, original=change.original, format="tool")),
+            output=TextOutput(render_phases(phases, parsed.op, original=change.original, format="tool")),
             body=TodoResultBody(
                 phases=tuple(phases),
                 summary=todo_summary(phases),
-                op=args.op,
+                op=parsed.op,
                 mutated=change.mutated,
             ),
         )
