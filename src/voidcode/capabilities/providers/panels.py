@@ -6,7 +6,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from voidcode.sdk.arguments import NoArguments
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import HistoryServices, PluginServices
@@ -175,13 +177,19 @@ class ProvidersCommand(PydanticCommand[NoArguments]):
         return CommandResult(status="ok", output=output, data=data)
 
 
-class ModelCommand:
+class _ModelArgs(Arguments):
+    provider: str | None = Field(default=None, min_length=1)
+
+
+class ModelCommand(PydanticCommand[_ModelArgs]):
     """Read-only model and provider-catalog lookup."""
+
+    args_model = _ModelArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="model",
         description="Show the session model or list a provider's catalog models.",
-        argument_schema={"type": "object", "properties": {"provider": {"type": "string"}}, "additionalProperties": False},
+        argument_schema=_ModelArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
     )
 
@@ -190,9 +198,10 @@ class ModelCommand:
         self._providers = {provider.name: provider for provider in providers}
         self._configured = frozenset(item.name for item in facts.configured)
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw = invocation.arguments.get("provider")
-        if raw is not None and (not isinstance(raw, str) or not raw.strip()):
+    def invoke_args(self, args: _ModelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw = args.provider
+        if raw is not None and not raw.strip():
             return CommandResult(status="error", error="provider must be a non-empty provider id")
         available_models = None
         if isinstance(raw, str):
