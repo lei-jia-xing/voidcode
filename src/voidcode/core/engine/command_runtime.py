@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 import jsonschema
+from pydantic import ValidationError
 
+from ...sdk.arguments import NoArguments
+from ...sdk.client import ResumeSpec
 from ...sdk.commands import CommandDescriptor, CommandResult, ConfirmationRequest
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
@@ -45,6 +48,7 @@ from ..storage.store import (
     StaleRevision,
     StoreConflict,
 )
+from ._arguments import ResumeCommandArgs, RunCommandArgs, ShowCommandArgs
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -133,13 +137,7 @@ class CommandHost(Protocol):
 
     def run(self, prompt: str, *, session_id: str) -> CoreResult: ...
 
-    def resume(
-        self,
-        session_id: str,
-        *,
-        approval_request_id: str | None = None,
-        decision: Literal["allow", "deny"] | None = None,
-    ) -> CoreResult: ...
+    def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
 
     def show(self, session_id: str, *, events: bool = False) -> dict[str, object]: ...
 
@@ -364,45 +362,28 @@ class CommandRuntime:
             )
 
     def _invoke_core(self, plan: CommandPlan) -> CommandOutcome:
-        descriptor = plan.descriptor
-        if descriptor.argument_schema:
-            try:
-                jsonschema.Draft202012Validator(json_wire_object(descriptor.argument_schema)).validate(json_wire_object(plan.arguments))
-            except jsonschema.ValidationError as val_err:
-                return CommandOutcome(CommandResult(status="error", error=f"Command arguments failed schema: {val_err.message}"))
-        match descriptor.name:
-            case "run":
-                prompt = plan.arguments["prompt"]
-                if not isinstance(prompt, str):
-                    return CommandOutcome(CommandResult(status="error", error="Command arguments failed schema: prompt must be a string"))
-                return CommandOutcome(core_command_result(self._host.run(prompt, session_id=plan.session.session_id)))
-            case "resume":
-                request_id = plan.arguments.get("approval_request_id")
-                decision_raw = plan.arguments.get("decision")
-                decision: Literal["allow", "deny"] | None = None
-                if decision_raw is not None:
-                    if decision_raw not in ("allow", "deny"):
-                        return CommandOutcome(CommandResult(status="error", error="Command arguments failed schema: decision must be allow or deny"))
-                    decision = "allow" if decision_raw == "allow" else "deny"
-                return CommandOutcome(
-                    core_command_result(
-                        self._host.resume(
-                            plan.session.session_id,
-                            approval_request_id=str(request_id) if request_id is not None else None,
-                            decision=decision,
-                        )
-                    )
-                )
-            case "show":
-                return CommandOutcome(
-                    CommandResult(status="ok", data=self._host.show(plan.session.session_id, events=bool(plan.arguments.get("events", False))))
-                )
-            case "status":
-                return CommandOutcome(self._host.command_status(plan.session))
-            case "help":
-                return CommandOutcome(self._host.command_help())
-            case name:
-                raise ValueError(f"Unknown core command: {name}")
+        try:
+            match plan.descriptor.name:
+                case "run":
+                    run_args = RunCommandArgs.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(core_command_result(self._host.run(run_args.prompt, session_id=plan.session.session_id)))
+                case "resume":
+                    resume_args = ResumeCommandArgs.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(core_command_result(self._host.resume(plan.session.session_id, resume_args.to_spec())))
+                case "show":
+                    show_args = ShowCommandArgs.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(CommandResult(status="ok", data=self._host.show(plan.session.session_id, events=show_args.events)))
+                case "status":
+                    NoArguments.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(self._host.command_status(plan.session))
+                case "help":
+                    NoArguments.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(self._host.command_help())
+                case name:
+                    raise ValueError(f"Unknown core command: {name}")
+        except ValidationError as exc:
+            detail = exc.errors(include_url=False)[0].get("msg", "invalid value")
+            return CommandOutcome(CommandResult(status="error", error=f"Command arguments failed schema: {detail}"))
 
     def _invoke_plugin(self, plan: CommandPlan) -> CommandOutcome:
         denial = self._plugin_denial(plan)

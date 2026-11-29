@@ -22,6 +22,7 @@ from voidcode.plugins.btw.btw_plugin import (
     MAX_ANSWER_BYTES,
     MAX_QUESTION_BYTES,
 )
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnRequest
@@ -269,7 +270,7 @@ def test_btw_uses_complete_context_while_tool_approval_is_pending(tmp_path: Path
 
         # The parked run must resume and complete after the side-query events landed.
         request_id = str(main.pending_approval["request_id"])
-        resumed = core.resume(session_id, approval_request_id=request_id, decision="allow")
+        resumed = core.resume(session_id, ResumeSpec(approval_request_id=request_id, decision="allow"))
         assert resumed.status == "completed"
         assert resumed.output == "main finished"
         resumed_messages = _messages(server.requests[2])

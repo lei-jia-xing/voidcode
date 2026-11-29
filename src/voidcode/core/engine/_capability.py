@@ -20,43 +20,32 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolDefinition, ToolEffect
 from ..activation import Admission, ExecutionConfig
 from ..plugins import PluginRuntime
+from ._arguments import NoArguments, ReloadToolArgs, ResumeCommandArgs, RunCommandArgs, ShowCommandArgs
 
 _CORE_COMMAND_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], bool], ...] = (
     (
         "run",
         "Run an agent turn with a user prompt",
-        {
-            "type": "object",
-            "properties": {"prompt": {"type": "string", "minLength": 1, "maxLength": 65536}},
-            "required": ["prompt"],
-            "additionalProperties": False,
-        },
+        RunCommandArgs.model_json_schema(),
         (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
         True,
     ),
     (
         "resume",
         "Resume a paused session (approval or interrupted)",
-        {
-            "type": "object",
-            "properties": {
-                "approval_request_id": {"type": "string", "minLength": 1},
-                "decision": {"enum": ["allow", "deny"]},
-            },
-            "additionalProperties": False,
-        },
+        ResumeCommandArgs.model_json_schema(),
         (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
         True,
     ),
     (
         "show",
         "Show session state, checkpoint, and events",
-        {"type": "object", "properties": {"events": {"type": "boolean"}}, "additionalProperties": False},
+        ShowCommandArgs.model_json_schema(),
         (ToolEffect.READ,),
         False,
     ),
-    ("status", "Show workspace status", {"type": "object", "additionalProperties": False}, (ToolEffect.READ,), False),
-    ("help", "Show available commands and documentation", {"type": "object", "additionalProperties": False}, (ToolEffect.READ,), False),
+    ("status", "Show workspace status", NoArguments.model_json_schema(), (ToolEffect.READ,), False),
+    ("help", "Show available commands and documentation", NoArguments.model_json_schema(), (ToolEffect.READ,), False),
 )
 
 #: Tools the core itself dispatches. A plugin can never shadow these names.
@@ -65,11 +54,7 @@ _CORE_TOOL_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, 
         "core_reload",
         "Request that the configured plugins be re-admitted as a new capability revision. This only stages the "
         "request: the switch happens after the current tool batch finishes, and it needs user approval first.",
-        {
-            "type": "object",
-            "properties": {"reason": {"type": "string", "maxLength": 500}},
-            "additionalProperties": False,
-        },
+        ReloadToolArgs.model_json_schema(),
         (ToolEffect.EXECUTE,),
         Icon(glyph="↻"),
     ),
@@ -80,7 +65,7 @@ RELOAD_COMMAND_NAME = "core.reload"
 _RELOAD_COMMAND_SPEC: tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], bool] = (
     RELOAD_COMMAND_NAME,
     "Re-admit the configured plugin sources and switch this workspace to the new capability revision.",
-    {"type": "object", "properties": {}, "additionalProperties": False},
+    NoArguments.model_json_schema(),
     (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
     True,
 )

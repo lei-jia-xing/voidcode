@@ -11,6 +11,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.sdk.client import ResumeSpec
 
 _REVIEW_SCRIPT = '''"""Parallel review then summary: the first configured example workflow."""
 
@@ -353,7 +354,7 @@ def test_approval_park_then_resume_completes_without_new_child(tmp_path: Path) -
         approvals = [e for e in core.store.events(child_id) if e.event_type == "core.approval_requested"]
         assert len(approvals) == 1
         request_id = approvals[0].payload["request_id"]
-        resumed_child = core.resume(child_id, approval_request_id=request_id, decision="allow")
+        resumed_child = core.resume(child_id, ResumeSpec(approval_request_id=request_id, decision="allow"))
         assert resumed_child.status == "completed", resumed_child.error
         resumed = _invoke(core, session_id, "workflow.resume", {"run_id": run_id})
         assert resumed.status == "ok", resumed

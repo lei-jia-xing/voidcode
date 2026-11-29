@@ -20,6 +20,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import ConfirmedStop, ToolFailure
 
@@ -516,7 +517,7 @@ def test_background_tool_approval_is_responsive_and_reports_actual_result(tmp_pa
             # A normal Core command remains available while the action driver waits without a lease.
             ping = core.invoke_command("parent", "wait_status", {"action_id": action_id}, expected_revision=core.revision_id)
             assert ping.status == "ok"
-            resumed = core.resume("parent", approval_request_id=str(approval.payload["request_id"]), decision=decision)
+            resumed = core.resume("parent", ResumeSpec(approval_request_id=str(approval.payload["request_id"]), decision=decision))
             assert resumed.status == "completed", resumed.error
             _wait_for(
                 lambda: (
@@ -550,7 +551,7 @@ def test_queued_background_request_progresses_after_earlier_approval(tmp_path: P
             )
             approvals = [event for event in _events(core, "parent") if event.event_type == EventType.APPROVAL_REQUESTED]
             assert approvals[0].payload["call"]["arguments"]["path"] == "one.txt"
-            first_resume = core.resume("parent", approval_request_id=str(approvals[0].payload["request_id"]), decision="allow")
+            first_resume = core.resume("parent", ResumeSpec(approval_request_id=str(approvals[0].payload["request_id"]), decision="allow"))
             assert first_resume.status == "waiting", first_resume.error
             _wait_for(
                 lambda: len([event for event in _events(core, "parent") if event.event_type == EventType.APPROVAL_REQUESTED]) == 2,
@@ -558,7 +559,7 @@ def test_queued_background_request_progresses_after_earlier_approval(tmp_path: P
             )
             approvals = [event for event in _events(core, "parent") if event.event_type == EventType.APPROVAL_REQUESTED]
             assert approvals[1].payload["call"]["arguments"]["path"] == "two.txt"
-            second_resume = core.resume("parent", approval_request_id=str(approvals[1].payload["request_id"]), decision="allow")
+            second_resume = core.resume("parent", ResumeSpec(approval_request_id=str(approvals[1].payload["request_id"]), decision="allow"))
             assert second_resume.status == "completed", second_resume.error
             _wait_for(
                 lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "completed",
@@ -592,7 +593,7 @@ def test_cancel_disarms_pending_background_approval_and_rejects_late_allow(tmp_p
                 what="action cancellation",
             )
             with pytest.raises(ValueError, match="no resumable checkpoint"):
-                core.resume("parent", approval_request_id=str(approval.payload["request_id"]), decision="allow")
+                core.resume("parent", ResumeSpec(approval_request_id=str(approval.payload["request_id"]), decision="allow"))
             assert target.read_text(encoding="utf-8") == "branch-token=ALPHA\n"
             terminal = [event for event in _events(core, "parent") if event.event_type == EventType.TOOL_DEFERRED_CANCELLED]
             assert any(event.payload.get("status") == "cancelled" for event in terminal)
@@ -661,8 +662,10 @@ def test_cancel_stale_proposal_preserves_other_background_approval(tmp_path: Pat
                 assert proposal_ready.wait(timeout=30), "cancel proposal was not built"
                 resumed_a = core.resume(
                     "parent",
-                    approval_request_id=str(approval_a.payload["request_id"]),
-                    decision="deny",
+                    ResumeSpec(
+                        approval_request_id=str(approval_a.payload["request_id"]),
+                        decision="deny",
+                    ),
                 )
                 assert resumed_a.status != "waiting", resumed_a.error
 
@@ -692,8 +695,10 @@ def test_cancel_stale_proposal_preserves_other_background_approval(tmp_path: Pat
 
                 resumed_b = core.resume(
                     "parent",
-                    approval_request_id=str(approval_b.payload["request_id"]),
-                    decision="allow",
+                    ResumeSpec(
+                        approval_request_id=str(approval_b.payload["request_id"]),
+                        decision="allow",
+                    ),
                 )
                 assert resumed_b.status == "completed", resumed_b.error
                 assert second_path.read_text(encoding="utf-8") == "branch-token=BRANCHED\n"
@@ -949,6 +954,7 @@ import time
 from pathlib import Path
 from voidcode.bootstrap import open_core
 from voidcode.core.events import EventType
+from voidcode.sdk.client import ResumeSpec
 workspace = Path(__import__('sys').argv[1])
 state = Path(__import__('sys').argv[2])
 core = open_core(workspace, state_dir=state)
@@ -976,8 +982,10 @@ while True:
     time.sleep(0.02)
 core.resume(
     'parent',
-    approval_request_id=str(approvals[0].payload['request_id']),
-    decision='allow',
+    ResumeSpec(
+        approval_request_id=str(approvals[0].payload['request_id']),
+        decision='allow',
+    ),
 )
 while True:
     approvals = [

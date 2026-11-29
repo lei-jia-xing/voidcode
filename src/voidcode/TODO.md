@@ -10,6 +10,22 @@
   - [x] bare CLI 交互式启动异常已改为向 stderr 打印明文错误，不再输出裸 JSON。
   - 不再在 CLI 新增 `init` / `doctor`：首次运行配置引导与完整诊断属于未来 TUI 的能力，将在 TUI 中实现。
 
+## P1：整仓可维护性重构
+
+从 `resume` 请求和工具分派两条调用链开始，再推进到状态读取、事件消费和其余插件。目标是让内部函数直接接收含义明确的类型，减少重复校验、运行时判型和异常转换。子系统工作见 [Core](core/TODO.md)、[SDK](sdk/TODO.md)、[插件](plugins/TODO.md) 和 [TUI](tui/TODO.md) 的 TODO。
+
+- [x] **统一 `resume` 的入口校验与内部类型。** 贯通 CLI、RPC、本地客户端到 Core 的审批与预算提交。用 Pydantic v2 在输入边界声明共享字段约束，内部用不可变类型表达审批决定和预算扩展。依赖会话状态的审批与预算判断由 Core 负责。
+  - `ResumeSpec`/`ResumeRequest` 是严格冻结的共享模型；CLI 在 `open_core` 前校验，RPC、本地客户端与 Core 不再各自复制规则。审批与根预算扩展在 Core 边界提取为 `ApprovalDecision`/`RootActionExtension`，会话、checkpoint、grant idempotency 与治理检查仍由 Core 持有。
+- [ ] **重写工具与命令的调用契约。** 先拆掉 `return_outcome` 控制返回形状的接口，让 Core 的执行入口始终接收带暂存变更的结果，参数拒绝也进入同一结果类型。内置工具和命令从同一份参数声明派生 schema 和解析逻辑，处理函数直接接收已解析的参数。动态工具在注册时明确声明其 JSON Schema 输入契约。
+  - [x] 删除 `return_outcome`：`PluginRuntime.invoke` 始终返回 `ToolInvocationOutcome`，schema 拒绝、取消、抛错与正常返回共享同一形状。
+  - [x] 新增 `Arguments`/`NoArguments`/`PydanticTool`/`PydanticCommand`，支持模型与 `TypeAdapter` union；admission 强制 schema 与声明一致。13 个工具、首批命令和 Core 保留命令/`core_reload` 已迁移，handler 直接接收解析后的参数。
+  - [ ] 继续迁移复杂操作 union 与其余官方命令；动态工具沿用显式对象 JSON Schema，MCP envelope 与 discovered descriptor 已分别声明，后续再收敛通用注册适配层。
+- [ ] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
+- [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
+- [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
+- [ ] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。
+- [ ] **按可观察行为验收每批迁移。** 迁移完调用方后删除旧路径并运行 `mise run check`。覆盖 CLI/RPC 契约、参数拒绝与错误分类、只读批次的提交顺序、取消、SQLite v6 旧会话的打开与恢复，以及插件接入。用删掉的重复规则和调用层评价进展，用 `isinstance` 的分布定位下一批候选。
+
 ## P1：配置迁移、CLI 完整度与前端清理
 
 - [x] **彻底移除 Web 前端（`frontend/`、静态包分发与前端 CI/hook）。**

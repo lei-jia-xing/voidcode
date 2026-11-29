@@ -17,6 +17,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import PluginStateRow, SqliteStore
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.json_values import json_wire_object
 
 PLUGIN_ID = "reload-fixture"
@@ -232,7 +233,7 @@ def test_activation_is_blocked_by_a_waiting_session(tmp_path: Path) -> None:
 
         # Nothing was cancelled: the parked approval still resolves and completes on v1.
         approval = next(event for event in _events(core, parked.session_id) if event.event_type == "core.approval_requested")
-        resumed = core.resume(parked.session_id, approval_request_id=approval.payload["request_id"], decision="allow")
+        resumed = core.resume(parked.session_id, ResumeSpec(approval_request_id=approval.payload["request_id"], decision="allow"))
         assert resumed.status == "completed"
         assert _tool_outputs(core, parked.session_id)[0] == "probe=v1"
 
@@ -464,7 +465,10 @@ def test_prepared_approval_target_ignores_later_source_edits(tmp_path: Path) -> 
         pinned = str(approval_payload["target_revision_id"])
         # ...so a later workspace edit cannot change what the user approved.
         write_reload_plugin(source, tool_output="v3")
-        assert core.resume(session.session_id, approval_request_id=str(approval_payload["request_id"]), decision="allow").status == "completed"
+        assert (
+            core.resume(session.session_id, ResumeSpec(approval_request_id=str(approval_payload["request_id"]), decision="allow")).status
+            == "completed"
+        )
         assert core.revision_id == pinned
 
 

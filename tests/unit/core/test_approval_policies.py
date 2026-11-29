@@ -11,6 +11,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
+from voidcode.sdk.client import ResumeSpec
 
 
 def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, object]:
@@ -64,7 +65,7 @@ def test_grant_approval_policy_auto_approves_future_calls(tmp_path: Path) -> Non
             request_id = res.pending_approval["request_id"]
 
             # 2. Resume with allow AND grant_session_policy=True
-            res2 = core.resume(res.session_id, approval_request_id=request_id, decision="allow", grant_session_policy=True)
+            res2 = core.resume(res.session_id, ResumeSpec(approval_request_id=request_id, decision="allow", grant_session_policy=True))
             # The second write tool call should be AUTO-APPROVED by the session policy, so the run completes!
             assert res2.status == "completed", res2.error
             assert (workspace / "file1.txt").exists()
@@ -102,7 +103,10 @@ def test_deny_with_reason_reports_to_model(tmp_path: Path) -> None:
             request_id = res.pending_approval["request_id"]
 
             # Resume with deny and custom reason
-            res2 = core.resume(res.session_id, approval_request_id=request_id, decision="deny", reason="file is protected by policy")
+            res2 = core.resume(
+                res.session_id,
+                ResumeSpec(approval_request_id=request_id, decision="deny", reason="file is protected by policy"),
+            )
             assert res2.status == "completed", res2.error
             assert not (workspace / "dangerous.txt").exists()
 
@@ -140,9 +144,11 @@ def test_approval_policy_operations_enforce_workspace_ownership(tmp_path: Path) 
             assert res.pending_approval is not None
             res2 = core_a.resume(
                 res.session_id,
-                approval_request_id=res.pending_approval["request_id"],
-                decision="allow",
-                grant_session_policy=True,
+                ResumeSpec(
+                    approval_request_id=res.pending_approval["request_id"],
+                    decision="allow",
+                    grant_session_policy=True,
+                ),
             )
             assert res2.status == "completed"
             assert len(core_a.list_approval_policies(res.session_id)) == 1

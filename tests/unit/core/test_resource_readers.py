@@ -19,7 +19,7 @@ from voidcode.core.services import RuntimeServices
 from voidcode.core.storage.store import SqliteStore
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadRequest
-from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 FILES_ROOT = Path("src/voidcode/plugins/files").resolve()
 
@@ -91,9 +91,9 @@ def harness(tmp_path: Path):
             yield runtime, store, context
 
 
-def _read(harness, path: str, **arguments: object):
+def _read(harness, path: str, **arguments: object) -> ToolResult:
     runtime, _store, context = harness
-    return runtime.invoke(ToolCall(tool_name="read", arguments={"path": path, **arguments}), context=context)
+    return runtime.invoke(ToolCall(tool_name="read", arguments={"path": path, **arguments}), context=context).result
 
 
 def _spill(harness, data: bytes, *, media_type: str = "text/plain"):
@@ -243,7 +243,7 @@ def test_mid_read_cancellation_stops_shared_paging(harness, monkeypatch: pytest.
             revision_id=context.revision_id,
             actor="model",
         ),
-    )
+    ).result
     assert isinstance(result, ToolFailure)
     assert result.error == "read cancelled"
     assert len(calls) == 2
@@ -271,7 +271,7 @@ def test_disabled_provider_removes_scheme_with_no_fallback(tmp_path: Path) -> No
                 revision_id=revision,
                 actor="model",
             )
-            result = runtime.invoke(ToolCall(tool_name="read", arguments={"path": "memo://hello"}), context=context)
+            result = runtime.invoke(ToolCall(tool_name="read", arguments={"path": "memo://hello"}), context=context).result
             assert isinstance(result, ToolFailure)
             assert "unsupported resource URI: memo://hello" in result.error
 

@@ -46,6 +46,7 @@ from voidcode.sdk.client import (
     StreamCancellation,
     StreamEvent,
     ViewsSnapshot,
+    validated_session_id,
 )
 from voidcode.sdk.commands import CommandInputSnapshot
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
@@ -56,7 +57,6 @@ from voidcode.transport.projection import (
     core_error_status,
     model_payload,
     safe_projection_error,
-    validated_session_id,
 )
 
 if TYPE_CHECKING:
@@ -233,17 +233,7 @@ class CoreLocalClient(SessionClient):
         self._validated(session_id)
         active = spec or ResumeSpec()
         try:
-            result = self._core.resume(
-                session_id,
-                approval_request_id=active.approval_request_id,
-                decision=active.decision,
-                max_steps=active.max_steps,
-                extend_root_actions=active.extend_root_actions,
-                root_action_grant_id=active.root_action_grant_id,
-                interaction=active.interaction,
-                reason=active.reason,
-                grant_session_policy=active.grant_session_policy,
-            )
+            result = self._core.resume(session_id, active)
         except Exception as exc:
             raise self._refusal(exc) from None
         return self._run_result(result)

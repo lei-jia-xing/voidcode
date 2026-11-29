@@ -21,6 +21,7 @@ from voidcode.core.engine import Core
 from voidcode.core.events import child_completion_notice_id
 from voidcode.core.history_renderer import iter_event_blocks
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch
 
 _SUBAGENTS_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "subagents"
@@ -614,7 +615,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                 worker.start()
                 assert at_batch.wait(timeout=30), "settle never reached the batch boundary"
                 approval = next(e for e in core.store.events(child) if e.event_type == "core.approval_requested")
-                denied = core.resume(child, approval_request_id=approval.payload["request_id"], decision="deny")
+                denied = core.resume(child, ResumeSpec(approval_request_id=approval.payload["request_id"], decision="deny"))
                 assert denied.status in ("completed", "failed", "interrupted", "waiting"), denied
                 wait_for(lambda: core.session(child).status in ("completed", "failed"), what="the denied settle")
                 runner: dict[str, object] = {}

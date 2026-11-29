@@ -9,9 +9,8 @@ other; the wire framing (JSON-RPC messages) stays in ``http.py``.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import Any
 
 from voidcode import __version__
 from voidcode.core.artifacts import ArtifactError
@@ -30,8 +29,6 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.suspend import ParkRevisionError
 from voidcode.sdk.transcript import encode_transcript_entry
-
-from .models import SESSION_ID_MAX_LENGTH, SESSION_ID_PATTERN
 
 LAUNCH_PROTOCOL_VERSION = 1
 
@@ -159,15 +156,6 @@ def health_payload(
         "active_upgrade": None if upgrade_id is None else {"upgrade_id": upgrade_id, "stage": stage},
         "model": dict(model) if model is not None else None,
     }
-
-
-_SESSION_ID_RE: Final = re.compile(SESSION_ID_PATTERN)
-
-
-def validated_session_id(value: str) -> str:
-    if not isinstance(value, str) or len(value) > SESSION_ID_MAX_LENGTH or _SESSION_ID_RE.fullmatch(value) is None:
-        raise ValueError("session_id must be a non-empty string without '/' or NUL within 128 characters")
-    return value
 
 
 def core_error_status(error: Exception) -> tuple[int, str | None]:

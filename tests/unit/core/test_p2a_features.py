@@ -15,6 +15,7 @@ from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.plugins import PluginSource
 from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus
+from voidcode.sdk.client import ResumeSpec
 
 
 def make_p2a_plugin(
@@ -608,7 +609,7 @@ def test_p2a_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
         app_ev = next(e for e in events if e.event_type == "core.approval_requested")
         req_id = app_ev.payload["request_id"]
 
-        resume_res = core.resume("sess-busy", approval_request_id=req_id, decision="allow")
+        resume_res = core.resume("sess-busy", ResumeSpec(approval_request_id=req_id, decision="allow"))
         assert resume_res.status == "completed"
         assert resume_res.output == "done after approval"
 

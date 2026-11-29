@@ -117,32 +117,32 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
             revision_id=runtime.revision_id,
             actor="model",
         )
-        fetched = runtime.invoke(ToolCall("web_fetch", {"url": "http://example.com/page"}), context=context)
+        fetched = runtime.invoke(ToolCall("web_fetch", {"url": "http://example.com/page"}), context=context).result
         assert isinstance(fetched, ToolSuccess)
         assert fetched.coverage == ()
         fetched_payload = fetched.body.as_payload() if fetched.body is not None else {}
         assert fetched_payload["url"] == "http://example.com/page"
         assert fetched_payload["final_url"] == "http://example.com/page"
         assert fetched_payload["uri"].startswith("web://")
-        read_back = runtime.invoke(ToolCall("read", {"path": fetched_payload["uri"]}), context=context)
+        read_back = runtime.invoke(ToolCall("read", {"path": fetched_payload["uri"]}), context=context).result
         assert isinstance(read_back, ToolSuccess)
         assert read_back.coverage == ()
         assert "Hello fetch" in str(read_back.output.text)
         assert "http://example.com/other" in str(read_back.output.text)
         canonical_uri = f"artifact://{fetched_payload['artifact']['sha256']}"
-        canonical = runtime.invoke(ToolCall("read", {"path": canonical_uri}), context=context)
+        canonical = runtime.invoke(ToolCall("read", {"path": canonical_uri}), context=context).result
         assert isinstance(canonical, ToolSuccess)
         assert canonical.coverage == ()
         assert "Hello fetch" in str(canonical.output.text)
-        long_fetch = runtime.invoke(ToolCall("web_fetch", {"url": "http://example.com/long"}), context=context)
+        long_fetch = runtime.invoke(ToolCall("web_fetch", {"url": "http://example.com/long"}), context=context).result
         assert isinstance(long_fetch, ToolSuccess)
         long_payload = long_fetch.body.as_payload() if long_fetch.body is not None else {}
-        first = runtime.invoke(ToolCall("read", {"path": long_payload["uri"]}), context=context)
+        first = runtime.invoke(ToolCall("read", {"path": long_payload["uri"]}), context=context).result
         assert isinstance(first, ToolSuccess) and isinstance(first.output.text, str)
         assert first.output.bounds.truncated is True
         assert isinstance(first.body, OpaqueToolBody)
         payload = first.body.as_payload()
-        continued = runtime.invoke(ToolCall("read", {"path": long_payload["uri"], "offset": payload["next_offset"]}), context=context)
+        continued = runtime.invoke(ToolCall("read", {"path": long_payload["uri"], "offset": payload["next_offset"]}), context=context).result
         assert isinstance(continued, ToolSuccess)
         stored_digest = fetched_payload["artifact"]["sha256"]
         monkeypatch.undo()
@@ -159,10 +159,10 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
             actor="model",
         )
         # web:// is gone with its owner, but the canonical bytes survive under artifact://.
-        gone = core.plugin_runtime.invoke(ToolCall("read", {"path": f"web://{stored_digest}"}), context=context)
+        gone = core.plugin_runtime.invoke(ToolCall("read", {"path": f"web://{stored_digest}"}), context=context).result
         assert isinstance(gone, ToolFailure)
         assert "unsupported resource URI" in gone.error
-        recovered = core.plugin_runtime.invoke(ToolCall("read", {"path": f"artifact://{stored_digest}"}), context=context)
+        recovered = core.plugin_runtime.invoke(ToolCall("read", {"path": f"artifact://{stored_digest}"}), context=context).result
         assert isinstance(recovered, ToolSuccess)
         assert "Hello fetch" in str(recovered.output.text)
 

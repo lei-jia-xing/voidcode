@@ -12,8 +12,9 @@ from dataclasses import replace
 from typing import Literal
 from uuid import uuid4
 
-import jsonschema
+from pydantic import ValidationError
 
+from ...sdk.arguments import NoArguments
 from ...sdk.command_help import grouped_help_entries
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.invocation import ToolContext
@@ -22,7 +23,7 @@ from ...sdk.services import ContinuationResult
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from ..cancellation import Cancellation
 from ..storage.store import SessionRecord, SessionStatus, StagedCancellation, StaleRevision
-from ._capability import _RELOAD_COMMAND_SPEC, RELOAD_COMMAND_NAME
+from ._capability import RELOAD_COMMAND_NAME
 from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandPlan
 
@@ -244,11 +245,11 @@ class CoreCommands(CoreLifecycle):
 
     def _invoke_reload_command(self, session_id: str, arguments: Mapping[str, object]) -> CommandResult:
         """Reserved core command: activate the configured sources on explicit user request."""
-        validator = jsonschema.Draft202012Validator(json_wire_object(_RELOAD_COMMAND_SPEC[2]))
         try:
-            validator.validate(json_wire_object(arguments))
-        except jsonschema.ValidationError as err:
-            return CommandResult(status="error", error=f"Command arguments failed schema: {err.message}")
+            NoArguments.model_validate(json_wire_object(arguments))
+        except ValidationError as exc:
+            detail = exc.errors(include_url=False)[0].get("msg", "invalid value")
+            return CommandResult(status="error", error=f"Command arguments failed schema: {detail}")
         if self._admits is None:
             return CommandResult(status="error", error="capability activation is unavailable")
         if self.config.policy.read_only:

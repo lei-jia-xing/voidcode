@@ -34,7 +34,6 @@ from voidcode.sdk.tools import (
     ToolCall,
     ToolEffect,
     ToolFailure,
-    ToolResult,
     ToolSuccess,
     is_read_tier,
 )
@@ -127,9 +126,8 @@ class PluginDispatch(PluginLeases):
         call: ToolCall,
         *,
         context: ToolContext,
-        return_outcome: bool = False,
         readonly: bool = False,
-    ) -> ToolResult | ToolInvocationOutcome:
+    ) -> ToolInvocationOutcome:
         """Invoke a registered tool by direct call."""
         if context.workspace.resolve() != self.workspace.resolve() or context.revision_id != self.revision_id:
             raise ValueError(
@@ -148,11 +146,13 @@ class PluginDispatch(PluginLeases):
             try:
                 validator.validate(json_wire_object(call.arguments))
             except jsonschema.ValidationError as val_err:
-                return ToolFailure(
-                    tool_name=call.tool_name,
-                    error=f"Input validation error: {val_err.message}",
-                    output=TextOutput(text=f"Validation error: {val_err.message}"),
-                    execution=ConfirmedStop(cancellation_signalled=False),
+                return ToolInvocationOutcome(
+                    result=ToolFailure(
+                        tool_name=call.tool_name,
+                        error=f"Input validation error: {val_err.message}",
+                        output=TextOutput(text=f"Validation error: {val_err.message}"),
+                        execution=ConfirmedStop(cancellation_signalled=False),
+                    )
                 )
 
         # A tool lease is restricted when the session's effective stance is restrictive, even if
@@ -211,9 +211,7 @@ class PluginDispatch(PluginLeases):
                     output=TextOutput(text=f"Tool {call.tool_name} was cancelled"),
                     execution=ConfirmedStop(cancellation_signalled=True),
                 )
-                if return_outcome:
-                    return ToolInvocationOutcome(result=cancelled_result)
-                return cancelled_result
+                return ToolInvocationOutcome(result=cancelled_result)
             (
                 staged_state,
                 staged_events,
@@ -305,9 +303,7 @@ class PluginDispatch(PluginLeases):
                 staged_observations=tuple(lease.staging.observations),
             )
         self._revoke_lease(lease)
-        if return_outcome:
-            return staged
-        return result
+        return staged
 
     def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
         """Request a model turn, retrying adapter-approved transient failures in this runtime."""

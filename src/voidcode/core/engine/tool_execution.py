@@ -57,6 +57,7 @@ from ..storage.store import (
     StoredEvent,
     canonical_json,
 )
+from ._arguments import ReloadToolArgs
 from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 
 if TYPE_CHECKING:
@@ -228,6 +229,7 @@ class ToolExecutionManager:
                 invocation_id = str(intent.payload["invocation_id"])
 
             if call.tool_name in snapshot.native_tools:
+                args = ReloadToolArgs.model_validate(wire_object(call.arguments, "tool arguments"))
                 request_id = uuid4().hex
                 target = str(self._host.bound_target(execution, call) or "")
                 result: ToolResult = ToolSuccess(
@@ -248,7 +250,7 @@ class ToolExecutionManager:
                                 "source": "model",
                                 "run_id": execution.run_id,
                                 "logical_turn": execution.cursor.logical_turn,
-                                "reason": str(call.arguments.get("reason", "")),
+                                "reason": args.reason or "",
                                 "target_revision_id": target,
                             },
                         ),
@@ -278,11 +280,8 @@ class ToolExecutionManager:
                 outcome = snapshot.plugin_runtime.invoke(
                     call,
                     context=context,
-                    return_outcome=True,
                     readonly=origin_readonly,
                 )
-                if not isinstance(outcome, ToolInvocationOutcome):
-                    raise TypeError("plugin runtime returned a bare tool result for an outcome request")
                 result = outcome.result
                 staged_state = outcome.staged_state
                 staged_events = outcome.staged_events
@@ -406,15 +405,11 @@ class ToolExecutionManager:
                 ctx: ToolContext,
             ) -> ToolInvocationOutcome | ToolSuspension | Exception:
                 try:
-                    res = snapshot.plugin_runtime.invoke(
+                    return snapshot.plugin_runtime.invoke(
                         c,
                         context=ctx,
-                        return_outcome=True,
                         readonly=True,
                     )
-                    if not isinstance(res, ToolInvocationOutcome):
-                        return TypeError("plugin runtime returned a bare tool result for an outcome request")
-                    return res
                 except (ToolSuspension, Exception) as exc:
                     return exc
 

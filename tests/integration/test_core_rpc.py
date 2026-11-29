@@ -146,6 +146,27 @@ def test_rpc_errors_batch_notifications_and_revision_binding(remote) -> None:
         assert stale["error"]["data"]["code"] == "stale_revision"
 
 
+def test_resume_uses_shared_strict_params_without_weakening_state_checks(remote) -> None:
+    base, app, _workspace = remote
+    with _socket(base) as socket:
+        _authenticate(socket)
+        invalid_params = (
+            {"session_id": "s", "decision": "allow"},
+            {"session_id": "s", "approval_request_id": "r", "decision": "deny", "reason": "   "},
+            {"session_id": "s", "extend_root_actions": 1},
+            {"session_id": "s", "grant_session_policy": 1},
+            {"session_id": "s", "expected_revision": "rev"},
+        )
+        for params in invalid_params:
+            reply = _call(socket, "session.resume", params)
+            assert reply["error"]["code"] == -32602
+            assert reply["error"]["data"]["code"] == "invalid_params"
+            assert reply["error"]["data"]["status"] == 400
+        missing = _call(socket, "session.resume", {"session_id": "missing"})
+        assert missing["error"]["data"]["status"] == 404
+    assert app._core is not None and app._core.sessions() == ()
+
+
 def test_long_command_can_be_cancelled_on_the_same_connection(remote) -> None:
     base, _app, workspace = remote
     with CoreRpcClient(base, token=TOKEN) as client, ThreadPoolExecutor() as pool:

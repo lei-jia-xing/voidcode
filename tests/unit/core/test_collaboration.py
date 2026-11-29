@@ -40,6 +40,7 @@ from voidcode.core.delegation import DelegationManager
 from voidcode.core.engine import Core
 from voidcode.core.events import CHILD_OUTCOME_RECEIPT_OWNER, EventType, child_completion_notice_id
 from voidcode.core.storage.store import EventDraft, SessionStatus, StoreConflict
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.services import ChildOutcome, ChildSendReceipt, ChildSpawnIncomplete
 
@@ -350,7 +351,7 @@ def test_wait_receipts_bind_exact_pause_then_resume_and_survive_failed_consumers
         repeated_body = _tool_result_body(core, server.requests[-1], "wait-consume-pause")
         assert repeated_body.get("outcomes") == []
 
-        resumed = core.resume(child, max_steps=3)
+        resumed = core.resume(child, ResumeSpec(max_steps=3))
         assert resumed.status == "completed", resumed.error
         assert resumed.run_id != paused.run_id
         terminal = next(event for event in core.store.events(parent) if event.event_type == "core.child_finished")
@@ -452,7 +453,7 @@ def test_pause_receipt_commits_for_old_event_after_resume_and_restop(tmp_path: P
         parent_thread.start()
         try:
             assert entered.wait(timeout=15), "wait delivery never reached its atomic receipt commit"
-            second_pause = core.resume(child, max_steps=1)
+            second_pause = core.resume(child, ResumeSpec(max_steps=1))
             assert second_pause.status == "interrupted"
             assert second_pause.run_id is not None and second_pause.run_id != first_pause.run_id
             second_stop = [
@@ -479,7 +480,7 @@ def test_pause_receipt_commits_for_old_event_after_resume_and_restop(tmp_path: P
         assert isinstance(second_outcomes, list) and [outcome["run_id"] for outcome in second_outcomes] == [second_pause.run_id]
         assert core.store.has_observer_receipt(child, second_stop.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
 
-        resumed = core.resume(child, max_steps=3)
+        resumed = core.resume(child, ResumeSpec(max_steps=3))
         assert resumed.status == "completed", resumed.error
         assert resumed.run_id is not None and resumed.run_id != second_pause.run_id
         terminal = next(event for event in core.store.events(parent) if event.event_type == "core.child_finished")
@@ -1115,7 +1116,7 @@ def test_approval_parked_child_stays_pending_until_authorized_resume(tmp_path: P
         created = core.run("create", session_id=parent)
         assert created.status == "waiting", created
         parent_approval = next(event for event in core.store.events(parent) if event.event_type == "core.approval_requested")
-        created = core.resume(parent, approval_request_id=str(parent_approval.payload["request_id"]), decision="allow")
+        created = core.resume(parent, ResumeSpec(approval_request_id=str(parent_approval.payload["request_id"]), decision="allow"))
         assert created.status == "completed", created.error
         child = str(next(event.payload["child_session_id"] for event in core.store.events(parent) if event.event_type == "core.child_spawned"))
         child_holder["child"] = child
@@ -1144,8 +1145,10 @@ def test_approval_parked_child_stays_pending_until_authorized_resume(tmp_path: P
                 results.append(
                     core.resume(
                         parent,
-                        approval_request_id=str(wait_approval.payload["request_id"]),
-                        decision="allow",
+                        ResumeSpec(
+                            approval_request_id=str(wait_approval.payload["request_id"]),
+                            decision="allow",
+                        ),
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - preserve real invocation failures
@@ -1158,8 +1161,10 @@ def test_approval_parked_child_stays_pending_until_authorized_resume(tmp_path: P
             assert not results and not errors, (results, errors)
             resumed = core.resume(
                 child,
-                approval_request_id=str(approval.payload["request_id"]),
-                decision="allow",
+                ResumeSpec(
+                    approval_request_id=str(approval.payload["request_id"]),
+                    decision="allow",
+                ),
             )
             assert resumed.status == "completed", resumed.error
             assert resumed.run_id is not None
@@ -2061,7 +2066,7 @@ def test_child_budget_stop_is_typed_from_exact_event_across_reopen_and_resume(tm
         assert recovered.error == stopped.error
         assert reopened.store.root_budget_state(root_action_id) == (1, 1)
 
-        resumed = reopened.resume(child, extend_root_actions=1, root_action_grant_id="resume-child-budget")
+        resumed = reopened.resume(child, ResumeSpec(extend_root_actions=1, root_action_grant_id="resume-child-budget"))
         assert resumed.status == "completed", resumed.error
         assert resumed.run_id is not None and resumed.run_id != run_id, "public resume starts a new run identity"
         assert reopened.store.root_budget_state(root_action_id) == (2, 2)
@@ -2090,7 +2095,7 @@ def test_resume_rejects_invalid_root_action_extension_before_writes(tmp_path: Pa
         ]
         for amount, grant, message in cases:
             with pytest.raises(ValueError, match=message):
-                core.resume(session_id, extend_root_actions=amount, root_action_grant_id=grant)
+                core.resume(session_id, ResumeSpec(extend_root_actions=amount, root_action_grant_id=grant))
             assert core.store.events(session_id) == before_events
 
 

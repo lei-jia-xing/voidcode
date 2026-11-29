@@ -16,7 +16,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.coverage import project_tool_result
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import StoreConflict
-from voidcode.sdk.client import CLIENT_PROMPT_MAX_BYTES
+from voidcode.sdk.client import CLIENT_PROMPT_MAX_BYTES, ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, TextOutput, ToolSuccess
 
@@ -151,8 +151,8 @@ def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: P
             assert info.chain_budget is None and info.chain_reserved is None
         with _open(tmp_path) as core:
             with pytest.raises(ValueError, match="exact pending request"):
-                core.resume(waiting.session_id, approval_request_id="wrong", decision=decision)
-            result = core.resume(waiting.session_id, approval_request_id=request_id, decision=decision)
+                core.resume(waiting.session_id, ResumeSpec(approval_request_id="wrong", decision=decision))
+            result = core.resume(waiting.session_id, ResumeSpec(approval_request_id=request_id, decision=decision))
             assert result.status == "completed", result.error
             assert (workspace / "target.txt").exists() is (decision == "allow")
             target = next(
@@ -291,7 +291,7 @@ def test_explicit_provider_turn_cap_resumes_without_replaying_tools(tmp_path: Pa
             assert preserved.budget_exhaustion.remaining == 0
             assert len(server.requests) == 1
             assert len(_bodies(core, limited.session_id)) == 1
-            resumed = core.resume(limited.session_id, max_steps=2)
+            resumed = core.resume(limited.session_id, ResumeSpec(max_steps=2))
             assert resumed.status == "completed", resumed.error
             assert len(server.requests) == 2
             assert len(_bodies(core, limited.session_id)) == 1
@@ -319,8 +319,10 @@ def test_explicit_root_grant_is_idempotent_and_continues_without_replaying_tools
         with _open(tmp_path) as core:
             resumed = core.resume(
                 limited.session_id,
-                extend_root_actions=1,
-                root_action_grant_id="operator-grant-1",
+                ResumeSpec(
+                    extend_root_actions=1,
+                    root_action_grant_id="operator-grant-1",
+                ),
             )
             assert resumed.status == "interrupted", resumed.error
             assert core.store.root_budget_state(root_id) == (2, 2)
@@ -328,8 +330,10 @@ def test_explicit_root_grant_is_idempotent_and_continues_without_replaying_tools
             assert len(_bodies(core, limited.session_id)) == 2
             duplicate = core.resume(
                 limited.session_id,
-                extend_root_actions=1,
-                root_action_grant_id="operator-grant-1",
+                ResumeSpec(
+                    extend_root_actions=1,
+                    root_action_grant_id="operator-grant-1",
+                ),
             )
             assert duplicate.status == "interrupted", duplicate.error
             assert core.store.root_budget_state(root_id) == (2, 2)
@@ -337,8 +341,10 @@ def test_explicit_root_grant_is_idempotent_and_continues_without_replaying_tools
             assert len(_bodies(core, limited.session_id)) == 2
             continued = core.resume(
                 limited.session_id,
-                extend_root_actions=1,
-                root_action_grant_id="operator-grant-2",
+                ResumeSpec(
+                    extend_root_actions=1,
+                    root_action_grant_id="operator-grant-2",
+                ),
             )
             assert continued.status == "completed", continued.error
             assert core.store.root_budget_state(root_id) == (3, 3)
@@ -410,7 +416,7 @@ def test_command_receipt_drains_after_its_callback_without_a_model_turn(tmp_path
             assert not (workspace / "command.txt").exists()
             info = core.store.session_info(session.session_id, PLUGIN_ID)
             assert info.status == "waiting" and info.pending_approval is not None
-            result = core.resume(session.session_id, approval_request_id=info.pending_approval["request_id"], decision="allow")
+            result = core.resume(session.session_id, ResumeSpec(approval_request_id=info.pending_approval["request_id"], decision="allow"))
             assert result.status == "completed", result.error
             assert (workspace / "command.txt").read_text(encoding="utf-8") == "command write"
             events = core.store.events(session.session_id)

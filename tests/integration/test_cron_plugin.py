@@ -35,6 +35,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import StoredEvent, WakeupRecord
 from voidcode.plugins.cron.loop_command import USAGE_MESSAGE
+from voidcode.sdk.client import ResumeSpec
 
 _CRON_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "cron"
 
@@ -393,7 +394,7 @@ def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Pa
         assert pending_entry["wakeup_id"] == armed[0].wakeup_id
 
         approval = next(event for event in reversed(core.events_after(session_id)) if event.event_type == "core.approval_requested")
-        resumed = core.resume(session_id, approval_request_id=str(approval.payload["request_id"]), decision="allow")
+        resumed = core.resume(session_id, ResumeSpec(approval_request_id=str(approval.payload["request_id"]), decision="allow"))
         assert resumed.status == "completed", resumed.error
         assert _wakeup_status(core, armed[0].wakeup_id) == "completed"
 

@@ -13,10 +13,12 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
+from pydantic import ValidationError
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin, Subprotocol
 
+from voidcode.sdk.arguments import validation_error_message
 from voidcode.sdk.client import (
     ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt,
@@ -34,6 +36,7 @@ from voidcode.sdk.client import (
     FollowupWithdrawReceipt,
     HeadFrame,
     HealthStatus,
+    ResumeRequest,
     ResumeSpec,
     RunResult,
     RunSpec,
@@ -260,22 +263,11 @@ class CoreRpcClient(SessionClient):
         return RunResult.from_payload(self._call("session.run", params))
 
     def resume(self, session_id: str, spec: ResumeSpec | None = None) -> RunResult:
-        active = spec or ResumeSpec()
-        params: dict[str, object] = {"session_id": session_id}
-        if active.approval_request_id is not None:
-            params["approval_request_id"] = active.approval_request_id
-            params["decision"] = active.decision
-        if active.max_steps is not None:
-            params["max_steps"] = active.max_steps
-        if active.extend_root_actions is not None:
-            params["extend_root_actions"] = active.extend_root_actions
-            params["root_action_grant_id"] = active.root_action_grant_id
-        if active.interaction is not None:
-            params["interaction"] = active.interaction
-        if active.reason is not None:
-            params["reason"] = active.reason
-        if active.grant_session_policy:
-            params["grant_session_policy"] = active.grant_session_policy
+        try:
+            request = ResumeRequest(session_id=session_id, **(spec or ResumeSpec()).model_dump())
+        except ValidationError as exc:
+            raise CoreClientError(validation_error_message("resume", exc), status_code=400, code="invalid_params") from None
+        params = request.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         return RunResult.from_payload(self._call("session.resume", params))
 
     def answer_ask(

@@ -1,6 +1,6 @@
 """Typed client contracts: envelopes, run results, and session event frames.
 
-Contracts only: frozen dataclasses with strict ``from_payload`` ingress,
+Contracts only: frozen dataclasses and Pydantic models with strict ingress,
 plus the ``SessionClient`` Protocol both TUI clients satisfy. No sockets,
 no storage, no ``Core`` — the outer layer implements the Protocol.
 """
@@ -13,7 +13,7 @@ import json
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Final, Literal, Protocol, runtime_checkable
+from typing import Annotated, Any, Final, Literal, Protocol, Self, runtime_checkable
 
 from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
@@ -30,6 +30,17 @@ def _decode[T](adapter: TypeAdapter[T], payload: Mapping[str, object], label: st
     if not isinstance(payload, Mapping):
         raise ValueError(f"{label} payload must be an object")
     return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+
+
+SESSION_ID_PATTERN: Final = r"^[^/\x00]+$"
+SESSION_ID_MAX_LENGTH: Final = 128
+type SessionId = Annotated[str, Field(min_length=1, max_length=SESSION_ID_MAX_LENGTH, pattern=SESSION_ID_PATTERN)]
+_SESSION_ID_ADAPTER: TypeAdapter[SessionId] = TypeAdapter(SessionId)
+
+
+def validated_session_id(value: str) -> str:
+    """Validate the session token shared by CLI, RPC, local, and Core ingresses."""
+    return _SESSION_ID_ADAPTER.validate_python(value)
 
 
 class ArtifactPageWire(BaseModel):
@@ -249,15 +260,25 @@ def _validated_root_action_budget(budget: int | None) -> None:
         raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER or be null")
 
 
-def _validated_grant(amount: int | None, grant_id: str | None) -> None:
-    if amount is None:
-        if grant_id is not None:
-            raise ValueError("root_action_grant_id requires extend_root_actions")
-        return
-    if type(amount) is not int or not 1 <= amount <= 9_223_372_036_854_775_807:
-        raise ValueError("extend_root_actions must be a positive SQLite INTEGER")
-    if not isinstance(grant_id, str) or not grant_id or len(grant_id) > 128 or "\0" in grant_id:
-        raise ValueError("root_action_grant_id must be nonempty text within 128 characters")
+MAX_SQLITE_INTEGER: Final = 9_223_372_036_854_775_807
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalDecision:
+    """The validated approval fields Core applies to a parked request."""
+
+    request_id: str
+    decision: Literal["allow", "deny"]
+    reason: str | None
+    grant_session_policy: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RootActionExtension:
+    """The validated append-only root-budget extension."""
+
+    actions: int
+    grant_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,37 +309,76 @@ class RunSpec:
             raise ValueError('interaction must be "interactive", "unattended", or null')
 
 
-@dataclass(frozen=True, slots=True)
-class ResumeSpec:
-    """One resume request; omitted `max_steps` retains the checkpoint's total provider-turn cap."""
+class ResumeSpec(BaseModel):
+    """One immutable resume request; omitted `max_steps` retains the checkpoint cap."""
 
-    approval_request_id: str | None = None
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    approval_request_id: str | None = Field(default=None, min_length=1, max_length=128)
     decision: Literal["allow", "deny"] | None = None
-    max_steps: int | None = None
-    extend_root_actions: int | None = None
-    root_action_grant_id: str | None = None
-    #: Request-scoped interaction declaration (D3): re-declares the mode for the
-    #: resumed run (override, per-run); None means interactive. Enforcement is
-    #: Core's; this field only declares the mode.
+    max_steps: int | None = Field(default=None, ge=1)
+    extend_root_actions: int | None = Field(default=None, le=MAX_SQLITE_INTEGER)
+    root_action_grant_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[^\x00]+$")
+    #: None means interactive for this resume; Core owns enforcement.
     interaction: Literal["interactive", "unattended"] | None = None
-    reason: str | None = None
+    reason: str | None = Field(default=None, min_length=1, max_length=1000)
     grant_session_policy: bool = False
 
-    def __post_init__(self) -> None:
+    @field_validator("extend_root_actions")
+    @classmethod
+    def positive_extension(cls, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise ValueError("extend_root_actions must be a positive integer")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def nonblank_reason(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("reason must be a non-empty string or null")
+        return value
+
+    @model_validator(mode="after")
+    def paired_fields(self) -> Self:
         if (self.approval_request_id is None) != (self.decision is None):
             raise ValueError("approval_request_id and decision travel together or not at all")
-        if self.decision is not None and self.decision not in ("allow", "deny"):
-            raise ValueError("decision must be 'allow' or 'deny'")
-        _validated_steps(self.max_steps)
-        _validated_grant(self.extend_root_actions, self.root_action_grant_id)
-        if self.interaction is not None and self.interaction not in ("interactive", "unattended"):
-            raise ValueError('interaction must be "interactive", "unattended", or null')
-        if self.reason is not None and (not isinstance(self.reason, str) or not self.reason.strip()):
-            raise ValueError("reason must be a non-empty string or null")
+        if self.extend_root_actions is None:
+            if self.root_action_grant_id is not None:
+                raise ValueError("root_action_grant_id requires extend_root_actions")
+        elif self.root_action_grant_id is None:
+            raise ValueError("root_action_grant_id must be nonempty text")
         if self.reason is not None and self.decision != "deny":
             raise ValueError("reason can only be provided when decision is 'deny'")
         if self.grant_session_policy and self.decision != "allow":
             raise ValueError("grant_session_policy can only be provided when decision is 'allow'")
+        return self
+
+    @property
+    def approval_decision(self) -> ApprovalDecision | None:
+        if self.approval_request_id is None or self.decision is None:
+            return None
+        return ApprovalDecision(
+            request_id=self.approval_request_id,
+            decision=self.decision,
+            reason=self.reason,
+            grant_session_policy=self.grant_session_policy,
+        )
+
+    @property
+    def root_action_extension(self) -> RootActionExtension | None:
+        if self.extend_root_actions is None or self.root_action_grant_id is None:
+            return None
+        return RootActionExtension(actions=self.extend_root_actions, grant_id=self.root_action_grant_id)
+
+
+class ResumeRequest(ResumeSpec):
+    """Flat shared resume ingress used by CLI, RPC, and clients."""
+
+    session_id: SessionId
+
+    @property
+    def spec(self) -> ResumeSpec:
+        return ResumeSpec.model_validate(self.model_dump(exclude={"session_id"}))
 
 
 @dataclass(frozen=True, slots=True)

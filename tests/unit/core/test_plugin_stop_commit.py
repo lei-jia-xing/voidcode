@@ -84,7 +84,6 @@ def test_cancelled_observed_stop_preserves_staged_state_and_events(tmp_path: Pat
         outcome = runtime.invoke(
             ToolCall(tool_name="observed_stop", arguments={}),
             context=_context(workspace, abort),
-            return_outcome=True,
         )
     finally:
         runtime.close()
@@ -111,7 +110,6 @@ def test_cancelled_result_without_stop_observation_discards_staged_work(tmp_path
         outcome = runtime.invoke(
             ToolCall(tool_name="plain_cancel", arguments={}),
             context=_context(workspace, abort),
-            return_outcome=True,
         )
     finally:
         runtime.close()
@@ -120,5 +118,23 @@ def test_cancelled_result_without_stop_observation_discards_staged_work(tmp_path
     assert isinstance(outcome, ToolInvocationOutcome)
     assert isinstance(outcome.result, ToolFailure)
     assert outcome.result.execution is None
+    assert outcome.staged_state == ()
+    assert outcome.staged_events == ()
+
+
+def test_validation_rejection_has_the_same_outcome_shape(tmp_path: Path) -> None:
+    store, runtime, workspace = _runtime(tmp_path)
+    try:
+        outcome = runtime.invoke(
+            ToolCall(tool_name="observed_stop", arguments={"unexpected": True}),
+            context=_context(workspace, Cancellation()),
+        )
+    finally:
+        runtime.close()
+        store.close()
+
+    assert isinstance(outcome, ToolInvocationOutcome)
+    assert isinstance(outcome.result, ToolFailure)
+    assert "Input validation error" in outcome.result.error
     assert outcome.staged_state == ()
     assert outcome.staged_events == ()

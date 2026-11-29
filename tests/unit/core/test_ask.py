@@ -18,6 +18,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.sdk.ask import AskError, AskRequest, AskValidationError
+from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
@@ -411,9 +412,11 @@ def test_resume_interaction_overrides_mode(tmp_path: Path) -> None:
             assert len(approvals) == 1
             resumed = core.resume(
                 "s",
-                approval_request_id=str(approvals[0].payload["request_id"]),
-                decision="allow",
-                interaction="unattended",
+                ResumeSpec(
+                    approval_request_id=str(approvals[0].payload["request_id"]),
+                    decision="allow",
+                    interaction="unattended",
+                ),
             )
             assert resumed.status == "completed", resumed
             approvals = [event for event in core.store.events("s") if event.event_type == EventType.APPROVAL_REQUESTED]
@@ -474,7 +477,7 @@ def test_ask_second_suspend_while_parked_refused(tmp_path: Path) -> None:
                 context=context,
                 readonly=False,
             )
-            assert isinstance(outcome, ToolFailure) and "AskAlreadyParked" in outcome.error
+            assert isinstance(outcome.result, ToolFailure) and "AskAlreadyParked" in outcome.result.error
             assert len([event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]) == 1
             request_id = str(parked.pending_ask["request"]["request_id"])
             done = core.answer_ask("s", request_id, {"q1": "x", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)

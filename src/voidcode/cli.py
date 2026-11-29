@@ -18,10 +18,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from . import __version__
 from .bootstrap import open_core, state_directory
 from .config import CONFIG_FILE_NAME, BannerConfig, load_config
 from .core.storage.store import DATABASE_FILENAME, open_read_only
+from .sdk.arguments import validation_error_message
+from .sdk.client import ResumeRequest
 from .sdk.command_help import public_command_parts
 from .sdk.json_values import json_wire_object, own_json_object
 from .transport.projection import session_payload
@@ -320,6 +324,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.parsed_arguments = _parse_arguments(args.arguments)
         elif args.command == "answer-ask":
             args.parsed_values = _parse_arguments(args.values, field_name="values")
+        elif args.command == "resume":
+            args.resume_request = ResumeRequest(
+                session_id=args.session_id,
+                approval_request_id=args.approval_request_id,
+                decision=args.decision,
+                max_steps=args.max_steps,
+                extend_root_actions=args.extend_root_actions,
+                root_action_grant_id=uuid4().hex if args.extend_root_actions is not None else None,
+                reason=args.reason,
+                grant_session_policy=args.grant_policy,
+                interaction=args.interaction,
+            )
         if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
             _check_wait_timeout(args.wait_timeout)
 
@@ -345,7 +361,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command is None:
             print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
         else:
-            print(json.dumps({"status": "failed", "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False, allow_nan=False))
+            error = (
+                validation_error_message("resume", exc)
+                if args.command == "resume" and isinstance(exc, ValidationError)
+                else f"{type(exc).__name__}: {exc}"
+            )
+            print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
         return 1
 
 
@@ -478,17 +499,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "resume":
-        result = core.resume(
-            args.session_id,
-            approval_request_id=args.approval_request_id,
-            decision=args.decision,
-            max_steps=args.max_steps,
-            extend_root_actions=args.extend_root_actions,
-            root_action_grant_id=uuid4().hex if args.extend_root_actions is not None else None,
-            reason=args.reason,
-            grant_session_policy=args.grant_policy,
-            interaction=args.interaction,
-        )
+        result = core.resume(args.session_id, args.resume_request.spec)
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "answer-ask":

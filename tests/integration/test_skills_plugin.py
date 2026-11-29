@@ -184,10 +184,10 @@ def test_broken_skill_does_not_break_catalog_rules_or_reads(tmp_path: Path) -> N
             revision_id=core.plugin_runtime.revision_id,
             actor="model",
         )
-        served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context)
+        served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context).result
         assert isinstance(served, ToolSuccess)
         assert f"sourcePath: {entry}" in str(getattr(served.output, "text", ""))
-        failed = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://broken"}), context=context)
+        failed = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://broken"}), context=context).result
         assert isinstance(failed, ToolFailure)
         assert "unavailable" in failed.error and "invalid YAML" in failed.error
 
@@ -237,14 +237,14 @@ def test_duplicate_skill_names_do_not_break_catalog_rules_or_reads(tmp_path: Pat
             revision_id=core.plugin_runtime.revision_id,
             actor="model",
         )
-        served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context)
+        served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context).result
         assert isinstance(served, ToolSuccess)
         assert f"sourcePath: {first}" in str(getattr(served.output, "text", ""))
-        unrelated = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://other"}), context=context)
+        unrelated = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://other"}), context=context).result
         assert isinstance(unrelated, ToolSuccess)
         assert "other body" in str(getattr(unrelated.output, "text", ""))
 
-        broken = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release (duplicate 1)"}), context=context)
+        broken = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release (duplicate 1)"}), context=context).result
         assert isinstance(broken, ToolFailure)
         assert "duplicate skill name" in broken.error
 
@@ -299,13 +299,13 @@ def test_skill_reader_serves_unknown_and_disabled_through_real_read(tmp_path: Pa
         revision_id=core.plugin_runtime.revision_id,
         actor="model",
     )
-    served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context)
+    served = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://release"}), context=context).result
     assert isinstance(served, ToolSuccess)
     assert served.coverage == ()
     assert f"## Skill: release\n**Description**: Cut a release\nsourcePath: {entry}" in str(getattr(served.output, "text", ""))
     assert served.body is not None
     assert served.body.as_payload()["name"] == "release"
 
-    missing = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://missing"}), context=context)
+    missing = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://missing"}), context=context).result
     assert isinstance(missing, ToolFailure)
     assert missing.error == "read cannot resolve resource URI skill://missing: no such resource"

@@ -16,6 +16,7 @@ import pytest
 from voidcode.bootstrap import state_directory
 from voidcode.cli import _resolve_command_name, main
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk.client import ResumeRequest
 from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
 
 
@@ -203,3 +204,64 @@ def test_bare_client_startup_error_writes_stderr_without_json(tmp_path: Path, ca
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.startswith("Error:")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--decision", "allow"], "approval_request_id and decision"),
+        (["--approval-request-id", "request", "--decision", "deny", "--reason", "   "], "reason must be a non-empty string"),
+        (["--extend-root-actions", "0"], "extend_root_actions must be a positive integer"),
+    ],
+)
+def test_resume_semantic_validation_precedes_core_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    message: str,
+) -> None:
+    from voidcode import cli
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+
+    def unexpected_open(*args: object, **kwargs: object) -> object:
+        raise AssertionError("invalid resume must not open a core")
+
+    monkeypatch.setattr(cli, "open_core", unexpected_open)
+    assert main(["resume", "session", *arguments, "--workspace", str(workspace), "--state-dir", str(state)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+    assert message in payload["error"]
+    assert not state.exists()
+
+
+def test_cli_resume_builds_one_shared_request_before_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode import cli
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    seen: dict[str, object] = {}
+
+    class FakeCore:
+        def __enter__(self) -> FakeCore:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+    def fake_dispatch(core: object, args: argparse.Namespace) -> int:
+        seen["request"] = args.resume_request
+        return 0
+
+    monkeypatch.setattr(cli, "open_core", lambda workspace, *, state_dir: FakeCore())
+    monkeypatch.setattr(cli, "_dispatch", fake_dispatch)
+    assert main(["resume", "session", "--extend-root-actions", "1", "--workspace", str(workspace), "--state-dir", str(tmp_path / "state")]) == 0
+    request = seen["request"]
+    assert isinstance(request, ResumeRequest)
+    assert request.session_id == "session"
+    assert request.spec.root_action_extension is not None
+    assert request.spec.root_action_extension.actions == 1
+    assert len(request.spec.root_action_extension.grant_id) == 32

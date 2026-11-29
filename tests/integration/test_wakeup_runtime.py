@@ -16,6 +16,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import SessionStatus, StoredEvent, WakeupRecord
+from voidcode.sdk.client import ResumeSpec
 
 OBSERVER_PLUGIN_ID = "wakeup-probe"
 STAGE_PLUGIN_ID = "stage-probe"
@@ -210,7 +211,7 @@ def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_p
         assert pending_payload["kind"] == "cron"
 
         request_id = str(_events(core, session_id, "core.approval_requested")[-1].payload["request_id"])
-        resumed = core.resume(session_id, approval_request_id=request_id, decision="allow")
+        resumed = core.resume(session_id, ResumeSpec(approval_request_id=request_id, decision="allow"))
         assert resumed.status == "completed", resumed.error
 
         settled = _wakeup(core, "wake-park")

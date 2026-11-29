@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
-from ...sdk.client import CLIENT_PROMPT_MAX_BYTES, BudgetExhaustion
+from ...sdk.client import CLIENT_PROMPT_MAX_BYTES, BudgetExhaustion, ResumeSpec
 from ...sdk.codec import encode_tool_call
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
@@ -45,7 +45,6 @@ from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 from .governance import (
     validate_interaction,
     validate_root_action_budget,
-    validate_root_action_extension,
     validate_steps,
 )
 from .interactive_ask import (
@@ -408,28 +407,15 @@ class RunCoordinator:
         self.drive_pending(effective_session_id)
         return result
 
-    def resume(
-        self,
-        session_id: str,
-        *,
-        approval_request_id: str | None = None,
-        decision: Literal["allow", "deny"] | None = None,
-        max_steps: int | None = None,
-        extend_root_actions: int | None = None,
-        root_action_grant_id: str | None = None,
-        interaction: Literal["interactive", "unattended"] | None = None,
-        reason: str | None = None,
-        grant_session_policy: bool = False,
-    ) -> CoreResult:
-        validate_steps(max_steps)
-        validate_interaction(interaction)
-        validate_root_action_extension(extend_root_actions, root_action_grant_id)
-        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
-            raise ValueError("reason must be non-empty text")
-        if reason is not None and decision != "deny":
-            raise ValueError("reason can only be provided when decision is 'deny'")
-        if grant_session_policy and decision != "allow":
-            raise ValueError("grant_session_policy can only be provided when decision is 'allow'")
+    def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult:
+        approval_input = spec.approval_decision
+        extension = spec.root_action_extension
+        max_steps = spec.max_steps
+        interaction = spec.interaction
+        approval_request_id = approval_input.request_id if approval_input is not None else None
+        decision = approval_input.decision if approval_input is not None else None
+        reason = approval_input.reason if approval_input is not None else None
+        grant_session_policy = approval_input.grant_session_policy if approval_input is not None else False
         with self._host.session_lock(session_id):
             self._host.ensure_open()
             self._host.default_abort.set_cancelled(False)
@@ -509,19 +495,17 @@ class RunCoordinator:
                     self._host.adopt_ask_terminal(execution, binding, AskExpired())
                 resume_payload: dict[str, object] = {"max_steps": max_steps, "trigger": "resume"}
                 root_budget_grant: tuple[str, int, str] | None = None
-                if extend_root_actions is not None:
+                if extension is not None:
                     if not cursor.root_id:
                         raise ValueError("checkpoint has no root action identity to extend")
-                    if not root_action_grant_id:
-                        raise ValueError("extend_root_actions requires root_action_grant_id")
                     resume_payload.update(
                         {
                             "root_id": cursor.root_id,
-                            "extend_root_actions": extend_root_actions,
-                            "root_action_grant_id": root_action_grant_id,
+                            "extend_root_actions": extension.actions,
+                            "root_action_grant_id": extension.grant_id,
                         }
                     )
-                    root_budget_grant = (cursor.root_id, extend_root_actions, root_action_grant_id)
+                    root_budget_grant = (cursor.root_id, extension.actions, extension.grant_id)
                 self._host.commit(
                     execution,
                     SessionStatus.RUNNING,

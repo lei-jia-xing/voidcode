@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
@@ -40,7 +40,6 @@ from .models import (
     RPC_MAX_SUBSCRIPTIONS,
     RPC_QUEUE_BYTES,
     RPC_QUEUE_MESSAGES,
-    RpcModel,
     RpcRequest,
 )
 from .projection import FOLLOW_TAIL_LIMIT, core_error_status, event_payload, safe_projection_error, session_payload
@@ -54,7 +53,7 @@ _FOLLOW_WAIT_TIMEOUT = 5.0
 
 @dataclass(frozen=True)
 class RpcMethod:
-    params: type[RpcModel]
+    params: type[BaseModel]
     result: Any
     invoke: Callable[[Core, Any], object]
 
@@ -92,17 +91,7 @@ METHODS: dict[str, RpcMethod] = {
     "session.resume": RpcMethod(
         m.ResumeRequest,
         RunResult,
-        lambda c, p: c.resume(
-            p.session_id,
-            approval_request_id=p.approval_request_id,
-            decision=p.decision,
-            max_steps=p.max_steps,
-            extend_root_actions=p.extend_root_actions,
-            root_action_grant_id=p.root_action_grant_id,
-            interaction=p.interaction,
-            reason=p.reason,
-            grant_session_policy=p.grant_session_policy,
-        ).as_payload(),
+        lambda c, p: c.resume(p.session_id, p.spec).as_payload(),
     ),
     "approval_policy.list": RpcMethod(
         m.SessionParams,

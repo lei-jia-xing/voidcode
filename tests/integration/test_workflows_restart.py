@@ -20,6 +20,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.sdk.client import ResumeSpec
 
 WORKFLOW_SOURCE = '''"""Sequential two-node restart fixture."""
 
@@ -135,7 +136,7 @@ def test_workflow_resume_after_restart_reuses_both_children(tmp_path: Path) -> N
         wait_for(lambda: _nodes(core_a, "parent", run_id).get("first", {}).get("status") == "waiting", what="first node approval park", timeout=30.0)
         first_child = str(_nodes(core_a, "parent", run_id)["first"]["child_session_id"])
         first_request = _approval_request_id(core_a, first_child)
-        assert core_a.resume(first_child, approval_request_id=first_request, decision="allow").status == "completed"
+        assert core_a.resume(first_child, ResumeSpec(approval_request_id=first_request, decision="allow")).status == "completed"
         resumed_first = core_a.invoke_command("parent", "workflow.resume", {"run_id": run_id}, expected_revision=core_a.revision_id)
         assert resumed_first.status == "ok", resumed_first
         wait_for(lambda: _nodes(core_a, "parent", run_id).get("first", {}).get("status") == "completed", what="first node completion", timeout=90.0)
@@ -154,7 +155,7 @@ def test_workflow_resume_after_restart_reuses_both_children(tmp_path: Path) -> N
         # CoreB reopens the same database; the parked approval survives the restart.
         core_b = _open(workspace, state_dir)
         second_request = _approval_request_id(core_b, second_child)
-        assert core_b.resume(second_child, approval_request_id=second_request, decision="allow").status == "completed"
+        assert core_b.resume(second_child, ResumeSpec(approval_request_id=second_request, decision="allow")).status == "completed"
         resumed = core_b.invoke_command("parent", "workflow.resume", {"run_id": run_id}, expected_revision=core_b.revision_id)
         assert resumed.status == "ok", resumed
         wait_for(lambda: _run_status(core_b, "parent", run_id) == "completed", what="workflow completion after resume", timeout=30.0)

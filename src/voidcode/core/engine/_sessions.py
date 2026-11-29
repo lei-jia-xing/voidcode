@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from uuid import uuid4
 
-from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup
+from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup, ResumeSpec, validated_session_id
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, SessionUsageReport
@@ -78,30 +78,9 @@ class CoreSessions(CoreLifecycle):
             interaction=interaction,
         )
 
-    def resume(
-        self,
-        session_id: str,
-        *,
-        approval_request_id: str | None = None,
-        decision: Literal["allow", "deny"] | None = None,
-        max_steps: int | None = None,
-        extend_root_actions: int | None = None,
-        root_action_grant_id: str | None = None,
-        interaction: Literal["interactive", "unattended"] | None = None,
-        reason: str | None = None,
-        grant_session_policy: bool = False,
-    ) -> CoreResult:
-        return self._run_coordinator.resume(
-            session_id,
-            approval_request_id=approval_request_id,
-            decision=decision,
-            max_steps=max_steps,
-            extend_root_actions=extend_root_actions,
-            root_action_grant_id=root_action_grant_id,
-            interaction=interaction,
-            reason=reason,
-            grant_session_policy=grant_session_policy,
-        )
+    def resume(self, session_id: str, spec: ResumeSpec | None = None) -> CoreResult:
+        validated_session_id(session_id)
+        return self._run_coordinator.resume(session_id, spec or ResumeSpec())
 
     def answer_ask(
         self,

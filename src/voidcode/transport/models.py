@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.core.artifacts import MAX_PAGE_BYTES
-from voidcode.sdk.client import SessionFrameWire, SessionRow
+from voidcode.sdk.client import ResumeRequest as ResumeRequest
+from voidcode.sdk.client import SessionFrameWire, SessionId, SessionRow
 from voidcode.sdk.services import ContinuationResult
 from voidcode.sdk.transcript import TranscriptEntryWire
 
@@ -55,12 +56,6 @@ class RpcNotification(RpcModel):
     params: dict[str, Any]
 
 
-#: The one session-id rule every ingress path shares: a non-empty token without
-#: ``/`` or NUL, bounded so it stays a map key and a log field, never a blob.
-SESSION_ID_PATTERN = r"^[^/\x00]+$"
-SESSION_ID_MAX_LENGTH = 128
-
-
 class EmptyParams(RpcModel):
     pass
 
@@ -70,7 +65,7 @@ class AuthenticateParams(RpcModel):
 
 
 class SessionParams(RpcModel):
-    session_id: str = Field(min_length=1, max_length=SESSION_ID_MAX_LENGTH, pattern=SESSION_ID_PATTERN)
+    session_id: SessionId
 
 
 class ArtifactReadParams(RpcModel):
@@ -84,7 +79,7 @@ class ListSessionsParams(RpcModel):
 
 
 class CreateSessionRequest(RpcModel):
-    session_id: str | None = Field(default=None, min_length=1, max_length=SESSION_ID_MAX_LENGTH, pattern=SESSION_ID_PATTERN)
+    session_id: SessionId | None = None
 
 
 class ShowParams(SessionParams):
@@ -103,29 +98,6 @@ class RunRequest(SessionParams):
     root_action_budget: int | None = Field(default=None, ge=0, le=9_223_372_036_854_775_807)
     images: list[ImageAttachmentPayload] = Field(default_factory=list)
     interaction: Literal["interactive", "unattended"] | None = None
-
-
-class ResumeRequest(SessionParams):
-    approval_request_id: str | None = Field(default=None, min_length=1, max_length=128)
-    decision: Literal["allow", "deny"] | None = None
-    max_steps: int | None = Field(default=None, ge=1)
-    extend_root_actions: int | None = Field(default=None, gt=0, le=9_223_372_036_854_775_807)
-    root_action_grant_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[^\x00]+$")
-    interaction: Literal["interactive", "unattended"] | None = None
-    reason: str | None = Field(default=None, min_length=1, max_length=1000)
-    grant_session_policy: bool = False
-
-    @model_validator(mode="after")
-    def paired_decision_and_grant(self) -> ResumeRequest:
-        if (self.approval_request_id is None) != (self.decision is None):
-            raise ValueError("approval_request_id and decision travel together")
-        if (self.extend_root_actions is None) != (self.root_action_grant_id is None):
-            raise ValueError("extend_root_actions and root_action_grant_id travel together")
-        if self.reason is not None and self.decision != "deny":
-            raise ValueError("reason can only be provided when decision is 'deny'")
-        if self.grant_session_policy and self.decision != "allow":
-            raise ValueError("grant_session_policy can only be provided when decision is 'allow'")
-        return self
 
 
 class ApprovalPolicyRevokeRequest(SessionParams):
