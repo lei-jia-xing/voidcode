@@ -6,7 +6,11 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import ClassVar, Final
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from pydantic import Field, ValidationError
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
 from voidcode.sdk.services import (
@@ -115,25 +119,23 @@ def _failure_code(exc: Exception, abort_signal: ProviderAbortSignal | None) -> B
     return BtwErrorCode.UNKNOWN
 
 
-class BtwCommand:
+class _BtwArgs(Arguments):
+    question: str = Field(
+        min_length=1,
+        max_length=MAX_QUESTION_CHARS,
+        description="The side question to answer from the conversation context.",
+    )
+
+
+class BtwCommand(PydanticCommand[_BtwArgs]):
     """Answer one side question through ``services.model_query``."""
+
+    args_model = _BtwArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="btw",
         description="ask a quick side question without interrupting the main conversation",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "question": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_QUESTION_CHARS,
-                    "description": "The side question to answer from the conversation context.",
-                },
-            },
-            "required": ["question"],
-            "additionalProperties": False,
-        },
+        argument_schema=_BtwArgs.model_json_schema(),
         # One provider turn: no plugin state or workspace mutation, so a read-only session keeps it.
         effects=frozenset({ToolEffect.NETWORK}),
         # A side question may be asked while the session is busy.
@@ -141,8 +143,16 @@ class BtwCommand:
     )
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw_question = invocation.arguments.get("question")
-        if not isinstance(raw_question, str) or not raw_question.strip():
+        try:
+            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
+        except ValidationError:
+            return _error(BtwErrorCode.EMPTY_QUESTION)
+        return self.invoke_args(args, invocation, services)
+
+    def invoke_args(self, args: _BtwArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw_question = args.question
+        if not raw_question.strip():
             return _error(BtwErrorCode.EMPTY_QUESTION)
         question = raw_question.strip()
         if len(question.encode("utf-8")) > MAX_QUESTION_BYTES:
