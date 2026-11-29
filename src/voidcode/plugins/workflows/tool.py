@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
 
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import own_json_value
+from voidcode.sdk.json_values import json_wire_object, own_json_value
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import PydanticTool, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 from .constants import _NO_CONFIG, STATUS_NODE_LIMIT
 from .source import snapshot_workflow_source
@@ -64,7 +67,18 @@ _WORKFLOW_RUN_DESCRIPTION = (
 )
 
 
-class WorkflowRunTool:
+class _WorkflowRunToolArgs(Arguments):
+    workflow: str = Field(min_length=1)
+    task: object = ""
+    notify_on_completion: bool = True
+
+
+class WorkflowRunTool(PydanticTool[_WorkflowRunToolArgs]):
+    args_model = _WorkflowRunToolArgs
+
+    def argument_schema(self) -> dict[str, object]:
+        return json_wire_object(self.definition.input_schema)
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="workflow_run",
         icon=Icon(glyph="⤴"),
@@ -90,13 +104,13 @@ class WorkflowRunTool:
     def __init__(self, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
         self._workflows = workflows
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: _WorkflowRunToolArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         context.require_session_id()
-        raw = call.arguments.get("notify_on_completion", True)
+        raw = args.notify_on_completion
         if not isinstance(raw, bool):
             return ToolFailure(tool_name=self.definition.name, error="workflow_run 'notify_on_completion' must be a boolean")
         try:
-            workflow, task = _parse_run_arguments(call.arguments)
+            workflow, task = _parse_run_arguments({"workflow": args.workflow, "task": args.task})
             started = _start_run(services, context.require_workspace(), context.session_id, workflow, task, self._workflows, notify_on_completion=raw)
         except (ValueError, RuntimeError, PermissionError) as exc:
             return ToolFailure(tool_name=self.definition.name, error=f"workflow run failed to start: {exc}")
