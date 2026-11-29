@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
@@ -61,20 +61,26 @@ class TodoStatusCommand(PydanticCommand[_TodoStatusArgs]):
         )
 
 
-class TodoEditCommand:
+class _TodoEditArgs(Arguments):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        frozen=True,
+        json_schema_extra={"oneOf": [{"required": ["task"]}, {"required": ["task_id"]}]},
+    )
+
+    task: str | None = Field(default=None, min_length=1, max_length=limits.MAX_TODO_TASK_CONTENT_BYTES)
+    task_id: str | None = Field(default=None, pattern=TASK_ID_PATTERN.pattern)
+
+
+class TodoEditCommand(PydanticCommand[_TodoEditArgs]):
+    args_model = _TodoEditArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.edit",
         description="Choose a task operation without changing the todo list.",
         text_argument="task",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "task": {"type": "string", "minLength": 1, "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
-                "task_id": {"type": "string", "pattern": TASK_ID_PATTERN.pattern},
-            },
-            "oneOf": [{"required": ["task"]}, {"required": ["task_id"]}],
-            "additionalProperties": False,
-        },
+        argument_schema=_TodoEditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
     )
 
@@ -101,13 +107,14 @@ class TodoEditCommand:
             },
         )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _TodoEditArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         try:
             state, _ = _store(services).load()
-            if "task_id" in invocation.arguments:
-                task = task_from_id(state, invocation.arguments["task_id"])
+            if "task_id" in args.model_fields_set:
+                task = task_from_id(state, args.task_id)
             else:
-                raw = invocation.arguments.get("task")
+                raw = args.task
                 if not isinstance(raw, str) or not raw.strip():
                     raise ValueError("todo.edit requires a task name")
                 task = _target_tasks(list(state.phases), task=raw.strip(), phase=None)[0]
