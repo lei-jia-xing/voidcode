@@ -1,4 +1,4 @@
-"""MCP plugin: one ``mcp`` tool backed by the plugin-owned MCP manager."""
+"""MCP plugin: one governed ``mcp`` tool for server tools and resources."""
 
 from __future__ import annotations
 

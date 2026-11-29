@@ -41,7 +41,8 @@
   - `[x]` `ManagedMcpManager._list_tools_pages_owned` 已支持 `nextCursor` 分页和上限防护。
   - `[x]` `ToolHooks.post_tool`（`plugins/hooks/hooks_plugin.py`）在执行失败时记录 warning 日志与 visible failure；`plugins/skills/rules.py` 诊断和读取失败时均显式记录 warning 日志。
   - `[x]` MCP stdio 已迁入 Core generation-owned `live_stdio`，按 `(session, server)` 隔离进程/连接/descriptor，stderr 保存到 private spool，reload/close/cancel 停止 exact process group。
-  - 残留：MCP 仅实现 `tools/list` 分页（见 `plugins/mcp/README.md`），`resources/list`、`read_resource` 与 `prompts/list`/`get_prompt` 尚未实现。
+  - `[x]` MCP `resources/list`/`read_resource` 已接入同一 `mcp` tool 与 session-scoped manager：内部分页、重复 URI/cursor 和元数据/内容上限、精确 URI 透传、text/blob/media 投影、取消与 in-flight 错误边界均已覆盖；资源内容不缓存、不自动重试。
+  - 残留：`prompts/list`/`get_prompt`、resource templates 与通知刷新尚未实现（见 `plugins/mcp/README.md`）。
 - [ ] **收敛 Provider 适配器重复实现并补齐现代特性。**
   - [x] 消除 `openai_native.py` 与 `anthropic_native.py` 重复的 `_tool_maps` 及重复 `_MAX_TOOL_NAME_LENGTH` 常量（已收敛至 `_wire_common.py` 的 `tool_name_maps` 与 `_MAX_TOOL_NAME_LENGTH`）。
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。

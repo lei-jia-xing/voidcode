@@ -31,6 +31,8 @@ from .types import (
     McpConfigState,
     McpManager,
     McpManagerState,
+    McpResourceDescriptor,
+    McpResourceReadResult,
     McpServerRuntimeState,
     McpToolCallResult,
     McpToolDescriptor,
@@ -62,6 +64,39 @@ class DisabledMcpManager:
     ) -> tuple[McpToolDescriptor, ...]:
         _ = workspace, session_id, process_services, server_name
         raise ValueError("MCP support is disabled")
+
+    def list_resources(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceDescriptor, ...]:
+        _ = server_name, workspace, session_id, process_services, abort_signal
+        raise McpCallError(
+            "MCP support is disabled",
+            boundary="pre_send",
+            request_may_have_started=False,
+        )
+
+    def read_resource(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpResourceReadResult:
+        _ = server_name, uri, workspace, session_id, process_services, abort_signal
+        raise McpCallError(
+            "MCP support is disabled",
+            boundary="pre_send",
+            request_may_have_started=False,
+        )
 
     def cached_surface(
         self,

@@ -1,8 +1,8 @@
-"""MCP tool dispatch: scheduling, cancellation, call boundaries, and retry classes.
+"""MCP operation dispatch: scheduling, cancellation, boundaries, and retry classes.
 
 This module is composed into the `ManagedMcpManager` facade. Discovery and
-session startup stay in `_session`; this module only turns a validated tool call
-into an SDK dispatch and maps failures to typed call errors.
+session startup stay in `_session`; this module turns validated tool/resource
+operations into SDK dispatches and maps failures to typed call errors.
 """
 
 from __future__ import annotations
@@ -20,9 +20,11 @@ from mcp.shared.exceptions import MCPError
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderAbortSignal
 
+from ._resources import resource_read_result
 from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer
 from ._session import _validate_call_arguments_against_schema
-from .types import McpCallError, McpCallStage, McpToolCallResult
+from ._validation import resource_uri
+from .types import McpCallError, McpCallStage, McpResourceDescriptor, McpResourceReadResult, McpToolCallResult
 
 if TYPE_CHECKING:
     from voidcode.sdk.services import ProcessServices
@@ -38,7 +40,7 @@ _RECOVERABLE_MCP_CALL_ERROR_CODES = frozenset(
 
 
 class _DispatchMixin(_ManagerState):
-    """Dispatch one validated tool call and classify its failure boundary."""
+    """Dispatch validated tool/resource operations and classify failure boundaries."""
 
     def call_tool(
         self,
@@ -51,6 +53,83 @@ class _DispatchMixin(_ManagerState):
         process_services: ProcessServices | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> McpToolCallResult:
+        return self._dispatch_operation(
+            server_name=server_name,
+            abort_signal=abort_signal,
+            operation="call",
+            target=f"{server_name}/{tool_name}",
+            make_coroutine=lambda attempt: self._call_tool_owned(
+                server_name=server_name,
+                tool_name=tool_name,
+                arguments=arguments,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
+    def list_resources(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceDescriptor, ...]:
+        return self._dispatch_operation(
+            server_name=server_name,
+            abort_signal=abort_signal,
+            operation="resources/list",
+            target=server_name,
+            make_coroutine=lambda attempt: self._list_resources_for_server_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
+    def read_resource(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpResourceReadResult:
+        try:
+            exact_uri = resource_uri(uri)
+        except ValueError as exc:
+            raise McpCallError(str(exc), boundary="pre_send", request_may_have_started=False) from exc
+        return self._dispatch_operation(
+            server_name=server_name,
+            abort_signal=abort_signal,
+            operation="resources/read",
+            target=server_name,
+            make_coroutine=lambda attempt: self._read_resource_owned(
+                server_name=server_name,
+                uri=exact_uri,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
+    def _dispatch_operation[T](
+        self,
+        *,
+        server_name: str,
+        abort_signal: ProviderAbortSignal | None,
+        operation: str,
+        target: str,
+        make_coroutine: Callable[[_CallAttempt], Coroutine[Any, Any, T]],
+    ) -> T:
         if self._configuration.servers.get(server_name) is None:
             raise McpCallError(
                 f"MCP[{server_name}]: server not found in configuration",
@@ -59,36 +138,25 @@ class _DispatchMixin(_ManagerState):
             )
         if abort_signal is not None and abort_signal.cancelled:
             raise McpCallError(
-                "MCP call was cancelled before the request was sent",
+                f"MCP {operation} was cancelled before the request was sent",
                 boundary="pre_send",
                 request_may_have_started=False,
                 cancelled=True,
             )
         attempt = _CallAttempt()
         try:
-            future = asyncio.run_coroutine_threadsafe(
-                self._call_tool_owned(
-                    server_name=server_name,
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    workspace=workspace,
-                    session_id=session_id,
-                    process_services=process_services,
-                    attempt=attempt,
-                ),
-                self._loop,
-            )
+            future = asyncio.run_coroutine_threadsafe(make_coroutine(attempt), self._loop)
         except Exception as exc:
             raise McpCallError(
-                f"MCP[{server_name}/{tool_name}]: call could not be scheduled: {exc}",
+                f"MCP[{target}]: {operation} could not be scheduled: {exc}",
                 boundary="pre_send",
                 request_may_have_started=False,
             ) from exc
         try:
-            return self._await_call_future(future, abort_signal=abort_signal, attempt=attempt)
+            return self._await_call_future(future, abort_signal=abort_signal, attempt=attempt, operation=operation)
         except FutureCancelledError as exc:
             raise McpCallError(
-                "MCP call was cancelled",
+                f"MCP {operation} was cancelled",
                 boundary="cancelled",
                 request_may_have_started=attempt.request_may_have_started,
                 cancelled=True,
@@ -98,21 +166,27 @@ class _DispatchMixin(_ManagerState):
         except TimeoutError as exc:
             started = attempt.request_may_have_started
             raise McpCallError(
-                str(exc) or "MCP call timed out",
+                str(exc) or f"MCP {operation} timed out",
                 boundary="in_flight" if started else "pre_send",
                 request_may_have_started=started,
                 timed_out=True,
             ) from exc
         except ValueError as exc:
-            raise McpCallError(str(exc), boundary="pre_send", request_may_have_started=False) from exc
+            started = attempt.request_may_have_started
+            raise McpCallError(
+                str(exc),
+                boundary="in_flight" if started else "pre_send",
+                request_may_have_started=started,
+            ) from exc
 
     @staticmethod
-    def _await_call_future(
-        future: Future[McpToolCallResult],
+    def _await_call_future[T](
+        future: Future[T],
         *,
         abort_signal: ProviderAbortSignal | None,
         attempt: _CallAttempt,
-    ) -> McpToolCallResult:
+        operation: str = "call",
+    ) -> T:
         if abort_signal is None:
             return future.result()
         while True:
@@ -126,9 +200,9 @@ class _DispatchMixin(_ManagerState):
                 future.cancel()
                 started = attempt.request_may_have_started
                 raise McpCallError(
-                    "MCP call was cancelled after the request may have reached the server; external effects are unknown"
+                    f"MCP {operation} was cancelled after the request may have reached the server; external effects are unknown"
                     if started
-                    else "MCP call was cancelled before the request was sent",
+                    else f"MCP {operation} was cancelled before the request was sent",
                     boundary="cancelled",
                     request_may_have_started=started,
                     cancelled=True,
@@ -179,7 +253,6 @@ class _DispatchMixin(_ManagerState):
         )
 
         def _call_remote():
-            attempt.mark_request_started()
             return running.session.call_tool(
                 tool_name,
                 dict(arguments),
@@ -216,6 +289,43 @@ class _DispatchMixin(_ManagerState):
             is_error=call_result.is_error,
         )
 
+    async def _read_resource_owned(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> McpResourceReadResult:
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
+
+        def _read_remote():
+            return running.session.read_resource(uri)
+
+        result = await self._call_sdk_owned(
+            running,
+            stage=McpCallStage.RESOURCE,
+            method="resources/read",
+            operation=_read_remote,
+            attempt=attempt,
+            process_services=process_services,
+        )
+        try:
+            return resource_read_result(result)
+        except Exception as exc:
+            raise McpCallError(
+                f"MCP[{server_name}]: invalid resources/read result after dispatch: {exc}",
+                boundary="in_flight",
+                request_may_have_started=True,
+            ) from exc
+
     async def _call_sdk_owned[T](
         self,
         running: _RunningMcpServer,
@@ -235,6 +345,8 @@ class _DispatchMixin(_ManagerState):
                     if process_services is None:
                         raise ValueError(f"MCP[{running.server_name}]: stdio requires Core process services")
                     process_services.open_service_process_transport(running.process_id)
+                if attempt is not None:
+                    attempt.mark_request_started()
                 return await operation()
             except Exception as exc:
                 message = self._message_for_exception(
@@ -246,7 +358,7 @@ class _DispatchMixin(_ManagerState):
                     if suppress_failure_event_when is None or not suppress_failure_event_when(exc):
                         if running.key not in self._running_servers:
                             self._set_server_state_owned(key=running.key, status="failed", error=message)
-                if stage is McpCallStage.CALL:
+                if stage in (McpCallStage.CALL, McpCallStage.RESOURCE):
                     started = attempt is not None and attempt.request_may_have_started
                     raise McpCallError(
                         message,
@@ -257,6 +369,6 @@ class _DispatchMixin(_ManagerState):
                 raise ValueError(message) from exc
 
     def _is_recoverable_call_error(self, exc: Exception, *, stage: McpCallStage) -> bool:
-        if stage is not McpCallStage.CALL or not isinstance(exc, MCPError) or self._is_timeout_error(exc):
+        if stage not in (McpCallStage.CALL, McpCallStage.RESOURCE) or not isinstance(exc, MCPError) or self._is_timeout_error(exc):
             return False
         return exc.code in _RECOVERABLE_MCP_CALL_ERROR_CODES

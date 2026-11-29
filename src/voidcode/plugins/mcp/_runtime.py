@@ -24,6 +24,7 @@ from .types import (
     McpCallStage,
     McpConfigState,
     McpManagerState,
+    McpResourceDescriptor,
     McpServerRuntimeState,
     McpServerStatus,
     McpToolDescriptor,
@@ -165,13 +166,13 @@ class _RunningMcpServer:
         self.process_id = process_id
         self.transport = transport
         # The Python SDK ClientSession is shared per configured server process.
-        # Serialize list/call operations per server so concurrent loop tasks do
-        # not interleave mutable SDK session state.
+        # Serialize list/read/call operations per server so concurrent loop tasks
+        # do not interleave mutable SDK session state.
         self.io_lock = asyncio.Lock()
 
 
 class _CallAttempt:
-    """Thread-safe marker for whether a tools/call may have reached the server."""
+    """Thread-safe marker for whether an SDK operation may have reached the server."""
 
     def __init__(self) -> None:
         self._started = threading.Event()
@@ -236,6 +237,16 @@ class _ManagerState:
         async def _list_tools_for_server_owned(
             self, *, server_name: str, workspace: Path, session_id: str, process_services: ProcessServices | None
         ) -> tuple[McpToolDescriptor, ...]: ...
+
+        async def _list_resources_for_server_owned(
+            self,
+            *,
+            server_name: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None,
+            attempt: _CallAttempt,
+        ) -> tuple[McpResourceDescriptor, ...]: ...
 
         async def _call_sdk_owned(
             self,

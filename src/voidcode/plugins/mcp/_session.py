@@ -1,8 +1,9 @@
-"""MCP session startup and paginated tool discovery.
+"""MCP session startup and paginated tool/resource discovery.
 
 This module is composed into the `ManagedMcpManager` facade. It enters SDK
-transports/sessions, initializes them, and reads every discovered ``tools/list``
-page within fixed caps, while startup failures remain inspectable state.
+transports/sessions, initializes them, and reads complete ``tools/list`` and
+``resources/list`` surfaces within fixed caps, while startup failures remain
+inspectable state.
 """
 
 from __future__ import annotations
@@ -20,7 +21,15 @@ from mcp.types import Implementation, PaginatedRequestParams, Tool
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from ._resources import (
+    MAX_DISCOVERY_RESOURCES,
+    MAX_RESOURCE_CURSOR_CHARS,
+    MAX_RESOURCE_METADATA_BYTES,
+    resource_descriptor,
+    resource_payload_bytes,
+)
 from ._runtime import (
+    _CallAttempt,
     _flatten_exception_group,
     _is_connection_error,
     _is_discovery_connection_closed,
@@ -34,7 +43,9 @@ from .types import (
     MCP_CLIENT_VERSION,
     REMOTE_HTTP_TRANSPORT,
     STDIO_TRANSPORT,
+    McpCallError,
     McpCallStage,
+    McpResourceDescriptor,
     McpServerConfig,
     McpToolDescriptor,
     McpToolSafety,
@@ -83,7 +94,7 @@ def _validate_call_arguments_against_schema(
 
 
 class _SessionMixin(_ManagerState):
-    """Start one SDK session and discover its complete, bounded tool surface."""
+    """Start one SDK session and discover complete, bounded tool/resource surfaces."""
 
     async def _ensure_running_owned(
         self,
@@ -402,3 +413,85 @@ class _SessionMixin(_ManagerState):
             seen_cursors.add(next_cursor)
             cursor = next_cursor
         raise ValueError(f"MCP[{server_name}]: tools/list exceeded {self._max_discovery_pages()} pages; discovery did not complete")
+
+    async def _list_resources_for_server_owned(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> tuple[McpResourceDescriptor, ...]:
+        if self._configuration.servers.get(server_name) is None:
+            message = f"MCP[{server_name}]: server not found in configuration. Available servers: {list(self._configuration.servers.keys())}"
+            self._set_server_state_owned(key=(session_id, server_name), status="failed", error=message)
+            raise ValueError(message)
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
+        return await self._list_resource_pages_owned(running, server_name=server_name, process_services=process_services, attempt=attempt)
+
+    async def _list_resource_pages_owned(
+        self,
+        running: _RunningMcpServer,
+        *,
+        server_name: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> tuple[McpResourceDescriptor, ...]:
+        """Read every resources/list page without caching or exposing remote cursors."""
+        resources: list[McpResourceDescriptor] = []
+        seen_uris: set[str] = set()
+        seen_cursors: set[str] = set()
+        metadata_bytes = 0
+        cursor: str | None = None
+        for _ in range(self._max_discovery_pages()):
+            params = None if cursor is None else PaginatedRequestParams(cursor=cursor)
+            result = await self._call_sdk_owned(
+                running,
+                stage=McpCallStage.RESOURCE,
+                method="resources/list",
+                operation=lambda params=params: running.session.list_resources(params=params),
+                attempt=attempt,
+                process_services=process_services,
+            )
+            try:
+                raw_resources = result.resources
+                if not isinstance(raw_resources, list | tuple):
+                    raise ValueError("resources/list resources must be an array")
+                for raw_resource in raw_resources:
+                    descriptor = resource_descriptor(server_name=server_name, resource=raw_resource)
+                    if descriptor.uri in seen_uris:
+                        raise ValueError("resources/list returned a duplicate resource URI")
+                    seen_uris.add(descriptor.uri)
+                    resources.append(descriptor)
+                    metadata_bytes += resource_payload_bytes(descriptor)
+                    if len(resources) > MAX_DISCOVERY_RESOURCES:
+                        raise ValueError(f"resources/list returned more than {MAX_DISCOVERY_RESOURCES} resources")
+                    if metadata_bytes > MAX_RESOURCE_METADATA_BYTES:
+                        raise ValueError(f"resources/list metadata exceeds {MAX_RESOURCE_METADATA_BYTES} bytes")
+                next_cursor = result.next_cursor
+                if next_cursor is not None:
+                    if not isinstance(next_cursor, str) or len(next_cursor) > MAX_RESOURCE_CURSOR_CHARS:
+                        raise ValueError(f"resources/list cursor exceeds {MAX_RESOURCE_CURSOR_CHARS} characters or is not text")
+                    if next_cursor in seen_cursors:
+                        raise ValueError("resources/list returned a repeated cursor; discovery did not complete")
+                    seen_cursors.add(next_cursor)
+                    cursor = next_cursor
+                else:
+                    return tuple(resources)
+            except Exception as exc:
+                raise McpCallError(
+                    f"MCP[{server_name}]: invalid resources/list result after dispatch: {exc}",
+                    boundary="in_flight",
+                    request_may_have_started=True,
+                ) from exc
+        raise McpCallError(
+            f"MCP[{server_name}]: resources/list exceeded {self._max_discovery_pages()} pages; discovery did not complete",
+            boundary="in_flight",
+            request_may_have_started=True,
+        )

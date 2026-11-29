@@ -225,20 +225,24 @@ also declare a string-to-string `env` map. The child inherits the core process
 environment, with configured entries overriding it. `remote-http` requires an
 absolute HTTP(S) `url` and does not accept `command` or `env`; it has no header
 or authentication configuration. A server entry has no other fields. `/mcp` reads
-the currently known inventory without connecting; tools are discovered when used.
-Discovery reads every `tools/list` page up to fixed page/tool caps and is
+the currently known tool inventory without connecting; tools are discovered when
+used. Discovery reads every `tools/list` page up to fixed page/tool caps and is
 remembered only for the current plugin runtime. Server-side tool changes require
 a restart or `/core reload`. Tool schemas use JSON Schema Draft 2020-12; local
 references work, while external schema references are never fetched during
-argument validation.
+argument validation. The `mcp` tool also supports `resources/list` and
+`resources/read`; resource discovery is paginated and bounded, resource content
+is not cached, and resource URIs are opaque server identities rather than local
+paths.
 
 Inner `plugins.mcp.config.enabled: false` keeps the plugin admitted but reports
 MCP support as disabled; use `plugins.mcp.enabled: false` to remove the tool and
-command. MCP is tools-only: resources and prompts are not exposed. Stdio servers
-run as Core generation-owned service processes, so the configured sandbox and
-network policy apply. Normal close/reload stops their exact process groups; a core
-SIGKILL can still leave a server alive, with no parent-death mechanism. Stdout/stderr
-remain in private process spools. Calls observe the invocation abort signal;
+command. MCP resources are exposed through the same governed `mcp` tool; prompts
+and resource templates are not. Stdio servers run as Core generation-owned
+service processes, so the configured sandbox and network policy apply. Normal
+close/reload stops their exact process groups; a core SIGKILL can still leave a
+server alive, with no parent-death mechanism. Stdout/stderr remain in private
+process spools. Tool and resource operations observe the invocation abort signal;
 post-send failures/timeouts/cancellation are reported as `UnconfirmedStop`, while
 pre-send failures are confirmed.
 

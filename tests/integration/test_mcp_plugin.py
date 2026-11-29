@@ -34,6 +34,26 @@ def _server_source(tmp_path: Path, *, expose_tool: bool = True) -> tuple[Path, P
     return source, pid_file
 
 
+def _resource_server_source(tmp_path: Path) -> tuple[Path, Path]:
+    source = tmp_path / "resource_server.py"
+    pid_file = tmp_path / "resource_server.pid"
+    source.write_text(
+        "from pathlib import Path\nimport os\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "from mcp.server.mcpserver import MCPServer\n"
+        "server = MCPServer('resource-test')\n"
+        "@server.resource('test://text', name='text', title='Text', description='plain text', mime_type='text/plain')\n"
+        "def text_resource() -> str:\n    return 'resource text'\n"
+        "@server.resource('test://blob', name='blob', mime_type='application/octet-stream')\n"
+        "def blob_resource() -> bytes:\n    return b'\\x00\\xff'\n"
+        "@server.resource('test://pid', name='pid', mime_type='text/plain')\n"
+        "def pid_resource() -> str:\n    return str(os.getpid())\n"
+        "server.run()\n",
+        encoding="utf-8",
+    )
+    return source, pid_file
+
+
 @pytest.mark.parametrize("expose_tool", [True, False])
 def test_stdio_discovery_call_passive_inventory_and_shutdown(tmp_path: Path, expose_tool: bool) -> None:
     source, pid_file = _server_source(tmp_path, expose_tool=expose_tool)
@@ -61,6 +81,53 @@ def test_stdio_discovery_call_passive_inventory_and_shutdown(tmp_path: Path, exp
     assert manager.current_state().servers["demo"].status == "stopped"
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+def test_stdio_resources_only_server_lists_and_reads_without_tools(tmp_path: Path) -> None:
+    source, pid_file = _resource_server_source(tmp_path)
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
+    try:
+        assert manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes) == ()
+        resources = manager.list_resources(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        assert [resource.uri for resource in resources] == ["test://text", "test://blob", "test://pid"]
+        assert resources[0].title == "Text"
+        text = manager.read_resource(
+            server_name="demo", uri="test://text", workspace=tmp_path, session_id=processes.session_id, process_services=processes
+        )
+        blob = manager.read_resource(
+            server_name="demo", uri="test://blob", workspace=tmp_path, session_id=processes.session_id, process_services=processes
+        )
+        assert text.contents[0].text == "resource text"
+        assert blob.contents[0].blob == b"\x00\xff"
+    finally:
+        manager.shutdown()
+        processes.close()
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_stdio_resource_reads_are_session_scoped(tmp_path: Path) -> None:
+    source, _pid_file = _resource_server_source(tmp_path)
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    first = CoreMcpProcessServices(tmp_path / "spool-a", session_id="session-a")
+    second = CoreMcpProcessServices(tmp_path / "spool-b", session_id="session-b")
+    try:
+        first_result = manager.read_resource(
+            server_name="demo", uri="test://pid", workspace=tmp_path, session_id=first.session_id, process_services=first
+        )
+        second_result = manager.read_resource(
+            server_name="demo", uri="test://pid", workspace=tmp_path, session_id=second.session_id, process_services=second
+        )
+        assert first_result.contents[0].text != second_result.contents[0].text
+        assert (
+            first.registry.list_background(owner=first.owner, session_id=first.session_id)[0].pid
+            != second.registry.list_background(owner=second.owner, session_id=second.session_id)[0].pid
+        )
+    finally:
+        manager.shutdown()
+        first.close()
+        second.close()
 
 
 def test_stdio_sessions_use_independent_core_processes(tmp_path: Path) -> None:
@@ -211,6 +278,71 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
                 time.sleep(0.02)
             else:
                 raise AssertionError("MCP service survived generation retirement")
+    finally:
+        server.shutdown()
+        worker.join(timeout=5)
+        server.server_close()
+
+
+def test_admitted_mcp_resource_operations_reach_the_model(tmp_path: Path) -> None:
+    source, _pid_file = _resource_server_source(tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    server = OpenAILoopbackServer(
+        [
+            openai_response(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "list-call",
+                            "type": "function",
+                            "function": {"name": "mcp", "arguments": json.dumps({"operation": "resources/list", "server": "demo"})},
+                        }
+                    ],
+                },
+                finish="tool_calls",
+            ),
+            openai_response(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "read-call",
+                            "type": "function",
+                            "function": {
+                                "name": "mcp",
+                                "arguments": json.dumps({"operation": "resources/read", "server": "demo", "uri": "test://text"}),
+                            },
+                        }
+                    ],
+                },
+                finish="tool_calls",
+            ),
+            openai_response(message={"role": "assistant", "content": "done"}, finish="stop"),
+        ]
+    )
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        config = {
+            "model": {"model": "endpoint/test-model"},
+            "policy": {"approval_mode": "yolo"},
+            "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+            "plugins": {
+                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                "providers": {"enabled": True},
+                "mcp": {"config": {"servers": {"demo": {"command": [sys.executable, str(source)]}}}},
+            },
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
+        with open_core(workspace, state_dir=tmp_path / "state") as core:
+            session_id = core.create_session().session_id
+            assert core.run("list MCP resources and read test://text", session_id=session_id).status == "completed"
+            assert any("test://text" in json.dumps(request["messages"]) for request in server.requests)
+            assert any("resource text" in json.dumps(request["messages"]) for request in server.requests)
     finally:
         server.shutdown()
         worker.join(timeout=5)

@@ -1,7 +1,9 @@
-"""MCP configuration validation, tool metadata, and manager contracts."""
+"""MCP configuration validation, tool/resource metadata, and manager contracts."""
 
 from __future__ import annotations
 
+import base64
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -9,6 +11,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, Self
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from voidcode.sdk.json_values import json_wire_object, own_json_object
 
 if TYPE_CHECKING:
     from voidcode.sdk.provider import ProviderAbortSignal
@@ -20,6 +24,7 @@ class McpCallStage(StrEnum):
 
     DISCOVERY = "discovery"
     CALL = "call"
+    RESOURCE = "resource"
 
 
 type McpCallBoundary = Literal["pre_send", "in_flight", "cancelled"]
@@ -80,6 +85,122 @@ class McpToolCallResult:
     content: list[dict[str, Any]]
     structured_content: dict[str, Any] | None = None
     is_error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class McpResourceDescriptor:
+    """One server-provided resource descriptor with owned, bounded metadata."""
+
+    server_name: str
+    uri: str
+    name: str
+    title: str | None = None
+    description: str | None = None
+    mime_type: str | None = None
+    size: int | None = None
+    icons: tuple[Mapping[str, object], ...] = ()
+    annotations: Mapping[str, object] = field(default_factory=dict)
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.server_name, str) or not self.server_name:
+            raise ValueError("MCP resource descriptor requires a server name")
+        if not isinstance(self.uri, str) or not self.uri:
+            raise ValueError("MCP resource descriptor requires a URI")
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("MCP resource descriptor requires a name")
+        for name in ("title", "description", "mime_type"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"MCP resource descriptor {name} must be text or None")
+        if self.size is not None and (type(self.size) is not int or self.size < 0):
+            raise ValueError("MCP resource descriptor size must be a non-negative integer or None")
+        icons = tuple(self.icons)
+        if any(not isinstance(icon, Mapping) for icon in icons):
+            raise ValueError("MCP resource descriptor icons must be JSON objects")
+        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in icons))
+        object.__setattr__(self, "annotations", own_json_object(self.annotations))
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"server": self.server_name, "uri": self.uri, "name": self.name}
+        for key, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type), ("size", self.size)):
+            if value is not None:
+                payload[key] = value
+        if self.icons:
+            payload["icons"] = list(self.icons)
+        if self.annotations:
+            payload["annotations"] = self.annotations
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
+
+
+@dataclass(frozen=True, slots=True)
+class McpTextResourceContents:
+    uri: str
+    text: str
+    mime_type: str | None = None
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.uri, str) or not self.uri:
+            raise ValueError("MCP text resource contents require a URI")
+        if not isinstance(self.text, str):
+            raise ValueError("MCP text resource contents require text")
+        if self.mime_type is not None and not isinstance(self.mime_type, str):
+            raise ValueError("MCP text resource contents MIME type must be text or None")
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"uri": self.uri, "text": self.text}
+        if self.mime_type is not None:
+            payload["mimeType"] = self.mime_type
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
+
+
+@dataclass(frozen=True, slots=True)
+class McpBlobResourceContents:
+    uri: str
+    blob: bytes
+    mime_type: str | None = None
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.uri, str) or not self.uri:
+            raise ValueError("MCP blob resource contents require a URI")
+        if not isinstance(self.blob, bytes):
+            raise ValueError("MCP blob resource contents require bytes")
+        if self.mime_type is not None and not isinstance(self.mime_type, str):
+            raise ValueError("MCP blob resource contents MIME type must be text or None")
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"uri": self.uri, "blob": base64.b64encode(self.blob).decode("ascii")}
+        if self.mime_type is not None:
+            payload["mimeType"] = self.mime_type
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
+
+
+type McpResourceContents = McpTextResourceContents | McpBlobResourceContents
+
+
+@dataclass(frozen=True, slots=True)
+class McpResourceReadResult:
+    contents: tuple[McpResourceContents, ...]
+
+    def __post_init__(self) -> None:
+        contents = tuple(self.contents)
+        if any(not isinstance(item, (McpTextResourceContents, McpBlobResourceContents)) for item in contents):
+            raise ValueError("MCP resource read contents must be typed text or blob values")
+        object.__setattr__(self, "contents", contents)
+
+    def as_payload(self) -> dict[str, object]:
+        return {"contents": [item.as_payload() for item in self.contents]}
 
 
 class McpCallError(ValueError):
@@ -224,6 +345,27 @@ class McpManager(Protocol):
         process_services: ProcessServices | None = None,
         server_name: str | None = None,
     ) -> tuple[McpToolDescriptor, ...]: ...
+
+    def list_resources(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceDescriptor, ...]: ...
+
+    def read_resource(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpResourceReadResult: ...
 
     def cached_surface(
         self,

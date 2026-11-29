@@ -22,6 +22,10 @@ def server():
     def echo(text: str) -> str:
         return "echo: " + text
 
+    @mcp.resource("test://http", name="http", mime_type="text/plain")
+    def http_resource() -> str:
+        return "http resource text"
+
     app = mcp.streamable_http_app(json_response=True)
     failures = {"posts": False}
     responses = []
@@ -78,6 +82,10 @@ def test_http_call_and_shutdown_delete_the_server_session(tmp_path: Path):
                 session_id="http-session",
             )
             assert result.content[0]["text"] == "echo: http"
+            resources = manager.list_resources(server_name="demo", workspace=tmp_path, session_id="http-session")
+            assert [resource.uri for resource in resources] == ["test://http"]
+            resource = manager.read_resource(server_name="demo", uri="test://http", workspace=tmp_path, session_id="http-session")
+            assert resource.contents[0].text == "http resource text"
             assert manager.current_state().servers["demo"].status == "running"
         finally:
             manager.shutdown()
