@@ -19,7 +19,7 @@
 - [ ] **重写工具与命令的调用契约。** 先拆掉 `return_outcome` 控制返回形状的接口，让 Core 的执行入口始终接收带暂存变更的结果，参数拒绝也进入同一结果类型。内置工具和命令从同一份参数声明派生 schema 和解析逻辑，处理函数直接接收已解析的参数。动态工具在注册时明确声明其 JSON Schema 输入契约。
   - [x] 删除 `return_outcome`：`PluginRuntime.invoke` 始终返回 `ToolInvocationOutcome`，schema 拒绝、取消、抛错与正常返回共享同一形状。
   - [x] 新增 `Arguments`/`NoArguments`/`PydanticTool`/`PydanticCommand`，支持模型与 `TypeAdapter` union；admission 强制 schema 与声明一致。20+ 个工具/命令及 Core 保留命令/`core_reload` 已迁移，handler 直接接收解析后的参数。
-  - [ ] 继续迁移复杂操作 union（todo、workflows、subagents task/task_batch）与 `mcp` 动态 descriptor；动态工具沿用显式对象 JSON Schema，MCP envelope 与 discovered descriptor 已分别声明，后续再收敛通用注册适配层。
+  - [x] 复杂操作 union 与动态 descriptor：todo 工具、workflow_run、subagents task/task_batch 已迁移到 PydanticTool（保留 allOf/union schema 与稳定错误消息）；MCP 继续使用显式 JSON Schema envelope 与 discovered descriptor。
 - [ ] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
 - [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
 - [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
