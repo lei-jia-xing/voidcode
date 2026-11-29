@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import ClassVar, Literal, Required, TypedDict
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
@@ -47,24 +50,27 @@ class McpInventoryServer(TypedDict):
     tools_known: int | None
 
 
-class McpInventoryCommand:
+class _McpInventoryArgs(Arguments):
+    server: str | None = Field(default=None, min_length=1)
+    offset: int = Field(default=0, ge=0)
+
+
+class McpInventoryCommand(PydanticCommand[_McpInventoryArgs]):
     """List configured MCP servers and their known tools without connecting."""
+
+    args_model = _McpInventoryArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp",
         description="List configured MCP servers and their known tools.",
-        argument_schema={
-            "type": "object",
-            "properties": {"server": {"type": "string", "minLength": 1}, "offset": {"type": "integer", "minimum": 0}},
-            "additionalProperties": False,
-        },
+        argument_schema=_McpInventoryArgs.model_json_schema(),
         text_argument="server",
     )
 
     def __init__(self, manager: McpManager) -> None:
         self._manager = manager
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _McpInventoryArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
         workspace = invocation.context.require_workspace()
         state = self._manager.current_state()
@@ -72,14 +78,16 @@ class McpInventoryCommand:
             return _disabled_result()
         surface = self._manager.cached_surface(workspace=workspace)
         servers = _inventory_servers(state, surface)
-        selected = invocation.arguments.get("server")
+        selected = args.server
+        if selected is not None and not selected.strip():
+            return CommandResult(status="error", error="MCP server name must be a non-empty string.")
         if selected is not None:
             server = next((row for row in servers if row["name"] == selected), None)
             if server is None:
                 return CommandResult(status="error", error=f"Unknown MCP server: {selected}. Reopen /mcp to choose a configured server.")
-            offset = invocation.arguments.get("offset", 0)
+            offset = args.offset
             tools = surface.servers.get(server["name"], ())
-            if type(offset) is not int or not 0 <= offset <= len(tools):
+            if offset > len(tools):
                 return CommandResult(status="error", error="Tool offset is beyond the cached inventory; reopen /mcp.")
             known = server["tools_known"]
             lines = [

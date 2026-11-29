@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from typing import ClassVar, TypedDict
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.services import PluginServices
 
 from .lsp_manager import LspManager
@@ -24,20 +27,26 @@ class _ServerRow(TypedDict):
     last_error: str | None
 
 
-class LspInventoryCommand:
+class _LspInventoryArgs(Arguments):
+    server: str | None = Field(default=None, min_length=1)
+
+
+class LspInventoryCommand(PydanticCommand[_LspInventoryArgs]):
     """Report the language servers one workspace resolves to and their state."""
+
+    args_model = _LspInventoryArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="lsp",
         description="List the language servers this workspace resolves to and their state.",
-        argument_schema={"type": "object", "properties": {"server": {"type": "string", "minLength": 1}}, "additionalProperties": False},
+        argument_schema=_LspInventoryArgs.model_json_schema(),
         text_argument="server",
     )
 
     def __init__(self, manager: LspManager) -> None:
         self._manager = manager
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _LspInventoryArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
         workspace = invocation.context.require_workspace()
         state = self._manager.current_state()
@@ -53,7 +62,7 @@ class LspInventoryCommand:
             }
             for name, server in sorted(configuration.servers.items())
         ]
-        selected = invocation.arguments.get("server")
+        selected = args.server
         if selected is not None:
             server = next((row for row in servers if row["name"] == selected), None)
             if server is None:

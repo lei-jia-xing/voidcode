@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -17,11 +18,13 @@ from .limits import bounded_message
 from .registry import build_registry
 
 
-class SkillsCommand:
+class SkillsCommand(PydanticCommand[NoArguments]):
+    args_model = NoArguments
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="skills",
         description="List discovered workspace skills and whether each is enabled.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -29,8 +32,8 @@ class SkillsCommand:
     def __init__(self, config: SkillsConfig) -> None:
         self._config = config
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = services
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, services)
         config = self._config
         if not config.enabled:
             return CommandResult(

@@ -9,7 +9,8 @@ from typing import ClassVar, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from voidcode.capabilities.plugin_state import PluginStateStore
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
@@ -445,8 +446,10 @@ def _compact_receipt(*, output: str, data: CompactReceipt) -> CommandResult:
     )
 
 
-class CompactCommand:
+class CompactCommand(PydanticCommand[NoArguments]):
     """``/compact``: project the covered prefix on demand and report the core's accounting."""
+
+    args_model = NoArguments
 
     def __init__(self, config: CompactionConfig) -> None:
         self._config = config
@@ -454,15 +457,15 @@ class CompactCommand:
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="compact",
         description="Summarize the covered conversation prefix into one system message.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         # The projection is session state the core owns; the command declares it as such.
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=True,
         client_syntax="/compact",
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         state, version = _store(services).load()
         events, reached_end = _read_window(services)
         if not events:

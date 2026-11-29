@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
+from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    PydanticTool,
     TextOutput,
     ToolCall,
     ToolDefinition,
@@ -150,20 +152,22 @@ class CronDeleteTool:
         )
 
 
-class CronListTool:
+class CronListTool(PydanticTool[NoArguments]):
     """Agent tool to list this session's scheduled prompts."""
+
+    args_model = NoArguments
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="cron_list",
         icon=Icon(glyph="◷"),
         description=CRON_LIST_DESCRIPTION,
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        input_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
     )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = call
+    def invoke_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        _ = args
         context.require_session_id()
         try:
             state, _version = _store(services).load()

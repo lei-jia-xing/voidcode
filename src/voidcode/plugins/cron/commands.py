@@ -176,24 +176,26 @@ class CronListCommand(PydanticCommand[_CronListArgs]):
         )
 
 
-class CronDeleteCommand:
+class _CronDeleteArgs(Arguments):
+    id: str = Field(min_length=1)
+
+
+class CronDeleteCommand(PydanticCommand[_CronDeleteArgs]):
+    args_model = _CronDeleteArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.delete",
         description="Cancel a scheduled prompt by ID. A run already in flight is not interrupted.",
         text_argument="id",
-        argument_schema={
-            "type": "object",
-            "properties": {"id": {"type": "string", "minLength": 1}},
-            "required": ["id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_CronDeleteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        identifier = invocation.arguments.get("id")
-        if not isinstance(identifier, str) or not identifier.strip():
+    def invoke_args(self, args: _CronDeleteArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        identifier = args.id
+        if not identifier.strip():
             return CommandResult(status="error", error="Choose a schedule from /loop list.")
         try:
             _delete_schedule(services, identifier.strip())

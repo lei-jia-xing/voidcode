@@ -6,7 +6,7 @@ from typing import ClassVar
 
 from pydantic import Field
 
-from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -234,11 +234,13 @@ class TodoAddCommand:
         )
 
 
-class TodoClearCommand:
+class TodoClearCommand(PydanticCommand[NoArguments]):
+    args_model = NoArguments
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.clear",
         description="Clear the todo list.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         # Deliberate: clear is an explicit user reset and must remain available while
         # a run is busy. The list CAS is retried and owner-scoped queue cancellation
@@ -246,8 +248,8 @@ class TodoClearCommand:
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         try:
             change = clear_and_store(services)
         except ValueError as exc:

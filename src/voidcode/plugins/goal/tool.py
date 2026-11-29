@@ -8,10 +8,12 @@ from dataclasses import dataclass, replace
 from typing import ClassVar
 from uuid import uuid4
 
+from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    PydanticTool,
     TextOutput,
     ToolCall,
     ToolDefinition,
@@ -41,28 +43,20 @@ class GoalResultBody:
         }
 
 
-class GetGoalTool:
+class GetGoalTool(PydanticTool[NoArguments]):
+    args_model = NoArguments
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="get_goal",
         icon=Icon(glyph="◎"),
         description=("Get the current goal for this thread, including status, budgets, token and elapsed-time usage, and remaining token budget."),
-        input_schema={
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
+        input_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
     )
 
-    def invoke(
-        self,
-        call: ToolCall,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        _ = call
+    def invoke_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        _ = args
         goal, _ = _store(services).load()
 
         payload = goal.tool_payload(context.session_id) if goal is not None else {"goal": None, "remainingTokens": None}

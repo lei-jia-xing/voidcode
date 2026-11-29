@@ -6,12 +6,14 @@ import time
 from dataclasses import replace
 from uuid import uuid4
 
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
     CommandDefinition,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
     ConfirmationRequest,
+    PydanticCommand,
 )
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -51,11 +53,11 @@ def _action_argument_schema() -> dict[str, object]:
     }
 
 
-def _action_guard(invocation: CommandInvocation, goal: GoalState | None, state_version: int) -> str | None:
+def _action_guard(args: _GoalActionArgs, goal: GoalState | None, state_version: int) -> str | None:
     """Reject a view action rendered against a different goal generation/state."""
-    expected_id = invocation.arguments.get("expected_goal_id")
-    expected_status = invocation.arguments.get("expected_goal_status")
-    expected_version = invocation.arguments.get("expected_state_version")
+    expected_id = args.expected_goal_id
+    expected_status = args.expected_goal_status
+    expected_version = args.expected_state_version
     if expected_id is None and expected_status is None and expected_version is None:
         return None
     if not isinstance(expected_id, str) or not expected_id or not isinstance(expected_status, str) or not expected_status:
@@ -100,18 +102,21 @@ def _goal_presentation(goal: GoalState, state_version: int) -> CommandPresentati
     return CommandPresentation(title="Current goal", view_type="markdown", data={"content": "\n\n".join(lines), "actions": actions})
 
 
-class GoalCommand:
+class GoalCommand(PydanticCommand[NoArguments]):
     """Read-only query to inspect current goal status."""
+
+    args_model = NoArguments
 
     definition = CommandDefinition(
         name="goal",
         description="Show current goal status and details.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = args
         goal, version = _store(services).load()
         if goal is None:
             form = GoalFormView().render(invocation.context.session_id, services)
@@ -130,24 +135,36 @@ class GoalCommand:
         )
 
 
-class GoalSetCommand:
+class _GoalSetArgs(Arguments):
+    objective: str
+    token_budget: int | None = None
+    expected_goal_id: str | None = None
+    expected_goal_status: str | None = None
+
+
+class _GoalEditArgs(Arguments):
+    objective: str | None = None
+    token_budget: int | None = None
+    expected_goal_id: str | None = None
+    expected_goal_status: str | None = None
+
+
+class _GoalActionArgs(Arguments):
+    expected_goal_id: str | None = None
+    expected_goal_status: str | None = None
+    expected_state_version: int | None = None
+
+
+class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
     """Set or replace the current session goal."""
+
+    args_model = _GoalSetArgs
 
     definition = CommandDefinition(
         name="goal.set",
         text_argument="objective",
         description="Create a new goal or replace existing goal.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "objective": {"type": "string", "description": "The goal objective text."},
-                "token_budget": {"type": "integer", "description": "Optional positive integer token budget."},
-                "expected_goal_id": {"type": "string", "minLength": 1},
-                "expected_goal_status": {"type": "string", "enum": sorted(VALID_GOAL_STATUSES)},
-            },
-            "required": ["objective"],
-            "additionalProperties": False,
-        },
+        argument_schema=_GoalSetArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -166,7 +183,7 @@ class GoalSetCommand:
             },
         )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _GoalSetArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         existing, version = _store(services).load()
 
         # Replacement of unfinished goal requires user confirmation
@@ -194,8 +211,8 @@ class GoalSetCommand:
                     ),
                 )
 
-        expected_id = invocation.arguments.get("expected_goal_id")
-        expected_status = invocation.arguments.get("expected_goal_status")
+        expected_id = args.expected_goal_id
+        expected_status = args.expected_goal_status
         if expected_id is not None or expected_status is not None:
             if (
                 not isinstance(expected_id, str)
@@ -211,17 +228,14 @@ class GoalSetCommand:
                     error="goal identity or status changed since confirmation; reissue /goal set",
                 )
 
-        raw_obj = invocation.arguments.get("objective")
-        if not isinstance(raw_obj, str) or not raw_obj.strip():
+        objective = args.objective
+        if not objective.strip():
             return CommandResult(status="error", error="Goal objective must be a non-empty string")
-        objective = raw_obj
 
-        raw_budget = invocation.arguments.get("token_budget")
-        token_budget: int | None = None
-        if raw_budget is not None:
-            if not isinstance(raw_budget, int) or isinstance(raw_budget, bool) or raw_budget <= 0:
+        token_budget = args.token_budget
+        if token_budget is not None:
+            if isinstance(token_budget, bool) or token_budget <= 0:
                 return CommandResult(status="error", error="Goal token_budget must be a positive integer")
-            token_budget = raw_budget
 
         usage_report = services.get_usage()
         start_seq = usage_report.through_sequence
@@ -257,21 +271,16 @@ class GoalSetCommand:
         )
 
 
-class GoalEditCommand:
+class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
     """Edit current goal objective or budget."""
+
+    args_model = _GoalEditArgs
 
     definition = CommandDefinition(
         name="goal.edit",
         text_argument="objective",
         description="Edit current goal objective or token budget.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "objective": {"type": "string", "description": "The updated goal objective text."},
-                "token_budget": {"type": ["integer", "null"], "description": "Adjusted token budget (positive integer or null to uncap)."},
-            },
-            "additionalProperties": False,
-        },
+        argument_schema=_GoalEditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -284,12 +293,13 @@ class GoalEditCommand:
         view = GoalFormView().render(invocation.context.session_id, services)
         return CommandPresentation(title=view.title, view_type="form", data=view.data)
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _GoalEditArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = args
         goal, version = _store(services).load()
         if goal is None:
             return CommandResult(status="error", error="No goal exists to edit")
 
-        if "objective" not in invocation.arguments and "token_budget" not in invocation.arguments:
+        if "objective" not in args.model_fields_set and "token_budget" not in args.model_fields_set:
             # Bounded form only: the full objective is served by the READ loader
             # (goal.load_objective); a view frame is size-bounded.
             init_vals: dict[str, object] = {}
@@ -313,17 +323,16 @@ class GoalEditCommand:
         sha256 = goal.objective_file_sha256
 
         objective_changed = False
-        if "objective" in invocation.arguments:
-            raw_obj = invocation.arguments["objective"]
-            if not isinstance(raw_obj, str) or not raw_obj.strip():
+        if "objective" in args.model_fields_set:
+            objective = args.objective
+            if not isinstance(objective, str) or not objective.strip():
                 return CommandResult(status="error", error="Goal objective must be a non-empty string")
-            objective = raw_obj
             objective_changed = objective != goal.objective
 
         new_budget = goal.token_budget
         window_allowance = goal.window_allowance
-        if "token_budget" in invocation.arguments:
-            raw_b = invocation.arguments["token_budget"]
+        if "token_budget" in args.model_fields_set:
+            raw_b = args.token_budget
             if raw_b is not None and (not isinstance(raw_b, int) or isinstance(raw_b, bool) or raw_b <= 0):
                 return CommandResult(status="error", error="token_budget must be a positive integer or null")
             new_budget = raw_b
@@ -380,7 +389,7 @@ class GoalEditCommand:
                         # Keep the original open-window baseline and re-stage the constraint there.
                         _apply_budget(services, since_sequence=open_window.start_sequence, max_total_tokens=remaining)
                 window_allowance = remaining
-        if "objective" in invocation.arguments:
+        if "objective" in args.model_fields_set:
             prompt_obj, file_ref, sha256 = spill_objective_if_needed(services, objective)
         # Only an objective edit resets the blocked audit; a budget-only edit is not progress.
         updated_goal = replace(
@@ -409,20 +418,23 @@ class GoalEditCommand:
         )
 
 
-class GoalPauseCommand:
+class GoalPauseCommand(PydanticCommand[_GoalActionArgs]):
     """Pause the active goal."""
+
+    args_model = _GoalActionArgs
 
     definition = CommandDefinition(
         name="goal.pause",
         description="Pause the active goal.",
-        argument_schema=_action_argument_schema(),
+        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _GoalActionArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         goal, version = _store(services).load()
-        stale = _action_guard(invocation, goal, version)
+        stale = _action_guard(args, goal, version)
         if stale is not None:
             return CommandResult(status="error", error=stale)
         if goal is None:
@@ -455,20 +467,23 @@ class GoalPauseCommand:
         )
 
 
-class GoalResumeCommand:
+class GoalResumeCommand(PydanticCommand[_GoalActionArgs]):
     """Resume a paused, blocked, or limited goal."""
+
+    args_model = _GoalActionArgs
 
     definition = CommandDefinition(
         name="goal.resume",
         description="Resume paused, blocked, or limited goal.",
-        argument_schema=_action_argument_schema(),
+        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _GoalActionArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         goal, version = _store(services).load()
-        stale = _action_guard(invocation, goal, version)
+        stale = _action_guard(args, goal, version)
         if stale is not None:
             return CommandResult(status="error", error=stale)
         if goal is None:
@@ -530,20 +545,23 @@ class GoalResumeCommand:
         )
 
 
-class GoalClearCommand:
+class GoalClearCommand(PydanticCommand[_GoalActionArgs]):
     """Clear the session goal directly."""
+
+    args_model = _GoalActionArgs
 
     definition = CommandDefinition(
         name="goal.clear",
         description="Clear current goal.",
-        argument_schema=_action_argument_schema(),
+        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _GoalActionArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         goal, version = _store(services).load()
-        stale = _action_guard(invocation, goal, version)
+        stale = _action_guard(args, goal, version)
         if stale is not None:
             return CommandResult(status="error", error=stale)
         # A missing goal can still own a stale constraint or queued pursuit; clear both.
@@ -562,24 +580,26 @@ class GoalClearCommand:
         )
 
 
-class GoalLoadObjectiveCommand:
+class GoalLoadObjectiveCommand(PydanticCommand[NoArguments]):
     """Read-only action to load the full goal objective text."""
+
+    args_model = NoArguments
 
     definition = CommandDefinition(
         name="goal.load_objective",
         slash_visible=False,
         description="Retrieve full objective text for large goals.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
         goal, _ = _store(services).load()
         if goal is None:
             return CommandResult(status="error", error="No goal exists")
 
-        _ = invocation
         try:
             full_text = read_full_objective(goal, services=services)
         except Exception as exc:

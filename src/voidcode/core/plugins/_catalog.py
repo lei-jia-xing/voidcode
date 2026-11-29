@@ -213,7 +213,10 @@ class PluginCatalog(PluginState):
             if desc.text_argument is not None:
                 properties = desc.argument_schema.get("properties", {})
                 prop = properties.get(desc.text_argument) if isinstance(properties, Mapping) else None
-                if not isinstance(prop, Mapping) or prop.get("type") != "string":
+                is_string = isinstance(prop, Mapping) and (
+                    prop.get("type") == "string" or any(isinstance(item, Mapping) and item.get("type") == "string" for item in prop.get("anyOf", ()))
+                )
+                if not is_string:
                     raise ValueError(f"Command {desc.name} text_argument must name a declared string property")
             if desc.argument_schema:
                 schema_json = json_wire_object(desc.argument_schema)
