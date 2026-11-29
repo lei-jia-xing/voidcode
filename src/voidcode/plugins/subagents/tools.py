@@ -427,13 +427,15 @@ class TaskTool(PydanticTool[TaskArgsModel]):
         record = state.children[task_id]
         label = record.label
         try:
-            if args.operation == "cancel":
-                return self._cancel(task_id, label, record.subagent_type, services)
-            if args.operation == "send":
-                return self._send(task_id, label, record.subagent_type, args, services)
-            if args.operation == "history":
-                return self._history(task_id, label, record.subagent_type, args, services)
-            return self._output(task_id, label, record.subagent_type, record.result_schema, args, context, services)
+            match args.operation:
+                case "cancel":
+                    return self._cancel(task_id, label, record.subagent_type, services)
+                case "send":
+                    return self._send(task_id, label, record.subagent_type, args, services)
+                case "history":
+                    return self._history(task_id, label, record.subagent_type, args, services)
+                case _:
+                    return self._output(task_id, label, record.subagent_type, record.result_schema, args, context, services)
         except (ValueError, PermissionError, RuntimeError) as exc:
             return _failure(self.definition.name, str(exc))
 
