@@ -6,13 +6,13 @@ from collections.abc import Mapping, Sequence
 from typing import ClassVar
 from uuid import uuid4
 
-from pydantic import ValidationError
-
 from voidcode.capabilities.agent_queries import AgentDefinition
+from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ChildOutcome, ChildServices, ChildSpawnIncomplete, HistoryServices, PluginServices
 from voidcode.sdk.tools import (
+    PydanticTool,
     TextOutput,
     ToolCall,
     ToolDefinition,
@@ -22,7 +22,7 @@ from voidcode.sdk.tools import (
     ToolSuccess,
 )
 
-from .args import BatchArgsModel, TaskArgsModel, WaitArgsModel, _BatchItem, _merge_batch_prompt, _model_args
+from .args import BatchArgsModel, TaskArgsModel, _BatchItem, _merge_batch_prompt, _model_args
 from .bodies import BatchBody, TaskBody, WaitBody, _batch_body, _BatchChild, _failure, _spawn_body, _stopped_failure
 from .child import _is_reportable_current, _join_child_abortable, _parent_stopped, _spawn_child
 from .constants import (
@@ -859,7 +859,9 @@ class TaskBatchTool:
         )
 
 
-class WaitTool:
+class WaitTool(PydanticTool[NoArguments]):
+    args_model = NoArguments
+
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="wait",
         icon=Icon(glyph="⧉"),
@@ -868,23 +870,16 @@ class WaitTool:
             "Takes no arguments and returns exact child/run results plus any still-pending current runs. "
             "Approval-parked children remain pending; waiting never approves or marks them successful."
         ),
-        input_schema={
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {},
-            "required": [],
-        },
+        input_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",
     )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        _ = args
         context.require_session_id()
         try:
-            WaitArgsModel.model_validate(dict(call.arguments))
             state, _version = _store(services).load()
-        except ValidationError:
-            return _failure(self.definition.name, "wait takes no arguments")
         except ValueError as exc:
             return _failure(self.definition.name, str(exc))
         outcomes = services.wait_children(tuple(state.children))
