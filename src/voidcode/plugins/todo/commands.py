@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import Field
 
@@ -131,63 +131,59 @@ class TodoEditCommand:
         )
 
 
-class TodoUpdateCommand:
+class _TodoUpdateArgs(Arguments):
+    task_id: str = Field(pattern=TASK_ID_PATTERN.pattern)
+    op: Literal["start", "done", "drop", "block", "unblock", "rm"]
+    reason: str | None = Field(default=None, max_length=limits.MAX_TODO_BLOCKER_BYTES)
+    expected_revision: int = Field(ge=0)
+
+
+class _TodoAddArgs(Arguments):
+    phase: str = Field(min_length=1, max_length=limits.MAX_TODO_PHASE_NAME_BYTES)
+    items: str = Field(min_length=1)
+    expected_revision: int = Field(ge=0)
+
+
+class TodoUpdateCommand(PydanticCommand[_TodoUpdateArgs]):
+    args_model = _TodoUpdateArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.update",
         slash_visible=False,
         description="Apply a selected todo operation under its displayed list revision.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "task_id": {"type": "string", "pattern": TASK_ID_PATTERN.pattern},
-                "op": {"type": "string", "enum": [op.value for op in TASK_UPDATE_OPS]},
-                "reason": {"type": "string", "maxLength": limits.MAX_TODO_BLOCKER_BYTES},
-                "expected_revision": {"type": "integer", "minimum": 0},
-            },
-            "required": ["task_id", "op", "expected_revision"],
-            "additionalProperties": False,
-        },
+        argument_schema=_TodoUpdateArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        revision = invocation.arguments.get("expected_revision")
-        if type(revision) is not int or revision < 0:
-            return CommandResult(status="error", error="todo.update requires the displayed todo revision")
-        raw_op = invocation.arguments.get("op")
+    def invoke_args(self, args: _TodoUpdateArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        revision = args.expected_revision
         try:
-            op = TodoOp(raw_op) if isinstance(raw_op, str) else None
+            op = TodoOp(args.op)
         except ValueError:
             op = None
         if op not in TASK_UPDATE_OPS:
             return CommandResult(status="error", error="Choose a valid task operation")
         try:
-            args = parse_args(invocation.arguments)
-            change = apply_and_store(args, services, expected_revision=revision)
+            parsed = parse_args(invocation.arguments)
+            change = apply_and_store(parsed, services, expected_revision=revision)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
         return CommandResult(
             status="ok",
-            output=text.bounded_command_output(render_phases(list(change.state.phases), args.op, original=change.original, format="tool")),
+            output=text.bounded_command_output(render_phases(list(change.state.phases), parsed.op, original=change.original, format="tool")),
             data={"revision": change.state.revision, "mutated": change.mutated},
             presentation=todo_presentation(change.state),
         )
 
 
-class TodoAddCommand:
+class TodoAddCommand(PydanticCommand[_TodoAddArgs]):
+    args_model = _TodoAddArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.add",
         description="Add tasks to a phase, one task per line.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "phase": {"type": "string", "minLength": 1, "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES},
-                "items": {"type": "string", "minLength": 1},
-                "expected_revision": {"type": "integer", "minimum": 0},
-            },
-            "required": ["phase", "items", "expected_revision"],
-            "additionalProperties": False,
-        },
+        argument_schema=_TodoAddArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
     )
 
@@ -205,17 +201,9 @@ class TodoAddCommand:
             },
         )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        phase, items, revision = invocation.arguments.get("phase"), invocation.arguments.get("items"), invocation.arguments.get("expected_revision")
-        if (
-            not isinstance(phase, str)
-            or not phase.strip()
-            or not isinstance(items, str)
-            or not items.strip()
-            or type(revision) is not int
-            or revision < 0
-        ):
-            return CommandResult(status="error", error="Provide a phase, tasks and the displayed todo revision")
+    def invoke_args(self, args: _TodoAddArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        phase, items, revision = args.phase, args.items, args.expected_revision
         try:
             change = apply_and_store(
                 _TodoArgs(op=TodoOp.APPEND, phase=phase, items=tuple(line for line in items.splitlines() if line.strip())),
