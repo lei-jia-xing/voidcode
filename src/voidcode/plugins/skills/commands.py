@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from typing import ClassVar
 
-from voidcode.sdk.arguments import NoArguments
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
@@ -124,22 +126,21 @@ def _skills_notice(message: str) -> CommandPresentation:
     return CommandPresentation(title="Skills", view_type="notice", data={"message": message})
 
 
-class SkillShowCommand:
+class _SkillShowArgs(Arguments):
+    name: str = Field(min_length=1)
+    offset: int = Field(default=0, ge=0, description="Character offset from a previous page.")
+    limit: int = Field(default=4000, ge=1, le=6000)
+
+
+class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
+    args_model = _SkillShowArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="skills.show",
         description="Inspect a skill's source, enabled state and paged instructions.",
         text_argument="name",
         effects=frozenset({ToolEffect.READ}),
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "minLength": 1},
-                "offset": {"type": "integer", "minimum": 0, "description": "Character offset from a previous page."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 6000},
-            },
-            "required": ["name"],
-            "additionalProperties": False,
-        },
+        argument_schema=_SkillShowArgs.model_json_schema(),
     )
 
     def __init__(self, config: SkillsConfig) -> None:
@@ -177,16 +178,14 @@ class SkillShowCommand:
             },
         )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _SkillShowArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
         if not self._config.enabled:
             return CommandResult(status="error", error="Skills are disabled. Enable plugins.skills.config.enabled in voidcode.toml and reload.")
-        name = invocation.arguments.get("name")
-        offset, limit = invocation.arguments.get("offset", 0), invocation.arguments.get("limit", 4000)
-        if not isinstance(name, str) or not name.strip():
+        name = args.name
+        offset, limit = args.offset, args.limit
+        if not name.strip():
             return CommandResult(status="error", error="skills.show requires a skill name")
-        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 6000:
-            return CommandResult(status="error", error="offset must be non-negative and limit must be between 1 and 6000")
         try:
             registry = build_registry(workspace=invocation.context.require_workspace(), config=self._config)
         except (ValueError, OSError) as exc:

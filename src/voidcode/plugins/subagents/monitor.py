@@ -14,12 +14,16 @@ from dataclasses import dataclass
 from typing import ClassVar
 from uuid import uuid4
 
+from pydantic import Field
+
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     CommandDefinition,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
     ConfirmationRequest,
+    PydanticCommand,
 )
 from voidcode.sdk.services import ChildStatus, DescendantNode, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -377,24 +381,29 @@ def _render(arguments: Mapping[str, object], services: PluginServices) -> Comman
     )
 
 
-class MonitorCommand:
+class _MonitorArgs(Arguments):
+    target_session_id: str | None = None
+    after_sequence: int | None = Field(default=None, ge=0)
+    history_offset: int | None = Field(default=None, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=MAX_DETAIL_EVENTS)
+    roster_offset: int | None = Field(default=None, ge=0)
+    detail_offset: int | None = Field(default=None, ge=0)
+    detail_version: str | None = None
+    selection: str | None = None
+
+
+class _MonitorCancelArgs(Arguments):
+    target_session_id: str = Field(min_length=1)
+    expected_run_id: str | None
+
+
+class MonitorCommand(PydanticCommand[_MonitorArgs]):
+    args_model = _MonitorArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name=MONITOR_COMMAND,
         description="Subagents",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "target_session_id": {"type": "string", "description": "One descendant session to inspect."},
-                "after_sequence": {"type": "integer", "minimum": 0},
-                "history_offset": {"type": "integer", "minimum": 0},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_DETAIL_EVENTS},
-                "roster_offset": {"type": "integer", "minimum": 0},
-                "detail_offset": {"type": "integer", "minimum": 0, "description": "Character cursor within the current detail/history page."},
-                "detail_version": {"type": "string", "description": "Content version stamp guarding the detail character cursor."},
-                "selection": {"type": "string", "description": "Opaque roster navigation selection."},
-            },
-            "additionalProperties": False,
-        },
+        argument_schema=_MonitorArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
         slash_visible=False,
@@ -404,7 +413,8 @@ class MonitorCommand:
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         return _render(invocation.arguments, services)
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def invoke_args(self, args: _MonitorArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = args
         try:
             presentation = _render(invocation.arguments, services)
         except (ValueError, PermissionError, RuntimeError) as exc:
@@ -412,32 +422,23 @@ class MonitorCommand:
         return CommandResult(status="ok", output="Subagent monitor", presentation=presentation)
 
 
-class MonitorCancelCommand:
+class MonitorCancelCommand(PydanticCommand[_MonitorCancelArgs]):
+    args_model = _MonitorCancelArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name=MONITOR_CANCEL_COMMAND,
         description="Subagent monitor",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "target_session_id": {"type": "string", "description": "Descendant subtree root to cancel."},
-                "expected_run_id": {"type": ["string", "null"], "description": "Run the target must still carry (null if never started)."},
-            },
-            "required": ["target_session_id", "expected_run_id"],
-            "additionalProperties": False,
-        },
+        argument_schema=_MonitorCancelArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         slash_visible=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw_target = invocation.arguments.get("target_session_id")
-        if not isinstance(raw_target, str) or not raw_target:
-            return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} requires a non-empty 'target_session_id'")
-        if "expected_run_id" not in invocation.arguments:
-            return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} requires an explicit 'expected_run_id' (null if never started)")
-        expected = invocation.arguments.get("expected_run_id")
-        if expected is not None and (not isinstance(expected, str) or not expected):
+    def invoke_args(self, args: _MonitorCancelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw_target = args.target_session_id
+        expected = args.expected_run_id
+        if expected is not None and not expected:
             return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} expected_run_id must be a non-empty string or null")
         try:
             nodes = {node.session_id: node for node in services.list_descendants()}
