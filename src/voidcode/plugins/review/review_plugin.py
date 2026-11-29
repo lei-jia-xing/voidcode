@@ -9,10 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
 
+from pydantic import ValidationError
+
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadCaller
 from voidcode.sdk.services import ArtifactServices, ChildOutcome, PluginServices
 from voidcode.sdk.tools import TextOutput, ToolEffect
@@ -160,8 +164,7 @@ def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | N
 # --- Command arguments (the core schema stays the first gate; these are second-line messages) ---
 
 
-@dataclass(frozen=True, slots=True)
-class _ReviewArgs:
+class _ReviewArgs(Arguments):
     focus: str | None = None
     target: str | None = None
     branch: str | None = None
@@ -367,24 +370,14 @@ def _outcome_result(
     return _failed_result(child_id, outcome, services, context, data)
 
 
-class ReviewCommand:
+class ReviewCommand(PydanticCommand[_ReviewArgs]):
+    args_model = _ReviewArgs
+
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="review",
         text_argument="focus",
         description="Review current workspace Git changes with a read-only child (not the review subagent profile).",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "focus": {"type": "string", "description": "Optional reviewer focus; a focus alone reviews it as a custom target."},
-                "target": {
-                    "type": "string",
-                    "description": ("Optional target type: uncommitted (default), base_branch, commit, or custom. "),
-                },
-                "branch": {"type": "string", "description": "Base branch name, required by target=base_branch."},
-                "sha": {"type": "string", "description": "Commit sha, required by target=commit."},
-            },
-            "additionalProperties": False,
-        },
+        argument_schema=_ReviewArgs.model_json_schema(),
         # SESSION is required to stage this command's durable dispatch event. The
         # host git reads stay host-side, trusted read-side behavior: this command
         # deliberately does not declare EXECUTE, so it remains admissible in a
@@ -421,11 +414,23 @@ class ReviewCommand:
         )
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        try:
+            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
+        except ValidationError:
+            try:
+                _parse_review_args(invocation.arguments)
+            except ValueError as exc:
+                return CommandResult(status="error", error=str(exc))
+            return CommandResult(status="error", error="review rejected invalid arguments")
+        return self.invoke_args(args, invocation, services)
+
+    def invoke_args(self, args: _ReviewArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = args
         workspace = invocation.context.require_workspace()
         try:
-            args = _parse_review_args(invocation.arguments)
-            target = resolve_review_target(_target_input(args), focus=args.focus)
-            prompt = build_review_prompt(workspace=workspace, target=target, focus=args.focus)
+            parsed = _parse_review_args(invocation.arguments)
+            target = resolve_review_target(_target_input(parsed), focus=parsed.focus)
+            prompt = build_review_prompt(workspace=workspace, target=target, focus=parsed.focus)
             allowlist = _inspection_allowlist(invocation.context)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
@@ -450,7 +455,7 @@ class ReviewCommand:
                     "target_type": target.type,
                     "branch": target.branch,
                     "sha": target.sha,
-                    "focus": args.focus,
+                    "focus": parsed.focus,
                     "child_session_id": child_id,
                     "prompt_sha256": prompt.prompt_sha256,
                     "diff_sha256": prompt.diff_sha256,
