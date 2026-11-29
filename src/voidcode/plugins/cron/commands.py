@@ -29,20 +29,20 @@ class _LoopSummary:
     human_schedule: str
 
 
-class CronLoopCommand:
+class _CronLoopArgs(Arguments):
+    input: str | None = None
+
+
+class CronLoopCommand(PydanticCommand[_CronLoopArgs]):
     """`/loop [interval] <prompt>`: create an ``every <interval>`` schedule and fire it now."""
+
+    args_model = _CronLoopArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop",
         text_argument="input",
         description="Run a prompt on a recurring interval (minimum 1 minute), firing it immediately.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "input": {"type": "string", "description": "Raw /loop arguments: '[interval] <prompt>'."},
-            },
-            "additionalProperties": False,
-        },
+        argument_schema=_CronLoopArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         client_syntax="/loop",
@@ -66,8 +66,9 @@ class CronLoopCommand:
             },
         )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        raw_input = invocation.arguments.get("input")
+    def invoke_args(self, args: _CronLoopArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
+        raw_input = args.input
         interval, prompt = parse_loop_command(raw_input if isinstance(raw_input, str) else "")
         if interval is None or prompt is None:
             return CommandResult(status="ok", output=USAGE_MESSAGE, data={"is_usage": True}, presentation=self.prepare_input(invocation, services))
