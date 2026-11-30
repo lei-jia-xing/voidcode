@@ -22,9 +22,10 @@ from ._reader_view import ResourceReaderServicesView
 from ._reads import ReadServices
 from ._session import SessionServices
 from ._state import StateServices
+from ._tool_source_view import ToolSourceServicesView
 from ._wakeups import WakeupServices
 
-__all__ = ("ResourceReaderServicesView", "RuntimeServices", "SuspendOutsideTool")
+__all__ = ("ResourceReaderServicesView", "RuntimeServices", "SuspendOutsideTool", "ToolSourceServicesView")
 
 
 class RuntimeServices(

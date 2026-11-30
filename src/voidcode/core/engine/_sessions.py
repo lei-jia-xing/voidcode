@@ -414,11 +414,25 @@ class CoreSessions(CoreLifecycle):
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None:
         self._interactive_ask.adopt_ask_terminal(execution, binding, outcome)
 
-    def has_approval_policy(self, session_id: str, tool_name: str, arguments: Mapping[str, object]) -> bool:
+    def has_approval_policy(
+        self,
+        session_id: str,
+        tool_name: str,
+        arguments: Mapping[str, object],
+        *,
+        definition_digest: str = "",
+        target_id: str = "",
+    ) -> bool:
         policies = self.store.approval_policies(session_id)
         for policy in policies:
             target_tool = policy.get("tool_name")
             if target_tool not in ("*", tool_name):
+                continue
+            policy_digest = policy.get("definition_digest")
+            policy_target = policy.get("target_id")
+            if isinstance(policy_digest, str) and policy_digest and policy_digest != definition_digest:
+                continue
+            if isinstance(policy_target, str) and policy_target and policy_target != target_id:
                 continue
             pattern = policy.get("pattern")
             if pattern is None:

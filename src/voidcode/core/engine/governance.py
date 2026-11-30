@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import jsonschema
+from referencing import Registry
 
 from ...sdk.codec import encode_tool_definition
 from ...sdk.hooks import RequestWindow, WindowSegment
+from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ProviderMessage
 from ...sdk.tools import (
@@ -31,7 +35,8 @@ from ...sdk.tools import (
 )
 from ..events import EventType
 from ..execution import _Execution
-from ..plugins import PluginRuntime
+from ..plugins import EffectiveTool, PluginRuntime
+from ..plugins._dynamic import tool_binding_digest
 from ..storage.store import EventDraft, SqliteStore, canonical_json
 
 #: A hook note/failure is durable evidence, not a result body: bound it so a broken or
@@ -200,6 +205,9 @@ class GovernanceSnapshot(ToolsSnapshot, Protocol):
     """The capability snapshot tool governance operations inspect."""
 
     @property
+    def native_tools(self) -> Mapping[str, ToolDefinition]: ...
+
+    @property
     def revision_id(self) -> str: ...
 
     @property
@@ -246,28 +254,140 @@ class ToolGovernance:
             return True
         return bool(self._host.store.session_overlays(session_id))
 
-    def visible_tools(self, execution: _Execution, snapshot: GovernanceSnapshot) -> tuple[ToolDefinition, ...]:
-        """The catalog this session may see: current scope intersected with captured origin authority."""
-        tools = snapshot.tools
-        scope = execution.session.tool_allowlist
+    @staticmethod
+    def _context(execution: _Execution) -> ToolContext:
+        return ToolContext(
+            workspace=Path(execution.session.workspace),
+            session_id=execution.session.session_id,
+            run_id=execution.run_id,
+            invocation_id="catalog",
+            revision_id=execution.session.active_revision_id,
+            actor="plugin",
+            logical_turn=execution.cursor.logical_turn,
+            invocation_depth=execution.cursor.deferred_depth,
+            origin_visible_tools=execution.cursor.deferred_origin_tools,
+            origin_readonly=execution.cursor.deferred_origin_readonly,
+            background_action_id=execution.cursor.deferred_action_id,
+        )
+
+    @staticmethod
+    def _compose_tools(context: ToolContext, snapshot: GovernanceSnapshot) -> tuple[EffectiveTool, ...]:
+        composed: list[EffectiveTool] = []
+        seen: set[str] = set()
+        for definition in snapshot.tools:
+            if definition.name in seen:
+                raise ValueError(f"effective tool catalog contains duplicate name: {definition.name}")
+            seen.add(definition.name)
+            if definition.name in snapshot.native_tools:
+                tool = None
+                owner = "core"
+            else:
+                tool = snapshot.plugin_runtime.tool_instance(definition.name)
+                if tool is None:
+                    raise ValueError(f"static tool {definition.name!r} has no runtime binding")
+                owner = snapshot.plugin_runtime.owner(definition.name)
+            composed.append(
+                EffectiveTool(
+                    definition=definition,
+                    tool=tool,
+                    owner=owner,
+                    target_id=definition.name,
+                    digest=tool_binding_digest(owner, definition.name, definition),
+                )
+            )
+        dynamic = snapshot.plugin_runtime.contribute_tools(context)
+        for binding in sorted(dynamic, key=lambda item: item.definition.name):
+            name = binding.definition.name
+            if name in seen:
+                raise ValueError(f"dynamic tool {name!r} collides with an admitted tool")
+            seen.add(name)
+            composed.append(binding)
+        return tuple(composed)
+
+    @staticmethod
+    def _filter_tools(
+        tools: tuple[EffectiveTool, ...],
+        *,
+        scope: tuple[str, ...] | None,
+        origin_tools: tuple[str, ...] | None,
+        restrictive: bool,
+    ) -> tuple[EffectiveTool, ...]:
         if scope is not None:
-            tools = tuple(tool for tool in tools if tool.name in scope)
-        if execution.cursor.deferred_origin_tools is not None:
-            allowed = set(execution.cursor.deferred_origin_tools)
-            tools = tuple(tool for tool in tools if tool.name in allowed)
-        restrictive = self.session_read_only(execution.session.session_id) or execution.cursor.deferred_origin_readonly is True
+            allowed_scope = set(scope)
+            tools = tuple(tool for tool in tools if tool.definition.name in allowed_scope)
+        if origin_tools is not None:
+            allowed_origin = set(origin_tools)
+            tools = tuple(tool for tool in tools if tool.definition.name in allowed_origin)
         if restrictive:
-            tools = tuple(tool for tool in tools if not denied_under_restriction(tool.effects))
+            tools = tuple(tool for tool in tools if not denied_under_restriction(tool.definition.effects))
         return tools
 
-    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolsSnapshot) -> tuple[str, ...]:
+    @staticmethod
+    def _catalog_digest(tools: tuple[EffectiveTool, ...]) -> str:
+        payload = [{"name": tool.definition.name, "digest": tool.digest} for tool in tools]
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def effective_tools(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        *,
+        refresh: bool = False,
+    ) -> tuple[EffectiveTool, ...]:
+        if not refresh and execution.effective_tools is not None:
+            return execution.effective_tools
+        context = self._context(execution)
+        if context.revision_id != snapshot.revision_id:
+            raise ValueError("effective tool catalog revision does not match the dispatch snapshot")
+        if refresh or execution.catalog_tools is None:
+            execution.catalog_tools = self._compose_tools(context, snapshot)
+        tools = self._filter_tools(
+            execution.catalog_tools,
+            scope=execution.session.tool_allowlist,
+            origin_tools=execution.cursor.deferred_origin_tools,
+            restrictive=self.session_read_only(execution.session.session_id) or execution.cursor.deferred_origin_readonly is True,
+        )
+        execution.effective_tools = tools
+        execution.effective_tools_digest = self._catalog_digest(tools)
+        return tools
+
+    def catalog_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        if execution.catalog_tools is None:
+            self.effective_tools(execution, snapshot)
+        assert execution.catalog_tools is not None
+        return next((tool for tool in execution.catalog_tools if tool.definition.name == name), None)
+
+    def effective_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        return next((tool for tool in self.effective_tools(execution, snapshot) if tool.definition.name == name), None)
+
+    def visible_tools(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        *,
+        refresh: bool = False,
+    ) -> tuple[ToolDefinition, ...]:
+        """The exact effective catalog advertised for this provider dispatch."""
+        return tuple(tool.definition for tool in self.effective_tools(execution, snapshot, refresh=refresh))
+
+    def visible_tool_names_for_session(self, session_id: str, snapshot: GovernanceSnapshot) -> tuple[str, ...]:
         session = self._host.store.session(session_id)
-        tools = snapshot.tools
-        if session.tool_allowlist is not None:
-            tools = tuple(tool for tool in tools if tool.name in session.tool_allowlist)
-        if self.session_read_only(session_id):
-            tools = tuple(tool for tool in tools if not denied_under_restriction(tool.effects))
-        return tuple(tool.name for tool in tools)
+        context = ToolContext(
+            workspace=snapshot.plugin_runtime.workspace,
+            session_id=session_id,
+            run_id="",
+            invocation_id="catalog",
+            revision_id=session.active_revision_id,
+            actor="plugin",
+        )
+        tools = self._filter_tools(
+            self._compose_tools(context, snapshot),
+            scope=session.tool_allowlist,
+            origin_tools=None,
+            restrictive=self.session_read_only(session_id),
+        )
+        return tuple(tool.definition.name for tool in tools)
 
     def visible_tool_definition(self, session_id: str, name: str, revision_id: str) -> tuple[Mapping[str, object] | None, str]:
         """One definition from the active revision's dispatch snapshot, with this session's filters.
@@ -280,20 +400,33 @@ class ToolGovernance:
         snapshot = self._host.snapshot
         if snapshot is None or snapshot.revision_id != revision_id:
             raise ValueError("the lease's revision is no longer the active capability revision")
-        definition = snapshot.definition_of(name)
-        if definition is None:
-            return None, "unknown"
         session = self._host.store.session(session_id)
-        scope = session.tool_allowlist
-        if scope is not None and name not in scope:
-            return None, "scope"
-        if self.session_read_only(session_id) and denied_under_restriction(definition.effects):
-            return None, "read_only"
-        return encode_tool_definition(definition), "visible"
+        context = ToolContext(
+            workspace=snapshot.plugin_runtime.workspace,
+            session_id=session_id,
+            run_id="",
+            invocation_id="catalog",
+            revision_id=session.active_revision_id,
+            actor="plugin",
+        )
+        tools = self._filter_tools(
+            self._compose_tools(context, snapshot),
+            scope=session.tool_allowlist,
+            origin_tools=None,
+            restrictive=self.session_read_only(session_id),
+        )
+        binding = next((tool for tool in tools if tool.definition.name == name), None)
+        if binding is None:
+            if snapshot.definition_of(name) is None and all(tool.definition.name != name for tool in self._compose_tools(context, snapshot)):
+                return None, "unknown"
+            return None, "scope" if session.tool_allowlist is not None and name not in session.tool_allowlist else "read_only"
+        return encode_tool_definition(binding.definition), "visible"
 
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool | None = None) -> str | None:
         snapshot = self._host.snapshot
         validator = None if snapshot is None else snapshot.validator_of(definition.name)
+        if validator is None and definition.input_schema:
+            validator = jsonschema.Draft202012Validator(json_wire_object(definition.input_schema), registry=Registry())
         if validator is not None:
             try:
                 validator.validate(json_wire_object(call.arguments))

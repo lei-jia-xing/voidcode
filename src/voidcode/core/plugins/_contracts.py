@@ -20,6 +20,8 @@ from voidcode.sdk.services import (
 from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
     Change,
+    Tool,
+    ToolDefinition,
     ToolResult,
 )
 
@@ -112,6 +114,17 @@ class LeaseContext:
     #: Unregister handle for the abort-signal cancel mirror, cleared at revoke.
     cancel_subscription: Callable[[], None] | None = None
     opened_thread_id: int = field(default_factory=threading.get_ident, init=False, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveTool:
+    """One provider-visible tool bound to its exact runtime target for a dispatch."""
+
+    definition: ToolDefinition
+    tool: Tool | None
+    owner: str
+    target_id: str
+    digest: str
 
 
 @dataclass(frozen=True, slots=True)

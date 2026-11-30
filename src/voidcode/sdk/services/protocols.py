@@ -161,6 +161,18 @@ class StateServices(Protocol):
 
 
 @runtime_checkable
+class ToolSourceServices(Protocol):
+    """Narrow passive services available while composing a tool catalog."""
+
+    @property
+    def owner(self) -> str: ...
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]: ...
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
+
+
+@runtime_checkable
 class ChildServices(Protocol):
     """Child sessions and deferred work: spawn, send, join, wait, acknowledge, cancel, lookup, and the continuation queue."""
 

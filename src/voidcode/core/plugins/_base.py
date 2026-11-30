@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         SessionUsageReport,
         StructuredModelResult,
     )
-    from voidcode.sdk.tools import Tool, ToolDefinition
+    from voidcode.sdk.tools import Tool, ToolDefinition, ToolSource
     from voidcode.sdk.views import PluginView
 
     from ..artifacts import ArtifactStore
@@ -91,6 +91,7 @@ class PluginRuntimeState:
     _closed: bool
 
     _tools: dict[str, tuple[Tool, str]]
+    _tool_sources: dict[str, ToolSource]
     _providers: dict[str, tuple[TurnProvider, str]]
     _commands: dict[str, tuple[Command, str]]
     _views: dict[str, tuple[PluginView, str]]

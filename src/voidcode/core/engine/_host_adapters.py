@@ -16,6 +16,7 @@ from ...sdk.provider import ProviderAbortSignal, ProviderMessage
 from ...sdk.services import PluginBudget, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
 from ..execution import _Execution
+from ..plugins import EffectiveTool
 from ..storage.store import (
     Checkpoint,
     EventDraft,
@@ -58,8 +59,20 @@ class CoreHostAdapters(CoreLifecycle):
     def needs_approval(self, definition: ToolDefinition) -> bool:
         return self._governance.needs_approval(definition)
 
-    def visible_tools(self, execution: _Execution, snapshot: GovernanceSnapshot) -> tuple[ToolDefinition, ...]:
-        return self._governance.visible_tools(execution, snapshot)
+    def catalog_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        return self._governance.catalog_tool(execution, snapshot, name)
+
+    def effective_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        return self._governance.effective_tool(execution, snapshot, name)
+
+    def visible_tools(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        *,
+        refresh: bool = False,
+    ) -> tuple[ToolDefinition, ...]:
+        return self._governance.visible_tools(execution, snapshot, refresh=refresh)
 
     def post_tool_hooks(
         self,
@@ -125,16 +138,16 @@ class CoreHostAdapters(CoreLifecycle):
     def drive(self, execution: _Execution) -> CoreResult:
         return self._turn_driver.drive(execution)
 
-    def invoke(self, execution: _Execution, call: ToolCall, definition: ToolDefinition) -> CoreResult | None:
-        return self._tool_execution.invoke(execution, call, definition)
+    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
+        return self._tool_execution.invoke(execution, call, effective)
 
     def invoke_readonly_batch(
         self,
         execution: _Execution,
         calls: tuple[ToolCall, ...],
-        definitions: tuple[ToolDefinition, ...],
+        bindings: tuple[EffectiveTool, ...],
     ) -> CoreResult | None:
-        return self._tool_execution.invoke_readonly_batch(execution, calls, definitions)
+        return self._tool_execution.invoke_readonly_batch(execution, calls, bindings)
 
     def report(
         self,

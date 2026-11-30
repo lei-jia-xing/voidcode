@@ -271,6 +271,8 @@ class _SessionsMixin(_ConnectionStore):
                             "rule_id": rule_id,
                             "tool_name": tool_name,
                             "pattern": str(pattern) if pattern is not None else None,
+                            "definition_digest": payload.get("definition_digest") if isinstance(payload.get("definition_digest"), str) else None,
+                            "target_id": payload.get("target_id") if isinstance(payload.get("target_id"), str) else None,
                             "created_at": int(payload.get("created_at", sequence)),
                         }
                 elif event_type == EventType.APPROVAL_POLICY_REVOKED:

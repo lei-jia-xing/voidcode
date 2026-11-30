@@ -34,6 +34,7 @@ from ._base import MAX_QUERY_RESULT_BYTES, RESERVED_COMMAND_NAMES, RESERVED_COMM
 from ._contracts import (
     CallbackChanges,
     CommandInvocationOutcome,
+    EffectiveTool,
     FrozenStaged,
     LeaseContext,
     LeaseIdentity,
@@ -42,11 +43,13 @@ from ._contracts import (
     ToolInvocationOutcome,
     ToolSuspension,
 )
+from ._dynamic import PluginDynamic
 from ._lifecycle import PluginLifecycle
 
 __all__ = (
     "CallbackChanges",
     "CommandInvocationOutcome",
+    "EffectiveTool",
     "FrozenStaged",
     "LeaseContext",
     "LeaseIdentity",
@@ -62,7 +65,7 @@ __all__ = (
 )
 
 
-class PluginRuntime(PluginLifecycle):
+class PluginRuntime(PluginDynamic, PluginLifecycle):
     """One loaded plugin generation, dispatched synchronously; shares its Core's ProcessHost."""
 
     def __init__(
@@ -155,6 +158,7 @@ class PluginRuntime(PluginLifecycle):
         self.sandbox_backend: SandboxBackend | None = sandbox_backend
 
         self._tools = {}
+        self._tool_sources = {}
         self._providers = {}
         self._commands = {}
         self._views = {}

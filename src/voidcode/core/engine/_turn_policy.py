@@ -102,9 +102,10 @@ class TurnPolicyMixin(TurnTerminalMixin):
                 return False
             if execution.cursor.deferred_origin_tools is not None and call.tool_name not in execution.cursor.deferred_origin_tools:
                 return False
-            definition = snapshot.definition_of(call.tool_name)
-            if definition is None:
+            effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
+            if effective is None:
                 return False
+            definition = effective.definition
             if not frozenset(definition.effects).issubset({ToolEffect.READ}):
                 return False
             if call.tool_name in snapshot.native_tools:
@@ -114,7 +115,11 @@ class TurnPolicyMixin(TurnTerminalMixin):
             if self._host.gate_denial(execution, snapshot, call, readonly=effective_read_only) is not None:
                 return False
             if self._host.needs_approval(definition) and not self._host.has_approval_policy(
-                execution.session.session_id, call.tool_name, call.arguments
+                execution.session.session_id,
+                call.tool_name,
+                call.arguments,
+                definition_digest=effective.digest,
+                target_id=effective.target_id,
             ):
                 return False
         return True

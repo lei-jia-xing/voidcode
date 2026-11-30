@@ -23,6 +23,7 @@ from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
 from ..execution import _Cursor, _Execution, committed_event
+from ..plugins import EffectiveTool
 from ..storage.store import (
     Checkpoint,
     CheckpointKind,
@@ -189,12 +190,12 @@ class RunCoordinatorHost(Protocol):
         prefix_events: tuple[EventDraft, ...] = (),
         ask_answer_guard: str | None = None,
     ) -> None: ...
-    def invoke(self, execution: _Execution, call: ToolCall, definition: ToolDefinition) -> CoreResult | None: ...
+    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None: ...
     def invoke_readonly_batch(
         self,
         execution: _Execution,
         calls: tuple[ToolCall, ...],
-        definitions: tuple[ToolDefinition, ...],
+        bindings: tuple[EffectiveTool, ...],
     ) -> CoreResult | None: ...
     def interrupt_batch(
         self,
@@ -234,6 +235,8 @@ class RunCoordinatorHost(Protocol):
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None: ...
 
     def definition_of(self, name: str) -> ToolDefinition | None: ...
+    def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
+    def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
     def session_read_only(self, session_id: str) -> bool: ...
     def visible_tools(self, execution: _Execution, snapshot: TurnExecutionSnapshot) -> tuple[ToolDefinition, ...]: ...
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
@@ -531,6 +534,8 @@ class RunCoordinator:
                                     "rule_id": policy_rule_id,
                                     "tool_name": call.tool_name,
                                     "pattern": None,
+                                    "definition_digest": approval.payload.get("definition_digest", ""),
+                                    "target_id": approval.payload.get("target_id", ""),
                                 },
                             ),
                         )
@@ -552,24 +557,39 @@ class RunCoordinator:
                         failure_msg = f"user denied this invocation: {reason}" if reason else "user denied this invocation"
                         self._host.report(execution, call, ToolFailure(call.tool_name, failure_msg))
                     else:
-                        definition = self._host.definition_of(call.tool_name)
-                        if definition is None:
-                            raise ValueError("approved tool is not in the active capability revision")
-                        resume_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
-                        visible = {tool.name for tool in self._host.visible_tools(execution, self._host.snapshot)}
-                        denial = (
-                            "tool is outside the current or captured origin scope"
-                            if call.tool_name not in visible
-                            else self._host.denial(call, definition, read_only=resume_read_only)
+                        effective = self._host.catalog_tool(execution, self._host.snapshot, call.tool_name)
+                        if effective is None:
+                            raise ValueError("approved tool is not in the active effective catalog")
+                        expected_digest = approval.payload.get("definition_digest")
+                        expected_target = approval.payload.get("target_id")
+                        binding_changed = (
+                            isinstance(expected_digest, str)
+                            and expected_digest
+                            and expected_digest != effective.digest
+                            or isinstance(expected_target, str)
+                            and expected_target
+                            and expected_target != effective.target_id
                         )
-                        if denial is None:
-                            # Approval is not authority: the current tool gate is re-asked.
-                            denial = self._host.gate_denial(execution, self._host.snapshot, call, readonly=resume_read_only)
-                        if denial:
-                            self._host.report(execution, call, ToolFailure(call.tool_name, denial))
+                        if binding_changed:
+                            self._host.report(execution, call, ToolFailure(call.tool_name, "approved tool binding changed before dispatch"))
+                            stopped_result = None
                         else:
-                            stopped = self._host.invoke(execution, call, definition)
-                            stopped_result = stopped
+                            definition = effective.definition
+                            resume_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
+                            visible = {tool.name for tool in self._host.visible_tools(execution, self._host.snapshot)}
+                            denial = (
+                                "tool is outside the current or captured origin scope"
+                                if call.tool_name not in visible
+                                else self._host.denial(call, definition, read_only=resume_read_only)
+                            )
+                            if denial is None:
+                                # Approval is not authority: the current tool gate is re-asked.
+                                denial = self._host.gate_denial(execution, self._host.snapshot, call, readonly=resume_read_only)
+                            if denial:
+                                self._host.report(execution, call, ToolFailure(call.tool_name, denial))
+                            else:
+                                stopped = self._host.invoke(execution, call, effective)
+                                stopped_result = stopped
                 elif cursor.abandon_batch:
                     self._host.interrupt_batch(execution)
                 elif cursor.intent_sequence is not None:

@@ -73,6 +73,7 @@ from .protocols import (
     StateServices,
     SuspendServices,
     ToolServices,
+    ToolSourceServices,
 )
 
 __all__ = [
@@ -131,6 +132,7 @@ __all__ = [
     "HistoryPageView",
     "HistoryServices",
     "ToolServices",
+    "ToolSourceServices",
     "ArtifactServices",
     "SuspendServices",
     "ProcessServices",

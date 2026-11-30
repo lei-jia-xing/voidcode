@@ -21,7 +21,7 @@ from .json_values import json_wire_object, own_json_object
 from .provider import TurnProvider
 from .resources import ResourceReader
 from .services import BackgroundContext, PluginServices
-from .tools import Tool
+from .tools import Tool, ToolSource
 from .views import PluginView
 
 #: The fact kinds a plugin observer may subscribe to; the single source is ``ObservedFactKind``.
@@ -83,6 +83,9 @@ class PluginQuery:
 @dataclass(frozen=True, slots=True)
 class Plugin:
     tools: tuple[Tool, ...] = ()
+    #: Passive session-scoped tool catalog. The callback must not perform I/O or mutate state;
+    #: Core invokes it under a read-only, internal-work-free lease while composing a dispatch.
+    tool_source: ToolSource | None = None
     commands: tuple[Command, ...] = ()
     providers: tuple[TurnProvider, ...] = ()
     views: tuple[PluginView, ...] = ()

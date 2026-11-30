@@ -96,6 +96,7 @@ class InvocationServices(ServiceLease):
         expected_revision: str,
     ) -> ToolInvocationReceipt:
         from voidcode.sdk.codec import encode_tool_call
+        from voidcode.sdk.invocation import ToolContext
         from voidcode.sdk.tools import ToolCall
 
         from ..storage.store import EventDraft
@@ -116,6 +117,20 @@ class InvocationServices(ServiceLease):
         depth = lease.identity.invocation_depth + 1
         call = ToolCall(name, own_json_object(dict(arguments or {})), tool_call_id=request_id)
         root_id = lease.identity.root_action_id or ""
+        binding_context = ToolContext(
+            workspace=lease.identity.workspace,
+            session_id=lease.identity.session_id,
+            run_id=lease.identity.run_id,
+            invocation_id=lease.identity.invocation_id,
+            revision_id=lease.identity.revision_id,
+            actor=lease.identity.actor,
+            invocation_depth=lease.identity.invocation_depth,
+            abort_signal=lease.abort_signal,
+            origin_visible_tools=lease.identity.origin_visible_tools,
+            origin_readonly=lease.identity.origin_readonly,
+            background_action_id=lease.identity.background_action_id,
+        )
+        binding = self._runtime.resolve_tool(name, binding_context)
         payload: dict[str, object] = {
             "request_id": request_id,
             "call": encode_tool_call(call),
@@ -126,6 +141,10 @@ class InvocationServices(ServiceLease):
             "caller_invocation_id": lease.identity.invocation_id,
             "depth": depth,
         }
+        if binding is not None:
+            payload["owner"] = binding.owner
+            payload["definition_digest"] = binding.digest
+            payload["target_id"] = binding.target_id
         if lease.identity.origin_visible_tools is not None:
             payload["origin_visible_tools"] = list(lease.identity.origin_visible_tools)
         if lease.identity.origin_readonly is not None:

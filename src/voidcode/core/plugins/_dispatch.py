@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import jsonschema
+from referencing import Registry
 
 from voidcode.core.retry import run_with_retry
 from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
@@ -31,7 +32,9 @@ from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
     ConfirmedStop,
     TextOutput,
+    Tool,
     ToolCall,
+    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolSuccess,
@@ -128,7 +131,7 @@ class PluginDispatch(PluginLeases):
         context: ToolContext,
         readonly: bool = False,
     ) -> ToolInvocationOutcome:
-        """Invoke a registered tool by direct call."""
+        """Invoke one generation-static tool by direct call."""
         if context.workspace.resolve() != self.workspace.resolve() or context.revision_id != self.revision_id:
             raise ValueError(
                 f"Context mismatch: expected workspace {self.workspace} revision {self.revision_id}, "
@@ -138,10 +141,37 @@ class PluginDispatch(PluginLeases):
         if tool_entry is None:
             raise ValueError(f"Unknown tool: {call.tool_name}")
         tool_instance, tool_owner = tool_entry
-        tool_definition = self._tool_map.get(call.tool_name)
-        if tool_definition is None:
-            raise ValueError(f"Unknown tool: {call.tool_name}")
-        validator = self._validators.get(call.tool_name)
+        tool_definition = self._tool_map[call.tool_name]
+        return self.invoke_resolved(
+            call,
+            tool=tool_instance,
+            owner=tool_owner,
+            definition=tool_definition,
+            context=context,
+            readonly=readonly,
+        )
+
+    def invoke_resolved(
+        self: PluginRuntime,
+        call: ToolCall,
+        *,
+        tool: Tool,
+        owner: str,
+        definition: ToolDefinition,
+        context: ToolContext,
+        readonly: bool = False,
+    ) -> ToolInvocationOutcome:
+        """Invoke the exact tool binding pinned by the effective catalog."""
+        if context.workspace.resolve() != self.workspace.resolve() or context.revision_id != self.revision_id:
+            raise ValueError(
+                f"Context mismatch: expected workspace {self.workspace} revision {self.revision_id}, "
+                f"got {context.workspace} revision {context.revision_id}"
+            )
+        if definition.name != call.tool_name:
+            raise ValueError("resolved tool definition does not match the dispatched call")
+        validator = (
+            jsonschema.Draft202012Validator(json_wire_object(definition.input_schema), registry=Registry()) if definition.input_schema else None
+        )
         if validator is not None:
             try:
                 validator.validate(json_wire_object(call.arguments))
@@ -154,6 +184,9 @@ class PluginDispatch(PluginLeases):
                         execution=ConfirmedStop(cancellation_signalled=False),
                     )
                 )
+        tool_instance = tool
+        tool_owner = owner
+        tool_definition = definition
 
         # A tool lease is restricted when the session's effective stance is restrictive, even if
         # the tool's own effects are read-tier or spawn-tier. Internal SESSION staging stays

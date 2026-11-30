@@ -40,7 +40,7 @@ from ..cancellation import Cancellation
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
 from ..execution import _Execution, committed_event, wire_object
-from ..plugins import PluginRuntime, ToolInvocationOutcome, ToolSuspension
+from ..plugins import EffectiveTool, PluginRuntime, ToolInvocationOutcome, ToolSuspension
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -116,6 +116,8 @@ class ToolExecutionHost(Protocol):
 
     def session_read_only(self, session_id: str) -> bool: ...
 
+    def catalog_tool(self, execution: _Execution, snapshot: ToolExecutionSnapshot, name: str) -> EffectiveTool | None: ...
+    def effective_tool(self, execution: _Execution, snapshot: ToolExecutionSnapshot, name: str) -> EffectiveTool | None: ...
     def visible_tools(self, execution: _Execution, snapshot: ToolExecutionSnapshot) -> Sequence[ToolDefinition]: ...
 
     def post_tool_hooks(
@@ -181,9 +183,8 @@ class ToolExecutionManager:
     def _commit_tool_intent(
         self,
         execution: _Execution,
-        snapshot: ToolExecutionSnapshot,
         call: ToolCall,
-        definition: ToolDefinition,
+        effective: EffectiveTool,
         invocation_id: str,
     ) -> None:
         """Persist the core tool-intent record before invoking or reporting a tool."""
@@ -200,11 +201,13 @@ class ToolExecutionManager:
                     "invocation_id": invocation_id,
                     "batch_sequence": cursor.deferred_sequence or cursor.batch_sequence,
                     "call": encode_tool_call(call),
-                    "owner": snapshot.owner_of(call.tool_name),
-                    "effects": sorted(effect.value for effect in definition.effects),
+                    "owner": effective.owner,
+                    "effects": sorted(effect.value for effect in effective.definition.effects),
                     "semantics": [],
-                    "replay_policy": definition.effective_replay_policy,
-                    "icon": {"glyph": definition.icon.glyph} if definition.icon is not None else None,
+                    "replay_policy": effective.definition.effective_replay_policy,
+                    "icon": {"glyph": effective.definition.icon.glyph} if effective.definition.icon is not None else None,
+                    "definition_digest": effective.digest,
+                    "target_id": effective.target_id,
                     "logical_turn": execution.cursor.logical_turn,
                     "depth": cursor.deferred_depth,
                 },
@@ -212,8 +215,8 @@ class ToolExecutionManager:
             checkpoint_bindings=(("intent_sequence", EventType.TOOL_INTENT),),
         )
 
-    def invoke(self, execution: _Execution, call: ToolCall, definition: ToolDefinition) -> CoreResult | None:
-        """Invoke one tool call inside a snapshot dispatch, handling outcomes or suspensions."""
+    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
+        """Invoke one pinned tool binding inside a snapshot dispatch."""
         with self._host.dispatch(f"tool:{call.tool_name}") as snapshot:
             cursor = execution.cursor
             session_abort = self._host.active_abort(execution.session.session_id)
@@ -223,7 +226,7 @@ class ToolExecutionManager:
                 return self._host.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
             if cursor.intent_sequence is None:
                 invocation_id = uuid4().hex
-                self._commit_tool_intent(execution, snapshot, call, definition, invocation_id)
+                self._commit_tool_intent(execution, call, effective, invocation_id)
             else:
                 intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                 invocation_id = str(intent.payload["invocation_id"])
@@ -277,8 +280,13 @@ class ToolExecutionManager:
                 background_action_id=cursor.deferred_action_id,
             )
             try:
-                outcome = snapshot.plugin_runtime.invoke(
+                if effective.tool is None:
+                    raise ValueError("effective tool has no plugin runtime binding")
+                outcome = snapshot.plugin_runtime.invoke_resolved(
                     call,
+                    tool=effective.tool,
+                    owner=effective.owner,
+                    definition=effective.definition,
                     context=context,
                     readonly=origin_readonly,
                 )
@@ -293,7 +301,7 @@ class ToolExecutionManager:
                 staged_wakeup_cancels = outcome.staged_wakeup_cancels
                 staged_observations = outcome.staged_observations
             except ToolSuspension as suspension:
-                return self.park_suspended_tool(execution, call, snapshot, suspension, effective_abort)
+                return self.park_suspended_tool(execution, call, effective, suspension, effective_abort)
             except ActivationFenced as exc:
                 if effective_abort.cancelled:
                     return self._host.stop(execution, str(exc), stop_cause=effective_abort.stop_cause or "user_stop")
@@ -363,7 +371,7 @@ class ToolExecutionManager:
         self,
         execution: _Execution,
         calls: tuple[ToolCall, ...],
-        definitions: tuple[ToolDefinition, ...],
+        bindings: tuple[EffectiveTool, ...],
     ) -> CoreResult | None:
         """Invoke a batch of read-only tools concurrently, reporting in strictly ordered commits."""
         session_abort = self._host.active_abort(execution.session.session_id)
@@ -379,8 +387,8 @@ class ToolExecutionManager:
         with self._host.dispatch("tools:readonly_batch") as snapshot:
             origin_visible_tools = tuple(tool.name for tool in self._host.visible_tools(execution, snapshot))
 
-            prepared: list[tuple[ToolCall, ToolDefinition, str, ToolContext]] = []
-            for call, definition in zip(calls, definitions, strict=True):
+            prepared: list[tuple[ToolCall, EffectiveTool, str, ToolContext]] = []
+            for call, effective in zip(calls, bindings, strict=True):
                 invocation_id = uuid4().hex
                 context = ToolContext(
                     workspace=self._host.workspace,
@@ -398,15 +406,21 @@ class ToolExecutionManager:
                     origin_readonly=origin_readonly,
                     background_action_id=cursor.deferred_action_id,
                 )
-                prepared.append((call, definition, invocation_id, context))
+                prepared.append((call, effective, invocation_id, context))
 
             def _run_worker(
                 c: ToolCall,
+                binding: EffectiveTool,
                 ctx: ToolContext,
             ) -> ToolInvocationOutcome | ToolSuspension | Exception:
                 try:
-                    return snapshot.plugin_runtime.invoke(
+                    if binding.tool is None:
+                        raise ValueError("effective tool has no plugin runtime binding")
+                    return snapshot.plugin_runtime.invoke_resolved(
                         c,
+                        tool=binding.tool,
+                        owner=binding.owner,
+                        definition=binding.definition,
                         context=ctx,
                         readonly=True,
                     )
@@ -415,10 +429,10 @@ class ToolExecutionManager:
 
             max_workers = min(len(prepared), 8)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(_run_worker, c, ctx) for c, _, _, ctx in prepared]
+                futures = [executor.submit(_run_worker, c, binding, ctx) for c, binding, _, ctx in prepared]
                 outcomes = [f.result() for f in futures]
 
-            for (call, definition, invocation_id, _context), outcome in zip(prepared, outcomes, strict=True):
+            for (call, effective, invocation_id, _context), outcome in zip(prepared, outcomes, strict=True):
                 if effective_abort.cancelled:
                     return self._host.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
 
@@ -426,8 +440,8 @@ class ToolExecutionManager:
                     return self._host.stop(execution, str(outcome), stop_cause="error")
 
                 if isinstance(outcome, ToolSuspension):
-                    self._commit_tool_intent(execution, snapshot, call, definition, invocation_id)
-                    parked = self.park_suspended_tool(execution, call, snapshot, outcome, effective_abort)
+                    self._commit_tool_intent(execution, call, effective, invocation_id)
+                    parked = self.park_suspended_tool(execution, call, effective, outcome, effective_abort)
                     if parked is not None:
                         return parked
                     continue
@@ -458,7 +472,7 @@ class ToolExecutionManager:
                 if result.tool_name != call.tool_name:
                     return self._host.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
 
-                self._commit_tool_intent(execution, snapshot, call, definition, invocation_id)
+                self._commit_tool_intent(execution, call, effective, invocation_id)
 
                 result = self._host.post_tool_hooks(execution, snapshot, call, result)
 
@@ -488,7 +502,7 @@ class ToolExecutionManager:
         self,
         execution: _Execution,
         call: ToolCall,
-        snapshot: ToolExecutionSnapshot,
+        effective: EffectiveTool,
         suspension: ToolSuspension,
         effective_abort: Cancellation,
     ) -> CoreResult | None:
@@ -530,7 +544,7 @@ class ToolExecutionManager:
             request_id=request_id,
             session_id=execution.session.session_id,
             revision_id=self._host.revision_id,
-            owner=snapshot.owner_of(call.tool_name),
+            owner=effective.owner,
             title=draft.title,
             questions=draft.questions,
             context=draft.context,
@@ -542,7 +556,7 @@ class ToolExecutionManager:
             envelope["idempotency_key"] = idempotency_key
         staged_budget_updates: list[StagedBudgetUpdate] = []
         if staged.staged_budget == "clear":
-            staged_budget_updates.append(StagedBudgetUpdate(owner=snapshot.owner_of(call.tool_name), action="clear"))
+            staged_budget_updates.append(StagedBudgetUpdate(owner=effective.owner, action="clear"))
         elif isinstance(staged.staged_budget, PluginBudget):
             staged_budget_updates.append(StagedBudgetUpdate(owner=staged.staged_budget.owner, action="set", budget=staged.staged_budget))
         cursor.ask_request_id = request_id
@@ -617,8 +631,9 @@ class ToolExecutionManager:
         cursor.ask_sequence = None
         cursor.ask_request_id = None
         with self._host.dispatch(f"tool_definition:{call.tool_name}") as snapshot:
-            definition = snapshot.definition_of(call.tool_name)
-            snapshot_owner = snapshot.owner_of(call.tool_name) if definition else ""
+            effective = self._host.catalog_tool(execution, snapshot, call.tool_name) if execution.catalog_tools is not None else None
+            definition = effective.definition if effective is not None else snapshot.definition_of(call.tool_name)
+            snapshot_owner = effective.owner if effective is not None else snapshot.owner_of(call.tool_name) if definition else ""
         declaration = intent.payload if intent is not None else {}
         diagnostic = result.diagnostics if isinstance(result, ToolFailure) else None
         committed_result, result_bytes, projection_content_clipped = self._host.prepare_report(result)

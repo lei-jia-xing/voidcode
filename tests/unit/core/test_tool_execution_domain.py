@@ -17,7 +17,7 @@ from voidcode.core.engine.tool_execution import (
 )
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
-from voidcode.core.plugins import FrozenStaged, ToolInvocationOutcome, ToolSuspension
+from voidcode.core.plugins import EffectiveTool, FrozenStaged, ToolInvocationOutcome, ToolSuspension
 from voidcode.core.storage.store import (
     EventDraft,
     ObserverReceiptRecord,
@@ -119,7 +119,11 @@ def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
 
     host.dispatch.side_effect = dispatch_cm
 
-    manager.invoke(execution, call, defn)
+    manager.invoke(
+        execution,
+        call,
+        EffectiveTool(definition=defn, tool=MagicMock(), owner="plugin-1", target_id="test_tool", digest="test-digest"),
+    )
     host.stop.assert_called_once_with(execution, "user abort", stop_cause="user_stop")
 
 
@@ -158,7 +162,11 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
 
     host.commit.side_effect = fake_commit
 
-    result = manager.invoke(execution, call, native_def)
+    result = manager.invoke(
+        execution,
+        call,
+        EffectiveTool(definition=native_def, tool=None, owner="core", target_id="core_reload", digest="native-digest"),
+    )
     assert result is None
     # Verify commit called with intent and report called
     assert host.commit.call_count >= 1
@@ -181,7 +189,8 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
 
     tool_res = ToolSuccess("my_tool", TextOutput("ok"))
     outcome = ToolInvocationOutcome(result=tool_res)
-    snapshot.plugin_runtime.invoke.return_value = outcome
+    tool_instance = MagicMock()
+    snapshot.plugin_runtime.invoke_resolved.return_value = outcome
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -207,7 +216,11 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
 
     host.commit.side_effect = fake_commit
 
-    res = manager.invoke(execution, call, defn)
+    res = manager.invoke(
+        execution,
+        call,
+        EffectiveTool(definition=defn, tool=tool_instance, owner="plugin-1", target_id="my_tool", digest="tool-digest"),
+    )
     assert res is None
     host.post_tool_hooks.assert_called_once()
 
@@ -238,7 +251,14 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
         staged=FrozenStaged(),
     )
 
-    res = manager.park_suspended_tool(execution, call, snapshot, suspension, Cancellation())
+    effective = EffectiveTool(
+        definition=snapshot.definition_of.return_value,
+        tool=MagicMock(),
+        owner="plugin-1",
+        target_id="ask_tool",
+        digest="ask-digest",
+    )
+    res = manager.park_suspended_tool(execution, call, effective, suspension, Cancellation())
     assert res is None
     # Report should have been called with failure
     assert host.commit.call_count == 1
@@ -279,7 +299,7 @@ def test_tool_execution_manager_interrupt_batch() -> None:
 def _cancelled_invocation(
     result: ToolSuccess | ToolFailure,
     **outcome_fields: object,
-) -> tuple[MagicMock, list[tuple[str, tuple[EventDraft, ...], dict[str, object]]], _Execution, ToolCall, ToolDefinition, object]:
+) -> tuple[MagicMock, list[tuple[str, tuple[EventDraft, ...], dict[str, object]]], _Execution, ToolCall, EffectiveTool, object]:
     """Invoke one tool against a cancelled run and record every host commit and stop."""
     host = MagicMock(spec=ToolExecutionHost)
     host.workspace = Path("/tmp/ws")
@@ -305,7 +325,8 @@ def _cancelled_invocation(
         abort.set_cancelled(True, reason="owner stopped the run", stop_cause="owner_cancel")
         return outcome
 
-    snapshot.plugin_runtime.invoke.side_effect = invoke_outcome
+    tool_instance = MagicMock()
+    snapshot.plugin_runtime.invoke_resolved.side_effect = invoke_outcome
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -329,8 +350,9 @@ def _cancelled_invocation(
 
     call = ToolCall(tool_name="my_tool", arguments={})
     execution = _make_execution(tool_calls=(call,))
-    assert ToolExecutionManager(host).invoke(execution, call, definition) is sentinel
-    return host, timeline, execution, call, definition, sentinel
+    effective = EffectiveTool(definition=definition, tool=tool_instance, owner="plugin-1", target_id="my_tool", digest="tool-digest")
+    assert ToolExecutionManager(host).invoke(execution, call, effective) is sentinel
+    return host, timeline, execution, call, effective, sentinel
 
 
 @pytest.mark.parametrize(

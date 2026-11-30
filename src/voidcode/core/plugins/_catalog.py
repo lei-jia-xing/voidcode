@@ -25,6 +25,7 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.tools import (
     PydanticTool,
+    Tool,
     ToolDefinition,
 )
 
@@ -98,6 +99,10 @@ class PluginCatalog(PluginState):
                 _check_model_schema(plugin_id, f"tool {name}", tool.definition.input_schema, tool.argument_schema())
             seen_tools.add(name)
             self._tools[name] = (tool, plugin_id)
+
+        if plugin_instance.tool_source is not None:
+            _check_arity(plugin_instance.tool_source, 2, f"Plugin {plugin_id} tool source")
+            self._tool_sources[plugin_id] = plugin_instance.tool_source
 
         seen_commands: set[str] = set()
         for command in plugin_instance.commands:
@@ -281,6 +286,10 @@ class PluginCatalog(PluginState):
     @property
     def tool_definitions(self) -> Mapping[str, ToolDefinition]:
         return self._tool_map_view
+
+    def tool_instance(self, name: str) -> Tool | None:
+        entry = self._tools.get(name)
+        return None if entry is None else entry[0]
 
     @property
     def tool_validators(self) -> Mapping[str, Any]:

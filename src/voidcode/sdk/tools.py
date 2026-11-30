@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -20,7 +20,7 @@ from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
-from .services import ArtifactReference, PluginServices
+from .services import ArtifactReference, PluginServices, ToolSourceServices
 
 DIAGNOSTIC_DEPTH: Final[int] = 8
 DIAGNOSTIC_ITEMS: Final[int] = 256
@@ -711,3 +711,18 @@ class Tool(Protocol):
     def definition(self) -> ToolDefinition: ...
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ToolContribution:
+    """One session-scoped tool offered by a passive plugin tool source."""
+
+    tool: Tool
+    target_id: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.target_id, str) or not self.target_id or len(self.target_id) > 512 or "\0" in self.target_id:
+            raise ValueError("tool contribution target_id must be non-empty text within 512 characters without NUL")
+
+
+type ToolSource = Callable[[ToolContext, ToolSourceServices], tuple[ToolContribution, ...]]

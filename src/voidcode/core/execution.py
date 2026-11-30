@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -18,6 +18,9 @@ from ..sdk.hooks import StopCause
 from ..sdk.json_values import json_wire_object
 from .coverage import ProjectionAllocation
 from .storage.store import SessionRecord, StoredEvent
+
+if TYPE_CHECKING:
+    from .plugins import EffectiveTool
 
 
 def wire_object(value: object, what: str) -> Mapping[str, object]:
@@ -70,6 +73,10 @@ class _Execution:
     ephemeral_steering: list[str] = field(default_factory=list)
     projection_allocation: ProjectionAllocation | None = None
     allocation_ineffective_tools: int = 0
+    #: Complete and visible effective catalogs pinned for the current provider dispatch/native batch.
+    catalog_tools: tuple[EffectiveTool, ...] | None = None
+    effective_tools: tuple[EffectiveTool, ...] | None = None
+    effective_tools_digest: str = ""
     #: Request-scoped interaction declaration for this drive (D3): None means
     #: interactive. Unattended drives refuse ask and approval parks at the
     #: park-commit site with a typed ToolFailure and continue. Ephemeral:

@@ -135,7 +135,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     # already durable when the admission checks below read it.
                     self._host.settle_unsettled_dispatches(execution)
                     try:
-                        visible_tools = self._host.visible_tools(execution, dispatch_snapshot)
+                        visible_tools = self._host.visible_tools(execution, dispatch_snapshot, refresh=True)
                         messages = self._host.project_messages(
                             execution,
                             model=model,
@@ -199,6 +199,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                                     # Measured inventory of this exact request: a client
                                     # panel reads facts here instead of estimating tokens.
                                     "request_window": window.as_payload(),
+                                    "tool_catalog_digest": execution.effective_tools_digest,
                                     # The sizing decision behind the tool projections above.
                                     "projection_allocation": allocation_payload,
                                 },
@@ -298,6 +299,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         "elapsed_ms": elapsed_ms,
                         "provider": provider_name,
                         "model": model_name,
+                        "tool_catalog_digest": execution.effective_tools_digest,
                     }
                     if effective_abort.cancelled and turn.done_reason == "cancelled":
                         # A provider may acknowledge cancellation with a typed result
@@ -372,13 +374,27 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         return self.stop(execution, reason, stop_cause=cause)
 
             batch, call = self.pending(execution)
+            if cursor.batch_sequence is not None and execution.effective_tools is None:
+                expected_digest = batch.payload.get("tool_catalog_digest")
+                try:
+                    self._host.visible_tools(execution, snapshot, refresh=True)
+                except Exception as exc:
+                    self._host.report(execution, call, ToolFailure(call.tool_name, f"effective tool catalog failed: {exc}"))
+                    continue
+                if isinstance(expected_digest, str) and expected_digest and expected_digest != execution.effective_tools_digest:
+                    self._host.interrupt_batch(execution)
+                    continue
             if cursor.deferred_sequence is None and cursor.intent_sequence is None and cursor.batch_sequence is not None:
                 batch_turn = decode_provider_result(wire_object(batch.payload["result"], "model turn"))
                 remaining_calls = batch_turn.tool_calls[cursor.next_call :]
                 if len(remaining_calls) > 1 and self._can_run_concurrent_readonly(execution, snapshot, remaining_calls):
-                    definitions = tuple(snapshot.definition_of(c.tool_name) for c in remaining_calls)
-                    assert all(d is not None for d in definitions)
-                    stopped = self._host.invoke_readonly_batch(execution, remaining_calls, tuple(d for d in definitions if d is not None))
+                    bindings = tuple(self._host.catalog_tool(execution, snapshot, c.tool_name) for c in remaining_calls)
+                    assert all(binding is not None for binding in bindings)
+                    stopped = self._host.invoke_readonly_batch(
+                        execution,
+                        remaining_calls,
+                        tuple(binding for binding in bindings if binding is not None),
+                    )
                     if stopped is not None:
                         return stopped
                     continue
@@ -393,10 +409,16 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             if cursor.deferred_origin_tools is not None and call.tool_name not in cursor.deferred_origin_tools:
                 self._host.report(execution, call, ToolFailure(call.tool_name, "tool is outside the captured origin scope"))
                 continue
-            definition = snapshot.definition_of(call.tool_name)
-            if definition is None:
+            effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
+            if effective is None:
                 self._host.report(execution, call, ToolFailure(call.tool_name, "tool is not in the active capability revision"))
                 continue
+            definition = effective.definition
+            if cursor.deferred_sequence is not None:
+                expected_binding_digest = batch.payload.get("definition_digest")
+                if isinstance(expected_binding_digest, str) and expected_binding_digest and expected_binding_digest != effective.digest:
+                    self._host.report(execution, call, ToolFailure(call.tool_name, "deferred tool binding changed before dispatch"))
+                    continue
             effective_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
             denial = self._host.denial(call, definition, read_only=effective_read_only)
             if denial is None:
@@ -407,7 +429,13 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             if (
                 cursor.intent_sequence is None
                 and self._host.needs_approval(definition)
-                and not self._host.has_approval_policy(execution.session.session_id, call.tool_name, call.arguments)
+                and not self._host.has_approval_policy(
+                    execution.session.session_id,
+                    call.tool_name,
+                    call.arguments,
+                    definition_digest=effective.digest,
+                    target_id=effective.target_id,
+                )
             ):
                 if execution.interaction == "unattended":
                     # D3: an unattended run refuses the approval park at the
@@ -423,7 +451,9 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     "request_id": uuid4().hex,
                     "batch_sequence": batch.sequence,
                     "call": encode_tool_call(call),
-                    "owner": snapshot.owner_of(call.tool_name),
+                    "owner": effective.owner,
+                    "definition_digest": effective.digest,
+                    "target_id": effective.target_id,
                 }
                 if call.tool_name in snapshot.native_tools:
                     # Pin the exact candidate this approval is about, before the user is asked:
@@ -440,6 +470,6 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     checkpoint_bindings=(("approval_sequence", EventType.APPROVAL_REQUESTED),),
                 )
                 return self.result(execution, pending_approval=payload)
-            stopped = self._host.invoke(execution, call, definition)
+            stopped = self._host.invoke(execution, call, effective)
             if stopped is not None:
                 return stopped

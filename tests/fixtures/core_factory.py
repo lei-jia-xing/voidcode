@@ -71,6 +71,7 @@ def write_loopback_config(
     plugin_id: str,
     read_only: bool = False,
     enabled: bool = True,
+    approval_mode: str = "yolo",
     api_key: str = "loopback-secret-not-for-storage",
 ) -> None:
     """Write the ``voidcode.toml`` for a guardrailed test workspace.
@@ -84,7 +85,7 @@ def write_loopback_config(
     config = {
         "schema_version": 1,
         "model": {"model": "endpoint/exact-model"},
-        "policy": {"approval_mode": "yolo", "read_only": read_only},
+        "policy": {"approval_mode": approval_mode, "read_only": read_only},
         "providers": {
             "endpoint": {
                 "api_key": api_key,
