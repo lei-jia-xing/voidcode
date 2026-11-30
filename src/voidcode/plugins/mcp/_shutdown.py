@@ -1,9 +1,4 @@
-"""MCP shutdown and the frozen passive snapshot that survives close.
-
-This module is composed into the `ManagedMcpManager` facade. It owns the
-shutdown sequence and snapshot shape; server connection teardown itself stays
-with the runtime connection lifecycle.
-"""
+"""MCP shutdown and the frozen passive snapshot that survives close."""
 
 from __future__ import annotations
 
@@ -11,12 +6,8 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 
-from ._runtime import _ManagerState, logger
-from .types import (
-    McpCachedToolSurface,
-    McpManagerState,
-    McpToolDescriptor,
-)
+from ._runtime import _ManagerState, _ServerKey, logger
+from .types import McpCachedServerSurface, McpCachedSurface, McpManagerState, McpToolDescriptor
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,8 +15,18 @@ class _ShutdownSnapshot:
     """The passive surfaces frozen at shutdown; reads keep working afterwards."""
 
     state: McpManagerState
-    surface: McpCachedToolSurface
-    descriptors: dict[str, dict[str, McpToolDescriptor]]
+    surfaces: dict[_ServerKey, McpCachedServerSurface]
+
+    def surface_for(self, session_id: str) -> McpCachedSurface:
+        return McpCachedSurface(
+            servers={server: surface for (candidate_session, server), surface in self.surfaces.items() if candidate_session == session_id}
+        )
+
+    def descriptor_for(self, *, session_id: str, server_name: str, tool_name: str) -> McpToolDescriptor | None:
+        surface = self.surfaces.get((session_id, server_name))
+        if surface is None or surface.tools is None:
+            return None
+        return next((tool for tool in surface.tools if tool.tool_name == tool_name), None)
 
 
 class _ShutdownMixin(_ManagerState):
@@ -42,7 +43,6 @@ class _ShutdownMixin(_ManagerState):
         else:
             self._shutdown_snapshot = snapshot
         finally:
-            # Passive reads after close must never wait on a loop that is about to stop.
             if self._shutdown_snapshot is None:
                 self._shutdown_snapshot = self._fallback_shutdown_snapshot()
             with suppress(RuntimeError):
@@ -52,6 +52,7 @@ class _ShutdownMixin(_ManagerState):
                 self._loop.close()
 
     async def _shutdown_owned(self) -> _ShutdownSnapshot:
+        surfaces = self._capture_surfaces_owned()
         keys = tuple(self._running_servers)
         results = await asyncio.gather(
             *(self._stop_running_server_owned(key, timeout=self._teardown_timeout_seconds()) for key in keys),
@@ -62,15 +63,33 @@ class _ShutdownMixin(_ManagerState):
                 message = f"MCP[{key[1]}]: teardown failed: {type(result).__name__}: {result}"
                 logger.warning(message)
                 self._set_server_state_owned(key=key, status="failed", error=message)
-        return self._snapshot_owned()
+        return self._snapshot_owned(surfaces)
 
-    def _snapshot_owned(self) -> _ShutdownSnapshot:
+    def _capture_surfaces_owned(self) -> dict[_ServerKey, McpCachedServerSurface]:
+        keys = (
+            set(self._tool_descriptors_by_server)
+            | set(self._prompt_descriptors_by_server)
+            | self._invalidated_tool_surfaces
+            | self._invalidated_prompt_surfaces
+        )
+        surfaces: dict[_ServerKey, McpCachedServerSurface] = {}
+        for key in keys:
+            tools = self._tool_descriptors_by_server.get(key)
+            prompts = self._prompt_descriptors_by_server.get(key)
+            if key in self._invalidated_tool_surfaces:
+                tools = None
+            if key in self._invalidated_prompt_surfaces:
+                prompts = None
+            surfaces[key] = McpCachedServerSurface(
+                tools=None if tools is None else tuple(tools.values()),
+                prompts=None if prompts is None else tuple(prompts.values()),
+            )
+        return surfaces
+
+    def _snapshot_owned(self, surfaces: dict[_ServerKey, McpCachedServerSurface]) -> _ShutdownSnapshot:
         return _ShutdownSnapshot(
             state=McpManagerState(mode="managed", configuration=self._configuration, servers=dict(self._server_states)),
-            surface=McpCachedToolSurface(servers=dict(self._discovered_tools)),
-            descriptors={
-                server: {descriptor.tool_name: descriptor for descriptor in discovered} for server, discovered in self._discovered_tools.items()
-            },
+            surfaces=surfaces,
         )
 
     def _fallback_shutdown_snapshot(self) -> _ShutdownSnapshot:
@@ -80,4 +99,4 @@ class _ShutdownMixin(_ManagerState):
                 status="failed",
                 error="MCP shutdown did not complete; server teardown state is unknown",
             )
-        return self._snapshot_owned()
+        return self._snapshot_owned(self._capture_surfaces_owned())

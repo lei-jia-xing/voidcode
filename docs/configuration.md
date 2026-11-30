@@ -225,20 +225,23 @@ also declare a string-to-string `env` map. The child inherits the core process
 environment, with configured entries overriding it. `remote-http` requires an
 absolute HTTP(S) `url` and does not accept `command` or `env`; it has no header
 or authentication configuration. A server entry has no other fields. `/mcp` reads
-the currently known tool inventory without connecting; tools are discovered when
-used. Discovery reads every `tools/list` page up to fixed page/tool caps and is
-remembered only for the current plugin runtime. Server-side tool changes require
-a restart or `/core reload`. Tool schemas use JSON Schema Draft 2020-12; local
-references work, while external schema references are never fetched during
-argument validation. The `mcp` tool also supports `resources/list` and
-`resources/read`; resource discovery is paginated and bounded, resource content
-is not cached, and resource URIs are opaque server identities rather than local
-paths.
+the currently known tool/prompt inventory without connecting. `mcp_discover`
+performs governed discovery and persists a session-scoped passive surface;
+discovered tools then appear natively as `mcp__<server>__<tool>` with their
+original schemas. There is no generic call proxy. Discovery reads every page up
+to fixed caps, and tool/prompt list-change notifications invalidate the exact
+session surface. Tool schemas use JSON Schema Draft 2020-12; local references
+work, while external schema references are never fetched during argument
+validation. `mcp_list_resources`/`mcp_read_resource` and
+`mcp_list_resource_templates` expose resources; resource/template lists are
+fetched fresh, resource content is not cached, and resource URIs are opaque
+server identities rather than local paths.
 
 Inner `plugins.mcp.config.enabled: false` keeps the plugin admitted but reports
-MCP support as disabled; use `plugins.mcp.enabled: false` to remove the tool and
-command. MCP resources are exposed through the same governed `mcp` tool; prompts
-and resource templates are not. Stdio servers run as Core generation-owned
+MCP support as disabled; use `plugins.mcp.enabled: false` to remove the tools and
+commands. Prompts are available through `/mcp prompts` and `/mcp prompt`; modern
+`subscriptions/listen`, sampling, elicitation, roots, and multi-round input are
+not supported. Stdio servers run as Core generation-owned
 service processes, so the configured sandbox and network policy apply. Normal
 close/reload stops their exact process groups; a core SIGKILL can still leave a
 server alive, with no parent-death mechanism. Stdout/stderr remain in private

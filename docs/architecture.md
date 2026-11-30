@@ -114,7 +114,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `exec` | `shell_exec`, `background_process` |
 | `web` | `web_search` (multi-backend), `web_fetch` page snapshots, `web://` resource reader |
 | `lsp` | `lsp` tool and `/lsp` command |
-| `mcp` | `mcp` tool and `/mcp` inventory |
+| `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
 | `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/model` and `/providers` panels |
 | `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `plan` | `/plan`, `/plan off`, `/plan status`; overlay-backed read-only collaboration mode |

@@ -7,12 +7,18 @@ import binascii
 import json
 from collections.abc import Mapping
 
-from mcp.types import BlobResourceContents, ReadResourceResult, Resource, TextResourceContents
+from mcp.types import BlobResourceContents, ReadResourceResult, Resource, ResourceTemplate, TextResourceContents
 
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 
 from ._validation import mime_type, resource_uri
-from .types import McpBlobResourceContents, McpResourceDescriptor, McpResourceReadResult, McpTextResourceContents
+from .types import (
+    McpBlobResourceContents,
+    McpResourceDescriptor,
+    McpResourceReadResult,
+    McpResourceTemplateDescriptor,
+    McpTextResourceContents,
+)
 
 MAX_DISCOVERY_RESOURCES = 10_000
 MAX_RESOURCE_METADATA_BYTES = 4 * 1024 * 1024
@@ -68,8 +74,38 @@ def resource_descriptor(*, server_name: str, resource: Resource) -> McpResourceD
     )
 
 
-def resource_payload_bytes(descriptor: McpResourceDescriptor) -> int:
-    return len(json.dumps(json_wire_object(descriptor.as_payload()), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+def resource_template_descriptor(*, server_name: str, template: ResourceTemplate) -> McpResourceTemplateDescriptor:
+    raw = template.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if not isinstance(raw, Mapping):
+        raise ValueError("MCP resource template descriptor must be a JSON object")
+    uri_template = resource_uri(raw.get("uriTemplate"))
+    name = _bounded_text(raw.get("name"), field="name", limit=MAX_RESOURCE_NAME_CHARS, required=True)
+    title = _bounded_text(raw.get("title"), field="title", limit=MAX_RESOURCE_TITLE_CHARS)
+    description = _bounded_text(raw.get("description"), field="description", limit=MAX_RESOURCE_DESCRIPTION_CHARS)
+    normalized_mime = mime_type(raw.get("mimeType"), required=False)
+    icons = raw.get("icons", [])
+    if not isinstance(icons, list) or any(not isinstance(icon, Mapping) for icon in icons):
+        raise ValueError("MCP resource template icons must be JSON objects")
+    annotations = raw.get("annotations", {})
+    meta = raw.get("_meta", {})
+    if not isinstance(annotations, Mapping) or not isinstance(meta, Mapping):
+        raise ValueError("MCP resource template annotations and _meta must be JSON objects")
+    assert name is not None
+    return McpResourceTemplateDescriptor(
+        server_name=server_name,
+        uri_template=uri_template,
+        name=name,
+        title=title,
+        description=description,
+        mime_type=normalized_mime,
+        icons=tuple(own_json_object(icon) for icon in icons),
+        annotations=own_json_object(annotations),
+        meta=own_json_object(meta),
+    )
+
+
+def descriptor_payload_bytes(payload: Mapping[str, object]) -> int:
+    return len(json.dumps(json_wire_object(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
 def resource_read_result(result: ReadResourceResult) -> McpResourceReadResult:

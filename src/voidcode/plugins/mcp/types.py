@@ -25,6 +25,7 @@ class McpCallStage(StrEnum):
     DISCOVERY = "discovery"
     CALL = "call"
     RESOURCE = "resource"
+    PROMPT = "prompt"
 
 
 type McpCallBoundary = Literal["pre_send", "in_flight", "cancelled"]
@@ -79,12 +80,32 @@ class McpToolDescriptor:
     enabled: bool = True
     disabled_reason: str | None = None
 
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "server": self.server_name,
+            "name": self.tool_name,
+            "description": self.description,
+            "input_schema": self.input_schema,
+            "enabled": self.enabled,
+            "safety": {
+                "read_only": self.safety.read_only,
+                "destructive": self.safety.destructive,
+                "idempotent": self.safety.idempotent,
+                "open_world": self.safety.open_world,
+                "source": self.safety.source,
+            },
+        }
+        if self.disabled_reason is not None:
+            payload["disabled_reason"] = self.disabled_reason
+        return json_wire_object(payload)
+
 
 @dataclass(frozen=True, slots=True)
 class McpToolCallResult:
     content: list[dict[str, Any]]
     structured_content: dict[str, Any] | None = None
     is_error: bool = False
+    safety: McpToolSafety = field(default_factory=McpToolSafety)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +146,52 @@ class McpResourceDescriptor:
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"server": self.server_name, "uri": self.uri, "name": self.name}
         for key, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type), ("size", self.size)):
+            if value is not None:
+                payload[key] = value
+        if self.icons:
+            payload["icons"] = list(self.icons)
+        if self.annotations:
+            payload["annotations"] = self.annotations
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
+
+
+@dataclass(frozen=True, slots=True)
+class McpResourceTemplateDescriptor:
+    """One server-provided URI template; it is not a directly readable resource URI."""
+
+    server_name: str
+    uri_template: str
+    name: str
+    title: str | None = None
+    description: str | None = None
+    mime_type: str | None = None
+    icons: tuple[Mapping[str, object], ...] = ()
+    annotations: Mapping[str, object] = field(default_factory=dict)
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.server_name, str) or not self.server_name:
+            raise ValueError("MCP resource template descriptor requires a server name")
+        if not isinstance(self.uri_template, str) or not self.uri_template:
+            raise ValueError("MCP resource template descriptor requires a URI template")
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("MCP resource template descriptor requires a name")
+        for name in ("title", "description", "mime_type"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"MCP resource template descriptor {name} must be text or None")
+        icons = tuple(self.icons)
+        if any(not isinstance(icon, Mapping) for icon in icons):
+            raise ValueError("MCP resource template descriptor icons must be JSON objects")
+        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in icons))
+        object.__setattr__(self, "annotations", own_json_object(self.annotations))
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"server": self.server_name, "uriTemplate": self.uri_template, "name": self.name}
+        for key, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type)):
             if value is not None:
                 payload[key] = value
         if self.icons:
@@ -201,6 +268,113 @@ class McpResourceReadResult:
 
     def as_payload(self) -> dict[str, object]:
         return {"contents": [item.as_payload() for item in self.contents]}
+
+
+@dataclass(frozen=True, slots=True)
+class McpPromptArgumentDescriptor:
+    name: str
+    title: str | None = None
+    description: str | None = None
+    required: bool | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("MCP prompt argument requires a non-empty name")
+        for name in ("title", "description"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"MCP prompt argument {name} must be text or None")
+        if self.required is not None and type(self.required) is not bool:
+            raise ValueError("MCP prompt argument required must be a boolean or None")
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"name": self.name}
+        for key, value in (("title", self.title), ("description", self.description), ("required", self.required)):
+            if value is not None:
+                payload[key] = value
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class McpPromptDescriptor:
+    server_name: str
+    name: str
+    title: str | None = None
+    description: str | None = None
+    arguments: tuple[McpPromptArgumentDescriptor, ...] | None = None
+    icons: tuple[Mapping[str, object], ...] = ()
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.server_name, str) or not self.server_name:
+            raise ValueError("MCP prompt descriptor requires a server name")
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("MCP prompt descriptor requires a non-empty name")
+        for name in ("title", "description"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"MCP prompt descriptor {name} must be text or None")
+        if self.arguments is not None:
+            arguments = tuple(self.arguments)
+            if any(not isinstance(argument, McpPromptArgumentDescriptor) for argument in arguments):
+                raise ValueError("MCP prompt descriptor arguments must be typed values")
+            object.__setattr__(self, "arguments", arguments)
+        icons = tuple(self.icons)
+        if any(not isinstance(icon, Mapping) for icon in icons):
+            raise ValueError("MCP prompt descriptor icons must be JSON objects")
+        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in icons))
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"server": self.server_name, "name": self.name}
+        for key, value in (("title", self.title), ("description", self.description)):
+            if value is not None:
+                payload[key] = value
+        if self.arguments is not None:
+            payload["arguments"] = [argument.as_payload() for argument in self.arguments]
+        if self.icons:
+            payload["icons"] = list(self.icons)
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
+
+
+@dataclass(frozen=True, slots=True)
+class McpPromptMessage:
+    role: Literal["user", "assistant"]
+    content: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if self.role not in {"user", "assistant"}:
+            raise ValueError("MCP prompt message role must be user or assistant")
+        object.__setattr__(self, "content", own_json_object(self.content))
+
+    def as_payload(self) -> dict[str, object]:
+        return {"role": self.role, "content": json_wire_object(self.content)}
+
+
+@dataclass(frozen=True, slots=True)
+class McpPromptResult:
+    description: str | None
+    messages: tuple[McpPromptMessage, ...]
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.description is not None and not isinstance(self.description, str):
+            raise ValueError("MCP prompt result description must be text or None")
+        messages = tuple(self.messages)
+        if any(not isinstance(message, McpPromptMessage) for message in messages):
+            raise ValueError("MCP prompt result messages must be typed values")
+        object.__setattr__(self, "messages", messages)
+        object.__setattr__(self, "meta", own_json_object(self.meta))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"messages": [message.as_payload() for message in self.messages]}
+        if self.description is not None:
+            payload["description"] = self.description
+        if self.meta:
+            payload["_meta"] = self.meta
+        return json_wire_object(payload)
 
 
 class McpCallError(ValueError):
@@ -298,15 +472,18 @@ class McpConfigState:
 
 
 @dataclass(frozen=True, slots=True)
-class McpCachedToolSurface:
-    """Passively known MCP tool surface, per server, without connecting.
+class McpCachedServerSurface:
+    """Passively known surfaces for one server in the caller's session."""
 
-    ``servers`` is keyed by configured server name; a server present with an
-    empty tuple is known to expose no tools, which is different from a server
-    whose surface was never discovered.
-    """
+    tools: tuple[McpToolDescriptor, ...] | None = None
+    prompts: tuple[McpPromptDescriptor, ...] | None = None
 
-    servers: dict[str, tuple[McpToolDescriptor, ...]] = field(default_factory=dict)
+
+@dataclass(frozen=True, slots=True)
+class McpCachedSurface:
+    """Session-scoped passive discovery; absent surfaces remain unknown."""
+
+    servers: dict[str, McpCachedServerSurface] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,15 +512,19 @@ class McpManager(Protocol):
     @property
     def configuration(self) -> McpConfigState: ...
 
+    @property
+    def configuration_digest(self) -> str: ...
+
     def current_state(self) -> McpManagerState: ...
 
     def list_tools(
         self,
         *,
+        server_name: str,
         workspace: Path,
         session_id: str,
         process_services: ProcessServices | None = None,
-        server_name: str | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> tuple[McpToolDescriptor, ...]: ...
 
     def list_resources(
@@ -356,6 +537,16 @@ class McpManager(Protocol):
         abort_signal: ProviderAbortSignal | None = None,
     ) -> tuple[McpResourceDescriptor, ...]: ...
 
+    def list_resource_templates(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceTemplateDescriptor, ...]: ...
+
     def read_resource(
         self,
         *,
@@ -367,17 +558,41 @@ class McpManager(Protocol):
         abort_signal: ProviderAbortSignal | None = None,
     ) -> McpResourceReadResult: ...
 
+    def list_prompts(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpPromptDescriptor, ...]: ...
+
+    def get_prompt(
+        self,
+        *,
+        server_name: str,
+        prompt_name: str,
+        arguments: dict[str, str],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpPromptResult: ...
+
     def cached_surface(
         self,
         *,
         workspace: Path,
-    ) -> McpCachedToolSurface: ...
+        session_id: str,
+    ) -> McpCachedSurface: ...
 
     def descriptor_for(
         self,
         *,
         server_name: str,
         tool_name: str,
+        session_id: str,
     ) -> McpToolDescriptor | None: ...
 
     def call_tool(

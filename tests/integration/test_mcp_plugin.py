@@ -34,13 +34,13 @@ def _server_source(tmp_path: Path, *, expose_tool: bool = True) -> tuple[Path, P
     return source, pid_file
 
 
-def _resource_server_source(tmp_path: Path) -> tuple[Path, Path]:
+def _resource_server_source(tmp_path: Path, *, notifications: bool = False) -> tuple[Path, Path]:
     source = tmp_path / "resource_server.py"
     pid_file = tmp_path / "resource_server.pid"
     source.write_text(
         "from pathlib import Path\nimport os\n"
         f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
-        "from mcp.server.mcpserver import MCPServer\n"
+        "from mcp.server.mcpserver import MCPServer, Context\n"
         "server = MCPServer('resource-test')\n"
         "@server.resource('test://text', name='text', title='Text', description='plain text', mime_type='text/plain')\n"
         "def text_resource() -> str:\n    return 'resource text'\n"
@@ -48,7 +48,24 @@ def _resource_server_source(tmp_path: Path) -> tuple[Path, Path]:
         "def blob_resource() -> bytes:\n    return b'\\x00\\xff'\n"
         "@server.resource('test://pid', name='pid', mime_type='text/plain')\n"
         "def pid_resource() -> str:\n    return str(os.getpid())\n"
-        "server.run()\n",
+        "@server.resource('test://item/{item_id}', name='item', mime_type='text/plain')\n"
+        "def item_resource(item_id: str) -> str:\n    return 'item:' + item_id\n"
+        "@server.prompt('review', description='review a path')\n"
+        "def review_prompt(path: str, tone: str = 'brief') -> str:\n    return f'review {path} in {tone} tone'\n"
+        + (
+            "@server.tool()\n"
+            "async def change(ctx: Context) -> str:\n"
+            "    server.add_tool(lambda: 'added tool', name='added')\n"
+            "    server.prompt('added')(lambda: 'added prompt')\n"
+            "    server.resource('test://added', name='added')(lambda: 'added resource')\n"
+            "    await ctx.session.send_tool_list_changed()\n"
+            "    await ctx.session.send_prompt_list_changed()\n"
+            "    await ctx.session.send_resource_list_changed()\n"
+            "    return 'changed'\n"
+            if notifications
+            else ""
+        )
+        + "server.run()\n",
         encoding="utf-8",
     )
     return source, pid_file
@@ -60,10 +77,10 @@ def test_stdio_discovery_call_passive_inventory_and_shutdown(tmp_path: Path, exp
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
     processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        assert manager.cached_surface(workspace=tmp_path).servers == {}
-        tools = manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        assert manager.cached_surface(workspace=tmp_path, session_id=processes.session_id).servers == {}
+        tools = manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         assert [tool.tool_name for tool in tools] == (["echo"] if expose_tool else [])
-        assert manager.cached_surface(workspace=tmp_path).servers == {"demo": tools}
+        assert manager.cached_surface(workspace=tmp_path, session_id=processes.session_id).servers["demo"].tools == tools
         if expose_tool:
             result = manager.call_tool(
                 server_name="demo",
@@ -88,7 +105,7 @@ def test_stdio_resources_only_server_lists_and_reads_without_tools(tmp_path: Pat
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
     processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        assert manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes) == ()
+        assert manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes) == ()
         resources = manager.list_resources(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         assert [resource.uri for resource in resources] == ["test://text", "test://blob", "test://pid"]
         assert resources[0].title == "Text"
@@ -105,6 +122,77 @@ def test_stdio_resources_only_server_lists_and_reads_without_tools(tmp_path: Pat
         processes.close()
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+def test_stdio_prompts_templates_and_list_change_refresh(tmp_path: Path) -> None:
+    source, _pid_file = _resource_server_source(tmp_path, notifications=True)
+    manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
+    processes = CoreMcpProcessServices(tmp_path / "spool")
+    try:
+        templates = manager.list_resource_templates(
+            server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes
+        )
+        assert [template.uri_template for template in templates] == ["test://item/{item_id}"]
+        item = manager.read_resource(
+            server_name="demo", uri="test://item/42", workspace=tmp_path, session_id=processes.session_id, process_services=processes
+        )
+        assert item.contents[0].text == "item:42"
+
+        prompts = manager.list_prompts(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        assert [prompt.name for prompt in prompts] == ["review"]
+        rendered = manager.get_prompt(
+            server_name="demo",
+            prompt_name="review",
+            arguments={"path": "README.md", "tone": "strict"},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
+        assert rendered.messages[0].content["text"] == "review README.md in strict tone"
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+
+        changed = manager.call_tool(
+            server_name="demo",
+            tool_name="change",
+            arguments={},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
+        assert changed.content[0]["text"] == "changed"
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            surface = manager.cached_surface(workspace=tmp_path, session_id=processes.session_id).servers.get("demo")
+            if surface is None or surface.tools is None or surface.prompts is None:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("list-changed notifications did not invalidate manager caches")
+
+        added = manager.call_tool(
+            server_name="demo",
+            tool_name="added",
+            arguments={},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
+        assert added.content[0]["text"] == "added tool"
+        added_prompt = manager.get_prompt(
+            server_name="demo",
+            prompt_name="added",
+            arguments={},
+            workspace=tmp_path,
+            session_id=processes.session_id,
+            process_services=processes,
+        )
+        assert added_prompt.messages[0].content["text"] == "added prompt"
+        resources = manager.list_resources(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        assert "test://added" in {resource.uri for resource in resources}
+    finally:
+        manager.shutdown()
+        processes.close()
 
 
 def test_stdio_resource_reads_are_session_scoped(tmp_path: Path) -> None:
@@ -136,8 +224,8 @@ def test_stdio_sessions_use_independent_core_processes(tmp_path: Path) -> None:
     first = CoreMcpProcessServices(tmp_path / "spool-a", session_id="session-a")
     second = CoreMcpProcessServices(tmp_path / "spool-b", session_id="session-b")
     try:
-        manager.list_tools(workspace=tmp_path, session_id=first.session_id, process_services=first)
-        manager.list_tools(workspace=tmp_path, session_id=second.session_id, process_services=second)
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=first.session_id, process_services=first)
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=second.session_id, process_services=second)
         first_handle = first.registry.list_background(owner=first.owner, session_id=first.session_id)[0]
         second_handle = second.registry.list_background(owner=second.owner, session_id=second.session_id)[0]
         assert first_handle.pid != second_handle.pid
@@ -165,7 +253,7 @@ def test_stdio_stderr_is_retained_in_the_core_spool(tmp_path: Path) -> None:
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
     processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         handle = processes.registry.list_background(owner=processes.owner, session_id=processes.session_id)[0]
         assert "core-spool-trace" in Path(handle.stderr_path).read_text(encoding="utf-8")
     finally:
@@ -187,7 +275,7 @@ def test_partial_stdio_initialization_failure_leaves_no_process(tmp_path: Path, 
     monkeypatch.setattr(ClientSession, "initialize", fail_initialize)
     try:
         with pytest.raises(ValueError, match="initialize refused"):
-            manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         assert all(not handle.running for handle in processes.registry.list_background(owner=processes.owner, session_id=processes.session_id))
     finally:
         manager.shutdown()
@@ -199,11 +287,11 @@ def test_failed_server_start_keeps_an_inspectable_error(tmp_path: Path) -> None:
     processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
         with pytest.raises(ValueError, match="failed to start server"):
-            manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         state = manager.current_state().servers["demo"]
         assert state.status == "failed"
         assert "missing-executable" in (state.error or "")
-        assert manager.cached_surface(workspace=tmp_path).servers == {}
+        assert manager.cached_surface(workspace=tmp_path, session_id=processes.session_id).servers == {}
     finally:
         manager.shutdown()
         processes.close()
@@ -213,11 +301,11 @@ def test_unknown_server_discovery_is_a_visible_error(tmp_path: Path) -> None:
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, "-c", "pass"]}}}))
     try:
         with pytest.raises(ValueError, match="server not found in configuration"):
-            manager.list_tools(workspace=tmp_path, session_id="missing-session", server_name="missing")
+            manager.list_tools(server_name="missing", workspace=tmp_path, session_id="missing-session")
         state = manager.current_state().servers["missing"]
         assert state.status == "failed"
         assert "missing" in (state.error or "")
-        assert manager.cached_surface(workspace=tmp_path).servers == {}
+        assert manager.cached_surface(workspace=tmp_path, session_id="missing-session").servers == {}
     finally:
         manager.shutdown()
 
@@ -234,9 +322,26 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
                     "content": None,
                     "tool_calls": [
                         {
+                            "id": "discover-call",
+                            "type": "function",
+                            "function": {"name": "mcp_discover", "arguments": "{}"},
+                        }
+                    ],
+                },
+                finish="tool_calls",
+            ),
+            openai_response(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
                             "id": "echo-call",
                             "type": "function",
-                            "function": {"name": "mcp", "arguments": json.dumps({"server": "demo", "tool": "echo", "arguments": {"text": "hello"}})},
+                            "function": {
+                                "name": "mcp__demo__echo",
+                                "arguments": json.dumps({"text": "hello"}),
+                            },
                         }
                     ],
                 },
@@ -262,7 +367,8 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
         with open_core(workspace, state_dir=tmp_path / "state") as core:
             session_id = core.create_session().session_id
             assert core.run("call echo", session_id=session_id).status == "completed"
-            assert "echo: hello" in json.dumps(server.requests[1]["messages"])
+            assert any(tool["function"]["name"] == "mcp__demo__echo" for tool in server.requests[1]["tools"])
+            assert "echo: hello" in json.dumps(server.requests[2]["messages"])
             result = core.invoke_command(session_id, "mcp", {}, expected_revision=core.revision_id)
             assert result.status == "ok"
             assert "echo" in (result.output or "")
@@ -298,7 +404,7 @@ def test_admitted_mcp_resource_operations_reach_the_model(tmp_path: Path) -> Non
                         {
                             "id": "list-call",
                             "type": "function",
-                            "function": {"name": "mcp", "arguments": json.dumps({"operation": "resources/list", "server": "demo"})},
+                            "function": {"name": "mcp_list_resources", "arguments": json.dumps({"server": "demo"})},
                         }
                     ],
                 },
@@ -313,8 +419,8 @@ def test_admitted_mcp_resource_operations_reach_the_model(tmp_path: Path) -> Non
                             "id": "read-call",
                             "type": "function",
                             "function": {
-                                "name": "mcp",
-                                "arguments": json.dumps({"operation": "resources/read", "server": "demo", "uri": "test://text"}),
+                                "name": "mcp_read_resource",
+                                "arguments": json.dumps({"server": "demo", "uri": "test://text"}),
                             },
                         }
                     ],
@@ -413,7 +519,7 @@ def test_recoverable_rpc_error_keeps_connection_running(tmp_path: Path, monkeypa
     manager = build_mcp_manager(_mcp_config({"servers": {"demo": {"command": [sys.executable, str(source)]}}}))
     processes = CoreMcpProcessServices(tmp_path / "spool")
     try:
-        manager.list_tools(workspace=tmp_path, session_id=processes.session_id, process_services=processes)
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         pid = pid_file.read_text()
         with pytest.raises(ValueError, match="invalid params"):
             manager.call_tool(

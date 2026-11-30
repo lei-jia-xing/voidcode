@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from voidcode.plugins.mcp.mcp_tool import McpTool
-from voidcode.plugins.mcp.types import McpCallError, McpToolCallResult
+from voidcode.plugins.mcp.remote_tools import McpRemoteTool
+from voidcode.plugins.mcp.types import McpCallError, McpToolCallResult, McpToolDescriptor
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import (
@@ -74,10 +74,15 @@ class Services:
         return ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
 
 
+def remote_tool(manager):
+    descriptor = McpToolDescriptor(server_name="demo", tool_name="example", description="", input_schema={"type": "object"})
+    return McpRemoteTool(manager=manager, descriptor=descriptor, name="mcp__demo__example")
+
+
 def invoke(tmp_path, content, *, is_error=False):
     services = Services()
-    result = McpTool(manager=Manager(McpToolCallResult(content=content, is_error=is_error))).invoke(
-        ToolCall("mcp", {"server": "demo", "tool": "example"}),
+    result = remote_tool(Manager(McpToolCallResult(content=content, is_error=is_error))).invoke(
+        ToolCall("mcp__demo__example", {}),
         context=ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="model"),
         services=services,
     )
@@ -86,8 +91,8 @@ def invoke(tmp_path, content, *, is_error=False):
 
 def invoke_manager(tmp_path, manager, *, abort_signal=None):
     services = Services()
-    result = McpTool(manager=manager).invoke(
-        ToolCall("mcp", {"server": "demo", "tool": "example"}),
+    result = remote_tool(manager).invoke(
+        ToolCall("mcp__demo__example", {}),
         context=ToolContext(
             workspace=tmp_path,
             session_id="session",
@@ -235,9 +240,9 @@ def test_mcp_multi_image_order_preserved_with_structured_json(tmp_path: Path):
         {"type": "resource_link", "uri": "custom://link", "name": "ref"},
     ]
     structured = {"answer": 42}
-    tool = McpTool(manager=Manager(_Result(content=content, structured_content=structured, is_error=False)))
+    tool = remote_tool(Manager(_Result(content=content, structured_content=structured, is_error=False)))
     result = tool.invoke(
-        _Call("mcp", {"server": "demo", "tool": "example"}),
+        _Call("mcp__demo__example", {}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,  # type: ignore[arg-type]
     )
@@ -278,9 +283,9 @@ def test_oversize_structured_content_fails_loudly_with_sizes(tmp_path: Path):
     actual = len(json.dumps(json_wire_object(big), ensure_ascii=False, sort_keys=True).encode("utf-8"))
     assert actual > MAX_VIEW_DATA_BYTES
     services = Services()
-    tool = McpTool(manager=Manager(McpToolCallResult(content=[{"type": "text", "text": "note"}], structured_content=big, is_error=False)))
+    tool = remote_tool(Manager(McpToolCallResult(content=[{"type": "text", "text": "note"}], structured_content=big, is_error=False)))
     result = tool.invoke(
-        ToolCall("mcp", {"server": "demo", "tool": "example"}),
+        ToolCall("mcp__demo__example", {}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,  # type: ignore[arg-type]
     )

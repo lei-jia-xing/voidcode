@@ -13,18 +13,23 @@ import threading
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import httpx2
 from mcp import ClientSession
+from mcp.client import IncomingMessage
 from mcp.shared.exceptions import MCPError
+from mcp.types import PromptListChangedNotification, ResourceListChangedNotification, ToolListChangedNotification
 
 from .types import (
-    McpCachedToolSurface,
+    McpCachedServerSurface,
+    McpCachedSurface,
     McpCallStage,
     McpConfigState,
     McpManagerState,
+    McpPromptDescriptor,
     McpResourceDescriptor,
+    McpResourceTemplateDescriptor,
     McpServerRuntimeState,
     McpServerStatus,
     McpToolDescriptor,
@@ -46,6 +51,11 @@ _MCP_CONNECTION_CLOSED_CODE = -32000
 _T = TypeVar("_T")
 
 type _ServerKey = tuple[str, str]
+type _SurfaceKind = Literal["tools", "prompts"]
+
+
+class _SurfaceChanged(RuntimeError):
+    """A list-changed notification invalidated a descriptor before send."""
 
 
 def _flatten_exception_group(exc: BaseExceptionGroup) -> BaseException:
@@ -157,6 +167,7 @@ class _RunningMcpServer:
         session: ClientSession,
         process_id: str | None,
         transport: ServiceProcessTransport | None,
+        notification_token: str,
     ) -> None:
         self.key = key
         self.server_name = key[1]
@@ -165,6 +176,8 @@ class _RunningMcpServer:
         self.session = session
         self.process_id = process_id
         self.transport = transport
+        self.notification_token = notification_token
+        self.surface_epochs: dict[_SurfaceKind, int] = {"tools": 0, "prompts": 0}
         # The Python SDK ClientSession is shared per configured server process.
         # Serialize list/read/call operations per server so concurrent loop tasks
         # do not interleave mutable SDK session state.
@@ -197,7 +210,9 @@ class _ManagerState:
     _server_states: dict[str, McpServerRuntimeState]
     _request_timeout_seconds: float
     _tool_descriptors_by_server: dict[_ServerKey, dict[str, McpToolDescriptor]]
-    _discovered_tools: dict[str, tuple[McpToolDescriptor, ...]]
+    _prompt_descriptors_by_server: dict[_ServerKey, dict[str, McpPromptDescriptor]]
+    _invalidated_tool_surfaces: set[_ServerKey]
+    _invalidated_prompt_surfaces: set[_ServerKey]
     _startup_lock: asyncio.Lock
     _shutdown_called: bool
     _shutdown_snapshot: _ShutdownSnapshot | None
@@ -235,8 +250,16 @@ class _ManagerState:
         ) -> _RunningMcpServer: ...
 
         async def _list_tools_for_server_owned(
-            self, *, server_name: str, workspace: Path, session_id: str, process_services: ProcessServices | None
+            self,
+            *,
+            server_name: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None,
+            attempt: _CallAttempt,
         ) -> tuple[McpToolDescriptor, ...]: ...
+
+        async def _handle_session_message_owned(self, message: IncomingMessage, *, key: _ServerKey, notification_token: str) -> None: ...
 
         async def _list_resources_for_server_owned(
             self,
@@ -248,6 +271,26 @@ class _ManagerState:
             attempt: _CallAttempt,
         ) -> tuple[McpResourceDescriptor, ...]: ...
 
+        async def _list_resource_templates_for_server_owned(
+            self,
+            *,
+            server_name: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None,
+            attempt: _CallAttempt,
+        ) -> tuple[McpResourceTemplateDescriptor, ...]: ...
+
+        async def _list_prompts_for_server_owned(
+            self,
+            *,
+            server_name: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None,
+            attempt: _CallAttempt,
+        ) -> tuple[McpPromptDescriptor, ...]: ...
+
         async def _call_sdk_owned(
             self,
             running: _RunningMcpServer,
@@ -258,6 +301,7 @@ class _ManagerState:
             suppress_failure_event_when: Callable[[Exception], bool] | None = None,
             attempt: _CallAttempt | None = None,
             process_services: ProcessServices | None = None,
+            pre_send_guard: Callable[[], None] | None = None,
         ) -> _T: ...
 
         def _max_discovery_pages(self) -> int: ...
@@ -296,15 +340,49 @@ class _ServerRuntimeMixin(_ManagerState):
             servers=dict(self._server_states),
         )
 
-    async def _cached_surface_owned(self, *, workspace: Path) -> McpCachedToolSurface:
-        _ = workspace
-        return McpCachedToolSurface(servers=dict(self._discovered_tools))
+    async def _handle_session_message_owned(self, message: IncomingMessage, *, key: _ServerKey, notification_token: str) -> None:
+        """Invalidate synchronously; never perform SDK I/O inside the receive callback."""
+        if self._shutdown_called or isinstance(message, Exception):
+            return
+        if isinstance(message, ToolListChangedNotification):
+            kind: _SurfaceKind = "tools"
+        elif isinstance(message, PromptListChangedNotification):
+            kind = "prompts"
+        elif isinstance(message, ResourceListChangedNotification):
+            return
+        else:
+            return
+        running = self._running_servers.get(key)
+        if running is None or running.notification_token != notification_token:
+            return
+        running.surface_epochs[kind] += 1
+        if kind == "tools":
+            self._tool_descriptors_by_server.pop(key, None)
+            self._invalidated_tool_surfaces.add(key)
+        else:
+            self._prompt_descriptors_by_server.pop(key, None)
+            self._invalidated_prompt_surfaces.add(key)
 
-    async def _descriptor_for_owned(self, *, server_name: str, tool_name: str) -> McpToolDescriptor | None:
-        for (_session, candidate_server), descriptors in self._tool_descriptors_by_server.items():
-            if candidate_server == server_name and tool_name in descriptors:
-                return descriptors[tool_name]
-        return None
+    async def _cached_surface_owned(self, *, workspace: Path, session_id: str) -> McpCachedSurface:
+        _ = workspace
+        servers: dict[str, McpCachedServerSurface] = {}
+        for server_name in self._configuration.servers:
+            key = (session_id, server_name)
+            tools = self._tool_descriptors_by_server.get(key)
+            prompts = self._prompt_descriptors_by_server.get(key)
+            if key in self._invalidated_tool_surfaces:
+                tools = None
+            if key in self._invalidated_prompt_surfaces:
+                prompts = None
+            if tools is not None or prompts is not None or key in self._invalidated_tool_surfaces or key in self._invalidated_prompt_surfaces:
+                servers[server_name] = McpCachedServerSurface(
+                    tools=None if tools is None else tuple(tools.values()),
+                    prompts=None if prompts is None else tuple(prompts.values()),
+                )
+        return McpCachedSurface(servers=servers)
+
+    async def _descriptor_for_owned(self, *, server_name: str, tool_name: str, session_id: str) -> McpToolDescriptor | None:
+        return self._tool_descriptors_by_server.get((session_id, server_name), {}).get(tool_name)
 
     def _set_server_state_owned(self, *, key: _ServerKey, status: McpServerStatus, error: str | None = None) -> None:
         server_name = key[1]
@@ -359,6 +437,9 @@ class _ServerRuntimeMixin(_ManagerState):
         if running is None or (expected is not None and running is not expected):
             return
         self._tool_descriptors_by_server.pop(key, None)
+        self._prompt_descriptors_by_server.pop(key, None)
+        self._invalidated_tool_surfaces.add(key)
+        self._invalidated_prompt_surfaces.add(key)
         self._running_servers.pop(key)
         try:
             if timeout is None:

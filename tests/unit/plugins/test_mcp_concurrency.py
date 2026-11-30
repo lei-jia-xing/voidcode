@@ -10,6 +10,7 @@ import pytest
 
 import voidcode.plugins.mcp.mcp_manager as mcp_manager_module
 from voidcode.plugins.mcp import _mcp_config
+from voidcode.plugins.mcp._runtime import _CallAttempt
 from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
 from voidcode.plugins.mcp.types import McpCallError, McpCallStage
 
@@ -24,6 +25,8 @@ def _fake_running(server_name="demo"):
         session=SimpleNamespace(),
         process_id=None,
         transport=None,
+        notification_token="concurrency-token",
+        surface_epochs={"tools": 0, "prompts": 0},
     )
 
 
@@ -35,7 +38,16 @@ def _tool(name, schema):
 
 def _paged_manager(monkeypatch, session):
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
-    running = SimpleNamespace(key=_KEY, server_name="demo", io_lock=asyncio.Lock(), session=session, process_id=None, transport=None)
+    running = SimpleNamespace(
+        key=_KEY,
+        server_name="demo",
+        io_lock=asyncio.Lock(),
+        session=session,
+        process_id=None,
+        transport=None,
+        notification_token="paged-token",
+        surface_epochs={"tools": 0, "prompts": 0},
+    )
 
     async def _install():
         manager._running_servers[_KEY] = running
@@ -160,7 +172,6 @@ def test_old_discovery_response_cannot_replace_new_connection_inventory(monkeypa
 
         async def _seed():
             manager._tool_descriptors_by_server[_KEY] = {"new": marker}
-            manager._discovered_tools["demo"] = ()
 
         manager._submit(_seed())
 
@@ -175,13 +186,19 @@ def test_old_discovery_response_cannot_replace_new_connection_inventory(monkeypa
 
         monkeypatch.setattr(manager, "_ensure_running_owned", _old_server)
         monkeypatch.setattr(manager, "_call_sdk_owned", old_response)
-        descriptors = manager._submit(
-            manager._list_tools_for_server_owned(server_name="demo", workspace=tmp_path, session_id=_KEY[0], process_services=None)
-        )
-        assert descriptors[0].tool_name == "old"
-        assert manager.cached_surface(workspace=tmp_path).servers["demo"] == ()
-        assert manager.descriptor_for(server_name="demo", tool_name="new") is marker
-        assert manager.descriptor_for(server_name="demo", tool_name="old") is None
+        with pytest.raises(McpCallError, match="connection was replaced"):
+            manager._submit(
+                manager._list_tools_for_server_owned(
+                    server_name="demo",
+                    workspace=tmp_path,
+                    session_id=_KEY[0],
+                    process_services=None,
+                    attempt=_CallAttempt(),
+                )
+            )
+        assert manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers["demo"].tools == (marker,)
+        assert manager.descriptor_for(server_name="demo", tool_name="new", session_id=_KEY[0]) is marker
+        assert manager.descriptor_for(server_name="demo", tool_name="old", session_id=_KEY[0]) is None
     finally:
         manager.shutdown()
 
@@ -220,9 +237,12 @@ def test_discovery_reads_every_page_and_caches_complete_surface(monkeypatch, tmp
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        tools = manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        tools = manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         assert [tool.tool_name for tool in tools] == ["first", "second"]
-        assert [tool.tool_name for tool in manager.cached_surface(workspace=tmp_path).servers["demo"]] == ["first", "second"]
+        assert [tool.tool_name for tool in manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers["demo"].tools] == [
+            "first",
+            "second",
+        ]
         assert cursors == [None, "page-2"]
     finally:
         manager.shutdown()
@@ -257,7 +277,7 @@ def test_page_two_tool_is_schema_validated_before_dispatch(monkeypatch, tmp_path
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(ValueError, match=r"MCP\[demo/second\]"):
             manager.call_tool(server_name="demo", tool_name="second", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert calls == []
@@ -279,7 +299,7 @@ def test_unknown_tool_is_rejected_after_refresh(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(ValueError, match="tool not discovered"):
             manager.call_tool(server_name="demo", tool_name="missing", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert calls == []
@@ -296,8 +316,8 @@ def test_repeated_discovery_cursor_fails_visibly(monkeypatch, tmp_path):
     manager = _paged_manager(monkeypatch, Session())
     try:
         with pytest.raises(ValueError, match="repeated cursor"):
-            manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
-        assert manager.cached_surface(workspace=tmp_path).servers == {}
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
+        assert manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers == {}
     finally:
         manager.shutdown()
 
@@ -317,8 +337,8 @@ def test_discovery_page_cap_fails_visibly(monkeypatch, tmp_path):
     manager = _paged_manager(monkeypatch, Session())
     try:
         with pytest.raises(ValueError, match="exceeded 2 pages"):
-            manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
-        assert manager.cached_surface(workspace=tmp_path).servers == {}
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
+        assert manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers == {}
     finally:
         manager.shutdown()
 
@@ -338,7 +358,7 @@ def test_raw_remote_tool_name_is_used_for_dispatch(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         result = manager.call_tool(server_name="demo", tool_name=raw_name, arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert result.content == []
         assert calls and calls[0][0] == raw_name
@@ -405,6 +425,8 @@ def test_shutdown_stops_other_servers_when_one_teardown_hangs(monkeypatch):
         transport_context=Context("hang-transport", False),
         process_id=None,
         transport=None,
+        notification_token="concurrency-token",
+        surface_epochs={"tools": 0, "prompts": 0},
     )
     manager._running_servers[("test-session", "ok")] = SimpleNamespace(
         key=("test-session", "ok"),
@@ -413,6 +435,8 @@ def test_shutdown_stops_other_servers_when_one_teardown_hangs(monkeypatch):
         transport_context=Context("ok-transport", False),
         process_id=None,
         transport=None,
+        notification_token="concurrency-token",
+        surface_epochs={"tools": 0, "prompts": 0},
     )
     manager._set_server_state_owned(key=("test-session", "hang"), status="running")
     manager._set_server_state_owned(key=("test-session", "ok"), status="running")
@@ -451,7 +475,7 @@ def test_abort_cancels_in_flight_call_without_waiting_for_timeout(monkeypatch, t
     manager = _paged_manager(monkeypatch, Session())
     abort = Abort()
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
                 manager.call_tool,
@@ -490,7 +514,7 @@ def test_timeout_after_send_is_typed_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
             manager.call_tool(server_name="demo", tool_name="slow", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "in_flight"
@@ -513,7 +537,7 @@ def test_invalid_post_send_result_is_typed_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
             manager.call_tool(server_name="demo", tool_name="bad-result", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "in_flight"
@@ -534,7 +558,7 @@ def test_pre_send_validation_failure_is_not_in_flight(monkeypatch, tmp_path):
 
     manager = _paged_manager(monkeypatch, Session())
     try:
-        manager.list_tools(workspace=tmp_path, session_id=_KEY[0])
+        manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
         with pytest.raises(McpCallError) as caught:
             manager.call_tool(server_name="demo", tool_name="needs", arguments={}, workspace=tmp_path, session_id=_KEY[0])
         assert caught.value.boundary == "pre_send"

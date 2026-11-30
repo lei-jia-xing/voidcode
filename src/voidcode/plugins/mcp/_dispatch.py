@@ -1,9 +1,4 @@
-"""MCP operation dispatch: scheduling, cancellation, boundaries, and retry classes.
-
-This module is composed into the `ManagedMcpManager` facade. Discovery and
-session startup stay in `_session`; this module turns validated tool/resource
-operations into SDK dispatches and maps failures to typed call errors.
-"""
+"""MCP operation dispatch: scheduling, cancellation, boundaries, and retry classes."""
 
 from __future__ import annotations
 
@@ -16,31 +11,62 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
+from mcp.types import InputRequiredResult
 
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderAbortSignal
 
+from ._prompts import prompt_result, validate_prompt_call
 from ._resources import resource_read_result
-from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer
+from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer, _SurfaceChanged
 from ._session import _validate_call_arguments_against_schema
-from ._validation import resource_uri
-from .types import McpCallError, McpCallStage, McpResourceDescriptor, McpResourceReadResult, McpToolCallResult
+from ._validation import prompt_arguments, resource_uri
+from ._validation import prompt_name as validate_prompt_name
+from .types import (
+    McpCallError,
+    McpCallStage,
+    McpPromptDescriptor,
+    McpPromptResult,
+    McpResourceDescriptor,
+    McpResourceReadResult,
+    McpResourceTemplateDescriptor,
+    McpToolCallResult,
+    McpToolDescriptor,
+)
 
 if TYPE_CHECKING:
     from voidcode.sdk.services import ProcessServices
 
 _MCP_ABORT_POLL_SECONDS = 0.05
-_RECOVERABLE_MCP_CALL_ERROR_CODES = frozenset(
-    {
-        -32602,  # JSON-RPC invalid params
-        -32601,  # JSON-RPC method not found
-        -32600,  # JSON-RPC invalid request
-    }
-)
+_RECOVERABLE_MCP_CALL_ERROR_CODES = frozenset({-32602, -32601, -32600})
 
 
 class _DispatchMixin(_ManagerState):
-    """Dispatch validated tool/resource operations and classify failure boundaries."""
+    """Dispatch validated MCP operations and classify failure boundaries."""
+
+    def list_tools(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpToolDescriptor, ...]:
+        return self._dispatch_operation(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation="tools/list",
+            target=server_name,
+            make_coroutine=lambda attempt: self._list_tools_for_server_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
 
     def call_tool(
         self,
@@ -55,8 +81,9 @@ class _DispatchMixin(_ManagerState):
     ) -> McpToolCallResult:
         return self._dispatch_operation(
             server_name=server_name,
+            session_id=session_id,
             abort_signal=abort_signal,
-            operation="call",
+            operation="tools/call",
             target=f"{server_name}/{tool_name}",
             make_coroutine=lambda attempt: self._call_tool_owned(
                 server_name=server_name,
@@ -80,10 +107,35 @@ class _DispatchMixin(_ManagerState):
     ) -> tuple[McpResourceDescriptor, ...]:
         return self._dispatch_operation(
             server_name=server_name,
+            session_id=session_id,
             abort_signal=abort_signal,
             operation="resources/list",
             target=server_name,
             make_coroutine=lambda attempt: self._list_resources_for_server_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
+    def list_resource_templates(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceTemplateDescriptor, ...]:
+        return self._dispatch_operation(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation="resources/templates/list",
+            target=server_name,
+            make_coroutine=lambda attempt: self._list_resource_templates_for_server_owned(
                 server_name=server_name,
                 workspace=workspace,
                 session_id=session_id,
@@ -108,6 +160,7 @@ class _DispatchMixin(_ManagerState):
             raise McpCallError(str(exc), boundary="pre_send", request_may_have_started=False) from exc
         return self._dispatch_operation(
             server_name=server_name,
+            session_id=session_id,
             abort_signal=abort_signal,
             operation="resources/read",
             target=server_name,
@@ -121,21 +174,77 @@ class _DispatchMixin(_ManagerState):
             ),
         )
 
+    def list_prompts(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpPromptDescriptor, ...]:
+        return self._dispatch_operation(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation="prompts/list",
+            target=server_name,
+            make_coroutine=lambda attempt: self._list_prompts_for_server_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
+    def get_prompt(
+        self,
+        *,
+        server_name: str,
+        prompt_name: str,
+        arguments: dict[str, str],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpPromptResult:
+        try:
+            exact_name = validate_prompt_name(prompt_name)
+            exact_arguments = prompt_arguments(arguments)
+        except ValueError as exc:
+            raise McpCallError(str(exc), boundary="pre_send", request_may_have_started=False) from exc
+        return self._dispatch_operation(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation="prompts/get",
+            target=f"{server_name}/{exact_name}",
+            make_coroutine=lambda attempt: self._get_prompt_owned(
+                server_name=server_name,
+                prompt_name=exact_name,
+                arguments=exact_arguments,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+                attempt=attempt,
+            ),
+        )
+
     def _dispatch_operation[T](
         self,
         *,
         server_name: str,
+        session_id: str,
         abort_signal: ProviderAbortSignal | None,
         operation: str,
         target: str,
         make_coroutine: Callable[[_CallAttempt], Coroutine[Any, Any, T]],
     ) -> T:
         if self._configuration.servers.get(server_name) is None:
-            raise McpCallError(
-                f"MCP[{server_name}]: server not found in configuration",
-                boundary="pre_send",
-                request_may_have_started=False,
-            )
+            message = f"MCP[{server_name}]: server not found in configuration"
+            self._set_server_state_owned(key=(session_id, server_name), status="failed", error=message)
+            raise McpCallError(message, boundary="pre_send", request_may_have_started=False)
         if abort_signal is not None and abort_signal.cancelled:
             raise McpCallError(
                 f"MCP {operation} was cancelled before the request was sent",
@@ -219,64 +328,75 @@ class _DispatchMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> McpToolCallResult:
-        running = await self._ensure_running_owned(
-            server_name=server_name,
-            workspace=workspace,
-            session_id=session_id,
-            process_services=process_services,
-        )
-        key = (session_id, server_name)
-        descriptor = self._tool_descriptors_by_server.get(key, {}).get(tool_name)
-        if descriptor is None:
-            _ = await self._list_tools_for_server_owned(
+        for retry in range(2):
+            running = await self._ensure_running_owned(
                 server_name=server_name,
                 workspace=workspace,
                 session_id=session_id,
                 process_services=process_services,
             )
+            key = (session_id, server_name)
             descriptor = self._tool_descriptors_by_server.get(key, {}).get(tool_name)
-
-        if descriptor is None:
-            raise ValueError(f"MCP[{server_name}/{tool_name}]: tool not discovered on this server")
-
-        if not descriptor.enabled:
-            disabled_reason = descriptor.disabled_reason
-            message = f"MCP[{server_name}/{tool_name}] is disabled"
-            if disabled_reason:
-                message = f"{message}: {disabled_reason}"
-            raise ValueError(message)
-
-        _validate_call_arguments_against_schema(
-            tool_name=f"{server_name}/{tool_name}",
-            arguments=arguments,
-            input_schema=descriptor.input_schema,
-        )
-
-        def _call_remote():
-            return running.session.call_tool(
-                tool_name,
-                dict(arguments),
-                read_timeout_seconds=self._request_timeout_seconds,
+            if descriptor is None:
+                _ = await self._list_tools_for_server_owned(
+                    server_name=server_name,
+                    workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
+                    attempt=_CallAttempt(),
+                )
+                descriptor = self._tool_descriptors_by_server.get(key, {}).get(tool_name)
+            if descriptor is None:
+                raise ValueError(f"MCP[{server_name}/{tool_name}]: tool not discovered on this server")
+            if not descriptor.enabled:
+                message = f"MCP[{server_name}/{tool_name}] is disabled"
+                if descriptor.disabled_reason:
+                    message = f"{message}: {descriptor.disabled_reason}"
+                raise ValueError(message)
+            _validate_call_arguments_against_schema(
+                tool_name=f"{server_name}/{tool_name}",
+                arguments=arguments,
+                input_schema=descriptor.input_schema,
             )
+            surface_epoch = running.surface_epochs["tools"]
 
-        result = await self._call_sdk_owned(
-            running,
-            stage=McpCallStage.CALL,
-            method="tools/call",
-            operation=_call_remote,
-            attempt=attempt,
-            process_services=process_services,
-        )
-        call_result = result
+            def _guard_surface(key=key, running=running, surface_epoch=surface_epoch) -> None:
+                if self._running_servers.get(key) is not running or running.surface_epochs["tools"] != surface_epoch:
+                    raise _SurfaceChanged("tools changed before dispatch")
+
+            def _call_remote(running=running):
+                return running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=self._request_timeout_seconds)
+
+            try:
+                result = await self._call_sdk_owned(
+                    running,
+                    stage=McpCallStage.CALL,
+                    method="tools/call",
+                    operation=_call_remote,
+                    attempt=attempt,
+                    process_services=process_services,
+                    pre_send_guard=_guard_surface,
+                )
+            except _SurfaceChanged:
+                if retry == 0:
+                    continue
+                raise McpCallError(
+                    f"MCP[{server_name}/{tool_name}]: tools changed repeatedly before dispatch; retry the operation",
+                    boundary="pre_send",
+                    request_may_have_started=False,
+                ) from None
+            break
+        else:
+            raise AssertionError("tool dispatch retry loop must return or raise")
         try:
-            raw_structured_content = call_result.structured_content
+            raw_structured_content = result.structured_content
             if raw_structured_content is None:
                 structured_content = None
             elif isinstance(raw_structured_content, Mapping):
                 structured_content = json_wire_object(own_json_object(raw_structured_content))
             else:
                 raise ValueError("MCP structured content must be a JSON object")
-            content = [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in call_result.content]
+            content = [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in result.content]
         except (TypeError, ValueError) as exc:
             raise McpCallError(
                 f"MCP[{server_name}/{tool_name}]: invalid result after dispatch: {exc}",
@@ -286,7 +406,8 @@ class _DispatchMixin(_ManagerState):
         return McpToolCallResult(
             content=content,
             structured_content=structured_content,
-            is_error=call_result.is_error,
+            is_error=result.is_error,
+            safety=descriptor.safety,
         )
 
     async def _read_resource_owned(
@@ -306,7 +427,7 @@ class _DispatchMixin(_ManagerState):
             process_services=process_services,
         )
 
-        def _read_remote():
+        def _read_remote(running=running):
             return running.session.read_resource(uri)
 
         result = await self._call_sdk_owned(
@@ -326,6 +447,83 @@ class _DispatchMixin(_ManagerState):
                 request_may_have_started=True,
             ) from exc
 
+    async def _get_prompt_owned(
+        self,
+        *,
+        server_name: str,
+        prompt_name: str,
+        arguments: dict[str, str],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> McpPromptResult:
+        for retry in range(2):
+            running = await self._ensure_running_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+            )
+            key = (session_id, server_name)
+            descriptor = self._prompt_descriptors_by_server.get(key, {}).get(prompt_name)
+            if descriptor is None:
+                _ = await self._list_prompts_for_server_owned(
+                    server_name=server_name,
+                    workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
+                    attempt=_CallAttempt(),
+                )
+                descriptor = self._prompt_descriptors_by_server.get(key, {}).get(prompt_name)
+            if descriptor is None:
+                raise ValueError(f"MCP[{server_name}/{prompt_name}]: prompt not discovered on this server")
+            validate_prompt_call(descriptor, arguments)
+            surface_epoch = running.surface_epochs["prompts"]
+
+            def _guard_surface(key=key, running=running, surface_epoch=surface_epoch) -> None:
+                if self._running_servers.get(key) is not running or running.surface_epochs["prompts"] != surface_epoch:
+                    raise _SurfaceChanged("prompts changed before dispatch")
+
+            def _get_remote(running=running):
+                return running.session.get_prompt(prompt_name, dict(arguments), allow_input_required=True)
+
+            try:
+                result = await self._call_sdk_owned(
+                    running,
+                    stage=McpCallStage.PROMPT,
+                    method="prompts/get",
+                    operation=_get_remote,
+                    attempt=attempt,
+                    process_services=process_services,
+                    pre_send_guard=_guard_surface,
+                )
+            except _SurfaceChanged:
+                if retry == 0:
+                    continue
+                raise McpCallError(
+                    f"MCP[{server_name}/{prompt_name}]: prompts changed repeatedly before dispatch; retry the operation",
+                    boundary="pre_send",
+                    request_may_have_started=False,
+                ) from None
+            break
+        else:
+            raise AssertionError("prompt dispatch retry loop must return or raise")
+        if isinstance(result, InputRequiredResult):
+            raise McpCallError(
+                f"MCP[{server_name}/{prompt_name}]: prompts/get requires unsupported client input",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        try:
+            return prompt_result(result)
+        except Exception as exc:
+            raise McpCallError(
+                f"MCP[{server_name}/{prompt_name}]: invalid prompts/get result after dispatch: {exc}",
+                boundary="in_flight",
+                request_may_have_started=True,
+            ) from exc
+
     async def _call_sdk_owned[T](
         self,
         running: _RunningMcpServer,
@@ -336,10 +534,13 @@ class _DispatchMixin(_ManagerState):
         suppress_failure_event_when: Callable[[Exception], bool] | None = None,
         attempt: _CallAttempt | None = None,
         process_services: ProcessServices | None = None,
+        pre_send_guard: Callable[[], None] | None = None,
     ) -> T:
         async with running.io_lock:
             if self._running_servers.get(running.key) is not running:
                 raise ValueError(f"MCP[{running.server_name}]: connection was replaced before {method}; the request was not sent")
+            if pre_send_guard is not None:
+                pre_send_guard()
             try:
                 if running.process_id is not None:
                     if process_services is None:
@@ -349,16 +550,13 @@ class _DispatchMixin(_ManagerState):
                     attempt.mark_request_started()
                 return await operation()
             except Exception as exc:
-                message = self._message_for_exception(
-                    exc,
-                    fallback=f"MCP[{running.server_name}]: {method} failed",
-                )
+                message = self._message_for_exception(exc, fallback=f"MCP[{running.server_name}]: {method} failed")
                 if not self._is_recoverable_call_error(exc, stage=stage):
                     await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
                     if suppress_failure_event_when is None or not suppress_failure_event_when(exc):
                         if running.key not in self._running_servers:
                             self._set_server_state_owned(key=running.key, status="failed", error=message)
-                if stage in (McpCallStage.CALL, McpCallStage.RESOURCE):
+                if stage in (McpCallStage.CALL, McpCallStage.RESOURCE, McpCallStage.PROMPT):
                     started = attempt is not None and attempt.request_may_have_started
                     raise McpCallError(
                         message,
@@ -369,6 +567,10 @@ class _DispatchMixin(_ManagerState):
                 raise ValueError(message) from exc
 
     def _is_recoverable_call_error(self, exc: Exception, *, stage: McpCallStage) -> bool:
-        if stage not in (McpCallStage.CALL, McpCallStage.RESOURCE) or not isinstance(exc, MCPError) or self._is_timeout_error(exc):
+        if (
+            stage not in (McpCallStage.CALL, McpCallStage.RESOURCE, McpCallStage.PROMPT)
+            or not isinstance(exc, MCPError)
+            or self._is_timeout_error(exc)
+        ):
             return False
         return exc.code in _RECOVERABLE_MCP_CALL_ERROR_CODES

@@ -26,6 +26,14 @@ def server():
     def http_resource() -> str:
         return "http resource text"
 
+    @mcp.resource("test://http/{name}", name="http-template", mime_type="text/plain")
+    def http_template(name: str) -> str:
+        return f"http template {name}"
+
+    @mcp.prompt(description="http review")
+    def review(text: str) -> str:
+        return f"review {text}"
+
     app = mcp.streamable_http_app(json_response=True)
     failures = {"posts": False}
     responses = []
@@ -72,8 +80,8 @@ def test_http_call_and_shutdown_delete_the_server_session(tmp_path: Path):
     with server() as (url, _, responses):
         manager = manager_for(url)
         try:
-            assert manager.cached_surface(workspace=tmp_path).servers == {}
-            assert [tool.tool_name for tool in manager.list_tools(workspace=tmp_path, session_id="http-session")] == ["echo"]
+            assert manager.cached_surface(workspace=tmp_path, session_id="http-session").servers == {}
+            assert [tool.tool_name for tool in manager.list_tools(server_name="demo", workspace=tmp_path, session_id="http-session")] == ["echo"]
             result = manager.call_tool(
                 server_name="demo",
                 tool_name="echo",
@@ -86,6 +94,18 @@ def test_http_call_and_shutdown_delete_the_server_session(tmp_path: Path):
             assert [resource.uri for resource in resources] == ["test://http"]
             resource = manager.read_resource(server_name="demo", uri="test://http", workspace=tmp_path, session_id="http-session")
             assert resource.contents[0].text == "http resource text"
+            templates = manager.list_resource_templates(server_name="demo", workspace=tmp_path, session_id="http-session")
+            assert [template.uri_template for template in templates] == ["test://http/{name}"]
+            prompts = manager.list_prompts(server_name="demo", workspace=tmp_path, session_id="http-session")
+            assert [prompt.name for prompt in prompts] == ["review"]
+            rendered = manager.get_prompt(
+                server_name="demo",
+                prompt_name="review",
+                arguments={"text": "HTTP"},
+                workspace=tmp_path,
+                session_id="http-session",
+            )
+            assert rendered.messages[0].content["text"] == "review HTTP"
             assert manager.current_state().servers["demo"].status == "running"
         finally:
             manager.shutdown()
@@ -100,11 +120,11 @@ def test_refused_http_connection_keeps_failure_inspectable(tmp_path: Path):
         manager = manager_for(f"http://127.0.0.1:{reserved.getsockname()[1]}/mcp")
         try:
             with pytest.raises(ValueError, match="failed to connect to remote server"):
-                manager.list_tools(workspace=tmp_path, session_id="http-session")
+                manager.list_tools(server_name="demo", workspace=tmp_path, session_id="http-session")
             state = manager.current_state().servers["demo"]
             assert state.status == "failed"
             assert state.error is not None
-            assert manager.cached_surface(workspace=tmp_path).servers == {}
+            assert manager.cached_surface(workspace=tmp_path, session_id="http-session").servers == {}
         finally:
             manager.shutdown()
 
@@ -113,7 +133,7 @@ def test_http_call_failure_is_retained_and_next_call_reconnects(tmp_path: Path):
     with server() as (url, failures, responses):
         manager = manager_for(url)
         try:
-            manager.list_tools(workspace=tmp_path, session_id="http-session")
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id="http-session")
             failures["posts"] = True
             with pytest.raises(ValueError):
                 manager.call_tool(server_name="demo", tool_name="echo", arguments={"text": "fail"}, workspace=tmp_path, session_id="http-session")

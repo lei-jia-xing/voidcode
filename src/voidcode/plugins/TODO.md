@@ -37,12 +37,13 @@
 - [x] **完善 `files` 的忽略规则。**
   - `GitIgnoreMatcher`（`capabilities/files/gitignore.py`）现按目录惰性加载搜索根 `.git/info/exclude`、根 `.gitignore` 与嵌套 `.gitignore`；每条规则相对其所在目录解释（锚定/浮动/`**`/目录专属/`!` 取反），深层文件覆盖祖先、最后匹配规则获胜，被忽略子树不再扫描。pathspec 拒绝的行按字面量模式应用而非中止搜索；不可读的忽略文件仍是类型化失败。`glob`/`grep`/路径补全与 `find`（经 grep 查询）共用该匹配器；hidden 默认包含、`respect_gitignore` 默认 false 的既有策略不变，全局 excludes 不读取。
   - `write`/`edit` 共用 64 KiB mutation-content 上限（按 UTF-8 字节计：`write.content`、文本模式 `newString` 之和、range 模式 `newText` 之和），覆盖写按流式哈希复核，仅对不超过 64 KiB 的旧文件回传 unified `diff`/`additions`/`deletions`。
-- [ ] **补齐 `mcp` 分页与资源/提示词发现，迁移进程生命周期管理，消除 `hooks`/`rules` 静默吞错（部分完成）。**
+- [x] **补齐 `mcp` 分页与资源/提示词发现，迁移进程生命周期管理，消除 `hooks`/`rules` 静默吞错。**
   - `[x]` `ManagedMcpManager._list_tools_pages_owned` 已支持 `nextCursor` 分页和上限防护。
   - `[x]` `ToolHooks.post_tool`（`plugins/hooks/hooks_plugin.py`）在执行失败时记录 warning 日志与 visible failure；`plugins/skills/rules.py` 诊断和读取失败时均显式记录 warning 日志。
   - `[x]` MCP stdio 已迁入 Core generation-owned `live_stdio`，按 `(session, server)` 隔离进程/连接/descriptor，stderr 保存到 private spool，reload/close/cancel 停止 exact process group。
-  - `[x]` MCP `resources/list`/`read_resource` 已接入同一 `mcp` tool 与 session-scoped manager：内部分页、重复 URI/cursor 和元数据/内容上限、精确 URI 透传、text/blob/media 投影、取消与 in-flight 错误边界均已覆盖；资源内容不缓存、不自动重试。
-  - 残留：`prompts/list`/`get_prompt`、resource templates 与通知刷新尚未实现（见 `plugins/mcp/README.md`）。
+  - `[x]` MCP 已移除 overloaded `mcp` tool：`mcp_discover` 受治理发现后，远端 tools 直接投影为 `mcp__<server>__<tool>`；resources 保留 list/read/templates 明确工具，prompts 走 `/mcp prompts` 与 `/mcp prompt` 命令。
+  - `[x]` 全部发现走有界分页，prompt 参数严格校验，text/blob/media 投影与取消/in-flight 边界统一；连接/缓存按 `(session, server)` 隔离，tools/prompts `list_changed` 同步失效缓存，resources/templates 每次重新发现。
+  - Core 新增通用 passive `tool_source` 契约与每轮 pinned effective catalog，动态工具携带 target/definition digest，审批恢复拒绝变更后的 binding（见 `plugins/mcp/README.md`）。
 - [ ] **收敛 Provider 适配器重复实现并补齐现代特性。**
   - [x] 消除 `openai_native.py` 与 `anthropic_native.py` 重复的 `_tool_maps` 及重复 `_MAX_TOOL_NAME_LENGTH` 常量（已收敛至 `_wire_common.py` 的 `tool_name_maps` 与 `_MAX_TOOL_NAME_LENGTH`）。
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。

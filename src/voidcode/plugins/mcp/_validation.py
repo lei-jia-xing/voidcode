@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 _MIME_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 _MIME_TYPE_PATTERN = re.compile(rf"{_MIME_TOKEN}/{_MIME_TOKEN}\Z")
 _MIME_PARAMETER_PATTERN = re.compile(_MIME_TOKEN + r"\s*=\s*(?:" + _MIME_TOKEN + r'|"(?:[^"\\\x00-\x1f\x7f]|\\.)*")\Z')
 MAX_RESOURCE_URI_CHARS = 8192
 MAX_MIME_CHARS = 4096
+MAX_PROMPT_NAME_CHARS = 1024
+MAX_PROMPT_ARGUMENTS = 64
+MAX_PROMPT_ARGUMENT_NAME_CHARS = 256
+MAX_PROMPT_ARGUMENT_VALUE_BYTES = 64 * 1024
+MAX_PROMPT_ARGUMENTS_BYTES = 256 * 1024
 
 
 def mime_type(value: object, *, required: bool) -> str | None:
@@ -49,3 +55,41 @@ def resource_uri(value: object) -> str:
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
         raise ValueError("MCP resource URI must not contain control characters")
     return value
+
+
+def prompt_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("MCP prompt name must be a non-empty string")
+    if len(value) > MAX_PROMPT_NAME_CHARS:
+        raise ValueError(f"MCP prompt name exceeds {MAX_PROMPT_NAME_CHARS} characters")
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
+        raise ValueError("MCP prompt name must not contain control characters")
+    return value
+
+
+def prompt_arguments(value: object) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError("MCP prompt arguments must be an object of string values")
+    if len(value) > MAX_PROMPT_ARGUMENTS:
+        raise ValueError(f"MCP prompt arguments exceed {MAX_PROMPT_ARGUMENTS} entries")
+    arguments: dict[str, str] = {}
+    total_bytes = 0
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or not raw_key:
+            raise ValueError("MCP prompt argument names must be non-empty strings")
+        if len(raw_key) > MAX_PROMPT_ARGUMENT_NAME_CHARS:
+            raise ValueError(f"MCP prompt argument name exceeds {MAX_PROMPT_ARGUMENT_NAME_CHARS} characters")
+        if any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw_key):
+            raise ValueError("MCP prompt argument names must not contain control characters")
+        if not isinstance(raw_value, str):
+            raise ValueError("MCP prompt argument values must be strings")
+        size = len(raw_value.encode("utf-8"))
+        if size > MAX_PROMPT_ARGUMENT_VALUE_BYTES:
+            raise ValueError(f"MCP prompt argument value exceeds {MAX_PROMPT_ARGUMENT_VALUE_BYTES} bytes")
+        total_bytes += size
+        if total_bytes > MAX_PROMPT_ARGUMENTS_BYTES:
+            raise ValueError(f"MCP prompt arguments exceed {MAX_PROMPT_ARGUMENTS_BYTES} aggregate bytes")
+        arguments[raw_key] = raw_value
+    return arguments

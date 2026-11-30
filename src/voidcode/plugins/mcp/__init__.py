@@ -1,4 +1,4 @@
-"""MCP plugin: one governed ``mcp`` tool for server tools and resources."""
+"""MCP plugin: native remote tools plus explicit resource tools and prompt commands."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ from collections.abc import Mapping
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
 
 from .inventory import McpInventoryCommand, context_contribution
 from .mcp_manager import build_mcp_manager
-from .mcp_tool import McpTool
+from .prompt_command import McpPromptCommand, McpPromptsCommand
+from .remote_tools import McpDiscoverTool, mcp_tool_source
+from .resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
 from .types import McpConfig
 
 
@@ -29,8 +31,15 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         return context_contribution(manager, context)
 
     return Plugin(
-        tools=(McpTool(manager=manager),),
-        commands=(McpInventoryCommand(manager),),
+        tools=(
+            McpDiscoverTool(manager=manager),
+            McpListResourcesTool(manager=manager),
+            McpReadResourceTool(manager=manager),
+            McpListResourceTemplatesTool(manager=manager),
+        ),
+        tool_source=mcp_tool_source(manager),
+        commands=(McpInventoryCommand(manager), McpPromptsCommand(manager), McpPromptCommand(manager)),
         context=contribute,
+        state=StateSchema(version=1),
         close=manager.shutdown,
     )

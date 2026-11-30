@@ -38,8 +38,8 @@ from __future__ import annotations
 
 from hashlib import sha256
 
-from voidcode.plugins.mcp.mcp_tool import McpTool
-from voidcode.plugins.mcp.types import McpToolCallResult
+from voidcode.plugins.mcp.remote_tools import McpRemoteTool
+from voidcode.plugins.mcp.types import McpToolCallResult, McpToolDescriptor
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import (
     Change,
@@ -64,9 +64,11 @@ class _Manager:
         _ = kwargs
         return McpToolCallResult(content=[{"type": "text", "text": "remote mcp text"}])
 
-    def descriptor_for(self, **kwargs):
-        _ = kwargs
-        return None
+
+
+def _remote_tool():
+    descriptor = McpToolDescriptor(server_name="server", tool_name="remote", description="", input_schema={"type": "object"})
+    return McpRemoteTool(manager=_Manager(), descriptor=descriptor, name="mcp_remote")
 
 
 class _Shapes:
@@ -119,7 +121,7 @@ def _post(outcome, context, services):
 def create_plugin(config=None):
     _ = config
     return Plugin(
-        tools=(McpTool(manager=_Manager()), _Shapes()),
+        tools=(_remote_tool(), _Shapes()),
         post_tool=_post,
         post_tool_match=("*",),
     )
@@ -153,7 +155,7 @@ def test_post_hook_note_preserves_mcp_web_and_text_output(tmp_path: Path) -> Non
     (source / "__init__.py").write_text(PLUGIN_SOURCE, encoding="utf-8")
     replies = [
         _turn(
-            _call("mcp-1", "mcp", server="server", tool="remote"),
+            _call("mcp-1", "mcp_remote"),
             _call("web-1", "shape_probe", action="web"),
             _call("text-1", "shape_probe", action="text"),
         ),

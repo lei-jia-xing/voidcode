@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator
 from mcp.shared.exceptions import MCPError
 from mcp.types import BlobResourceContents, ListResourcesResult, ReadResourceResult, Resource, TextResourceContents
 
@@ -23,7 +22,7 @@ import voidcode.plugins.mcp.mcp_manager as manager_module
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
-from voidcode.plugins.mcp.mcp_tool import McpTool
+from voidcode.plugins.mcp.resource_tools import McpListResourcesTool, McpReadResourceTool
 from voidcode.plugins.mcp.types import (
     McpBlobResourceContents,
     McpCallError,
@@ -33,7 +32,16 @@ from voidcode.plugins.mcp.types import (
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import CompositeOutput, ConfirmedStop, MediaPart, TextPart, ToolCall, UnconfirmedStop, composite_ordered_text
+from voidcode.sdk.tools import (
+    CompositeOutput,
+    ConfirmedStop,
+    MediaPart,
+    TextPart,
+    ToolCall,
+    ToolEffect,
+    UnconfirmedStop,
+    composite_ordered_text,
+)
 
 _KEY = ("resource-session", "demo")
 
@@ -44,7 +52,16 @@ def _resource(uri: str = "test://one", **kwargs: Any) -> Resource:
 
 def _paged_manager(monkeypatch: pytest.MonkeyPatch, session: object) -> ManagedMcpManager:
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
-    running = SimpleNamespace(key=_KEY, server_name="demo", io_lock=asyncio.Lock(), session=session, process_id=None, transport=None)
+    running = SimpleNamespace(
+        key=_KEY,
+        server_name="demo",
+        io_lock=asyncio.Lock(),
+        session=session,
+        process_id=None,
+        transport=None,
+        notification_token="resource-token",
+        surface_epochs={"tools": 0, "prompts": 0},
+    )
 
     async def install() -> None:
         manager._running_servers[_KEY] = running
@@ -455,41 +472,13 @@ class ResourceManager:
 
 def _invoke(tmp_path: Path, manager: object, arguments: dict[str, object]):
     services = Services()
-    result = McpTool(manager=manager).invoke(  # type: ignore[arg-type]
-        ToolCall("mcp", arguments),
+    tool_type = McpReadResourceTool if "uri" in arguments else McpListResourcesTool
+    result = tool_type(manager=manager).invoke(  # type: ignore[arg-type]
+        ToolCall(tool_type.definition.name, arguments),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,  # type: ignore[arg-type]
     )
     return result, services
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"server": "demo", "tool": "echo"},
-        {"operation": "call", "server": "demo", "tool": "echo", "arguments": {}},
-        {"operation": "resources/list", "server": "demo"},
-        {"operation": "resources/read", "server": "demo", "uri": "test://one"},
-    ],
-)
-def test_tool_schema_accepts_unambiguous_operations(arguments: dict[str, object]) -> None:
-    Draft202012Validator(McpTool.definition.input_schema).validate(arguments)
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"server": "demo"},
-        {"operation": "resources/list", "server": "demo", "tool": "echo"},
-        {"operation": "resources/list", "server": "demo", "uri": "test://one"},
-        {"operation": "resources/read", "server": "demo"},
-        {"operation": "resources/read", "server": "demo", "uri": "test://one", "tool": "echo"},
-        {"server": "demo", "tool": "echo", "uri": "test://one"},
-        {"operation": "unknown", "server": "demo"},
-    ],
-)
-def test_tool_schema_rejects_mixed_or_incomplete_operations(arguments: dict[str, object]) -> None:
-    assert list(Draft202012Validator(McpTool.definition.input_schema).iter_errors(arguments))
 
 
 def test_tool_resource_list_is_bounded_but_complete_artifact_is_retained(tmp_path: Path) -> None:
@@ -497,7 +486,7 @@ def test_tool_resource_list_is_bounded_but_complete_artifact_is_retained(tmp_pat
         McpResourceDescriptor(server_name="demo", uri=f"test://{index}", name=f"resource-{index}", description="private detail" * 100)
         for index in range(150)
     )
-    result, services = _invoke(tmp_path, ResourceManager(resources=resources), {"operation": "resources/list", "server": "demo"})
+    result, services = _invoke(tmp_path, ResourceManager(resources=resources), {"server": "demo"})
     assert result.status == "ok"
     assert isinstance(result.output, CompositeOutput)
     text = composite_ordered_text(result.output)
@@ -514,7 +503,7 @@ def test_tool_resource_list_is_bounded_but_complete_artifact_is_retained(tmp_pat
 
 
 def test_tool_empty_resource_list_is_explicit_success(tmp_path: Path) -> None:
-    result, services = _invoke(tmp_path, ResourceManager(), {"operation": "resources/list", "server": "demo"})
+    result, services = _invoke(tmp_path, ResourceManager(), {"server": "demo"})
     assert result.status == "ok"
     assert "[no resources]" in composite_ordered_text(result.output)
     reference = result.output.bounds.reference
@@ -534,7 +523,7 @@ def test_tool_resource_read_projects_mixed_contents_in_order(tmp_path: Path) -> 
             )
         )
     )
-    result, services = _invoke(tmp_path, manager, {"operation": "resources/read", "server": "demo", "uri": "CUSTOM://Exact"})
+    result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "CUSTOM://Exact"})
     assert result.status == "ok"
     assert manager.read_uri == "CUSTOM://Exact"
     assert isinstance(result.output, CompositeOutput)
@@ -554,7 +543,7 @@ def test_tool_resource_read_projects_mixed_contents_in_order(tmp_path: Path) -> 
 def test_tool_large_resource_text_uses_full_text_reference(tmp_path: Path) -> None:
     text = "é" * 40_000
     manager = ResourceManager(result=McpResourceReadResult((McpTextResourceContents(uri="test://large", text=text),)))
-    result, services = _invoke(tmp_path, manager, {"operation": "resources/read", "server": "demo", "uri": "test://large"})
+    result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://large"})
     assert result.status == "ok"
     part = result.output.parts[1]
     assert isinstance(part, TextPart)
@@ -569,7 +558,7 @@ def test_tool_large_resource_text_uses_full_text_reference(tmp_path: Path) -> No
 def test_tool_many_resource_contents_use_bounded_inline_preview(tmp_path: Path) -> None:
     contents = tuple(McpTextResourceContents(uri=f"test://{index}", text="x") for index in range(100))
     manager = ResourceManager(result=McpResourceReadResult(contents))
-    result, services = _invoke(tmp_path, manager, {"operation": "resources/read", "server": "demo", "uri": "test://many"})
+    result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://many"})
     assert result.status == "ok"
     text = composite_ordered_text(result.output)
     assert "showing 64/100" in text
@@ -581,7 +570,7 @@ def test_tool_many_resource_contents_use_bounded_inline_preview(tmp_path: Path) 
 
 
 def test_tool_empty_resource_read_is_success_with_full_json(tmp_path: Path) -> None:
-    result, services = _invoke(tmp_path, ResourceManager(), {"operation": "resources/read", "server": "demo", "uri": "test://empty"})
+    result, services = _invoke(tmp_path, ResourceManager(), {"server": "demo", "uri": "test://empty"})
     assert result.status == "ok"
     reference = result.output.bounds.reference
     assert reference is not None
@@ -592,7 +581,7 @@ def test_tool_empty_resource_read_is_success_with_full_json(tmp_path: Path) -> N
 def test_tool_resource_raster_is_fully_validated(tmp_path: Path) -> None:
     data = rgb_png(2, 2)
     manager = ResourceManager(result=McpResourceReadResult((McpBlobResourceContents(uri="test://image", blob=data, mime_type="image/png"),)))
-    result, services = _invoke(tmp_path, manager, {"operation": "resources/read", "server": "demo", "uri": "test://image"})
+    result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://image"})
     assert result.status == "ok"
     media = result.output.parts[1]
     assert isinstance(media, MediaPart)
@@ -602,7 +591,7 @@ def test_tool_resource_raster_is_fully_validated(tmp_path: Path) -> None:
 def test_tool_invalid_resource_raster_keeps_raw_result_and_fails_partially(tmp_path: Path) -> None:
     data = rgb_png(2, 2)[:-10]
     manager = ResourceManager(result=McpResourceReadResult((McpBlobResourceContents(uri="test://image", blob=data, mime_type="image/png"),)))
-    result, services = _invoke(tmp_path, manager, {"operation": "resources/read", "server": "demo", "uri": "test://image"})
+    result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://image"})
     assert result.status == "error"
     assert isinstance(result.execution, UnconfirmedStop)
     assert result.output.bounds.partial is True
@@ -617,10 +606,10 @@ def test_tool_resource_manager_failure_uses_operation_identity(tmp_path: Path) -
             _ = kwargs
             raise McpCallError("read failed", boundary="in_flight", request_may_have_started=True)
 
-    result, _ = _invoke(tmp_path, FailingManager(), {"operation": "resources/read", "server": "demo", "uri": "test://one"})
+    result, _ = _invoke(tmp_path, FailingManager(), {"server": "demo", "uri": "test://one"})
     assert result.status == "error"
     assert isinstance(result.execution, UnconfirmedStop)
-    assert result.body.as_payload()["operation"] == "resources/read"
+    assert result.tool_name == "mcp_read_resource"
     assert result.body.as_payload()["uri"] == "test://one"
 
 
@@ -630,14 +619,13 @@ def test_tool_resource_pre_send_failure_is_confirmed(tmp_path: Path) -> None:
             _ = kwargs
             raise McpCallError("not sent", boundary="pre_send", request_may_have_started=False)
 
-    result, _ = _invoke(tmp_path, FailingManager(), {"operation": "resources/list", "server": "demo"})
+    result, _ = _invoke(tmp_path, FailingManager(), {"server": "demo"})
     assert result.status == "error"
     assert isinstance(result.execution, ConfirmedStop)
-    assert result.body.as_payload()["operation"] == "resources/list"
+    assert result.tool_name == "mcp_list_resources"
 
 
 def test_mcp_tool_governance_is_unchanged_for_resource_operations() -> None:
-    from voidcode.sdk.tools import ToolEffect
-
-    assert McpTool.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
-    assert McpTool.definition.replay_policy == "never"
+    for tool_type in (McpListResourcesTool, McpReadResourceTool):
+        assert tool_type.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
+        assert tool_type.definition.replay_policy == "never"

@@ -23,9 +23,10 @@ are trusted code equal to the application — not sandboxed. Bundled plugins loa
 by default; anything else loads because the user configured it.
 
 The returned `Plugin` is the single truth about what the plugin registers:
-tools, commands, providers, views, queries, context, observer (plus
-`observed_facts`), lifecycle callbacks, pre/post-tool hooks (plus match
-lists), state schema, migration/deactivation transforms, and `close`.
+tools, session-scoped `tool_source`, commands, providers, views, queries,
+context, observer (plus `observed_facts`), lifecycle callbacks, pre/post-tool
+hooks (plus match lists), state schema, migration/deactivation transforms, and
+`close`.
 
 The runtime refuses duplicate or missing tool/command/provider names, reserved
 names (`core_reload`, the core command names, `core.*`/
@@ -117,7 +118,25 @@ declare `args_adapter = TypeAdapter(ArgsUnion)` and publish
 `{"type": "object", **ArgsAdapter.json_schema()}`. Raw `Tool`/`Command`
 implementations remain available for dynamic contracts; they must declare an
 explicit object JSON Schema, which Core validates before dispatch. The bundled
-MCP proxy follows this rule for both its envelope and discovered descriptors.
+MCP remote-tool projections follow this rule for their discovered descriptors.
+
+### Session-scoped dynamic tools
+
+`Plugin.tool_source` is a passive callback registered with the generation. Core
+invokes it under a read-only, internal-work-free lease while composing each
+provider dispatch. It returns `ToolContribution(tool, target_id)` values; the
+tool carries an ordinary `ToolDefinition` and `invoke` handler. The callback may
+read owner state/artifacts through `ToolSourceServices`, but must not perform
+network/process work or mutate state. Discovery that needs external effects
+belongs in an ordinary governed tool or command.
+
+Core combines static and contributed tools into one effective catalog, rejects
+name/schema collisions, applies session scope/read-only filtering, and pins the
+catalog for the whole native batch. Dynamic intents record the exact target and
+definition digest. Approval resume and reporting use that pinned identity rather
+than re-resolving a changed live surface. Names must be portable
+(`A-Za-z0-9_-`, at most 64 characters). MCP uses this contract to project remote
+tools after `mcp_discover`.
 
 The model receives `TextOutput.text` as the authoritative selected page, not
 another copy of its `ToolBody`. The complete structured result is recoverable

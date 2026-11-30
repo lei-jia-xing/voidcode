@@ -21,7 +21,7 @@ _REPRESENTATIVE_CALLS: tuple[tuple[str, dict[str, object], type[object]], ...] =
     ("cron_list", {}, ToolSuccess),
     ("todo", {"op": "view"}, ToolSuccess),
     ("task", {"tasks": [{"task": "delegate", "solutionSpace": "test"}]}, ToolFailure),
-    ("mcp", {"server": "absent", "tool": "test", "arguments": {}}, ToolFailure),
+    ("mcp_list_resources", {"server": "absent"}, ToolFailure),
     ("web_search", {"query": "test search"}, ToolFailure),
 )
 

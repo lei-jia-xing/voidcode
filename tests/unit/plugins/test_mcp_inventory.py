@@ -17,7 +17,8 @@ from voidcode.plugins.mcp.inventory import (
 )
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager
 from voidcode.plugins.mcp.types import (
-    McpCachedToolSurface,
+    McpCachedServerSurface,
+    McpCachedSurface,
     McpConfigState,
     McpManagerState,
     McpServerConfig,
@@ -35,14 +36,18 @@ def test_inventory_distinguishes_unknown_from_known_empty_without_connecting(tmp
         configuration=McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])}),
         servers={"demo": McpServerRuntimeState(status="failed", error="startup failed")},
     )
-    manager = SimpleNamespace(current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedToolSurface({"demo": ()} if discovered else {}))
+    manager = SimpleNamespace(
+        current_state=lambda: state,
+        cached_surface=lambda **kwargs: McpCachedSurface({"demo": McpCachedServerSurface(tools=())} if discovered else {}),
+    )
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
     result = McpInventoryCommand(manager).invoke(CommandInvocation(context=context, name="mcp"), None)
     assert result.status == "ok"
     assert result.data["servers"][0]["tools_known"] == (0 if discovered else None)
+    assert result.data["servers"][0]["prompts_known"] is None
     assert result.data["servers"][0]["error"] == "startup failed"
     assert "startup failed" in result.output
-    expected = "no tools" if discovered else "not discovered"
+    expected = "no tools" if discovered else "tools not discovered"
     assert expected in result.output
     assert expected in context_contribution(manager, context).content
 
@@ -55,7 +60,10 @@ def test_inventory_selector_opens_passive_server_details(tmp_path: Path, discove
         configuration=McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])}),
         servers={"demo": McpServerRuntimeState(status="failed", error="startup failed")},
     )
-    manager = SimpleNamespace(current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedToolSurface({"demo": ()} if discovered else {}))
+    manager = SimpleNamespace(
+        current_state=lambda: state,
+        cached_surface=lambda **kwargs: McpCachedSurface({"demo": McpCachedServerSurface(tools=())} if discovered else {}),
+    )
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
     command = McpInventoryCommand(manager)
     listed = command.invoke(CommandInvocation(context=context, name="mcp"), None)
@@ -75,7 +83,9 @@ def test_inventory_pages_all_cached_tools_without_discovery(tmp_path: Path):
 
     tools = tuple(McpToolDescriptor(server_name="demo", tool_name=f"tool-{index}", description="🙂" * 200, input_schema={}) for index in range(61))
     state = McpManagerState(configuration=McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])}))
-    manager = SimpleNamespace(current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedToolSurface({"demo": tools}))
+    manager = SimpleNamespace(
+        current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)})
+    )
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
     command = McpInventoryCommand(manager)
     arguments = {"server": "demo"}
@@ -125,7 +135,9 @@ def test_untrusted_tool_metadata_is_sanitized_and_bounded(tmp_path: Path):
         configuration=McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])}),
         servers={"demo": McpServerRuntimeState(status="failed", error="ERROR_SENTINEL\n" + "z" * 10_000)},
     )
-    manager = SimpleNamespace(current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedToolSurface({"demo": tools}))
+    manager = SimpleNamespace(
+        current_state=lambda: state, cached_surface=lambda **kwargs: McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)})
+    )
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
     command = McpInventoryCommand(manager)
 

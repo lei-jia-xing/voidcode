@@ -8,6 +8,7 @@ inspectable state.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -21,12 +22,16 @@ from mcp.types import Implementation, PaginatedRequestParams, Tool
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
+from voidcode.sdk.json_values import json_wire_object
+
+from ._prompts import MAX_DISCOVERY_PROMPTS, MAX_PROMPT_METADATA_BYTES, prompt_descriptor
 from ._resources import (
     MAX_DISCOVERY_RESOURCES,
     MAX_RESOURCE_CURSOR_CHARS,
     MAX_RESOURCE_METADATA_BYTES,
+    descriptor_payload_bytes,
     resource_descriptor,
-    resource_payload_bytes,
+    resource_template_descriptor,
 )
 from ._runtime import (
     _CallAttempt,
@@ -45,7 +50,9 @@ from .types import (
     STDIO_TRANSPORT,
     McpCallError,
     McpCallStage,
+    McpPromptDescriptor,
     McpResourceDescriptor,
+    McpResourceTemplateDescriptor,
     McpServerConfig,
     McpToolDescriptor,
     McpToolSafety,
@@ -55,6 +62,10 @@ if TYPE_CHECKING:
     from voidcode.sdk.services import ProcessServices, ServiceProcessTransport
 
 _MAX_DISCOVERY_TOOLS = 10_000
+_MAX_TOOL_METADATA_BYTES = 4 * 1024 * 1024
+_MAX_TOOL_NAME_CHARS = 256
+_MAX_TOOL_DESCRIPTION_CHARS = 8192
+_MAX_TOOL_SCHEMA_BYTES = 1024 * 1024
 
 
 def _validate_input_schema(raw_schema: object) -> dict[str, object]:
@@ -123,6 +134,7 @@ class _SessionMixin(_ManagerState):
 
             transport = server_config.transport
             workspace_root = workspace.resolve()
+            notification_token = uuid4().hex
             process_id: str | None = None
             live_transport: ServiceProcessTransport | None = None
             transport_context: _OwnedAsyncContext | None = None
@@ -134,6 +146,8 @@ class _SessionMixin(_ManagerState):
                     server_config=server_config,
                     workspace_root=workspace_root,
                     process_services=process_services,
+                    key=key,
+                    notification_token=notification_token,
                 )
                 self._set_server_state_owned(key=key, status="starting")
                 await session.initialize()
@@ -190,6 +204,7 @@ class _SessionMixin(_ManagerState):
                 session=session,
                 process_id=process_id,
                 transport=live_transport,
+                notification_token=notification_token,
             )
             self._running_servers[key] = running
             return running
@@ -201,6 +216,8 @@ class _SessionMixin(_ManagerState):
         server_config: McpServerConfig,
         workspace_root: Path,
         process_services: ProcessServices | None,
+        key: tuple[str, str],
+        notification_token: str,
     ) -> tuple[_OwnedAsyncContext, _OwnedAsyncContext, ClientSession, str | None, ServiceProcessTransport | None]:
         """Enter the transport and session contexts for one server start."""
         process_id: str | None = None
@@ -232,10 +249,15 @@ class _SessionMixin(_ManagerState):
                 live_transport = process_services.open_service_process_transport(handle.process_id)
                 transport_context = _OwnedAsyncContext(core_stdio_transport(live_transport))
                 read_stream, write_stream = _read_write_streams(await transport_context.enter())
+
+            async def on_message(message) -> None:
+                await self._handle_session_message_owned(message, key=key, notification_token=notification_token)
+
             session_context = _OwnedAsyncContext(
                 ClientSession(
                     read_stream,
                     write_stream,
+                    message_handler=on_message,
                     read_timeout_seconds=self._request_timeout_seconds,
                     client_info=Implementation(name=MCP_CLIENT_NAME, version=MCP_CLIENT_VERSION),
                 )
@@ -285,6 +307,7 @@ class _SessionMixin(_ManagerState):
                     workspace=workspace,
                     session_id=session_id,
                     process_services=process_services,
+                    attempt=_CallAttempt(),
                 )
             )
         return tuple(tools)
@@ -302,11 +325,18 @@ class _SessionMixin(_ManagerState):
             else McpToolSafety()
         )
         try:
+            if not isinstance(tool.name, str) or not tool.name or len(tool.name) > _MAX_TOOL_NAME_CHARS:
+                raise ValueError(f"MCP tool name must be non-empty text within {_MAX_TOOL_NAME_CHARS} characters")
+            description = tool.description or ""
+            if not isinstance(description, str) or len(description) > _MAX_TOOL_DESCRIPTION_CHARS:
+                raise ValueError(f"MCP tool description exceeds {_MAX_TOOL_DESCRIPTION_CHARS} characters")
             input_schema = _validate_input_schema(tool.input_schema)
+            if len(json.dumps(json_wire_object(input_schema), ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > _MAX_TOOL_SCHEMA_BYTES:
+                raise ValueError(f"MCP tool input schema exceeds {_MAX_TOOL_SCHEMA_BYTES} bytes")
             return McpToolDescriptor(
                 server_name=server_name,
                 tool_name=tool.name,
-                description=tool.description or "",
+                description=description,
                 input_schema=input_schema,
                 safety=safety,
                 enabled=True,
@@ -329,6 +359,7 @@ class _SessionMixin(_ManagerState):
         workspace: Path,
         session_id: str,
         process_services: ProcessServices | None,
+        attempt: _CallAttempt,
     ) -> tuple[McpToolDescriptor, ...]:
         server_config = self._configuration.servers.get(server_name)
         key = (session_id, server_name)
@@ -342,11 +373,13 @@ class _SessionMixin(_ManagerState):
             session_id=session_id,
             process_services=process_services,
         )
+        starting_epoch = running.surface_epochs["tools"]
         try:
             sdk_tools = await self._list_tools_pages_owned(
                 running,
                 server_name=server_name,
                 process_services=process_services,
+                attempt=attempt,
                 suppress_failure_event_when=_is_discovery_connection_closed,
             )
         except ValueError as exc:
@@ -367,17 +400,40 @@ class _SessionMixin(_ManagerState):
                 session_id=session_id,
                 process_services=process_services,
             )
-            sdk_tools = await self._list_tools_pages_owned(running, server_name=server_name, process_services=process_services)
+            starting_epoch = running.surface_epochs["tools"]
+            sdk_tools = await self._list_tools_pages_owned(
+                running,
+                server_name=server_name,
+                process_services=process_services,
+                attempt=attempt,
+            )
         server_descriptors: dict[str, McpToolDescriptor] = {}
         descriptors: list[McpToolDescriptor] = []
+        metadata_bytes = 0
         for tool in sdk_tools:
             descriptor = self._descriptor_from_sdk_tool(server_name=server_name, tool=tool)
+            if descriptor.tool_name in server_descriptors:
+                raise ValueError(f"MCP[{server_name}]: tools/list returned a duplicate tool name")
             server_descriptors[descriptor.tool_name] = descriptor
             descriptors.append(descriptor)
+            metadata_bytes += descriptor_payload_bytes(descriptor.as_payload())
+            if metadata_bytes > _MAX_TOOL_METADATA_BYTES:
+                raise ValueError(f"MCP[{server_name}]: tools/list metadata exceeds {_MAX_TOOL_METADATA_BYTES} bytes")
         discovered = tuple(descriptors)
-        if self._running_servers.get(key) is running:
-            self._tool_descriptors_by_server[key] = server_descriptors
-            self._discovered_tools[server_name] = discovered
+        if self._running_servers.get(key) is not running:
+            raise McpCallError(
+                f"MCP[{server_name}]: connection was replaced during tools/list",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        if running.surface_epochs["tools"] != starting_epoch:
+            raise McpCallError(
+                f"MCP[{server_name}]: tools changed during discovery; retry the operation",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        self._tool_descriptors_by_server[key] = server_descriptors
+        self._invalidated_tool_surfaces.discard(key)
         return discovered
 
     async def _list_tools_pages_owned(
@@ -386,6 +442,7 @@ class _SessionMixin(_ManagerState):
         *,
         server_name: str,
         process_services: ProcessServices | None,
+        attempt: _CallAttempt,
         suppress_failure_event_when: Callable[[Exception], bool] | None = None,
     ) -> list[Tool]:
         """Read every ``tools/list`` page, bounded by page and tool caps."""
@@ -399,6 +456,7 @@ class _SessionMixin(_ManagerState):
                 stage=McpCallStage.DISCOVERY,
                 method="tools/list",
                 operation=lambda params=params: running.session.list_tools(params=params),
+                attempt=attempt,
                 process_services=process_services,
                 suppress_failure_event_when=suppress_failure_event_when,
             )
@@ -469,7 +527,7 @@ class _SessionMixin(_ManagerState):
                         raise ValueError("resources/list returned a duplicate resource URI")
                     seen_uris.add(descriptor.uri)
                     resources.append(descriptor)
-                    metadata_bytes += resource_payload_bytes(descriptor)
+                    metadata_bytes += descriptor_payload_bytes(descriptor.as_payload())
                     if len(resources) > MAX_DISCOVERY_RESOURCES:
                         raise ValueError(f"resources/list returned more than {MAX_DISCOVERY_RESOURCES} resources")
                     if metadata_bytes > MAX_RESOURCE_METADATA_BYTES:
@@ -495,3 +553,162 @@ class _SessionMixin(_ManagerState):
             boundary="in_flight",
             request_may_have_started=True,
         )
+
+    async def _list_resource_templates_for_server_owned(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> tuple[McpResourceTemplateDescriptor, ...]:
+        if self._configuration.servers.get(server_name) is None:
+            message = f"MCP[{server_name}]: server not found in configuration. Available servers: {list(self._configuration.servers.keys())}"
+            self._set_server_state_owned(key=(session_id, server_name), status="failed", error=message)
+            raise ValueError(message)
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
+        templates: list[McpResourceTemplateDescriptor] = []
+        seen_templates: set[str] = set()
+        seen_cursors: set[str] = set()
+        metadata_bytes = 0
+        cursor: str | None = None
+        for _ in range(self._max_discovery_pages()):
+            params = None if cursor is None else PaginatedRequestParams(cursor=cursor)
+            result = await self._call_sdk_owned(
+                running,
+                stage=McpCallStage.RESOURCE,
+                method="resources/templates/list",
+                operation=lambda params=params: running.session.list_resource_templates(params=params),
+                attempt=attempt,
+                process_services=process_services,
+            )
+            try:
+                raw_templates = result.resource_templates
+                if not isinstance(raw_templates, list | tuple):
+                    raise ValueError("resources/templates/list resourceTemplates must be an array")
+                for raw_template in raw_templates:
+                    descriptor = resource_template_descriptor(server_name=server_name, template=raw_template)
+                    if descriptor.uri_template in seen_templates:
+                        raise ValueError("resources/templates/list returned a duplicate URI template")
+                    seen_templates.add(descriptor.uri_template)
+                    templates.append(descriptor)
+                    metadata_bytes += descriptor_payload_bytes(descriptor.as_payload())
+                    if len(templates) > MAX_DISCOVERY_RESOURCES:
+                        raise ValueError(f"resources/templates/list returned more than {MAX_DISCOVERY_RESOURCES} templates")
+                    if metadata_bytes > MAX_RESOURCE_METADATA_BYTES:
+                        raise ValueError(f"resources/templates/list metadata exceeds {MAX_RESOURCE_METADATA_BYTES} bytes")
+                next_cursor = result.next_cursor
+                if next_cursor is None:
+                    return tuple(templates)
+                if not isinstance(next_cursor, str) or len(next_cursor) > MAX_RESOURCE_CURSOR_CHARS:
+                    raise ValueError(f"resources/templates/list cursor exceeds {MAX_RESOURCE_CURSOR_CHARS} characters or is not text")
+                if next_cursor in seen_cursors:
+                    raise ValueError("resources/templates/list returned a repeated cursor; discovery did not complete")
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+            except Exception as exc:
+                raise McpCallError(
+                    f"MCP[{server_name}]: invalid resources/templates/list result after dispatch: {exc}",
+                    boundary="in_flight",
+                    request_may_have_started=True,
+                ) from exc
+        raise McpCallError(
+            f"MCP[{server_name}]: resources/templates/list exceeded {self._max_discovery_pages()} pages; discovery did not complete",
+            boundary="in_flight",
+            request_may_have_started=True,
+        )
+
+    async def _list_prompts_for_server_owned(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+    ) -> tuple[McpPromptDescriptor, ...]:
+        if self._configuration.servers.get(server_name) is None:
+            message = f"MCP[{server_name}]: server not found in configuration. Available servers: {list(self._configuration.servers.keys())}"
+            self._set_server_state_owned(key=(session_id, server_name), status="failed", error=message)
+            raise ValueError(message)
+        running = await self._ensure_running_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+        )
+        key = (session_id, server_name)
+        starting_epoch = running.surface_epochs["prompts"]
+        prompts: list[McpPromptDescriptor] = []
+        seen_prompts: set[str] = set()
+        seen_cursors: set[str] = set()
+        metadata_bytes = 0
+        cursor: str | None = None
+        for _ in range(self._max_discovery_pages()):
+            params = None if cursor is None else PaginatedRequestParams(cursor=cursor)
+            result = await self._call_sdk_owned(
+                running,
+                stage=McpCallStage.PROMPT,
+                method="prompts/list",
+                operation=lambda params=params: running.session.list_prompts(params=params),
+                attempt=attempt,
+                process_services=process_services,
+            )
+            try:
+                raw_prompts = result.prompts
+                if not isinstance(raw_prompts, list | tuple):
+                    raise ValueError("prompts/list prompts must be an array")
+                for raw_prompt in raw_prompts:
+                    descriptor = prompt_descriptor(server_name=server_name, prompt=raw_prompt)
+                    if descriptor.name in seen_prompts:
+                        raise ValueError("prompts/list returned a duplicate prompt name")
+                    seen_prompts.add(descriptor.name)
+                    prompts.append(descriptor)
+                    metadata_bytes += descriptor_payload_bytes(descriptor.as_payload())
+                    if len(prompts) > MAX_DISCOVERY_PROMPTS:
+                        raise ValueError(f"prompts/list returned more than {MAX_DISCOVERY_PROMPTS} prompts")
+                    if metadata_bytes > MAX_PROMPT_METADATA_BYTES:
+                        raise ValueError(f"prompts/list metadata exceeds {MAX_PROMPT_METADATA_BYTES} bytes")
+                next_cursor = result.next_cursor
+                if next_cursor is None:
+                    break
+                if not isinstance(next_cursor, str) or len(next_cursor) > MAX_RESOURCE_CURSOR_CHARS:
+                    raise ValueError(f"prompts/list cursor exceeds {MAX_RESOURCE_CURSOR_CHARS} characters or is not text")
+                if next_cursor in seen_cursors:
+                    raise ValueError("prompts/list returned a repeated cursor; discovery did not complete")
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+            except Exception as exc:
+                raise McpCallError(
+                    f"MCP[{server_name}]: invalid prompts/list result after dispatch: {exc}",
+                    boundary="in_flight",
+                    request_may_have_started=True,
+                ) from exc
+        else:
+            raise McpCallError(
+                f"MCP[{server_name}]: prompts/list exceeded {self._max_discovery_pages()} pages; discovery did not complete",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        if self._running_servers.get(key) is not running:
+            raise McpCallError(
+                f"MCP[{server_name}]: connection was replaced during prompts/list",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        if running.surface_epochs["prompts"] != starting_epoch:
+            raise McpCallError(
+                f"MCP[{server_name}]: prompts changed during discovery; retry the operation",
+                boundary="in_flight",
+                request_may_have_started=True,
+            )
+        discovered = tuple(prompts)
+        self._prompt_descriptors_by_server[key] = {prompt.name: prompt for prompt in discovered}
+        self._invalidated_prompt_surfaces.discard(key)
+        return discovered
