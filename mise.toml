@@ -9,7 +9,10 @@ PYTHONUTF8 = "1"
 PYTHONIOENCODING = "utf-8"
 
 [tasks.lint]
-run = "uv run ruff check ."
+run = "uv run ruff check src scripts examples"
+
+[tasks."test:lint"]
+run = "uv run ruff check tests"
 
 [tasks.format]
 run = "uv run ruff format ."
@@ -33,10 +36,10 @@ description = "Regenerate src/voidcode/capabilities/providers/native/model_catal
 run = "uv run python -X utf8 scripts/generate_model_catalog.py"
 
 [tasks.check]
-depends = ["lint", "typecheck", "test"]
+depends = ["lint", "test:lint", "typecheck", "test"]
 
 [tasks.ci]
-depends = ["lint", "typecheck", "test:coverage", "build"]
+depends = ["lint", "test:lint", "typecheck", "test:coverage", "build"]
 
 [tasks.pre-commit]
 run = "uv run pre-commit run --all-files"

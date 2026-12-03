@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import textwrap
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -104,11 +108,63 @@ class SwallowAsk:
 class ComposeProbe:
     @property
     def definition(self):
-        return ToolDefinition(name="compose_probe", description="composition stub", effects=frozenset({ToolEffect.SESSION}))
+        return ToolDefinition(name="compose_probe", description="composition probe", effects=frozenset({ToolEffect.EXECUTE}))
 
     def invoke(self, call, *, context, services):
-        services.suspend_foreground_composition(CompositionDraft(cell_source="1", namespace_key="ns"))
+        allowlist = call.arguments.get("tool_allowlist")
+        if allowlist is not None and not isinstance(allowlist, (list, tuple)):
+            return ToolFailure("compose_probe", "tool_allowlist must be a list or tuple")
+        cell_source = (
+            "hold"
+            if call.arguments.get("hold")
+            else "call_write"
+            if call.arguments.get("call_write")
+            else "call_hidden"
+            if call.arguments.get("call_hidden")
+            else "1"
+        )
+        draft = CompositionDraft(
+            cell_source=cell_source,
+            namespace_key="ns",
+            tool_allowlist=None if allowlist is None else tuple(allowlist),
+        )
+        services.suspend_foreground_composition(draft)
         raise AssertionError("suspend_foreground_composition returned")
+
+
+class HiddenProbe:
+    @property
+    def definition(self):
+        return ToolDefinition(name="hidden_probe", description="nested tool probe", effects=frozenset({ToolEffect.READ}))
+
+    def invoke(self, call, *, context, services):
+        return ToolSuccess("hidden_probe", TextOutput("nested tool ran"))
+
+
+def _composition_driver(context):
+    from time import sleep
+
+    draft = CompositionDraft.from_payload(context.payload)
+    if draft.cell_source == "hold":
+        sleep(0.5)
+        context.stage_terminal(ToolSuccess("compose_probe", TextOutput("driver completed")), for_tool="compose_probe")
+        return
+    if draft.cell_source not in ("call_hidden", "call_write"):
+        context.stage_terminal(ToolSuccess("compose_probe", TextOutput("driver completed")), for_tool="compose_probe")
+        return
+    sleep(0.1)
+    tool_name = "write_probe" if draft.cell_source == "call_write" else "hidden_probe"
+    try:
+        receipt = context.invoke(lambda ctx, services: services.invoke_tool(tool_name, {}, expected_revision=ctx.revision_id))
+        awaited = context.wait_tool(receipt)
+        if awaited.status == "completed" and isinstance(awaited.result, ToolSuccess):
+            result = ToolSuccess("compose_probe", TextOutput("nested tool succeeded"))
+        else:
+            reason = "nested tool returned no result" if awaited.result is None else getattr(awaited.result, "error", "nested tool failed")
+            result = ToolFailure("compose_probe", reason)
+    except Exception as exc:
+        result = ToolFailure("compose_probe", f"{type(exc).__name__}: {exc}")
+    context.stage_terminal(result, for_tool="compose_probe")
 
 
 class WriteProbe:
@@ -159,9 +215,10 @@ def _bg_driver(context):
 
 def create_plugin(config):
     return Plugin(
-        tools=(AskProbe(), AskTwice(), SwallowAsk(), ComposeProbe(), WriteProbe()),
+        tools=(AskProbe(), AskTwice(), SwallowAsk(), ComposeProbe(), HiddenProbe(), WriteProbe()),
         commands=(AskSuspendCommand(), AskEnqueueBg()),
         background_action=_bg_driver,
+        foreground_composition=_composition_driver,
     )
 """
 
@@ -512,17 +569,234 @@ def test_ask_swallowed_suspend_fails_visibly(tmp_path: Path) -> None:
             assert isinstance(outcome, ToolFailure) and "swallowed" in outcome.error
 
 
-def test_composition_suspend_stub_visible(tmp_path: Path) -> None:
+def test_composition_suspend_parks_and_adopts_driver_result(tmp_path: Path) -> None:
     with loopback_server([_turn(_call("c1", "compose_probe")), _turn(output="done")]) as server:
         _configure(tmp_path, server)
         with _open(tmp_path) as core:
             core.create_session("s")
-            result = core.run("compose", session_id="s")
-            assert result.status == "completed", result
-            done = _completions(core, "s")
-            assert len(done) == 1
-            outcome = decode_tool_result(done[0].payload["result"])
-            assert isinstance(outcome, ToolFailure) and "not implemented" in outcome.error
+            parked = core.run("compose", session_id="s")
+            assert parked.status == "waiting", parked
+            assert parked.pending_composition is not None
+            assert parked.as_payload()["pending_composition"] is not None
+            wait_for(
+                lambda: any(event.event_type == EventType.COMPOSITION_SETTLED for event in core.store.events("s")),
+                what="foreground composition terminal event",
+            )
+            wait_for(
+                lambda: len(_completions(core, "s")) == 1,
+                what="foreground composition tool completion",
+            )
+            requested = [event for event in core.store.events("s") if event.event_type == EventType.COMPOSITION_REQUESTED]
+            settled = [event for event in core.store.events("s") if event.event_type == EventType.COMPOSITION_SETTLED]
+            assert len(requested) == len(settled) == 1
+            outcome = decode_tool_result(_completions(core, "s")[0].payload["result"])
+            assert isinstance(outcome, ToolSuccess) and isinstance(outcome.output, TextOutput)
+            assert outcome.output.text == "driver completed"
+
+
+def test_cancel_parked_composition_settles_before_driver_deferred_request(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe", hold=True)), _turn(output="done")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            parked = core.run("compose", session_id="s")
+            assert parked.status == "waiting" and parked.pending_composition is not None
+            assert core.cancel_session("s") is True
+            settled = [event for event in core.store.events("s") if event.event_type == EventType.COMPOSITION_SETTLED]
+            assert len(settled) == 1
+            assert settled[0].payload["status"] == "cancelled"
+
+
+def test_restart_terminalizes_foreground_deferred_request_without_replaying_source(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe", call_hidden=True)), _turn(output="done")]) as server:
+        workspace = _configure(tmp_path, server)
+        child = textwrap.dedent(
+            """
+            import os
+            import sys
+            import time
+            from pathlib import Path
+            from voidcode.bootstrap import open_core
+
+            core = open_core(Path(sys.argv[1]), state_dir=Path(sys.argv[2]))
+            original = core.drain_deferred_requests
+            def crash_after_foreground_request(*args, **kwargs):
+                if kwargs.get("foreground_composition_id") is not None:
+                    os._exit(73)
+                return original(*args, **kwargs)
+            core.drain_deferred_requests = crash_after_foreground_request
+            core.create_session("s")
+            core.run("compose", session_id="s")
+            while True:
+                time.sleep(1)
+            """
+        )
+        crashed = subprocess.run(
+            [sys.executable, "-c", child, str(workspace), str(tmp_path / "state")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert crashed.returncode == 73, crashed.stderr
+        from voidcode.core.storage.store import SqliteStore
+
+        store = SqliteStore(tmp_path / "state" / "voidcode.db")
+        try:
+            before_recovery = store.events("s")
+            deferred_before_recovery = [
+                event
+                for event in before_recovery
+                if event.event_type == EventType.TOOL_DEFERRED and isinstance(event.payload.get("foreground_composition_id"), str)
+            ]
+            checkpoint = store.checkpoint("s")
+            assert len(deferred_before_recovery) == 1
+            assert checkpoint is not None
+            assert checkpoint.payload.get("composition_id") == deferred_before_recovery[0].payload["foreground_composition_id"]
+            assert checkpoint.payload.get("foreground_resume_payload") is None
+        finally:
+            store.close()
+
+        with _open(tmp_path) as core:
+
+            def recovery_finished() -> bool:
+                current = core.store.events("s")
+                return any(event.event_type == EventType.COMPOSITION_SETTLED for event in current) and any(
+                    event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
+                    and isinstance(event.payload.get("call"), Mapping)
+                    and event.payload["call"].get("tool_name") == "compose_probe"
+                    for event in current
+                )
+
+            wait_for(recovery_finished, what="composition and outer tool recovery after crash")
+            events = core.store.events("s")
+            requested = [event for event in events if event.event_type == EventType.COMPOSITION_REQUESTED]
+            settled = [event for event in events if event.event_type == EventType.COMPOSITION_SETTLED]
+            deferred = [
+                event
+                for event in events
+                if event.event_type == EventType.TOOL_DEFERRED and isinstance(event.payload.get("foreground_composition_id"), str)
+            ]
+            cancelled = [
+                event
+                for event in events
+                if event.event_type == EventType.TOOL_DEFERRED_CANCELLED and isinstance(event.payload.get("foreground_composition_id"), str)
+            ]
+            assert len(requested) == len(settled) == len(deferred) == len(cancelled) == 1
+            assert cancelled[0].payload["request_id"] == deferred[0].payload["request_id"]
+            assert cancelled[0].payload["status"] == "interrupted"
+            outer = [
+                event
+                for event in events
+                if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
+                and isinstance(event.payload.get("call"), Mapping)
+                and event.payload["call"].get("tool_name") == "compose_probe"
+            ]
+            assert len(outer) == 1
+            result = decode_tool_result(outer[0].payload["result"])
+            assert isinstance(result, ToolFailure)
+            nested = [
+                event
+                for event in events
+                if event.event_type in {EventType.TOOL_INTENT, EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
+                and isinstance(event.payload.get("call"), Mapping)
+                and event.payload["call"].get("tool_name") == "hidden_probe"
+            ]
+            assert nested == []
+
+
+def test_foreground_tool_allowlist_empty_is_enforced_by_core(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe", call_hidden=True, tool_allowlist=[])), _turn(output="done")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            core.run("compose with no tools", session_id="s")
+            wait_for(
+                lambda: len(_completions(core, "s")) == 1,
+                what="composition with an empty nested-tool allowlist",
+            )
+            outcome = decode_tool_result(_completions(core, "s")[0].payload["result"])
+            assert isinstance(outcome, ToolFailure)
+            nested = [
+                event
+                for event in core.store.events("s")
+                if event.event_type == EventType.TOOL_COMPLETED
+                and isinstance(event.payload.get("call"), Mapping)
+                and event.payload["call"].get("tool_name") == "hidden_probe"
+            ]
+            assert nested == []
+
+
+def test_foreground_tool_allowlist_none_uses_captured_scope(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe", call_hidden=True)), _turn(output="done")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            core.run("compose with captured tools", session_id="s")
+            wait_for(
+                lambda: len(_completions(core, "s")) == 1,
+                what="composition with captured nested-tool scope",
+            )
+            outcome = decode_tool_result(_completions(core, "s")[0].payload["result"])
+            assert isinstance(outcome, ToolSuccess) and isinstance(outcome.output, TextOutput)
+            assert outcome.output.text == "nested tool succeeded"
+
+
+def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe", call_write=True, tool_allowlist=["write_probe"])), _turn(output="done")]) as server:
+        _configure(tmp_path, server, approval="ask")
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            outer_approval = core.run("compose with a nested approval", session_id="s")
+            assert outer_approval.status == "waiting" and outer_approval.pending_approval is not None
+            parked = core.resume(
+                "s",
+                ResumeSpec(
+                    approval_request_id=str(outer_approval.pending_approval["request_id"]),
+                    decision="allow",
+                ),
+            )
+            assert parked.status == "waiting"
+            assert parked.pending_composition is not None
+
+            def nested_approval():
+                events = core.store.events("s")
+                has_nested_deferred = any(
+                    event.event_type == EventType.TOOL_DEFERRED
+                    and isinstance(event.payload.get("call"), Mapping)
+                    and event.payload["call"].get("tool_name") == "write_probe"
+                    and isinstance(event.payload.get("foreground_composition_id"), str)
+                    for event in events
+                )
+                if not has_nested_deferred:
+                    return None
+                return next(
+                    (
+                        event
+                        for event in events
+                        if event.event_type == EventType.APPROVAL_REQUESTED
+                        and isinstance(event.payload.get("call"), Mapping)
+                        and event.payload["call"].get("tool_name") == "write_probe"
+                    ),
+                    None,
+                )
+
+            wait_for(lambda: nested_approval() is not None, what="foreground nested approval")
+            approval = nested_approval()
+            assert approval is not None
+            request_id = str(approval.payload["request_id"])
+            assert core.cancel_session("s") is True
+            events = core.store.events("s")
+            settled = [event for event in events if event.event_type == EventType.COMPOSITION_SETTLED]
+            assert len(settled) == 1
+            assert any(
+                event.event_type == EventType.APPROVAL_DECIDED
+                and event.payload.get("request_id") == request_id
+                and event.payload.get("decision") == "deny"
+                for event in events
+            )
+            assert any(event.event_type == EventType.TOOL_DEFERRED_CANCELLED and event.payload.get("status") == "cancelled" for event in events)
+            assert core.session("s").status == "interrupted"
 
 
 def test_ask_suspend_outside_tool_refused(tmp_path: Path) -> None:

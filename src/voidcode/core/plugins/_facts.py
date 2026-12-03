@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -270,7 +270,7 @@ def _required_fact_field(fact: Mapping[str, object], field_name: str) -> str:
     return value
 
 
-def _required_text(params: Mapping[str, Any], key: str) -> str:
+def _required_text(params: Mapping[str, object], key: str) -> str:
     """Read a required non-empty text parameter, failing visibly instead of defaulting."""
     value = params.get(key)
     if not isinstance(value, str) or not value:
@@ -278,7 +278,7 @@ def _required_text(params: Mapping[str, Any], key: str) -> str:
     return value
 
 
-def _optional_text(params: Mapping[str, Any], key: str, default: str = "") -> str:
+def _optional_text(params: Mapping[str, object], key: str, default: str = "") -> str:
     """Read an optional text parameter; an empty string is an explicit 'no value'."""
     value = params.get(key, default)
     if not isinstance(value, str):
@@ -286,7 +286,7 @@ def _optional_text(params: Mapping[str, Any], key: str, default: str = "") -> st
     return value
 
 
-def _required_int(payload: Mapping[str, Any], key: str) -> int:
+def _required_int(payload: Mapping[str, object], key: str) -> int:
     """Read a required integer field without coercing strings or booleans."""
     value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
@@ -294,7 +294,7 @@ def _required_int(payload: Mapping[str, Any], key: str) -> int:
     return value
 
 
-def _optional_positive_int(payload: Mapping[str, Any], key: str) -> int | None:
+def _optional_positive_int(payload: Mapping[str, object], key: str) -> int | None:
     """Read an optional positive integer field, refusing booleans and coercions."""
     value = payload.get(key)
     if value is None:
@@ -304,7 +304,7 @@ def _optional_positive_int(payload: Mapping[str, Any], key: str) -> int | None:
     return value
 
 
-def _optional_number(payload: Mapping[str, Any], key: str) -> float | None:
+def _optional_number(payload: Mapping[str, object], key: str) -> float | None:
     """Read an optional numeric field without coercing strings or booleans."""
     value = payload.get(key)
     if value is None:

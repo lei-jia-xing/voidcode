@@ -18,7 +18,14 @@ from voidcode.core.plugins import PluginRuntime, PluginSource
 from voidcode.core.services import RuntimeServices
 from voidcode.core.storage.store import SqliteStore
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceReadRequest
+from voidcode.sdk.resources import (
+    ResourceContractError,
+    ResourceEnumRequest,
+    ResourceReadRequest,
+    ResourceSearchRequest,
+    ResourceUnavailable,
+    ResourceUnsupported,
+)
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 FILES_ROOT = Path("src/voidcode/plugins/files").resolve()
@@ -27,7 +34,20 @@ _MEMO_PLUGIN = """\
 from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReader, ResourceReaderServices, ResourceReadRequest
+from voidcode.sdk.resources import (
+    ResourceEnumEntry,
+    ResourceEnumPage,
+    ResourceEnumRequest,
+    ResourcePage,
+    ResourceReadCaller,
+    ResourceReadRequest,
+    ResourceReader,
+    ResourceReaderServices,
+    ResourceSchemeCaps,
+    ResourceSearchMatch,
+    ResourceSearchPage,
+    ResourceSearchRequest,
+)
 from voidcode.sdk.services import QueryUnavailable
 from voidcode.sdk.tools import OutputBounds, TextOutput
 
@@ -46,16 +66,98 @@ def memo_handler(request: ResourceReadRequest, caller: ResourceReadCaller, servi
         raise QueryUnavailable("peer query gone")
     state, version = services.get_state("session")
     assert services.owner == "memo", services.owner
-    assert caller.session_id == "session-resource"
     return ResourcePage(
         output=TextOutput(f"memo {name} v{version} state={state}", bounds=OutputBounds()),
         body={"path": request.uri, "type": "memo", "name": name},
     )
 
 
+def memo_enumerate(request: ResourceEnumRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceEnumPage | None:
+    if request.uri == "memo://missing":
+        return None
+    if request.uri == "memo://cancel-reset":
+        signal = caller.abort_signal
+        assert signal is not None and signal.cancelled
+        signal.set_cancelled(False)
+        assert signal.cancelled
+    if request.uri == "memo://boom":
+        raise RuntimeError("memo enumeration exploded")
+    if request.uri == "memo://badshape":
+        return {"not": "a page"}  # type: ignore[return-value]
+    if request.uri == "memo://outside":
+        return ResourceEnumPage((ResourceEnumEntry("other://hidden"),), next_offset=None)
+    if request.uri == "memo://too-many":
+        return ResourceEnumPage(
+            entries=(ResourceEnumEntry("memo://first"), ResourceEnumEntry("memo://second")),
+            next_offset=request.offset + 2,
+        )
+    if request.uri == "memo://stuck":
+        return ResourceEnumPage(entries=(), next_offset=request.offset)
+    if request.uri == "memo://empty":
+        return ResourceEnumPage(entries=(), next_offset=None, total_count=0)
+
+    if request.uri == "memo://foreign-session":
+        services.read_session_history("session-other")
+    _state, version = services.get_state("session")
+    return ResourceEnumPage(
+        entries=(ResourceEnumEntry(uri=f"memo://{caller.session_id}", label=f"{services.owner}-v{version}"),),
+        next_offset=None,
+        total_count=1,
+    )
+
+
+def memo_search(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
+    if request.uri == "memo://missing":
+        return None
+    if request.uri == "memo://boom":
+        raise RuntimeError("memo search exploded")
+    if request.uri == "memo://badshape":
+        return {"not": "a page"}  # type: ignore[return-value]
+    if request.uri == "memo://outside":
+        return ResourceSearchPage((ResourceSearchMatch("other://hidden", "hidden"),), next_offset=None)
+    if request.uri == "memo://too-many":
+        return ResourceSearchPage(
+            matches=(
+                ResourceSearchMatch("memo://first", "first"),
+                ResourceSearchMatch("memo://second", "second"),
+            ),
+            next_offset=request.offset + 2,
+        )
+    if request.uri == "memo://stuck":
+        return ResourceSearchPage(matches=(), next_offset=request.offset)
+
+    return ResourceSearchPage(
+        matches=(ResourceSearchMatch(uri=f"memo://{caller.session_id}", text=f"{request.pattern} in {caller.session_id}", line=1),),
+        next_offset=None,
+    )
+
+
+def plain_handler(request, caller, services):
+    return None
+
+
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     del config
-    return Plugin(resource_readers=(ResourceReader("memo", memo_handler),))
+    return Plugin(
+        resource_readers=(
+            ResourceReader(
+                scheme="memo",
+                handler=memo_handler,
+                capabilities=ResourceSchemeCaps(
+                    scheme="memo",
+                    enumerable=True,
+                    searchable=True,
+                    line_paging=False,
+                    byte_paging=False,
+                    inventory_uri="memo://",
+                    detail="session-scoped memo resources",
+                ),
+                enumerate=memo_enumerate,
+                search=memo_search,
+            ),
+            ResourceReader("plain", plain_handler),
+        )
+    )
 """
 
 
@@ -113,11 +215,139 @@ def _spill(harness, data: bytes, *, media_type: str = "text/plain"):
         runtime._revoke_lease(lease)
 
 
+def _open_reader_services(runtime: PluginRuntime, context: ToolContext, invocation_id: str):
+    lease = runtime._open_lease(
+        owner="memo",
+        session_id=context.session_id,
+        run_id=context.run_id,
+        invocation_id=invocation_id,
+        readonly=True,
+        actor=context.actor,
+        internal_work=False,
+    )
+    return lease, RuntimeServices(runtime, lease)
+
+
 def test_third_party_scheme_reads_through_unmodified_read_with_owner_state(harness) -> None:
     result = _read(harness, "memo://hello")
     assert isinstance(result, ToolSuccess)
     assert "memo hello v0 state=None" in result.output.text  # type: ignore[union-attr]
     assert result.coverage == ()
+
+
+def test_capability_discovery_enumeration_and_search_are_caller_scoped(harness) -> None:
+    runtime, store, context = harness
+    store.create_session("session-other", str(context.workspace), context.revision_id)
+    capabilities = runtime.resource_capabilities()
+    assert tuple(caps.scheme for caps in capabilities) == ("memo",)
+    assert capabilities[0].inventory_uri == "memo://"
+
+    lease, services = _open_reader_services(runtime, context, "inv-resource-discovery")
+    try:
+        assert services.resource_capabilities() == capabilities
+        page = services.enumerate_resource(ResourceEnumRequest(uri="memo://scope", limit=10))
+        assert page is not None and len(page.entries) == 1
+        assert page.entries[0].uri == "memo://session-resource"
+        assert page.entries[0].label == "memo-v0"
+        matches = services.search_resource(ResourceSearchRequest(uri="memo://scope", pattern="needle"))
+        assert matches is not None and len(matches.matches) == 1
+        assert matches.matches[0].uri == "memo://session-resource"
+        assert matches.matches[0].text == "needle in session-resource"
+        with pytest.raises(PermissionError, match="only for this session"):
+            services.enumerate_resource(ResourceEnumRequest(uri="memo://foreign-session"))
+    finally:
+        runtime._revoke_lease(lease)
+
+    other_context = ToolContext(
+        workspace=context.workspace,
+        session_id="session-other",
+        run_id="run-other",
+        invocation_id="inv-other",
+        revision_id=context.revision_id,
+        actor="model",
+    )
+    other_lease, other_services = _open_reader_services(runtime, other_context, "inv-resource-discovery-other")
+    try:
+        page = other_services.enumerate_resource(ResourceEnumRequest(uri="memo://scope"))
+        assert page is not None and page.entries[0].uri == "memo://session-other"
+        matches = other_services.search_resource(ResourceSearchRequest(uri="memo://scope", pattern="needle"))
+        assert matches is not None and matches.matches[0].uri == "memo://session-other"
+    finally:
+        runtime._revoke_lease(other_lease)
+
+
+def test_resource_reader_cannot_clear_caller_cancellation(harness) -> None:
+    runtime, _store, context = harness
+    lease, services = _open_reader_services(runtime, context, "inv-resource-cancel")
+    try:
+        cancel_event = runtime.cancel_event_for(lease)
+        cancel_event.set()
+        page = services.enumerate_resource(ResourceEnumRequest(uri="memo://cancel-reset"))
+        assert page is not None
+        assert cancel_event.is_set()
+    finally:
+        runtime._revoke_lease(lease)
+
+def test_resource_enumeration_and_search_preserve_failure_distinctions(harness) -> None:
+    runtime, _store, context = harness
+    with pytest.raises(ResourceUnavailable):
+        runtime.enumerate_resource(ResourceEnumRequest(uri="unknown://scope"), context=context)
+    with pytest.raises(ResourceUnsupported):
+        runtime.enumerate_resource(ResourceEnumRequest(uri="plain://scope"), context=context)
+    with pytest.raises(ResourceUnavailable):
+        runtime.search_resource(ResourceSearchRequest(uri="unknown://scope", pattern="x"), context=context)
+    with pytest.raises(ResourceUnsupported):
+        runtime.search_resource(ResourceSearchRequest(uri="plain://scope", pattern="x"), context=context)
+    with pytest.raises(ResourceUnsupported, match="line paging"):
+        runtime.read_resource(ResourceReadRequest(uri="memo://scope", offset=2), context=context)
+    with pytest.raises(ResourceUnsupported, match="byte paging"):
+        runtime.read_resource(ResourceReadRequest(uri="memo://scope", byte_offset=0), context=context)
+
+    assert runtime.enumerate_resource(ResourceEnumRequest(uri="memo://missing"), context=context) is None
+    empty = runtime.enumerate_resource(ResourceEnumRequest(uri="memo://empty"), context=context)
+    assert empty is not None and empty.entries == () and empty.total_count == 0
+    with pytest.raises(RuntimeError, match="memo enumeration exploded"):
+        runtime.enumerate_resource(ResourceEnumRequest(uri="memo://boom"), context=context)
+    with pytest.raises(ResourceContractError, match="ResourceEnumPage"):
+        runtime.enumerate_resource(ResourceEnumRequest(uri="memo://badshape"), context=context)
+    with pytest.raises(ResourceContractError, match="outside its scheme"):
+        runtime.enumerate_resource(ResourceEnumRequest(uri="memo://outside"), context=context)
+
+    assert runtime.search_resource(ResourceSearchRequest(uri="memo://missing", pattern="x"), context=context) is None
+    with pytest.raises(RuntimeError, match="memo search exploded"):
+        runtime.search_resource(ResourceSearchRequest(uri="memo://boom", pattern="x"), context=context)
+    with pytest.raises(ResourceContractError, match="ResourceSearchPage"):
+        runtime.search_resource(ResourceSearchRequest(uri="memo://badshape", pattern="x"), context=context)
+    with pytest.raises(ResourceContractError, match="outside its scheme"):
+        runtime.search_resource(ResourceSearchRequest(uri="memo://outside", pattern="x"), context=context)
+
+
+def test_resource_enumeration_rejects_over_requested_item_count(harness) -> None:
+    runtime, _store, context = harness
+    request = ResourceEnumRequest(uri="memo://too-many", limit=1)
+    with pytest.raises(ResourceContractError, match="requested limit"):
+        runtime.enumerate_resource(request, context=context)
+
+
+def test_resource_search_rejects_over_requested_item_count(harness) -> None:
+    runtime, _store, context = harness
+    request = ResourceSearchRequest(uri="memo://too-many", pattern="needle", limit=1)
+    with pytest.raises(ResourceContractError, match="requested limit"):
+        runtime.search_resource(request, context=context)
+
+
+def test_resource_enumeration_rejects_non_advancing_cursor(harness) -> None:
+    runtime, _store, context = harness
+    request = ResourceEnumRequest(uri="memo://stuck", offset=2)
+    with pytest.raises(ResourceContractError, match="non-advancing"):
+        runtime.enumerate_resource(request, context=context)
+
+
+def test_resource_search_rejects_non_advancing_cursor(harness) -> None:
+    runtime, _store, context = harness
+    request = ResourceSearchRequest(uri="memo://stuck", pattern="needle", offset=2)
+    with pytest.raises(ResourceContractError, match="non-advancing"):
+        runtime.search_resource(request, context=context)
 
 
 def test_duplicate_scheme_admission_rejected_naming_both_owners(tmp_path: Path) -> None:

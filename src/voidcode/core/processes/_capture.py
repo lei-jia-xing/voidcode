@@ -6,7 +6,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import BinaryIO, Final
 
 from voidcode.sdk.services import ArtifactReference, ProcessFailure, ProcessStream, RawStreamCapture
 
@@ -171,7 +171,7 @@ class _RawCapturePair:
         self._captures = None
 
 
-def _write_stdin(process: subprocess.Popen[Any], payload: bytes | None) -> None:
+def _write_stdin(process: subprocess.Popen[bytes], payload: bytes | None) -> None:
     if payload is None or process.stdin is None:
         return
     try:
@@ -187,7 +187,7 @@ def _write_stdin(process: subprocess.Popen[Any], payload: bytes | None) -> None:
 
 
 def _read_stream(
-    pipe: Any,
+    pipe: BinaryIO,
     capture: _StreamCapture | _RawStreamCapture,
     stream_name: ProcessStream,
     errors: list[BaseException],

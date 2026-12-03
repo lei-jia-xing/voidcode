@@ -137,6 +137,7 @@ class CoreLocalClient(SessionClient):
             error=result.error,
             pending_approval=result.pending_approval,
             pending_ask=result.pending_ask,
+            pending_composition=result.pending_composition,
             stop_cause=result.stop_cause,
             budget_exhaustion=result.budget_exhaustion,
         )

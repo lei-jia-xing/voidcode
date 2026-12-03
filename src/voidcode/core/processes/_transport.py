@@ -11,7 +11,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 from voidcode.sdk.services import ProcessHandle
 
@@ -24,7 +24,7 @@ _MAX_LIVE_BUFFER_BYTES = 16 * 1024 * 1024
 class _LiveStdio:
     def __init__(
         self,
-        process: subprocess.Popen[Any],
+        process: subprocess.Popen[bytes],
         stdout_spool: BinaryIO,
         write: Callable[[bytes, threading.Event | None], int],
         close_input: Callable[[], None],

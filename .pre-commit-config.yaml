@@ -10,8 +10,15 @@ repos:
   - repo: local
     hooks:
       - id: ruff
-        name: ruff check
-        entry: uv run ruff check --fix .
+        name: ruff check (non-tests)
+        entry: uv run ruff check --fix src scripts examples
+        language: system
+        pass_filenames: false
+        types_or: [python, pyi]
+
+      - id: ruff-tests
+        name: ruff check (tests)
+        entry: uv run ruff check --fix tests
         language: system
         pass_filenames: false
         types_or: [python, pyi]

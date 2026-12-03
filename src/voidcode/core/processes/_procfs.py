@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
 
 
 def process_start_identity(pid: int) -> str:
@@ -26,7 +25,7 @@ def process_start_identity(pid: int) -> str:
     return fields[19] if len(fields) > 19 else ""
 
 
-def _kill_group(process: subprocess.Popen[Any], sig: int) -> None:
+def _kill_group(process: subprocess.Popen[bytes], sig: int) -> None:
     """Signal the whole group the child opened for itself, then the child itself."""
     if os.name == "posix":
         try:

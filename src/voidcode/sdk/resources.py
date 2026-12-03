@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 
 from .json_values import own_json_object
-from .tools import AttachmentOutput, CompositeOutput, TextOutput
+from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOutput
 
 if TYPE_CHECKING:
     from .provider import ProviderAbortSignal
@@ -39,14 +40,32 @@ class ResourceProcessStatus:
 _READER_SCHEME_PATTERN = re.compile(r"^[a-z][a-z0-9+.-]*$")
 _URI_SCHEME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 
+MAX_RESOURCE_PAGE_ITEMS: Final[int] = 200
+MAX_RESOURCE_PAGE_BYTES: Final[int] = TOOL_OUTPUT_BYTES - 4096
+
+
+def _bounded_resource_items[T](items: Iterable[T], *, name: str) -> tuple[T, ...]:
+    bounded = tuple(islice(items, MAX_RESOURCE_PAGE_ITEMS + 1))
+    if len(bounded) > MAX_RESOURCE_PAGE_ITEMS:
+        raise ValueError(f"{name} exceeds the {MAX_RESOURCE_PAGE_ITEMS}-item resource page limit")
+    return bounded
+
+
+def _validate_resource_text_payload(values: Iterable[str], *, name: str) -> None:
+    byte_count = 0
+    for value in values:
+        byte_count += len(value.encode("utf-8"))
+        if byte_count > MAX_RESOURCE_PAGE_BYTES:
+            raise ValueError(f"{name} exceeds the {MAX_RESOURCE_PAGE_BYTES}-byte UTF-8 resource payload limit")
+
 
 class ResourceContractError(ValueError):
     """A reader answered, but its page violated the resource contract.
 
-    Raised by the runtime dispatcher when a handler returns the wrong shape
-    (not a ``ResourcePage`` or ``None``, wrong output type, non-object body).
-    Handler bugs and backend failures surface as their own exceptions, never
-    as this error; ``None`` means "no such resource", never malformed.
+    Raised by the runtime dispatcher when a handler returns the wrong page
+    shape, or when enumeration/search returns a URI outside the requested
+    scheme. Handler bugs and backend failures surface as their own exceptions;
+    ``None`` means "no such resource or scope", never malformed.
     """
 
 
@@ -153,7 +172,7 @@ class ResourceSchemeCaps:
 
 @dataclass(frozen=True, slots=True)
 class ResourceEnumRequest:
-    """One enumeration of a scope URI plus a 1-based match cursor."""
+    """One bounded enumeration of a scope URI plus a 1-based match cursor."""
 
     uri: str
     offset: int = 1
@@ -167,13 +186,14 @@ class ResourceEnumRequest:
             raise ValueError(f"unsupported resource URI: {self.uri}")
         if type(self.offset) is not int or self.offset < 1:
             raise ValueError("resource enumerate offset must be a positive integer")
-        if self.limit is not None and (type(self.limit) is not int or self.limit < 1):
-            raise ValueError("resource enumerate limit must be a positive integer or None")
+        if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= MAX_RESOURCE_PAGE_ITEMS):
+            raise ValueError(f"resource enumerate limit must be between 1 and {MAX_RESOURCE_PAGE_ITEMS} or None")
+        _validate_resource_text_payload((self.uri,), name="resource enum request")
 
     @property
     def scheme(self) -> str:
         """The lowercased URI scheme used for runtime lookup."""
-        scheme, _, _ = self.uri.partition("://")
+        scheme, _, _rest = self.uri.partition("://")
         return scheme.lower()
 
 
@@ -192,6 +212,8 @@ class ResourceEnumEntry:
             raise ValueError(f"unsupported resource URI: {self.uri}")
         if self.label is not None and not isinstance(self.label, str):
             raise ValueError("resource enum entry label must be text or null")
+        values = (self.uri,) if self.label is None else (self.uri, self.label)
+        _validate_resource_text_payload(values, name="resource enum entry")
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,7 +225,7 @@ class ResourceEnumPage:
     total_count: int | None = None
 
     def __post_init__(self) -> None:
-        entries = tuple(self.entries)
+        entries = _bounded_resource_items(self.entries, name="resource enum page")
         object.__setattr__(self, "entries", entries)
         if any(not isinstance(entry, ResourceEnumEntry) for entry in entries):
             raise ValueError("resource enum page entries must be ResourceEnumEntry values")
@@ -211,11 +233,15 @@ class ResourceEnumPage:
             raise ValueError("resource enum page next_offset must be a positive integer or None")
         if self.total_count is not None and (type(self.total_count) is not int or self.total_count < 0):
             raise ValueError("resource enum page total_count must be a non-negative integer or None")
+        _validate_resource_text_payload(
+            (value for entry in entries for value in ((entry.uri,) if entry.label is None else (entry.uri, entry.label))),
+            name="resource enum page",
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class ResourceSearchRequest:
-    """One scoped pattern search plus a 1-based match cursor."""
+    """One scoped pattern search plus a bounded 1-based match cursor."""
 
     uri: str
     pattern: str
@@ -237,8 +263,9 @@ class ResourceSearchRequest:
                 raise ValueError(f"resource search {name} must be a boolean")
         if type(self.offset) is not int or self.offset < 1:
             raise ValueError("resource search offset must be a positive integer")
-        if self.limit is not None and (type(self.limit) is not int or self.limit < 1):
-            raise ValueError("resource search limit must be a positive integer or None")
+        if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= MAX_RESOURCE_PAGE_ITEMS):
+            raise ValueError(f"resource search limit must be between 1 and {MAX_RESOURCE_PAGE_ITEMS} or None")
+        _validate_resource_text_payload((self.uri, self.pattern), name="resource search request")
 
     @property
     def scheme(self) -> str:
@@ -268,6 +295,7 @@ class ResourceSearchMatch:
             raise ValueError("resource search match line must be a positive integer or None")
         if self.byte_offset is not None and (type(self.byte_offset) is not int or self.byte_offset < 0):
             raise ValueError("resource search match byte_offset must be a non-negative integer or None")
+        _validate_resource_text_payload((self.uri, self.text), name="resource search match")
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +307,7 @@ class ResourceSearchPage:
     truncated: bool = False
 
     def __post_init__(self) -> None:
-        matches = tuple(self.matches)
+        matches = _bounded_resource_items(self.matches, name="resource search page")
         object.__setattr__(self, "matches", matches)
         if any(not isinstance(match, ResourceSearchMatch) for match in matches):
             raise ValueError("resource search page matches must be ResourceSearchMatch values")
@@ -287,6 +315,10 @@ class ResourceSearchPage:
             raise ValueError("resource search page next_offset must be a positive integer or None")
         if type(self.truncated) is not bool:
             raise ValueError("resource search page truncated must be a boolean")
+        _validate_resource_text_payload(
+            (value for match in matches for value in (match.uri, match.text)),
+            name="resource search page",
+        )
 
 
 class ResourceUnsupported(ValueError):
@@ -359,10 +391,16 @@ class ResourceReader:
     """One ``scheme://`` namespace an admitted plugin serves.
 
     The handler runs synchronously inside the caller's invocation under a
-    provider-owner, read-only sub-lease. It returns a bounded page, or
-    ``None`` for "no such resource" (the caller renders a model-visible
-    failure). Unknown schemes never reach a handler; malformed pages raise
-    ``ResourceContractError`` from the dispatcher.
+    provider-owner, read-only sub-lease. Optional enumeration and search
+    handlers are discoverable through their matching capability declarations.
+    Keep their pages to at most ``MAX_RESOURCE_PAGE_ITEMS`` results and
+    ``MAX_RESOURCE_PAGE_BYTES`` aggregate UTF-8 bytes across URI/label/text
+    fields. Honor a request's smaller ``limit`` and advance ``next_offset``
+    beyond the requested cursor whenever more results remain.
+
+    A handler returns a bounded page, or ``None`` when the requested scope
+    does not exist. Unknown schemes raise ``ResourceUnavailable``; known
+    schemes without an optional capability raise ``ResourceUnsupported``.
     """
 
     scheme: str
@@ -381,3 +419,12 @@ class ResourceReader:
         for name in ("enumerate", "search"):
             if getattr(self, name) is not None and not callable(getattr(self, name)):
                 raise ValueError(f"resource reader {self.scheme!r} {name} must be callable or None")
+        if self.capabilities is None:
+            if self.enumerate is not None or self.search is not None:
+                raise ValueError(f"resource reader {self.scheme!r} enumeration and search handlers require capabilities")
+            return
+        if self.capabilities.scheme != self.scheme:
+            raise ValueError(f"resource reader {self.scheme!r} capabilities must declare the same scheme")
+        for capability, handler in (("enumerable", self.enumerate), ("searchable", self.search)):
+            if getattr(self.capabilities, capability) != (handler is not None):
+                raise ValueError(f"resource reader {self.scheme!r} {capability} capability must match its handler")

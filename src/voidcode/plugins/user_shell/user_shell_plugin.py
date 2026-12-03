@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from concurrent.futures import CancelledError
 from typing import ClassVar
 
 from pydantic import Field, ValidationError
@@ -11,7 +10,7 @@ from voidcode.capabilities.exec.shell_exec import SHELL_CAPTURE_BYTES, shell_arg
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult
+from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult, ProcessStream
 from voidcode.sdk.tools import ToolEffect
 
 from .user_shell import (
@@ -121,32 +120,17 @@ def _process_error_code(exc: BaseException) -> ShellErrorCode:
     }.get(exc.kind, ShellErrorCode.PROCESS_FAILED)
 
 
-def _spill_streams(
-    services: PluginServices, result: ProcessResult, *, cancelled: bool
-) -> tuple[ArtifactReference | None, ArtifactReference | None, BaseException | None]:
-    """Store captured streams once each; cancellation retains only the bounded preview."""
-    if cancelled:
-        return None, None, None
-    stdout_ref: ArtifactReference | None = None
-    stderr_ref: ArtifactReference | None = None
-    try:
-        stdout_ref = services.spill_artifact(result.stdout, media_type=_ARTIFACT_MIME)
-        stderr_ref = services.spill_artifact(result.stderr, media_type=_ARTIFACT_MIME)
-    except CancelledError as exc:
-        return None, None, exc
-    except Exception as exc:  # noqa: BLE001 - report a stable artifact failure, never a raw crash
-        return stdout_ref, stderr_ref, exc
-    return stdout_ref, stderr_ref, None
-
-
 def _preview_output(
     result: ProcessResult,
     *,
+    stdout: str,
+    stderr: str,
+    capture_limit_truncated: bool,
     cancelled: bool,
     stdout_ref: ArtifactReference | None,
     stderr_ref: ArtifactReference | None,
 ) -> tuple[str, bool]:
-    preview, preview_truncated = preview_text(result.stdout, result.stderr)
+    preview, preview_truncated = preview_text(stdout, stderr)
     lines: list[str] = []
     if cancelled:
         lines.append("command cancelled")
@@ -154,7 +138,7 @@ def _preview_output(
         lines.append("command timed out")
     if preview:
         lines.append(preview)
-    if result.truncated:
+    if capture_limit_truncated:
         lines.append(CAPTURE_TRUNCATION_MARKER.lstrip("\n"))
     if preview_truncated:
         marker = f"[preview truncated at {PREVIEW_BYTES} bytes"
@@ -224,26 +208,62 @@ class ShellCommand(PydanticCommand[_ShellCommandArgs]):
         except RuntimeError:
             return _failure(ShellErrorCode.WORKSPACE_UNAVAILABLE, data=_base_data(command, timeout))
 
+        preview_buffer_limit = PREVIEW_BYTES * 2 + 4
+        preview_raw: dict[ProcessStream, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+
+        def collect_preview(stream: ProcessStream, chunk: bytes) -> None:
+            buffer = preview_raw[stream]
+            remaining = preview_buffer_limit - len(buffer)
+            if remaining > 0:
+                buffer.extend(chunk[:remaining])
+
         try:
             result = services.run_process(
                 shell_argv(command),
                 cwd=workspace,
                 timeout_seconds=timeout,
                 max_output_bytes=SHELL_CAPTURE_BYTES,
+                on_output=collect_preview,
+                raw_capture=True,
+                raw_media_type=_ARTIFACT_MIME,
             )
         except Exception as exc:  # noqa: BLE001 - stable code/guidance: the process may have run
             code = _process_error_code(exc)
             return _failure(code, data=_base_data(command, timeout), detail=_bounded_detail(exc))
 
+        stdout_capture, stderr_capture = result.raw
+        stdout_ref = stdout_capture.artifact
+        stderr_ref = stderr_capture.artifact
+        artifact_error: BaseException | None = None
+        if stdout_capture.capture_error is not None:
+            message = stdout_capture.capture_error
+            _kind, separator, detail = message.partition(": ")
+            artifact_error = OSError(detail if separator and detail else message)
+            stdout_ref = None
+        elif stderr_capture.capture_error is not None:
+            message = stderr_capture.capture_error
+            _kind, separator, detail = message.partition(": ")
+            artifact_error = OSError(detail if separator and detail else message)
+            stderr_ref = None
+
         cancelled = result.cancelled or _abort_cancelled(invocation)
-        stdout_ref, stderr_ref, artifact_error = _spill_streams(services, result, cancelled=cancelled)
-        if isinstance(artifact_error, CancelledError):
-            cancelled = True
+        if cancelled:
             stdout_ref = stderr_ref = None
             artifact_error = None
 
+        capture_truncated = result.truncated
+        capture_limit_truncated = result.capture_issue is not None or any(
+            capture.bytes_dropped > 0 and capture.capture_error is None for capture in result.raw
+        )
+        preview_streams = {
+            stream: bytes(buffer).decode("utf-8", errors="replace").replace("\r\n", "\n")
+            for stream, buffer in preview_raw.items()
+        }
         output, preview_truncated = _preview_output(
             result,
+            stdout=preview_streams["stdout"],
+            stderr=preview_streams["stderr"],
+            capture_limit_truncated=capture_limit_truncated,
             cancelled=cancelled,
             stdout_ref=stdout_ref,
             stderr_ref=stderr_ref,
@@ -253,7 +273,7 @@ class ShellCommand(PydanticCommand[_ShellCommandArgs]):
             {
                 "exit_code": result.exit_code,
                 "duration_seconds": result.duration_ms / 1000,
-                "capture_truncated": result.truncated,
+                "capture_truncated": capture_truncated,
                 "preview_truncated": preview_truncated,
                 "timed_out": result.timed_out,
                 "cancelled": cancelled,

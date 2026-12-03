@@ -7,7 +7,9 @@
   - `capabilities/images.py` 接入 Pillow 共享栅格检查与 Kitty PNG 转码：`capabilities/files/read_tool.py` 在发布前执行容器完整性校验（`verify=True`）及尺寸/像素/体积护栏（`MAX_RASTER_DIMENSION` / `MAX_RASTER_PIXELS` / `MAX_RASTER_BYTES`），拒绝损坏图像与解压炸弹并避免延迟失败；`tui/artifact_viewer.py` 支持 PNG/JPEG/WebP/GIF（含 EXIF 方向校正）的 Kitty Graphics 预览并保留原字节外部打开。
 - [x] **删除没有边界依据的 PREVIEW/MAX，以及同一数据链路的重复截断。**
   - `ast_grep_tool.py` 删除固定 `_MATCH_PREVIEW_LIMIT = 50`，改为按 `TOOL_OUTPUT_BYTES` 留出字节余量动态打包；成功结果保留过滤后 `native_jsonl` artifact URI，零匹配不再产生空 artifact，进程输出超限/超时/取消时返回带 partial artifact 的 typed failure 而不是丢弃结果或伪称完整。`user_shell_plugin` 事件载荷移除第三份冗余 `"output"` 拷贝（保留 `stdout`/`stderr` 与 `record`）。
-- [ ] **提供面向模型的持久 Python `eval`，而不只是 shell 的另一层包装。**
+- [x] **Provide a model-facing persistent Python `eval`, distinct from shell execution.**
+  - The bundled tool is `EXECUTE`-governed and never replayed; cell source runs only in a generation-owned process, using the configured sandbox when present and running unconfined otherwise. Nested `tool(name, arguments)` requests re-enter Core with captured/current visibility intersected with the draft allowlist.
+  - JSON-safe namespace values persist per session/namespace; volatile values are reported and are not restored after restart. Recovery settles interrupted cells without re-executing their source.
 - [ ] **让 URI 成为跨工具的资源身份，而不只是一条 `read` 特例。**
 - [ ] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
   - [x] `subagents` 提供可供客户端渲染的实时子任务状态投影（`SubagentStatusView`，含运行/审批/排队/失败状态、最近活动、已用时间 `elapsed_ms` 及 `Alt+A monitor` 入口）。

@@ -210,6 +210,9 @@ class Core(
             if recovered:
                 recovered_summary = ", ".join(f"{sid}:{status}" for sid, status in recovered)
                 logger.warning("startup recovered %d claimed wakeup run(s): %s", len(recovered), recovered_summary)
+            # A parked composition's Python frame belongs to its old generation. Adopt a committed
+            # result or interrupt it before replaying facts; never replay the frame after restart.
+            self.recover_foreground_compositions()
             # Deliver recovered run-finished facts (and every other unsettled fact) only after
             # recovery has appended its exactly-once interruption events.
             self._fact_delivery.replay_pending()

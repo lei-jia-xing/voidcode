@@ -11,7 +11,6 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.services import ProcessFailure, ProcessResult, ProcessStream, RawStreamCapture
@@ -38,9 +37,9 @@ class _GroupTable:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._groups: dict[int, subprocess.Popen[Any]] = {}
+        self._groups: dict[int, subprocess.Popen[bytes]] = {}
 
-    def add(self, process: subprocess.Popen[Any]) -> None:
+    def add(self, process: subprocess.Popen[bytes]) -> None:
         with self._lock:
             self._groups[process.pid] = process
 
@@ -52,7 +51,7 @@ class _GroupTable:
         with self._lock:
             return len(self._groups)
 
-    def take_all(self) -> list[subprocess.Popen[Any]]:
+    def take_all(self) -> list[subprocess.Popen[bytes]]:
         with self._lock:
             processes = list(self._groups.values())
             self._groups.clear()
@@ -445,7 +444,7 @@ def _reap_stage(stage: Path) -> None:
         pass
 
 
-def stop_process(process: subprocess.Popen[Any], *, drain_until: float) -> None:
+def stop_process(process: subprocess.Popen[bytes], *, drain_until: float) -> None:
     """Signal the group, escalating to SIGKILL, without ever blocking past the drain budget."""
     _kill_group(process, signal.SIGTERM)
     if _wait_exit(process, drain_until):
@@ -454,7 +453,7 @@ def stop_process(process: subprocess.Popen[Any], *, drain_until: float) -> None:
     _wait_exit(process, drain_until)
 
 
-def _wait_exit(process: subprocess.Popen[Any], drain_until: float) -> bool:
+def _wait_exit(process: subprocess.Popen[bytes], drain_until: float) -> bool:
     while process.poll() is None:
         if time.monotonic() >= drain_until:
             return False

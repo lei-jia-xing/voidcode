@@ -13,7 +13,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,10 +21,11 @@ import pytest
 import uvicorn
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.storage.store import SqliteStore
+from voidcode.core.storage.store import SqliteStore, StoredEvent
 from voidcode.sdk import SessionClient
 from voidcode.sdk.client import CoreClientError, ResumeSpec, RunSpec
 from voidcode.transport.http import create_core_app
@@ -39,10 +40,9 @@ _DISABLED_PLUGINS = (
     "compaction",
     "cron",
     "subagents",
+    "eval",
     "exec",
     "files",
-    "goal",
-    "hooks",
     "lsp",
     "mcp",
     "plan",
@@ -69,6 +69,29 @@ def _replies() -> list[dict[str, object]]:
             finish="tool_calls",
         ),
         openai_response(message={"role": "assistant", "content": "tally updated"}, finish="stop"),
+    ]
+
+
+def _eval_replies() -> list[dict[str, object]]:
+    first_cell = (
+        "import time\n"
+        "counter = globals().get('counter', 0) + 1\n"
+        "time.sleep(0.15)\n"
+        "value = tool('read', {'path': 'value.txt'})\n"
+        "print('counter', counter)"
+    )
+    second_cell = "print('counter', counter)"
+    return [
+        openai_response(
+            message={"role": "assistant", "content": None, "tool_calls": [_call("eval-1", "eval", cell_source=first_cell, tool_allowlist=["read"])]},
+            finish="tool_calls",
+        ),
+        openai_response(message={"role": "assistant", "content": "first cell done"}, finish="stop"),
+        openai_response(
+            message={"role": "assistant", "content": None, "tool_calls": [_call("eval-2", "eval", cell_source=second_cell)]},
+            finish="tool_calls",
+        ),
+        openai_response(message={"role": "assistant", "content": "second cell done"}, finish="stop"),
     ]
 
 
@@ -107,9 +130,15 @@ def _configure(
     *,
     approval_mode: str = "yolo",
     enable_files: bool = False,
+    enable_eval: bool = False,
 ) -> None:
     workspace.mkdir(parents=True, exist_ok=True)
-    disabled = {name: {"enabled": False} for name in _DISABLED_PLUGINS if not (enable_files and name == "files")}
+    disabled = {
+        name: {"enabled": False} for name in _DISABLED_PLUGINS if not ((enable_files and name == "files") or (enable_eval and name == "eval"))
+    }
+    plugins: dict[str, object] = {**disabled, "tally-counter": {"path": str(plugin)}}
+    if enable_eval:
+        plugins["eval"] = {"enabled": True}
     (workspace / "voidcode.toml").write_text(
         dumps_toml(
             {
@@ -117,7 +146,7 @@ def _configure(
                 "model": {"model": "endpoint/test-model"},
                 "policy": {"approval_mode": approval_mode},
                 "providers": {"endpoint": {"api_key": "loopback-test-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-                "plugins": {**disabled, "tally-counter": {"path": str(plugin)}},
+                "plugins": plugins,
             }
         ),
         encoding="utf-8",
@@ -222,6 +251,14 @@ def _stored_total(state: Path, session_id: str) -> int | None:
     return total
 
 
+def _stored_events(state: Path, session_id: str) -> tuple[StoredEvent, ...]:
+    store = SqliteStore(state / "voidcode.db")
+    try:
+        return store.events(session_id)
+    finally:
+        store.close()
+
+
 def test_command_mutates_durable_state_and_stale_revision_has_no_effect(
     arm_client: tuple[str, SessionClient, Path, Path],
 ) -> None:
@@ -305,6 +342,103 @@ def test_root_budget_grant_and_resume_cross_local_and_rpc_clients(
     )
     assert resumed.status == "completed", resumed.error
     assert _stored_total(state, session.session_id) == 5
+
+
+@pytest.mark.parametrize("arm", ["local", "remote"])
+def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: str, tmp_path: Path) -> None:
+    from voidcode.core.events import EventType
+    from voidcode.sdk.client import RunResult
+    from voidcode.sdk.codec import decode_tool_result
+    from voidcode.sdk.tools import TextOutput, ToolSuccess
+
+    plugin = tmp_path / "tally-counter"
+    shutil.copytree(_EXAMPLE, plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    with _provider(_eval_replies()) as server:
+        _configure(workspace, server, plugin, approval_mode="ask", enable_files=True, enable_eval=True)
+        (workspace / "value.txt").write_text("governed read\n", encoding="utf-8")
+        with _client(arm, workspace, state) as client:
+            session = client.create_session("eval-session")
+
+            def run_approved_cell(prompt: str) -> tuple[str, RunResult]:
+                parked = client.run(session.session_id, RunSpec(prompt=prompt))
+                assert parked.status == "waiting" and parked.pending_approval is not None
+                approved = client.resume(
+                    session.session_id,
+                    ResumeSpec(approval_request_id=str(parked.pending_approval["request_id"]), decision="allow"),
+                )
+                assert approved.status == "waiting" and approved.pending_composition is not None
+                decoded = RunResult.from_payload(approved.as_payload())
+                assert decoded.pending_composition == approved.pending_composition
+                composition_id = approved.pending_composition.get("composition_id")
+                assert isinstance(composition_id, str) and composition_id
+                return composition_id, approved
+
+            def completed_eval_events() -> list[StoredEvent]:
+                return [
+                    event
+                    for event in _stored_events(state, session.session_id)
+                    if event.event_type == EventType.TOOL_COMPLETED
+                    and isinstance(event.payload.get("call"), Mapping)
+                    and event.payload["call"].get("tool_name") == "eval"
+                ]
+
+            def wait_for_eval_count(count: int) -> list[StoredEvent]:
+                wait_for(
+                    lambda: (
+                        len(completed_eval_events()) >= count
+                        and len([event for event in _stored_events(state, session.session_id) if event.event_type == EventType.COMPOSITION_SETTLED])
+                        >= count
+                    ),
+                    what=f"{count} settled eval cells",
+                )
+                return completed_eval_events()
+
+            def finish_parent_turn() -> None:
+                if client.get_session(session.session_id).status == "waiting":
+                    continued = client.resume(session.session_id, ResumeSpec())
+                    assert continued.status == "completed", continued.error
+                wait_for(
+                    lambda: client.get_session(session.session_id).status == "completed",
+                    what="eval parent turn completion",
+                )
+
+            first_id, first_result = run_approved_cell("run the first Python cell")
+            first_events = wait_for_eval_count(1)
+            assert first_result.pending_composition is not None
+            first_request = next(
+                event
+                for event in _stored_events(state, session.session_id)
+                if event.event_type == EventType.COMPOSITION_REQUESTED and event.payload.get("composition_id") == first_id
+            )
+            assert first_request.payload["tool_name"] == "eval"
+            first_tool = decode_tool_result(first_events[0].payload["result"])
+            assert isinstance(first_tool, ToolSuccess) and isinstance(first_tool.output, TextOutput)
+            assert "counter 1" in first_tool.output.text
+            nested_reads = [
+                event
+                for event in _stored_events(state, session.session_id)
+                if event.event_type == EventType.TOOL_COMPLETED
+                and isinstance(event.payload.get("call"), Mapping)
+                and event.payload["call"].get("tool_name") == "read"
+            ]
+            assert len(nested_reads) == 1
+
+            finish_parent_turn()
+            second_id, second_result = run_approved_cell("inspect the persistent namespace")
+            second_events = wait_for_eval_count(2)
+            assert second_result.pending_composition is not None
+            second_request = next(
+                event
+                for event in _stored_events(state, session.session_id)
+                if event.event_type == EventType.COMPOSITION_REQUESTED and event.payload.get("composition_id") == second_id
+            )
+            assert second_request.payload["tool_name"] == "eval"
+            second_tool = decode_tool_result(second_events[1].payload["result"])
+            assert isinstance(second_tool, ToolSuccess) and isinstance(second_tool.output, TextOutput)
+            assert "counter 1" in second_tool.output.text
+            assert len(nested_reads) == 1
+            finish_parent_turn()
 
 
 def test_stream_frames_carry_typed_transcript(arm_client: tuple[str, SessionClient, Path, Path]) -> None:

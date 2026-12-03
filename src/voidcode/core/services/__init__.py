@@ -20,6 +20,7 @@ from ._lease import ServiceLease
 from ._processes import ProcessServices
 from ._reader_view import ResourceReaderServicesView
 from ._reads import ReadServices
+from ._resource_dispatch import ResourceDispatchServices
 from ._session import SessionServices
 from ._state import StateServices
 from ._tool_source_view import ToolSourceServicesView
@@ -37,6 +38,7 @@ class RuntimeServices(
     WakeupServices,
     ChildServices,
     BackgroundServices,
+    ResourceDispatchServices,
     InvocationServices,
     ServiceLease,
 ):

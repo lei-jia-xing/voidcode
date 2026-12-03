@@ -168,6 +168,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._lifecycle_hooks = {}
         self._observers = []
         self._background_actions = {}
+        self._foreground_compositions = {}
         self._state_deactivators = {}
         self._queries = {}
         self._resource_readers = {}

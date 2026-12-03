@@ -89,6 +89,7 @@ class LeaseIdentity:
     origin_visible_tools: tuple[str, ...] | None = None
     origin_readonly: bool | None = None
     background_action_id: str | None = None
+    foreground_composition_id: str | None = None
     actor: str = "model"
     #: Hook leases cannot start nested work.
     hook: bool = False

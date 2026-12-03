@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
     from voidcode.sdk.commands import Command, CommandDescriptor
+    from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.plugin import Plugin, PluginQueryCaller, StateSchema, StateScope
     from voidcode.sdk.provider import ProviderAbortSignal, TurnProvider
-    from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReaderServices, ResourceReadRequest
+    from voidcode.sdk.resources import ResourceReader
     from voidcode.sdk.services import (
         BackgroundContext,
         CancelSubtreeReceipt,
@@ -101,9 +102,10 @@ class PluginRuntimeState:
     _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
     _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]
     _background_actions: dict[str, Callable[[BackgroundContext], None]]
+    _foreground_compositions: dict[str, Callable[[ForegroundContext], None]]
     _state_deactivators: dict[str, Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]]]
     _queries: dict[str, tuple[Callable[[Mapping[str, object], PluginQueryCaller], Mapping[str, object] | None], str]]
-    _resource_readers: dict[str, tuple[Callable[[ResourceReadRequest, ResourceReadCaller, ResourceReaderServices], ResourcePage | None], str]]
+    _resource_readers: dict[str, tuple[ResourceReader, str]]
     _plugins: list[Plugin]
     _plugin_ids: list[str]
     _plugin_states: dict[str, StateSchema]

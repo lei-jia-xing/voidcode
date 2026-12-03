@@ -279,6 +279,14 @@ never reconstruct a cursor from trimmed display text.
   - `read_child_snapshot(child_session_id)` exposes only a visible descendant's current `DescendantNode`, its latest eligible committed output, and the newest committed terminal fact's exact `TerminalRunCapture` (run id, the fact's event sequence, status, capture kind, reference/preview, and capture causes). `terminal_run` is not filtered by eligibility and may name a different run than `latest_outcome`; its diagnostics are never attached to a prior publication. Nonexistent and out-of-scope ids both return `None`; reads never join, acknowledge completion notices, send, cancel, or replay work. Inline committed output is materialized as a deduplicated immutable text artifact for normal resource paging; the child fact and join result remain unchanged.
   - `list_processes()` and `read_process_output()` are scoped to both the reader owner and caller session. `ResourceProcessStatus` omits backing paths; output is a bounded `ProcessOutput` whose captured-file `eof` is independent of `running`. The resource view has no process-control method and does not bind a service to read cancellation or stage process effects.
   - Agent output pages continue through immutable `artifact://` references. Process output is a bounded page of currently captured bytes; its offset is relative to the captured stream and `eof` means the current captured end, independent of process liveness. Readers never return private writable spool paths.
+- Enumeration/search callbacks use bounded typed request/page contracts:
+  request `limit` is at most `MAX_RESOURCE_PAGE_ITEMS` (200), each result page
+  has at most 200 entries/matches, and aggregate UTF-8 bytes across URI,
+  label, and match-text fields must not exceed `MAX_RESOURCE_PAGE_BYTES`
+  (`TOOL_OUTPUT_BYTES - 4096`, currently 47,104 bytes). Request URI/pattern
+  strings share that byte cap. Honor smaller request limits; when more results
+  remain, return a `next_offset` strictly greater than the request's offset.
+  Core rejects oversized pages and non-advancing cursors.
 - Managed service processes (`spawn_service_process` + `write_process` /
   `read_process_output` / `cancel_process` / `list_processes`) run in their own
   foster-owned session group (never the core's group) and stop at runtime

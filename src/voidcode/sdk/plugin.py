@@ -15,6 +15,7 @@ from typing import Final, Literal, get_args
 import jsonschema
 
 from .commands import Command
+from .foreground import ForegroundContext
 from .hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
@@ -98,6 +99,8 @@ class Plugin:
     #: Long-running background driver: called once per claimed action on a worker thread,
     #: outside any model turn. The context (never a lease) is what the driver keeps.
     background_action: Callable[[BackgroundContext], None] | None = None
+    #: Driver for one suspended foreground composition; called outside the parked tool callback.
+    foreground_composition: Callable[[ForegroundContext], None] | None = None
     #: Lifecycle notifications: run once at the start and once at the end of each run.
     #: The end notification covers completed, failed, and interrupted/stopped runs; each
     #: call's note or failure is durable as ``core.hook_invoked``.

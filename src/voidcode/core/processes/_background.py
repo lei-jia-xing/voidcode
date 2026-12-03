@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.services import ProcessHandle
@@ -34,7 +34,7 @@ class _Background:
     start_time: str
     stdout_path: Path
     stderr_path: Path
-    process: subprocess.Popen[Any]
+    process: subprocess.Popen[bytes]
     own_group: bool = True
     #: Whether this generation service is restricted to read-only query leases.
     query_service: bool = False
@@ -103,7 +103,7 @@ def _signal_entry(entry: _Background, descendants: tuple[int, ...], sig: int) ->
     _signal_pid(entry.pid, sig)
 
 
-def _feed_frame(process: subprocess.Popen[Any], frame: bytes) -> None:
+def _feed_frame(process: subprocess.Popen[bytes], frame: bytes) -> None:
     """Write one framed plan payload to the helper's stdin."""
     pipe = process.stdin
     if pipe is None:

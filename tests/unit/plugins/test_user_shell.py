@@ -21,7 +21,15 @@ from voidcode.plugins.user_shell.user_shell import (
 from voidcode.plugins.user_shell.user_shell_plugin import ShellCommand
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ArtifactReference,
+    PluginServices,
+    ProcessFailure,
+    ProcessResult,
+    ProcessStream,
+    RawStreamCapture,
+)
 from voidcode.sdk.tools import ToolEffect
 
 
@@ -48,33 +56,76 @@ class ProcessServices(PluginServices):
         result: ProcessResult | None = None,
         *,
         error: BaseException | None = None,
-        artifact_error: BaseException | None = None,
+        capture_error: BaseException | None = None,
+        capture_error_stream: ProcessStream = "stdout",
+        raw_output: tuple[bytes, bytes] | None = None,
     ) -> None:
         self.result = result or ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=0)
         self.error = error
-        self.artifact_error = artifact_error
+        self.capture_error = capture_error
+        self.capture_error_stream = capture_error_stream
+        self.raw_output = raw_output
         self.calls: list[tuple[list[str], dict[str, object]]] = []
         self.events: list[tuple[str, Mapping[str, object]]] = []
         self.artifacts: dict[str, bytes] = {}
-        self.spills: list[tuple[str, str]] = []
+        self.references: dict[str, ArtifactReference] = {}
+        self.reads: list[tuple[str, int, int]] = []
+        self.raw_result: ProcessResult | None = None
 
     def run_process(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
         self.calls.append((list(argv), dict(kwargs)))
         if self.error is not None:
             raise self.error
-        return self.result
+        assert kwargs.get("raw_capture") is True
+        media_type = kwargs.get("raw_media_type")
+        assert isinstance(media_type, str)
+        raw_output = self.raw_output if self.raw_output is not None else (self.result.stdout.encode("utf-8"), self.result.stderr.encode("utf-8"))
+        streams: tuple[tuple[ProcessStream, bytes], tuple[ProcessStream, bytes]] = (
+            ("stdout", raw_output[0]),
+            ("stderr", raw_output[1]),
+        )
+        callback = kwargs.get("on_output")
+        captures: list[RawStreamCapture] = []
+        for stream, data in streams:
+            if callable(callback):
+                callback(stream, data)
+            if self.capture_error is not None and stream == self.capture_error_stream:
+                capture_error = f"{type(self.capture_error).__name__}: {self.capture_error}"
+                captures.append(RawStreamCapture(stream, 0, len(data), None, capture_error))
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            reference = ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
+            self.artifacts[digest] = data
+            self.references[digest] = reference
+            dropped = 1 if self.result.truncated and stream == "stdout" else 0
+            captures.append(RawStreamCapture(stream, len(data), dropped, reference))
+        self.raw_result = ProcessResult(
+            exit_code=self.result.exit_code,
+            stdout="",
+            stderr="",
+            duration_ms=self.result.duration_ms,
+            truncated=self.result.truncated or any(capture.bytes_dropped > 0 for capture in captures),
+            timed_out=self.result.timed_out,
+            cancelled=self.result.cancelled,
+            effects=self.result.effects,
+            raw=tuple(captures),
+            capture_issue=self.result.capture_issue,
+        )
+        return self.raw_result
 
     def run_query_process(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
         return self.run_process(argv, **kwargs)
 
-    def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
-        if self.artifact_error is not None:
-            raise self.artifact_error
-        raw = data.encode("utf-8") if isinstance(data, str) else data
-        self.spills.append((media_type, raw.decode("utf-8", errors="replace")))
-        sha = hashlib.sha256(raw).hexdigest()
-        self.artifacts[sha] = raw
-        return ArtifactReference(sha256=sha, bytes=len(raw), media_type=media_type)
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        self.reads.append((sha256, offset, limit))
+        data = self.artifacts[sha256]
+        page_data = data[offset : offset + limit]
+        return ArtifactPage(
+            artifact=self.references[sha256],
+            offset=offset,
+            data=page_data,
+            eof=offset + len(page_data) >= len(data),
+        )
 
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
         self.events.append((event_type, payload))
@@ -104,8 +155,9 @@ def _invoke(
     return ShellCommand().invoke(CommandInvocation(context=context, name="shell", arguments=arguments), services)
 
 
-def _sha(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _sha(value: str | bytes) -> str:
+    raw = value.encode("utf-8") if isinstance(value, str) else value
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _event(services: ProcessServices) -> Mapping[str, object]:
@@ -139,7 +191,7 @@ def test_shell_argv_is_non_login_and_does_not_read_profiles() -> None:
     assert "-lc" not in argv
 
 
-def test_run_process_contract_uses_core_ceiling_and_workspace(tmp_path: Path) -> None:
+def test_run_process_contract_uses_raw_capture_and_core_ceiling(tmp_path: Path) -> None:
     services = ProcessServices()
     result = _invoke(tmp_path, services, "printf hi", timeout=5)
 
@@ -149,6 +201,8 @@ def test_run_process_contract_uses_core_ceiling_and_workspace(tmp_path: Path) ->
     assert kwargs["cwd"] == tmp_path
     assert kwargs["timeout_seconds"] == 5
     assert kwargs["max_output_bytes"] == SHELL_CAPTURE_BYTES
+    assert kwargs["raw_capture"] is True
+    assert kwargs["raw_media_type"] == "text/plain; charset=utf-8"
 
 
 def test_command_is_passed_verbatim() -> None:
@@ -188,7 +242,7 @@ def test_default_timeout_is_600(tmp_path: Path) -> None:
     assert services.calls[0][1]["timeout_seconds"] == 600
 
 
-def test_success_spills_both_streams_and_bounds_preview(tmp_path: Path) -> None:
+def test_success_uses_raw_artifacts_and_bounds_preview(tmp_path: Path) -> None:
     stdout = "o" * (PREVIEW_BYTES + 500)
     stderr = "e" * 100
     services = ProcessServices(ProcessResult(0, stdout, stderr, 12))
@@ -223,7 +277,29 @@ def test_success_spills_both_streams_and_bounds_preview(tmp_path: Path) -> None:
     assert event["stdout_artifact"] == result.data["stdout_artifact"]
     assert "stdout" not in event and "stderr" not in event
     assert "record" not in event and "preview" not in event
+    assert services.reads == []
     assert event_payload_size(dict(event)) <= MAX_SHELL_EVENT_BYTES
+
+
+def test_raw_artifacts_preserve_bytes_and_preview_text_semantics(tmp_path: Path) -> None:
+    stdout = b"out\x00\xff\r\n"
+    stderr = b"err\x80\r\n"
+    services = ProcessServices(raw_output=(stdout, stderr))
+    result = _invoke(tmp_path, services)
+
+    assert result.status == "ok"
+    assert result.output is not None
+    assert result.output == "out\x00\ufffd\nerr\ufffd\n"
+    assert services.reads == []
+    for stream, raw in (("stdout", stdout), ("stderr", stderr)):
+        reference = result.data[f"{stream}_artifact"]
+        assert reference == {
+            "sha256": _sha(raw),
+            "bytes": len(raw),
+            "media_type": "text/plain; charset=utf-8",
+        }
+        page = services.read_artifact(_sha(raw), limit=PREVIEW_BYTES * 2 + 4)
+        assert page.data == raw
 
 
 def test_empty_streams_are_still_recoverable_artifacts(tmp_path: Path) -> None:
@@ -300,9 +376,34 @@ def test_cancelled_result_keeps_partial_preview_without_artifacts(tmp_path: Path
     assert result.data["stdout_artifact"] is None
     assert result.data["stderr_artifact"] is None
     assert result.output is not None and result.output.startswith("command cancelled\npartial")
-    assert services.spills == []
     assert _event(services)["cancelled"] is True
     assert "stdout" not in _event(services)
+    assert services.raw_result is not None
+    assert all(capture.artifact is not None for capture in services.raw_result.raw)
+    assert services.artifacts[_sha("partial\n")] == b"partial\n"
+    assert services.reads == []
+    assert result.data["stdout_uri"] is None
+    assert result.data["stderr_uri"] is None
+    assert _event(services)["stdout_artifact"] is None
+    assert _event(services)["stderr_artifact"] is None
+
+
+def test_cancellation_precedes_raw_capture_error(tmp_path: Path) -> None:
+    services = ProcessServices(
+        ProcessResult(None, "partial\n", "", 25, cancelled=True),
+        capture_error=OSError("disk full"),
+    )
+    result = _invoke(tmp_path, services)
+
+    assert result.status == "error"
+    assert result.data is not None
+    assert result.data["error"] == ShellErrorCode.CANCELLED.value
+    assert result.data["stdout_artifact"] is None
+    assert result.data["stderr_artifact"] is None
+    assert result.output is not None and result.output.startswith("command cancelled\npartial")
+    assert services.raw_result is not None
+    assert services.raw_result.raw[0].capture_error is not None
+    assert _event(services)["error"] == ShellErrorCode.CANCELLED.value
 
 
 def test_abort_signal_after_process_completion_is_cancelled(tmp_path: Path) -> None:
@@ -312,7 +413,6 @@ def test_abort_signal_after_process_completion_is_cancelled(tmp_path: Path) -> N
     assert result.status == "error"
     assert result.data is not None and result.data["error"] == ShellErrorCode.CANCELLED.value
     assert result.data["stdout_artifact"] is None
-    assert services.spills == []
     assert _event(services)["cancelled"] is True
 
 
@@ -350,7 +450,7 @@ def test_process_errors_have_stable_codes(tmp_path: Path, error: BaseException, 
 
 
 def test_artifact_failure_keeps_bounded_preview_and_reports_code(tmp_path: Path) -> None:
-    services = ProcessServices(ProcessResult(0, "visible\n", "", 2), artifact_error=OSError("disk full"))
+    services = ProcessServices(ProcessResult(0, "visible\n", "", 2), capture_error=OSError("disk full"))
     result = _invoke(tmp_path, services)
 
     assert result.status == "error"
@@ -359,9 +459,40 @@ def test_artifact_failure_keeps_bounded_preview_and_reports_code(tmp_path: Path)
     assert result.data["error"] == ShellErrorCode.ARTIFACT_FAILED.value
     assert result.data["status"] == "failed"
     assert result.data["stdout_artifact"] is None
+    assert result.data["stderr_artifact"] == {
+        "sha256": _sha(""),
+        "bytes": 0,
+        "media_type": "text/plain; charset=utf-8",
+    }
+    assert result.data["capture_truncated"] is True
     assert result.data["detail"] == "disk full"
     assert result.output == "visible\n"
-    assert _event(services)["error"] == ShellErrorCode.ARTIFACT_FAILED.value
+    assert services.reads == []
+    event = _event(services)
+    assert event["error"] == ShellErrorCode.ARTIFACT_FAILED.value
+    assert event["capture_truncated"] is True
+
+
+def test_stderr_artifact_failure_keeps_captured_stdout_reference(tmp_path: Path) -> None:
+    services = ProcessServices(
+        ProcessResult(0, "stdout\n", "stderr\n", 2),
+        capture_error=OSError("disk full"),
+        capture_error_stream="stderr",
+    )
+    result = _invoke(tmp_path, services)
+
+    assert result.status == "error"
+    assert result.data is not None
+    assert result.data["error"] == ShellErrorCode.ARTIFACT_FAILED.value
+    assert result.data["stdout_artifact"] == {
+        "sha256": _sha("stdout\n"),
+        "bytes": len("stdout\n"),
+        "media_type": "text/plain; charset=utf-8",
+    }
+    assert result.data["stderr_artifact"] is None
+    assert result.data["capture_truncated"] is True
+    assert result.output == "stdout\nstderr\n"
+    assert services.reads == []
 
 
 def test_event_payload_is_bounded_and_command_metadata_truncated(tmp_path: Path) -> None:

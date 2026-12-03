@@ -58,6 +58,7 @@ BUNDLED_PLUGIN_IDS = (
     "cron",
     "subagents",
     "exec",
+    "eval",
     "files",
     "find",
     "goal",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
+    MAX_RESOURCE_PAGE_ITEMS,
     ResourceEnumEntry,
     ResourceEnumPage,
     ResourceEnumRequest,
@@ -48,7 +50,7 @@ def test_reader_defaults_and_slot_validation() -> None:
 
     reader = ResourceReader(scheme="proc", handler=handler)
     assert reader.capabilities is None and reader.enumerate is None and reader.search is None
-    caps = ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=False, line_paging=True, byte_paging=True, detail="d")
+    caps = ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=True, line_paging=True, byte_paging=True, detail="d")
     full = ResourceReader(scheme="proc", handler=handler, capabilities=caps, enumerate=handler, search=handler)  # type: ignore[arg-type]
     assert full.capabilities == caps
     with pytest.raises(ValueError, match="capabilities"):
@@ -57,6 +59,20 @@ def test_reader_defaults_and_slot_validation() -> None:
         ResourceReader(scheme="proc", handler=handler, enumerate="nope")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="search"):
         ResourceReader(scheme="proc", handler=handler, search="nope")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="same scheme"):
+        ResourceReader(
+            scheme="proc",
+            handler=handler,
+            capabilities=ResourceSchemeCaps(scheme="other", enumerable=False, searchable=False, line_paging=False, byte_paging=False, detail="d"),
+        )
+    with pytest.raises(ValueError, match="must match its handler"):
+        ResourceReader(
+            scheme="proc",
+            handler=handler,
+            capabilities=ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=False, line_paging=False, byte_paging=False, detail="d"),
+        )
+    with pytest.raises(ValueError, match="require capabilities"):
+        ResourceReader(scheme="proc", handler=handler, enumerate=handler)  # type: ignore[arg-type]
 
 
 def test_enum_request_cursor_validation_and_scheme_lowering() -> None:
@@ -122,3 +138,37 @@ def test_search_match_and_page_validation() -> None:
 
 def test_resource_unsupported_is_plain_value() -> None:
     assert issubclass(ResourceUnsupported, ValueError)
+
+
+def test_resource_requests_and_pages_have_shared_hard_bounds() -> None:
+    assert ResourceEnumRequest(uri="proc://", limit=MAX_RESOURCE_PAGE_ITEMS).limit == MAX_RESOURCE_PAGE_ITEMS
+    assert ResourceSearchRequest(uri="proc://", pattern="x", limit=MAX_RESOURCE_PAGE_ITEMS).limit == MAX_RESOURCE_PAGE_ITEMS
+    with pytest.raises(ValueError, match="limit"):
+        ResourceEnumRequest(uri="proc://", limit=MAX_RESOURCE_PAGE_ITEMS + 1)
+    with pytest.raises(ValueError, match="limit"):
+        ResourceSearchRequest(uri="proc://", pattern="x", limit=MAX_RESOURCE_PAGE_ITEMS + 1)
+    with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
+        ResourceEnumRequest(uri=f"proc://{'x' * MAX_RESOURCE_PAGE_BYTES}")
+    with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
+        ResourceSearchRequest(uri="proc://", pattern="x" * MAX_RESOURCE_PAGE_BYTES)
+
+    entries = (ResourceEnumEntry(uri="proc://entry") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
+    with pytest.raises(ValueError, match="item resource page limit"):
+        ResourceEnumPage(entries=entries, next_offset=None)
+    matches = (ResourceSearchMatch(uri="proc://entry", text="x") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
+    with pytest.raises(ValueError, match="item resource page limit"):
+        ResourceSearchPage(matches=matches, next_offset=None)
+
+    utf8_payload = "é" * (MAX_RESOURCE_PAGE_BYTES // 4)
+    enum_entries = (
+        ResourceEnumEntry(uri="proc://one", label=utf8_payload),
+        ResourceEnumEntry(uri="proc://two", label=utf8_payload),
+    )
+    with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
+        ResourceEnumPage(entries=enum_entries, next_offset=None)
+    search_matches = (
+        ResourceSearchMatch(uri="proc://one", text=utf8_payload),
+        ResourceSearchMatch(uri="proc://two", text=utf8_payload),
+    )
+    with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
+        ResourceSearchPage(matches=search_matches, next_offset=None)

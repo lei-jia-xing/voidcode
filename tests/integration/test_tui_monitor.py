@@ -681,11 +681,8 @@ def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(tmp_path: Path)
             assert "1 descendant(s)" in visible, f"scope count missing:\n{visible}"
             assert "siblings are unaffected" in visible, f"scope text missing:\n{visible}"
             assert scene.child_id[:8] in visible, f"cancel scope missing:\n{visible}"
-            # Deny is the second decision: denied work keeps running. Sync on
-            # the confirmation leaving the visible screen.
-            terminal.send(b"\t")
-            time.sleep(0.05)
-            terminal.send(b"\r")
+            # Escape explicitly denies; wait for the confirmation to leave the screen.
+            terminal.send(b"\x1b")
             terminal.until_gone("Action Confirmation")
             visible = terminal.settle(0.05)
             assert "❯ Cancel subtree" in visible, f"cancel selection not retained:\n{visible}"

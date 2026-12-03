@@ -448,14 +448,16 @@ class RunCoordinator:
                 cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
                 if not isinstance(cursor.root_id, str) or not cursor.root_id:
                     raise ValueError("checkpoint has no captured root action identity")
-                if cursor.deferred_action_id is not None:
-                    deferred_action_id = cursor.deferred_action_id
-                    action_abort = self._host.background_abort_event(deferred_action_id)
+                if cursor.composition_id is not None and cursor.foreground_resume_payload is None:
+                    raise ValueError(f"session is waiting for foreground composition {cursor.composition_id!r}")
+                driver_action_id = cursor.deferred_action_id or cursor.composition_id
+                if driver_action_id is not None:
+                    action_abort = self._host.background_abort_event(driver_action_id)
                     if action_abort is not None:
                         abort = Cancellation(
                             action_abort,
-                            linked_reason="background action stopped",
-                            linked_stop_cause_provider=lambda: self._host.background_stop_cause(deferred_action_id) or "user_stop",
+                            linked_reason="driver action stopped",
+                            linked_stop_cause_provider=lambda: self._host.background_stop_cause(driver_action_id) or "user_stop",
                         )
                         self._host.register_run(session_id, run_abort_id, abort)
                 root_state = self._host.root_budget_state(cursor.root_id)

@@ -450,7 +450,16 @@ def test_interaction_fields_and_pending_ask() -> None:
         ResumeSpec(interaction="bogus")  # type: ignore[arg-type]
     result = RunResult(session_id="s", run_id="r", revision_id="v", status="waiting")
     assert "pending_ask" not in result.as_payload()
-    parked = RunResult(session_id="s", run_id="r", revision_id="v", status="waiting", pending_ask={"request_id": "ask-1"})
+    assert "pending_composition" not in result.as_payload()
+    parked = RunResult(
+        session_id="s",
+        run_id="r",
+        revision_id="v",
+        status="waiting",
+        pending_ask={"request_id": "ask-1"},
+        pending_composition={"composition_id": "composition-1", "tool_name": "eval"},
+    )
     payload = parked.as_payload()
     assert payload["pending_ask"] == {"request_id": "ask-1"}
+    assert payload["pending_composition"] == {"composition_id": "composition-1", "tool_name": "eval"}
     assert RunResult.from_payload(payload) == parked

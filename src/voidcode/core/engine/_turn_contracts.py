@@ -49,6 +49,7 @@ class CoreResult:
     output: str | None = None
     error: str | None = None
     pending_approval: Mapping[str, object] | None = None
+    pending_composition: Mapping[str, object] | None = None
     pending_ask: Mapping[str, object] | None = None
     stop_cause: StopCause | None = None
     budget_exhaustion: BudgetExhaustion | None = None
@@ -63,6 +64,8 @@ class CoreResult:
             "error": self.error,
             "pending_approval": None if self.pending_approval is None else json_wire_object(self.pending_approval),
         }
+        if self.pending_composition is not None:
+            payload["pending_composition"] = json_wire_object(self.pending_composition)
         if self.pending_ask is not None:
             payload["pending_ask"] = json_wire_object(self.pending_ask)
         if self.stop_cause is not None:

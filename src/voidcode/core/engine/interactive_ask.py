@@ -46,6 +46,7 @@ PARKED_INTERVENING_TYPES = frozenset(
         EventType.COMMAND_COMPLETED,
         EventType.CONFIRMATION_REQUESTED,
         EventType.CONFIRMATION_DECIDED,
+        EventType.COMPOSITION_SETTLED,
         EventType.CHILD_SPAWNED,
         EventType.CHILD_RESERVED,
         EventType.CHILD_FINISHED,
@@ -329,13 +330,14 @@ class InteractiveAskManager:
         cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
         if not isinstance(cursor.root_id, str) or not cursor.root_id:
             raise ValueError("checkpoint has no captured root action identity")
-        if cursor.deferred_action_id is not None:
-            action_abort = self._host.background_abort_event(cursor.deferred_action_id)
+        driver_action_id = cursor.deferred_action_id or cursor.composition_id
+        if driver_action_id is not None:
+            action_abort = self._host.background_abort_event(driver_action_id)
             if action_abort is not None:
                 abort = Cancellation(
                     action_abort,
-                    linked_reason="background action stopped",
-                    linked_stop_cause_provider=lambda action_id=cursor.deferred_action_id: self._host.background_stop_cause(action_id),
+                    linked_reason="driver action stopped",
+                    linked_stop_cause_provider=lambda action_id=driver_action_id: self._host.background_stop_cause(action_id),
                 )
                 self._host.cancellations.register_run(session_id, run_abort_id, abort)
         root_state = self._host.store.root_budget_state(cursor.root_id)

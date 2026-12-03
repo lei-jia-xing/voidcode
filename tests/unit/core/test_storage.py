@@ -910,3 +910,31 @@ def test_corrupt_closed_state_columns_fail_with_typed_storage_error(tmp_path: Pa
         store._connection.execute("UPDATE continuations SET status = 'bogus' WHERE continuation_id = 'cont-corrupt'")
         with pytest.raises(StoredValueError, match="unknown status 'bogus'"):
             store.continuation_status("cont-corrupt")
+
+
+def test_sessions_page_is_bounded_and_strictly_keyset_ordered(tmp_path: Path) -> None:
+    with SqliteStore(tmp_path / "sessions-page.sqlite3") as store:
+        revision = store.put_revision({"plugins": []})
+        store.record_workspace_revision("/workspace", revision)
+        for session_id in ("sess-z", "sess-a", "sess-d", "sess-b", "sess-c"):
+            store.create_session(session_id, "/workspace", revision)
+        store.record_workspace_revision("/other", revision)
+        store.create_session("sess-other", "/other", revision)
+
+        first = store.sessions_page("/workspace", None, 2)
+        second = store.sessions_page("/workspace", first[-1].session_id, 2)
+        third = store.sessions_page("/workspace", second[-1].session_id, 2)
+        assert [session.session_id for session in (*first, *second, *third)] == [
+            "sess-a",
+            "sess-b",
+            "sess-c",
+            "sess-d",
+            "sess-z",
+        ]
+        assert store.sessions_page("/workspace", "sess-z", 2) == ()
+        assert store.sessions_page("/workspace", None, 256)[-1].session_id == "sess-z"
+        assert store.sessions_page("/other", None, 2)[0].session_id == "sess-other"
+        with pytest.raises(ValueError, match="between 1 and 256"):
+            store.sessions_page("/workspace", None, 257)
+        with pytest.raises(ValueError, match="between 1 and 256"):
+            store.sessions_page("/workspace", None, 0)

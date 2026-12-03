@@ -48,7 +48,12 @@
   - `[x]` generation-owned `live_stdio` 原语已接通：stdout 同时原样写 spool/live buffer，stderr 保留，transport 支持有界 write、EOF、close 解锁与当前 lease cancellation rebind；foreign session 和非 live service 均拒绝。
   - `[x]` MCP stdio 已迁移到 Core service transport；manager 连接、descriptor 缓存与清理身份按 `(session, server)` 隔离，stderr 进入 private spool，reload/close/cancellation 停止 exact process group。
 - [ ] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
-  - `sdk/resources.py` 的 `ResourceSchemeCaps`/枚举搜索能力发现与 `sdk/foreground.py` 当前尚无 Core 侧实现或分发路径。
-- [ ] **继续收敛大模块及核心内 `Any`。**
-  - `core/engine`、`core/delegation/`、`core/plugins/`、`core/services/`、`core/processes/` 均已完成包化拆分；剩余 `core/storage/{continuations,sessions,state}.py` 仍偏大。
-  - `src/voidcode/core/` 已消除全部 `# type: ignore` 与 `cast(...)`：terminal child status 用 `TypeGuard` 收窄，unstarted child birth record 在 recovery 边界一次解码为冻结类型。尚存 64 处 AST `Any` 引用待继续收敛。
+  - [x] `sdk/resources.py` 的 `ResourceSchemeCaps` discovery、枚举和搜索已接入 Core 与 `PluginServices`；typed callbacks 在只读 provider-owner sub-lease 下派发并复用 caller-session 隔离，`read_resource` 按声明限制 line/byte paging；区分未知 scheme、不支持的能力、scope absence、contract violation 与后端失败。
+  - [x] `sdk/foreground.py` is implemented and dispatched through Core: durable owner/revision/idempotency, generation-fenced cancellable leases, governed nested tool scope, pending/settled projections, cancellation, bounded-page recovery, and no source replay.
+- [x] **复核 Core storage 大模块拆分与当前体量。**
+  - 已从 `continuations.py` 抽出原子 continuation claim 至 `_continuation_claims.py`（413 行），并将 session projections 与 bounded `sessions_page` 拆到 `session_queries.py`（207 行）。当前较大的 storage 模块：`commits.py` 648 行、`adoption.py` 633 行、`wakeups.py` 615 行、`_rows.py` 562 行、`_values.py` 502 行、`continuations.py` 427 行、`_continuation_claims.py` 413 行、`activation.py` 398 行、`sessions.py` 307 行、`state.py` 307 行。`state.py` 保持 cohesive，不为行数单独拆分。
+- [ ] **继续精确收敛 Core `Any`；旧“64 处 AST `Any`”统计已过期。**
+  - Storage 内剩余 `Any` 集中在 `storage/_rows.py` 的 `Sequence[Any]` decoder 输入：SQLite fetch row 是异构值序列，随后立即解包为按查询定义的 `NamedTuple`，保留为数据库读边界。
+  - `engine` 内 `Any` 的具体位置为：`_host_adapters.py`、`_lifecycle.py`、`_persistence.py` 的 snapshot 参数；`_sessions.py` 与 `run_coordinator.py` 的 follow-up claim；`_sessions.py` 与 `_turn_contracts.py` 的 session budgets；`_capability.py`、`governance.py`、`_turn_contracts.py`、`tool_execution.py` 的 schema validator。snapshot、claim、budget 均有明确 Core 类型候选，留给相应 owner 收敛，不归为动态边界。
+  - `plugins` 的动态边界 `Any` 位于 `_base.py`/`_catalog.py` 的 validator registry、`_catalog.py` 的 plugin drivers/arity callback、`_dispatch.py` 的 query/provider dispatch；另见下一项标准 `__exit__` 参数。插件实现选择与 SQLite 原始行解码保留为边界 TODO。
+  - `plugins/_lifecycle.py::__exit__` 仍以 `Any` 标注标准异常三元组（`exc_type`/`exc_val`/`exc_tb`），这是可具体化的 context-manager 类型，不应归入动态插件边界。

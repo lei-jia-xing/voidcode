@@ -20,6 +20,7 @@ from typing import Any, Literal, Self
 from uuid import uuid4
 
 from ...sdk.client import BudgetExhaustion
+from ...sdk.codec import encode_tool_result
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.plugin import StateScope
@@ -33,14 +34,14 @@ from ...sdk.services import (
     SessionUsageReport,
     StructuredModelResult,
 )
-from ...sdk.tools import ToolCall
+from ...sdk.tools import ToolCall, ToolFailure
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
 from ..cancellation import CURRENT, Cancellation, CancellationCoordinator, CancelTarget, RunBoundTarget
-from ..child_contracts import ChildSpawnRequest
+from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..events import EventType
@@ -62,6 +63,7 @@ from ..storage.store import (
     SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
+    StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
     StagedWakeup,
@@ -363,6 +365,11 @@ class CoreLifecycle(ABC):
         selection = self._cancellations.signal(session_id, target, reason=reason, cause=cause)
         if selection.blocked:
             return False
+        checkpoint = self.store.checkpoint(session_id)
+        if checkpoint is not None and checkpoint.kind is not CheckpointKind.TERMINAL and isinstance(checkpoint.payload, Mapping):
+            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
+            if cursor.composition_id is not None and cursor.composition_owner is not None:
+                self._background.cancel_action(session_id, cursor.composition_owner, cursor.composition_id, reason)
         self.store.cancel_pending_continuations(session_id, "core")
         self._delegation.notify_child_state_changed()
         # A bound call with no live abort for the bound run falls through to
@@ -390,17 +397,26 @@ class CoreLifecycle(ABC):
         if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
         execution = _Execution(session, cursor, list(self.store.events(session_id)), parked_run_id)
-        parked_claim = (
-            next((c for c in self.store.claimed_continuations(session_id, limit=100) if c.continuation_id == cursor.continuation_id), None)
-            if cursor.continuation_id is not None
-            else None
-        )
         try:
+            if cursor.foreground_resume_payload is not None:
+                parent_payload = cursor.foreground_resume_payload
+                cursor.stop_cause = cause
+                if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
+                    self._interrupt_batch(execution, pinned_run_id=expected_run_id if is_bound else None, enforce_pin=is_bound)
+                cursor = _Cursor.model_validate(parent_payload)
+                execution.cursor = cursor
+            cursor.stop_cause = cause
+            composition_id = cursor.composition_id
+            composition_sequence = cursor.composition_sequence
+            logical_turn = cursor.logical_turn
+            parked_claim = (
+                next((c for c in self.store.claimed_continuations(session_id, limit=100) if c.continuation_id == cursor.continuation_id), None)
+                if cursor.continuation_id is not None
+                else None
+            )
             if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
                 # The parked batch is never replayed: report its members as interrupted first.
                 self._interrupt_batch(execution, pinned_run_id=expected_run_id if is_bound else None, enforce_pin=is_bound)
-            if is_bound and execution.run_id != expected_run_id:
-                return False
             lifecycle_events = self._governance.lifecycle_events(
                 execution,
                 self.snapshot,
@@ -408,22 +424,57 @@ class CoreLifecycle(ABC):
                 status="interrupted",
                 error=reason,
             )
+            cursor = execution.cursor
+            terminal_events: list[EventDraft] = []
+            if composition_id is not None and composition_sequence is not None:
+                already_settled = any(
+                    event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == composition_id
+                    for event in execution.events
+                )
+                if not already_settled:
+                    request = next(
+                        (
+                            event
+                            for event in execution.events
+                            if event.sequence == composition_sequence and event.event_type == EventType.COMPOSITION_REQUESTED
+                        ),
+                        None,
+                    )
+                    if request is None or request.payload.get("composition_id") != composition_id:
+                        raise StoreConflict("parked foreground composition lost its request event")
+                    tool_name = request.payload.get("tool_name")
+                    if not isinstance(tool_name, str) or not tool_name:
+                        raise StoreConflict("parked foreground composition has no tool identity")
+                    terminal_events.append(
+                        EventDraft(
+                            EventType.COMPOSITION_SETTLED,
+                            "core",
+                            "core",
+                            {
+                                "composition_id": composition_id,
+                                "owner": request.payload.get("owner", ""),
+                                "revision_id": request.payload.get("revision_id", ""),
+                                "tool_name": tool_name,
+                                "status": "cancelled" if cause in ("user_stop", "owner_cancel") else "interrupted",
+                                "result": encode_tool_result(ToolFailure(tool_name, reason)),
+                            },
+                        )
+                    )
+            if not any(event.event_type == EventType.RUN_INTERRUPTED and event.run_id == parked_run_id for event in execution.events):
+                interruption: dict[str, object] = {
+                    "reason": reason,
+                    "stop_cause": cause,
+                    "logical_turn": logical_turn,
+                }
+                if composition_id is not None:
+                    interruption["foreground_composition_id"] = composition_id
+                terminal_events.append(EventDraft(EventType.RUN_INTERRUPTED, "core", "core", interruption))
+            terminal_events.extend(lifecycle_events)
             self._commit(
                 execution,
                 SessionStatus.INTERRUPTED,
                 CheckpointKind.TERMINAL,
-                EventDraft(
-                    EventType.RUN_INTERRUPTED,
-                    "core",
-                    "core",
-                    {
-                        "reason": reason,
-                        "stop_cause": cause,
-                        "logical_turn": execution.cursor.logical_turn,
-                        **self.measured_run_elapsed_fields(execution),
-                    },
-                ),
-                *lifecycle_events,
+                *terminal_events,
                 staged_cancellations=(
                     (StagedCancellation(owner=parked_claim.owner, continuation_id=parked_claim.continuation_id),) if parked_claim is not None else ()
                 ),
@@ -626,6 +677,32 @@ class CoreLifecycle(ABC):
     ) -> CancelSubtreeReceipt: ...
 
     @abstractmethod
+    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
+
+    @abstractmethod
+    def publish_child_terminal(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        *,
+        run_id: str,
+        status: ChildRunStatus,
+        output: str | None,
+        error: str | None,
+        stop_cause: StopCause | None,
+        label: str,
+        notify: bool,
+        deliver: bool,
+        budget_exhaustion: BudgetExhaustion | None,
+    ) -> None: ...
+
+    @abstractmethod
+    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
+
+    @abstractmethod
+    def notify_child_state_changed(self) -> None: ...
+
+    @abstractmethod
     def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool: ...
 
     @abstractmethod
@@ -655,6 +732,29 @@ class CoreLifecycle(ABC):
 
     @abstractmethod
     def _report_progress(self, lease: LeaseContext, payload: Mapping[str, object]) -> None: ...
+
+    @abstractmethod
+    def commit_public_staged(
+        self,
+        session_id: str,
+        *,
+        events: Sequence[EventDraft],
+        run_id: str | None = None,
+        status: SessionStatus | None = None,
+        revision_id: str | None = None,
+        checkpoint_kind: CheckpointKind | None = None,
+        checkpoint_payload: Mapping[str, object] | None = None,
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        staged_confirmations: Sequence[StagedConfirmation] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+    ) -> SessionRecord: ...
 
     @abstractmethod
     def _commit(
@@ -708,6 +808,27 @@ class CoreLifecycle(ABC):
         status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
         stop_cause: StopCause | None,
         reason: str,
+    ) -> None: ...
+
+    @abstractmethod
+    def cancel_foreground_tool_requests(
+        self,
+        session_id: str,
+        composition_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None: ...
+
+    @abstractmethod
+    def drain_deferred_requests(
+        self,
+        session_id: str,
+        *,
+        background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
+        action_abort: threading.Event | None = None,
     ) -> None: ...
 
     @abstractmethod

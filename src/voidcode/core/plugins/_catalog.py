@@ -143,6 +143,9 @@ class PluginCatalog(PluginState):
         if plugin_instance.background_action is not None:
             _check_arity(plugin_instance.background_action, 1, f"Plugin {plugin_id} background_action callback")
             self._background_actions[plugin_id] = plugin_instance.background_action
+        if plugin_instance.foreground_composition is not None:
+            _check_arity(plugin_instance.foreground_composition, 1, f"Plugin {plugin_id} foreground_composition callback")
+            self._foreground_compositions[plugin_id] = plugin_instance.foreground_composition
         if plugin_instance.post_tool is not None:
             _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
             self._post_tool_hooks.append((plugin_instance.post_tool, plugin_instance.post_tool_match, plugin_instance.post_tool_mutating, plugin_id))
@@ -167,7 +170,11 @@ class PluginCatalog(PluginState):
             if existing is not None:
                 raise ValueError(f"Duplicate resource scheme {reader.scheme!r} registered by {plugin_id} and {existing[1]}")
             _check_arity(reader.handler, 3, f"Plugin {plugin_id} resource reader {reader.scheme} handler")
-            self._resource_readers[reader.scheme] = (reader.handler, plugin_id)
+            if reader.enumerate is not None:
+                _check_arity(reader.enumerate, 3, f"Plugin {plugin_id} resource reader {reader.scheme} enumerate handler")
+            if reader.search is not None:
+                _check_arity(reader.search, 3, f"Plugin {plugin_id} resource reader {reader.scheme} search handler")
+            self._resource_readers[reader.scheme] = (reader, plugin_id)
 
     def _build_catalog(self) -> None:
         self._tool_defs = tuple(tool.definition for tool, _ in self._tools.values())
@@ -345,6 +352,10 @@ class PluginCatalog(PluginState):
     def background_driver(self, owner: str) -> Any | None:
         """The background driver one owner registered, or None when it declares none."""
         return self._background_actions.get(owner)
+
+    def foreground_composition_driver(self, owner: str) -> Any | None:
+        """The foreground composition driver one owner registered, or None when it declares none."""
+        return self._foreground_compositions.get(owner)
 
     @property
     def post_tool_hooks(self) -> tuple[tuple[str, tuple[str, ...], bool], ...]:

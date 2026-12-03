@@ -72,6 +72,7 @@ class TurnPolicyMixin(TurnTerminalMixin):
             event.payload.get("request_id") for event in execution.events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED
         }
         action_id = execution.cursor.deferred_action_id
+        composition_id = execution.cursor.composition_id
         return next(
             (
                 event
@@ -83,7 +84,11 @@ class TurnPolicyMixin(TurnTerminalMixin):
                 and (
                     event.payload.get("background_action_id") == action_id
                     if action_id is not None
-                    else event.payload.get("background_action_id") is None
+                    else (
+                        event.payload.get("foreground_composition_id") == composition_id
+                        if composition_id is not None
+                        else event.payload.get("background_action_id") is None and event.payload.get("foreground_composition_id") is None
+                    )
                 )
             ),
             None,

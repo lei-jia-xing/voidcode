@@ -106,6 +106,7 @@ class CoreSessions(CoreLifecycle):
         session_id: str,
         *,
         background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None:
         """Run committed deferred requests after their caller's callback lease has returned."""
@@ -113,7 +114,16 @@ class CoreSessions(CoreLifecycle):
             while True:
                 self.ensure_open()
                 session = self.session(session_id)
-                if not self.admits_fresh_work(session):
+                checkpoint = self.store.checkpoint(session_id)
+                foreground_parked = (
+                    foreground_composition_id is not None
+                    and session.status is SessionStatus.WAITING
+                    and checkpoint is not None
+                    and checkpoint.kind is not CheckpointKind.TERMINAL
+                    and checkpoint.run_id == session.run_id
+                    and checkpoint.payload.get("composition_id") == foreground_composition_id
+                )
+                if not self.admits_fresh_work(session) and not foreground_parked:
                     return
                 events = list(self.store.events(session_id))
                 completed_sequences = {
@@ -132,7 +142,11 @@ class CoreSessions(CoreLifecycle):
                         and (
                             event.payload.get("background_action_id") == background_action_id
                             if background_action_id is not None
-                            else event.payload.get("background_action_id") is None
+                            else (
+                                event.payload.get("foreground_composition_id") == foreground_composition_id
+                                if foreground_composition_id is not None
+                                else event.payload.get("background_action_id") is None and event.payload.get("foreground_composition_id") is None
+                            )
                         )
                     ),
                     None,
@@ -141,20 +155,26 @@ class CoreSessions(CoreLifecycle):
                     return
                 raw_action_id = request.payload.get("background_action_id")
                 request_action_id = raw_action_id if isinstance(raw_action_id, str) else None
+                raw_foreground_id = request.payload.get("foreground_composition_id")
+                request_foreground_id = raw_foreground_id if isinstance(raw_foreground_id, str) else None
+                action_id = request_action_id or request_foreground_id
                 if action_abort is not None and action_abort.is_set():
-                    if request_action_id is not None:
-                        action_stop_cause = self._background.abort_cause(request_action_id)
+                    if action_id is not None:
+                        action_stop_cause = self._background.abort_cause(action_id)
                         status = "cancelled" if action_stop_cause == "owner_cancel" else "interrupted"
-                        self.cancel_background_tool_requests(
+                        cancel_requests = (
+                            self.cancel_foreground_tool_requests if request_foreground_id is not None else self.cancel_background_tool_requests
+                        )
+                        cancel_requests(
                             session_id,
-                            request_action_id,
+                            action_id,
                             status=status,
                             stop_cause=action_stop_cause,
-                            reason="background action stopped before deferred dispatch",
+                            reason="driver stopped before deferred dispatch",
                         )
                     return
                 raw_root = request.payload.get("root_id")
-                root_id = raw_root if isinstance(raw_root, str) and raw_root else ("" if request_action_id else uuid4().hex)
+                root_id = raw_root if isinstance(raw_root, str) and raw_root else ("" if action_id else uuid4().hex)
                 raw_budget = request.payload.get("root_action_budget")
                 root_budget = raw_budget if type(raw_budget) is int and raw_budget >= 0 else None
                 raw_tools = request.payload.get("origin_visible_tools")
@@ -163,9 +183,20 @@ class CoreSessions(CoreLifecycle):
                 )
                 raw_readonly = request.payload.get("origin_readonly")
                 origin_readonly = raw_readonly if type(raw_readonly) is bool else None
-                authority_missing = request_action_id is not None and (
+                authority_missing = action_id is not None and (
                     not root_id or "root_action_budget" not in request.payload or origin_tools is None or origin_readonly is None
                 )
+                foreground_resume_run_id: str | None = None
+                resume_payload: Mapping[str, object] | None = None
+                raw_owner: object | None = None
+                if request_foreground_id is not None:
+                    if not foreground_parked or checkpoint is None or not isinstance(checkpoint.payload, Mapping):
+                        raise StoreConflict("foreground deferred request lost its parked composition checkpoint")
+                    foreground_resume_run_id = session.run_id
+                    if not foreground_resume_run_id:
+                        raise StoreConflict("foreground deferred request lost its parent run identity")
+                    resume_payload = dict(checkpoint.payload)
+                    raw_owner = checkpoint.payload.get("composition_owner")
                 execution = _Execution(
                     session,
                     _Cursor(
@@ -177,17 +208,21 @@ class CoreSessions(CoreLifecycle):
                         deferred_origin_readonly=origin_readonly,
                         deferred_authority_missing=authority_missing,
                         logical_turn=uuid4().hex,
+                        composition_id=request_foreground_id,
+                        composition_owner=raw_owner if isinstance(raw_owner, str) else None,
+                        foreground_resume_payload=resume_payload,
+                        foreground_resume_run_id=foreground_resume_run_id,
                     ),
                     events,
-                    uuid4().hex,
+                    foreground_resume_run_id if foreground_resume_run_id is not None else uuid4().hex,
                 )
                 if action_abort is None:
                     abort = Cancellation()
                 else:
                     abort = Cancellation(
                         action_abort,
-                        linked_reason="background action stopped",
-                        linked_stop_cause_provider=lambda action_id=request_action_id or "": self._background.stop_cause(action_id),
+                        linked_reason="driver stopped",
+                        linked_stop_cause_provider=lambda action_id=action_id or "": self._background.stop_cause(action_id),
                     )
                 self._cancellations.register_run(session_id, execution.run_id, abort)
                 try:

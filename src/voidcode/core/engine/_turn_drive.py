@@ -10,7 +10,7 @@ from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provid
 from ...sdk.provider import ProviderExecutionError, ProviderTurnRequest
 from ...sdk.tools import ToolFailure
 from ..events import EventType
-from ..execution import _Execution, wire_object
+from ..execution import _Cursor, _Execution, wire_object
 from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionStatus
 from ._provider_turn import TurnStreamMixin
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult
@@ -40,7 +40,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
                     if cursor.deferred_authority_missing:
                         call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
-                        self._host.report(execution, call, ToolFailure(call.tool_name, "background tool request lacks captured origin authorization"))
+                        self._host.report(execution, call, ToolFailure(call.tool_name, "deferred tool request lacks captured origin authorization"))
                         continue
                     try:
                         self._host.commit(
@@ -59,7 +59,9 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                             continue_with="extend_root_actions",
                         )
                         message = f"root action budget exhausted: consumed {exc.reserved} of {exc.budget}, remaining 0"
-                        if request.payload.get("background_action_id") is not None and request.payload.get("result_delivery") == "requester":
+                        if request.payload.get("result_delivery") == "requester" and (
+                            request.payload.get("background_action_id") is not None or request.payload.get("foreground_composition_id") is not None
+                        ):
                             return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
                         cursor.deferred_sequence = None
                         cursor.deferred_depth = 0
@@ -85,6 +87,14 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     cursor = execution.cursor
                     snapshot = self._host.snapshot
                 if cursor.deferred_only:
+                    if cursor.foreground_resume_payload is not None:
+                        parent_run_id = cursor.foreground_resume_run_id
+                        if parent_run_id is None or parent_run_id != execution.session.run_id:
+                            raise ValueError("foreground deferred checkpoint lost its parent run identity")
+                        execution.cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
+                        execution.run_id = parent_run_id
+                        self._host.commit(execution, SessionStatus.WAITING, CheckpointKind.READY)
+                        return self.result(execution)
                     self._host.commit(
                         execution,
                         SessionStatus.COMPLETED,

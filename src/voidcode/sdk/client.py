@@ -461,6 +461,7 @@ class RunResult:
     error: str | None = None
     pending_approval: Mapping[str, object] | None = None
     pending_ask: Mapping[str, object] | None = None
+    pending_composition: Mapping[str, object] | None = None
     stop_cause: StopCause | None = None
     budget_exhaustion: BudgetExhaustion | None = None
 
@@ -469,6 +470,8 @@ class RunResult:
             object.__setattr__(self, "pending_approval", own_json_object(self.pending_approval))
         if self.pending_ask is not None:
             object.__setattr__(self, "pending_ask", own_json_object(self.pending_ask))
+        if self.pending_composition is not None:
+            object.__setattr__(self, "pending_composition", own_json_object(self.pending_composition))
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RunResult:
@@ -486,6 +489,8 @@ class RunResult:
         }
         if self.pending_ask is not None:
             payload["pending_ask"] = json_wire_object(self.pending_ask)
+        if self.pending_composition is not None:
+            payload["pending_composition"] = json_wire_object(self.pending_composition)
         if self.stop_cause is not None:
             payload["stop_cause"] = self.stop_cause
         if self.budget_exhaustion is not None:

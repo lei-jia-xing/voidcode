@@ -17,7 +17,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO, Final
+from typing import BinaryIO, Final, Protocol
 
 #: Content address: a sha256 digest, and nothing else — never a caller-supplied path.
 SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
@@ -52,6 +52,11 @@ def normalize_media_type(value: object) -> str:
     return text
 
 
+class _Digest(Protocol):
+    def update(self, data: bytes, /) -> None: ...
+    def hexdigest(self) -> str: ...
+
+
 @dataclass(slots=True)
 class Spill:
     """One in-progress streaming write; private to the store until it is finalized."""
@@ -60,7 +65,7 @@ class Spill:
     path: Path
     media_type: str
     handle: BinaryIO
-    digest: Any = field(default_factory=hashlib.sha256)
+    digest: _Digest = field(default_factory=hashlib.sha256)
     written: int = 0
 
     def append(self, data: bytes) -> None:

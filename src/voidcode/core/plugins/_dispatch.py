@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,7 +24,20 @@ from voidcode.sdk.provider import (
     ProviderTurnResult,
     StreamableTurnProvider,
 )
-from voidcode.sdk.resources import ResourceContractError, ResourcePage, ResourceReadCaller, ResourceReadRequest, ResourceUnavailable
+from voidcode.sdk.resources import (
+    ResourceContractError,
+    ResourceEnumPage,
+    ResourceEnumRequest,
+    ResourcePage,
+    ResourceReadCaller,
+    ResourceReader,
+    ResourceReadRequest,
+    ResourceSchemeCaps,
+    ResourceSearchPage,
+    ResourceSearchRequest,
+    ResourceUnavailable,
+    ResourceUnsupported,
+)
 from voidcode.sdk.services import (
     QueryUnavailable,
 )
@@ -47,8 +60,23 @@ from ._base import MAX_QUERY_RESULT_BYTES
 from ._contracts import CommandInvocationOutcome, FrozenStaged, ToolInvocationOutcome, ToolSuspension, _Staged
 
 if TYPE_CHECKING:
+    from voidcode.sdk.resources import ResourceReaderServices
+
     from . import PluginRuntime
 from ._leases import PluginLeases
+
+
+def _validate_resource_page_request(
+    request: ResourceEnumRequest | ResourceSearchRequest,
+    page: ResourceEnumPage | ResourceSearchPage,
+) -> None:
+    item_count = len(page.entries) if isinstance(page, ResourceEnumPage) else len(page.matches)
+    if request.limit is not None and item_count > request.limit:
+        raise ResourceContractError(f"resource reader {request.scheme!r} returned {item_count} items for requested limit {request.limit}")
+    if page.next_offset is not None and page.next_offset <= request.offset:
+        raise ResourceContractError(
+            f"resource reader {request.scheme!r} returned non-advancing next_offset {page.next_offset} for request offset {request.offset}"
+        )
 
 
 class PluginDispatch(PluginLeases):
@@ -77,25 +105,23 @@ class PluginDispatch(PluginLeases):
             raise ValueError(f"query {name!r} answer exceeded {MAX_QUERY_RESULT_BYTES} bytes")
         return owned
 
-    def read_resource(
-        self: PluginRuntime,
-        request: ResourceReadRequest,
-        *,
-        context: ToolContext,
-    ) -> ResourcePage | None:
-        """Dispatch one ``scheme://`` URI to its registering provider's reader.
-
-        Opens a provider-owner sub-lease (caller's session/run/revision,
-        read-only, no internal work) and revokes it before returning. Returns
-        ``None`` when the provider knows no such resource; unknown schemes
-        raise ``ResourceUnavailable`` so callers keep unknown-scheme distinct
-        from unknown-resource. Malformed pages raise ``ResourceContractError``.
-        """
-        scheme = request.scheme
+    def _resource_reader(self: PluginRuntime, scheme: str) -> tuple[ResourceReader, str]:
         entry = self._resource_readers.get(scheme)
         if entry is None:
             raise ResourceUnavailable(f"no admitted plugin reads the resource scheme {scheme!r}")
-        handler, owner = entry
+        return entry
+
+    def _invoke_resource_reader[RequestT, PageT](
+        self: PluginRuntime,
+        request: RequestT,
+        *,
+        context: ToolContext,
+        scheme: str,
+        owner: str,
+        handler: Callable[[RequestT, ResourceReadCaller, ResourceReaderServices], PageT | None],
+        page_type: type[PageT],
+        operation: str | None = None,
+    ) -> PageT | None:
         lease = self._open_lease(
             owner=owner,
             session_id=context.session_id,
@@ -120,8 +146,92 @@ class PluginDispatch(PluginLeases):
             self._revoke_lease(lease)
         if page is None:
             return None
-        if not isinstance(page, ResourcePage):
-            raise ResourceContractError(f"resource reader {scheme!r} must answer with a ResourcePage or None")
+        if not isinstance(page, page_type):
+            action = "" if operation is None else f" {operation}"
+            raise ResourceContractError(f"resource reader {scheme!r}{action} must answer with a {page_type.__name__} or None")
+        if isinstance(page, ResourceEnumPage):
+            uris = (entry.uri for entry in page.entries)
+        elif isinstance(page, ResourceSearchPage):
+            uris = (match.uri for match in page.matches)
+        else:
+            uris = ()
+        if any(uri.partition("://")[0].lower() != scheme for uri in uris):
+            raise ResourceContractError(f"resource reader {scheme!r} returned a URI outside its scheme")
+        return page
+
+    def resource_capabilities(self: PluginRuntime) -> tuple[ResourceSchemeCaps, ...]:
+        """Return registered capability declarations in stable scheme order."""
+        return tuple(
+            capabilities for scheme, (reader, _owner) in sorted(self._resource_readers.items()) if (capabilities := reader.capabilities) is not None
+        )
+
+    def read_resource(
+        self: PluginRuntime,
+        request: ResourceReadRequest,
+        *,
+        context: ToolContext,
+    ) -> ResourcePage | None:
+        """Dispatch one ``scheme://`` URI to its registering provider's reader."""
+        reader, owner = self._resource_reader(request.scheme)
+        capabilities = reader.capabilities
+        if capabilities is not None:
+            if not capabilities.line_paging and (request.offset != 1 or request.limit is not None):
+                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support line paging")
+            if not capabilities.byte_paging and request.byte_offset is not None:
+                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support byte paging")
+        return self._invoke_resource_reader(
+            request,
+            context=context,
+            scheme=request.scheme,
+            owner=owner,
+            handler=reader.handler,
+            page_type=ResourcePage,
+        )
+
+    def enumerate_resource(
+        self: PluginRuntime,
+        request: ResourceEnumRequest,
+        *,
+        context: ToolContext,
+    ) -> ResourceEnumPage | None:
+        """Enumerate one resource scope using the registered caller-scoped reader."""
+        reader, owner = self._resource_reader(request.scheme)
+        if reader.capabilities is None or not reader.capabilities.enumerable or reader.enumerate is None:
+            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support enumeration")
+        page = self._invoke_resource_reader(
+            request,
+            context=context,
+            scheme=request.scheme,
+            owner=owner,
+            handler=reader.enumerate,
+            page_type=ResourceEnumPage,
+            operation="enumeration",
+        )
+        if page is not None:
+            _validate_resource_page_request(request, page)
+        return page
+
+    def search_resource(
+        self: PluginRuntime,
+        request: ResourceSearchRequest,
+        *,
+        context: ToolContext,
+    ) -> ResourceSearchPage | None:
+        """Search one resource scope using the registered caller-scoped reader."""
+        reader, owner = self._resource_reader(request.scheme)
+        if reader.capabilities is None or not reader.capabilities.searchable or reader.search is None:
+            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support search")
+        page = self._invoke_resource_reader(
+            request,
+            context=context,
+            scheme=request.scheme,
+            owner=owner,
+            handler=reader.search,
+            page_type=ResourceSearchPage,
+            operation="search",
+        )
+        if page is not None:
+            _validate_resource_page_request(request, page)
         return page
 
     def invoke(
@@ -207,6 +317,7 @@ class PluginDispatch(PluginLeases):
             origin_visible_tools=context.origin_visible_tools,
             origin_readonly=context.origin_readonly,
             background_action_id=context.background_action_id,
+            foreground_composition_id=context.foreground_composition_id,
             abort_signal=context.abort_signal,
         )
         services = RuntimeServices(self, lease)

@@ -87,6 +87,14 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             _tool_progress(app, event, payload)
         case EventType.TOOL_COMPLETED | EventType.TOOL_INTERRUPTED:
             _tool_terminal(app, event, payload, entry)
+        case EventType.COMPOSITION_REQUESTED:
+            tool_name = payload.get("tool_name")
+            rows.append(safe(f"foreground composition started for {tool_name if isinstance(tool_name, str) else 'tool'}"))
+        case EventType.COMPOSITION_SETTLED:
+            status = payload.get("status")
+            tool_name = payload.get("tool_name")
+            label = tool_name if isinstance(tool_name, str) else "tool"
+            rows.append(safe(f"foreground composition {status if isinstance(status, str) else 'settled'}: {label}"))
         case EventType.PROVIDER_PROGRESS:
             _provider_progress(app, payload)
         case EventType.COMMAND_COMPLETED:

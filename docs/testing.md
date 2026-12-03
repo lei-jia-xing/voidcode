@@ -2,6 +2,12 @@
 
 VoidCode uses Python tests (`pytest`) orchestrated by `mise` to defend core contracts, plugin boundaries, execution lifecycles, and user-facing behavior.
 
+Ruff lint covers source and test Python: `mise run lint` checks `src`, `scripts`,
+and `examples`, while `mise run test:lint` checks `tests`. `mise run typecheck`
+continues to run ty on `src` only. A baseline `ty check src tests` emitted 2,396
+test diagnostics; gradual typing remains future work and is not suppressed.
+Pre-commit, CI, and release verification apply equivalent Ruff coverage.
+
 ## Test Suite Structure
 
 Python coverage is organized around the core and its plugin seam:
@@ -53,7 +59,7 @@ Two former guards — live model discovery and the doctor's external `<tool> --v
 ## Running Tests
 
 ```bash
-# Full gate: lint, typecheck, Python tests
+# Full gate: source lint, test lint, typecheck, and Python tests
 mise run check
 
 # Same hooks the commit gate runs

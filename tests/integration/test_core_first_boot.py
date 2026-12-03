@@ -33,8 +33,8 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
         revision = core.revision_id
         core.create_session("fresh-session")
 
-        catalog = core.command_catalog().as_payload()
-        names = {str(item["name"]) for item in catalog["commands"] if isinstance(item, dict)}
+        catalog = core.command_catalog()
+        names = {command.name for command in catalog.commands}
         assert {"run", "resume", "show", "status", "help", "core.reload"} <= names
 
         help_result = core.invoke_command("fresh-session", "help", {}, expected_revision=revision)

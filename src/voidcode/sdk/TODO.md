@@ -2,14 +2,13 @@
 
 ## P1: 核心契约演进
 
-- [ ] **Foreground suspension and the complete `eval` product.**
-  - Ordinary `PluginServices.invoke_tool` remains receipt-only. No SDK contract retains or reconstructs an active Python frame across foreground suspension.
-  - Expose a separately governed foreground composition lifecycle only if its owner, approval, lease, cancellation, persistence, and restart semantics can be represented without bypassing the ordinary tool pipeline.
-- [ ] **Streaming/raw process-output capture.**
-  - `[x]` `run_process`/`run_query_process` 接通 `raw_capture`/`raw_media_type`；`shell_exec` 直接使用 stdout/stderr raw artifact，不再完整 decode/re-encode。
-  - 残留：`user_shell` 仍走文本捕获；迁移前需明确取消时是否保留 partial raw artifact，避免改变现有“取消只留 preview”语义。
-- [ ] **资源能力发现/枚举与更多只读资源服务。**
-  - 为 `read`、资源检索提供统一的能力发现与枚举契约，保持只读和 caller-scoped 隔离。
+- [x] **Foreground suspension and the complete `eval` product.**
+  - `ForegroundContext` captures owner/revision/idempotency and exposes a cancellable generation-owned lease. Core commits durable requested/settled events, enforces captured/current/draft tool scope, recovers with bounded keyset paging, and terminalizes without replaying cell source.
+  - Bundled `eval` requires `EXECUTE` governance, runs only in a generation-owned service process (uses the configured sandbox when present, unconfined otherwise), and routes nested calls through Core; SDK/local/RPC/TUI expose pending and terminal state.
+- [x] **Streaming/raw process-output capture.**
+  - `run_process`/`run_query_process` expose raw captures; `shell_exec` and `user_shell` consume byte-identical stdout/stderr artifacts. `user_shell` decodes a capped `on_output` prefix with UTF-8 replacement/CRLF normalization and exposes no artifact references on cancellation.
+- [x] **资源能力发现/枚举与更多只读资源服务。**
+  - `ResourceSchemeCaps` discovery plus typed enumeration and search are available through Core and `PluginServices`; reader callbacks run under read-only provider-owner sub-leases, preserve caller-session isolation, and distinguish unsupported capabilities, missing scopes, contract violations, and backend failures.
 - [x] **模型发起的持久化用户问答契约（运行时已落，补齐客户端侧）。**
   - `SessionClient` Protocol 与 Local/RPC Client 现完整提供 `answer_ask` 与 `cancel_ask` 方法，并已接入 CLI 与 TUI。
 - [x] **客户端交互契约类型（Core 侧见 `core/TODO.md` P1）。**

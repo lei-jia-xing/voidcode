@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Self
 
 from . import _database
+from ._continuation_claims import _ContinuationClaimsMixin
 from ._database import inspect_existing_workspace, open_read_only
 from ._values import (
     APPLICATION_ID,
@@ -72,6 +73,7 @@ from .commits import _CommitsMixin
 from .continuations import _ContinuationsMixin
 from .event_stream import _EventStreamMixin
 from .followups import _FollowupsMixin
+from .session_queries import _SessionQueriesMixin
 from .sessions import _SessionsMixin
 from .state import _StateMixin
 from .wakeups import _WakeupsMixin
@@ -132,11 +134,13 @@ __all__ = [
 
 class SqliteStore(
     _SessionsMixin,
+    _SessionQueriesMixin,
     _EventStreamMixin,
     _CommitsMixin,
     _StateMixin,
     _ActivationMixin,
     _AdoptionMixin,
+    _ContinuationClaimsMixin,
     _ContinuationsMixin,
     _FollowupsMixin,
     _WakeupsMixin,

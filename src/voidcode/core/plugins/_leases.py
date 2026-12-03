@@ -44,6 +44,7 @@ class PluginLeases(PluginCatalog):
         origin_visible_tools: tuple[str, ...] | None = None,
         origin_readonly: bool | None = None,
         background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> LeaseContext:
         lease = LeaseContext(
@@ -61,6 +62,7 @@ class PluginLeases(PluginCatalog):
                 origin_visible_tools=origin_visible_tools,
                 origin_readonly=origin_readonly,
                 background_action_id=background_action_id,
+                foreground_composition_id=foreground_composition_id,
                 actor=actor,
                 hook=hook,
                 internal_work=internal_work,

@@ -17,7 +17,7 @@ from ..storage.store import CheckpointKind, SessionStatus
 from ._lease import ServiceLease
 
 if TYPE_CHECKING:
-    from voidcode.sdk.foreground import CompositionDraft
+    from voidcode.sdk.foreground import CompositionDraft, CompositionReceipt
     from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
     from voidcode.sdk.tools import ToolDefinition
 
@@ -113,6 +113,10 @@ class InvocationServices(ServiceLease):
             lease.identity.origin_visible_tools is None or lease.identity.origin_readonly is None or not lease.identity.root_action_id
         ):
             raise PermissionError("background tool requests require captured origin tool, stance, and root authorization")
+        if lease.identity.foreground_composition_id is not None and (
+            lease.identity.origin_visible_tools is None or lease.identity.origin_readonly is None or not lease.identity.root_action_id
+        ):
+            raise PermissionError("foreground composition tool requests require captured origin tool, stance, and root authorization")
         request_id = uuid4().hex
         depth = lease.identity.invocation_depth + 1
         call = ToolCall(name, own_json_object(dict(arguments or {})), tool_call_id=request_id)
@@ -128,6 +132,7 @@ class InvocationServices(ServiceLease):
             abort_signal=lease.abort_signal,
             origin_visible_tools=lease.identity.origin_visible_tools,
             origin_readonly=lease.identity.origin_readonly,
+            foreground_composition_id=lease.identity.foreground_composition_id,
             background_action_id=lease.identity.background_action_id,
         )
         binding = self._runtime.resolve_tool(name, binding_context)
@@ -151,6 +156,9 @@ class InvocationServices(ServiceLease):
             payload["origin_readonly"] = lease.identity.origin_readonly
         if lease.identity.background_action_id is not None:
             payload["background_action_id"] = lease.identity.background_action_id
+            payload["result_delivery"] = "requester"
+        if lease.identity.foreground_composition_id is not None:
+            payload["foreground_composition_id"] = lease.identity.foreground_composition_id
             payload["result_delivery"] = "requester"
         with self._runtime.lease_lock:
             if lease.revoked:
@@ -192,13 +200,72 @@ class InvocationServices(ServiceLease):
         candidate = payload.get("ask_request_id")
         return candidate if isinstance(candidate, str) and candidate else None
 
-    def suspend_foreground_composition(self, draft: CompositionDraft, *, idempotency_key: str | None = None) -> NoReturn:  # noqa: ARG002
-        """Stage this composition's wait-intent on the lease and raise SuspendComposition (never returns)."""
-        self._active_lease()
-        raise NotImplementedError(
-            "suspend_foreground_composition is not implemented: the foreground composition slice "
-            "(composition driver, composition rows, composition terminals) has not landed"
+    def suspend_foreground_composition(self, draft: CompositionDraft, *, idempotency_key: str | None = None) -> CompositionReceipt:
+        """Stage a governed composition, or return its existing idempotent identity."""
+        from hashlib import sha256
+
+        from voidcode.sdk.foreground import (
+            CompositionDraft,
+            CompositionIdempotencyConflict,
+            CompositionNestedRefused,
+            CompositionReceipt,
+            SuspendComposition,
         )
+
+        lease = self._active_lease()
+        self._check_suspend_lease(lease, "suspend_foreground_composition")
+        if not isinstance(draft, CompositionDraft):
+            raise ValueError("suspend_foreground_composition requires a CompositionDraft")
+        if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key):
+            raise ValueError("composition idempotency key must be non-empty text or null")
+        if lease.identity.foreground_composition_id is not None:
+            raise CompositionNestedRefused("a foreground composition driver cannot suspend a nested composition")
+        if lease.staging.suspend is not None:
+            raise CompositionNestedRefused("a foreground composition suspension is already staged on this lease")
+        if idempotency_key is not None:
+            composition_id = sha256("\0".join((lease.identity.session_id, lease.identity.owner, idempotency_key)).encode("utf-8")).hexdigest()
+            existing = self._runtime.require_store().background_action(composition_id)
+            if existing is not None:
+                action = existing.payload.get("action")
+                tool_name = action.get("tool_name") if isinstance(action, Mapping) else None
+                if (
+                    existing.owner != lease.identity.owner
+                    or existing.session_id != lease.identity.session_id
+                    or existing.revision_id != lease.identity.revision_id
+                    or existing.root_id != lease.identity.root_action_id
+                    or existing.idempotency_key != idempotency_key
+                    or not isinstance(action, Mapping)
+                    or action.get("kind") != "foreground_composition"
+                    or action.get("draft") != draft.as_payload()
+                    or existing.payload.get("root_action_budget") != lease.identity.initial_root_budget
+                    or not isinstance(tool_name, str)
+                ):
+                    raise CompositionIdempotencyConflict("composition idempotency key was already used for a different draft or authorization")
+                return CompositionReceipt(composition_id, tool_name, lease.identity.invocation_depth)
+        live_id = self._live_parked_composition(lease.identity.session_id)
+        if live_id is not None:
+            raise CompositionNestedRefused(f"session {lease.identity.session_id!r} already holds foreground composition {live_id!r}")
+        park = SuspendComposition(draft, idempotency_key=idempotency_key)
+        with self._runtime.lease_lock:
+            if lease.revoked:
+                raise PermissionError("Service lease was revoked")
+            lease.staging.suspend = park
+        raise park
+
+    def _live_parked_composition(self, session_id: str) -> str | None:
+        """The live composition identity in the durable checkpoint, if any."""
+        store = self._runtime.require_store()
+        try:
+            session = store.session(session_id)
+        except KeyError:
+            return None
+        if session.status is not SessionStatus.WAITING:
+            return None
+        checkpoint = store.checkpoint(session_id)
+        if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL or checkpoint.run_id != session.run_id:
+            return None
+        candidate = checkpoint.payload.get("composition_id")
+        return candidate if isinstance(candidate, str) and candidate else None
 
     def suspend_for_ask(self, draft: AskRequestDraft, *, idempotency_key: str | None = None) -> NoReturn:
         """Validate refs/shape on the lease, stage the ask intent, raise SuspendAsk (never returns).

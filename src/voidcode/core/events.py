@@ -26,6 +26,8 @@ class EventType(StrEnum):
     APPROVAL_POLICY_REVOKED = "core.approval_policy_revoked"
     ASK_REQUESTED = "core.ask_requested"
     ASK_ANSWERED = "core.ask_answered"
+    COMPOSITION_REQUESTED = "core.composition_requested"
+    COMPOSITION_SETTLED = "core.composition_settled"
     CONFIRMATION_REQUESTED = "core.confirmation_requested"
     CONFIRMATION_DECIDED = "core.confirmation_decided"
     COMMAND_COMPLETED = "core.command_completed"

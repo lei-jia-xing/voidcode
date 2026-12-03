@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -54,6 +54,16 @@ class BackgroundActionHost(Protocol):
         self,
         session_id: str,
         action_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None: ...
+
+    def cancel_foreground_tool_requests(
+        self,
+        session_id: str,
+        composition_id: str,
         *,
         status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
         stop_cause: StopCause | None,
@@ -237,7 +247,10 @@ class BackgroundActionRegistry:
                 self._cond.notify_all()
         if cancelling_live:
             self.notify_tool_waiters()
-        host.cancel_background_tool_requests(
+        action = record.payload.get("action")
+        foreground = isinstance(action, Mapping) and action.get("kind") == "foreground_composition"
+        cancel_requests = host.cancel_foreground_tool_requests if foreground else host.cancel_background_tool_requests
+        cancel_requests(
             session_id,
             action_id,
             status="cancelled",

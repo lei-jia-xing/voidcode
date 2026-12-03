@@ -29,10 +29,18 @@ from .projections import (
 
 if TYPE_CHECKING:
     from ..ask import AskRequestDraft
-    from ..foreground import CompositionDraft
+    from ..foreground import CompositionDraft, CompositionReceipt
     from ..hooks import FactPage
     from ..invocation import ToolContext
-    from ..resources import ResourcePage, ResourceReadRequest
+    from ..resources import (
+        ResourceEnumPage,
+        ResourceEnumRequest,
+        ResourcePage,
+        ResourceReadRequest,
+        ResourceSchemeCaps,
+        ResourceSearchPage,
+        ResourceSearchRequest,
+    )
     from ..tools import ToolDefinition
     from ..transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
@@ -541,15 +549,42 @@ class ToolServices(Protocol):
 class ArtifactServices(Protocol):
     """Artifacts and scheme resources: spill/read content-addressed blobs and dispatch registered readers."""
 
+    def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
+        """Return explicitly declared capabilities in stable scheme order; undeclared readers are omitted."""
+        ...
+
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
         """Dispatch one ``scheme://`` URI to its registering provider's reader.
 
         Runs synchronously inside this invocation under a provider-owner,
         read-only sub-lease (caller's session/workspace/revision). Returns
         ``None`` when the provider knows no such resource. An unregistered
-        scheme raises ``ResourceUnavailable``; a malformed page raises
-        ``ResourceContractError``; handler bugs and backend failures raise
+        scheme raises ``ResourceUnavailable``; declared paging restrictions
+        raise ``ResourceUnsupported``; malformed pages raise
+        ``ResourceContractError``. Handler bugs and backend failures raise
         visibly and are never confused with "unavailable" or ``None``.
+        """
+        ...
+
+    def enumerate_resource(self, request: ResourceEnumRequest) -> ResourceEnumPage | None:
+        """Enumerate one caller-scoped resource URI using its declared reader capability.
+
+        Returns ``None`` when the requested scope does not exist; an empty page
+        means the scope exists but has no members. Unknown schemes raise
+        ``ResourceUnavailable``, known schemes without enumeration raise
+        ``ResourceUnsupported``, and malformed pages raise
+        ``ResourceContractError``. Reader failures propagate unchanged.
+        """
+        ...
+
+    def search_resource(self, request: ResourceSearchRequest) -> ResourceSearchPage | None:
+        """Search one caller-scoped resource URI using its declared reader capability.
+
+        Returns ``None`` when the requested scope does not exist; an empty page
+        means the scope exists but has no matches. Unknown schemes raise
+        ``ResourceUnavailable``, known schemes without search raise
+        ``ResourceUnsupported``, and malformed pages raise
+        ``ResourceContractError``. Reader failures propagate unchanged.
         """
         ...
 
@@ -592,15 +627,13 @@ class ArtifactServices(Protocol):
 class SuspendServices(Protocol):
     """Suspension intents: foreground composition and ask waits."""
 
-    def suspend_foreground_composition(self, draft: CompositionDraft, *, idempotency_key: str | None = None) -> NoReturn:
-        """Stage this composition's wait-intent on the lease and raise SuspendComposition (never returns).
+    def suspend_foreground_composition(self, draft: CompositionDraft, *, idempotency_key: str | None = None) -> CompositionReceipt:
+        """Park a new composition or return the identity of an idempotent existing one.
 
-        Tool-callback leases only; hook/command/background leases are refused
-        visibly. With idempotency_key a retried stage returns the existing
-        composition instead of a second one (spawn_child precedent). Refused
-        with CompositionNestedRefused when the suspending lease is already
-        composition-bound (single composition slot, no stack); suspend_for_ask
-        from such a lease remains allowed.
+        A first stage unwinds the tool callback with ``SuspendComposition``.
+        A matching retry returns its existing receipt; a key reused for a
+        different draft is rejected. Tool-callback leases only; commands,
+        hooks, background actions, and composition-bound leases are refused.
         """
         ...
 

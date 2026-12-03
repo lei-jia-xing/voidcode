@@ -38,6 +38,11 @@ class _Cursor(BaseModel):
     approval_sequence: int | None = Field(default=None, ge=1)
     ask_sequence: int | None = Field(default=None, ge=1)
     ask_request_id: str | None = None
+    composition_sequence: int | None = Field(default=None, ge=1)
+    composition_id: str | None = None
+    composition_owner: str | None = None
+    foreground_resume_payload: dict[str, object] | None = None
+    foreground_resume_run_id: str | None = None
     deferred_sequence: int | None = Field(default=None, ge=1)
     deferred_depth: int = Field(default=0, ge=0)
     deferred_action_id: str | None = None

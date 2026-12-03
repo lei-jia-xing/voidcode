@@ -201,3 +201,22 @@ def test_typed_tool_artifacts_are_read_directly_without_encoding(monkeypatch: An
         part_reference.sha256,
         result_reference.sha256,
     ]
+
+
+def test_foreground_composition_events_render_lifecycle_rows() -> None:
+    from voidcode.core.events import EventType
+
+    app = _app()
+    rows: list[str] = []
+    handle_stream_event(
+        app,
+        _event(1, EventType.COMPOSITION_REQUESTED.value, tool_name="eval"),
+        rows,
+    )
+    handle_stream_event(
+        app,
+        _event(2, EventType.COMPOSITION_SETTLED.value, tool_name="eval", status="completed"),
+        rows,
+    )
+    assert any("foreground composition started for eval" in row for row in rows)
+    assert any("foreground composition completed: eval" in row for row in rows)

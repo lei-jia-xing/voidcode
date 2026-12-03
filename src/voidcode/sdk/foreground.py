@@ -135,9 +135,12 @@ class ForegroundContext(Protocol):
         dispatch thread (engine.py:972-979 discipline)."""
         ...
 
+    def cancel_service_process(self, process_id: str) -> None:
+        """Stop one generation-owned service used by this composition, even after abort."""
+        ...
+
     def stage_terminal(self, result: ToolResult, *, for_tool: str) -> None:
-        """Stage the parked call's terminal result for adoption. Single-shot (second call refused);
-        data-only, no services cross. Core adopts it without re-invoking the tool."""
+        """Stage the final tool result for this composition's parked call."""
         ...
 
 
@@ -175,8 +178,13 @@ class CompositionNestedRefused(ParkError):
     """
 
 
+class CompositionIdempotencyConflict(ParkError):
+    """An idempotency key was reused for a different foreground composition."""
+
+
 __all__ = [
     "CompositionDraft",
+    "CompositionIdempotencyConflict",
     "CompositionNestedRefused",
     "CompositionReceipt",
     "ForegroundContext",
