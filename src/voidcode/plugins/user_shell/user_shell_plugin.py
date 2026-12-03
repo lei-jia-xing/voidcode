@@ -255,10 +255,7 @@ class ShellCommand(PydanticCommand[_ShellCommandArgs]):
         capture_limit_truncated = result.capture_issue is not None or any(
             capture.bytes_dropped > 0 and capture.capture_error is None for capture in result.raw
         )
-        preview_streams = {
-            stream: bytes(buffer).decode("utf-8", errors="replace").replace("\r\n", "\n")
-            for stream, buffer in preview_raw.items()
-        }
+        preview_streams = {stream: bytes(buffer).decode("utf-8", errors="replace").replace("\r\n", "\n") for stream, buffer in preview_raw.items()}
         output, preview_truncated = _preview_output(
             result,
             stdout=preview_streams["stdout"],
