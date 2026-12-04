@@ -130,6 +130,39 @@ def render_ask_answers(request: AskRequest, values: Mapping[str, object]) -> str
     return "\n".join(lines)
 
 
+def _ask_terminal_projection(binding: AskBinding, call: ToolCall, outcome: AskOutcome) -> tuple[ToolResult, EventDraft]:
+    """Project a validated ask outcome into its tool result and terminal event."""
+    request = binding.request
+    match outcome:
+        case AskAnswered(values=values):
+            result: ToolResult = ToolSuccess(
+                call.tool_name,
+                TextOutput(text=render_ask_answers(request, values)),
+                body=AskResultBody(answers=dict(values), status="answered"),
+            )
+            source, actor = "client", "user"
+            status: AskAnswerStatus = "answered"
+            payload_values = values
+        case AskCancelled():
+            result = ToolFailure(call.tool_name, f"ask {request.request_id} was cancelled by the user")
+            source, actor = "client", "user"
+            status = "cancelled"
+            payload_values = {}
+        case AskExpired():
+            result = ToolFailure(call.tool_name, f"ask {request.request_id} expired without an answer")
+            source, actor = "core", "core"
+            status = "expired"
+            payload_values = {}
+
+    answered = EventDraft(
+        EventType.ASK_ANSWERED,
+        source,
+        actor,
+        {"request_id": request.request_id, "status": status, "values": json_wire_object(payload_values)},
+    )
+    return result, answered
+
+
 type ChildRunStatus = Literal["completed", "failed", "waiting", "cancelled", "interrupted"]
 
 
@@ -257,33 +290,7 @@ class InteractiveAskManager:
         if json_wire_object(intent.payload)["call"] != encode_tool_call(call):
             raise ValueError("parked ask intent does not match its native batch member")
 
-        match outcome:
-            case AskAnswered(values=values):
-                result: ToolResult = ToolSuccess(
-                    call.tool_name,
-                    TextOutput(text=render_ask_answers(request, values)),
-                    body=AskResultBody(answers=dict(values), status="answered"),
-                )
-                source, actor = "client", "user"
-                status: AskAnswerStatus = "answered"
-                payload_values = values
-            case AskCancelled():
-                result = ToolFailure(call.tool_name, f"ask {request.request_id} was cancelled by the user")
-                source, actor = "client", "user"
-                status = "cancelled"
-                payload_values = {}
-            case AskExpired():
-                result = ToolFailure(call.tool_name, f"ask {request.request_id} expired without an answer")
-                source, actor = "core", "core"
-                status = "expired"
-                payload_values = {}
-
-        answered = EventDraft(
-            EventType.ASK_ANSWERED,
-            source,
-            actor,
-            {"request_id": request.request_id, "status": status, "values": json_wire_object(payload_values)},
-        )
+        result, answered = _ask_terminal_projection(binding, call, outcome)
         try:
             self._host.report(execution, call, result, prefix_events=(answered,), ask_answer_guard=request.request_id)
         except AskAnswerConflict as exc:

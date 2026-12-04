@@ -312,6 +312,9 @@ def test_ask_park_answer_adopts_typed_body_and_continues(tmp_path: Path) -> None
             assert answered.status == "completed", answered
             done = _completions(core, "s")
             assert len(done) == 1
+            ask_answered = [event for event in core.store.events("s") if event.event_type == EventType.ASK_ANSWERED]
+            assert len(ask_answered) == 1
+            assert ask_answered[0].sequence < done[0].sequence
             result = decode_tool_result(done[0].payload["result"])
             assert isinstance(result, ToolSuccess)
             assert result.body is not None

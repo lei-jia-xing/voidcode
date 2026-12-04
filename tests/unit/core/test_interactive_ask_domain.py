@@ -262,7 +262,8 @@ def test_adopt_ask_terminal_branches() -> None:
     from voidcode.core.execution import _Cursor, _Execution
     from voidcode.core.storage.store import AskAnswerConflict, SessionRecord, SessionStatus
     from voidcode.sdk.ask import AskError
-    from voidcode.sdk.codec import encode_tool_call
+    from voidcode.sdk.codec import encode_provider_result, encode_tool_call
+    from voidcode.sdk.provider import ProviderTurnResult
     from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
 
     host = MagicMock(spec=InteractiveAskHost)
@@ -275,25 +276,34 @@ def test_adopt_ask_terminal_branches() -> None:
         active_revision_id="rev-1",
         run_id="r1",
         turn=1,
-        last_event_sequence=2,
+        last_event_sequence=3,
     )
     call = ToolCall(tool_name="ask_user", arguments={"prompt": "test"}, tool_call_id="call-1")
-    host.pending.return_value = (None, call)
 
-    intent_event = StoredEvent(
+    model_event = StoredEvent(
         session_id="s1",
         sequence=1,
+        run_id="r1",
+        event_type=EventType.MODEL_TURN,
+        source="provider",
+        actor="model",
+        revision_id="rev-1",
+        payload={"result": encode_provider_result(ProviderTurnResult(tool_calls=(call,)))},
+    )
+    intent_event = StoredEvent(
+        session_id="s1",
+        sequence=2,
         run_id="r1",
         event_type=EventType.TOOL_INTENT,
         source="core",
         actor="model",
-        revision_id="rev1",
+        revision_id="rev-1",
         payload={"call": encode_tool_call(call)},
     )
     req = AskRequest(
         request_id="req-1",
         session_id="s1",
-        revision_id="rev1",
+        revision_id="rev-1",
         owner="test",
         title="Prompt",
         questions=(FormField(name="q1", label="Prompt"),),
@@ -303,45 +313,59 @@ def test_adopt_ask_terminal_branches() -> None:
     )
     event_req = StoredEvent(
         session_id="s1",
-        sequence=2,
+        sequence=3,
         run_id="r1",
         event_type=EventType.ASK_REQUESTED,
         source="core",
         actor="model",
-        revision_id="rev1",
+        revision_id="rev-1",
         payload={"request": req.as_payload(), "parked_at_ms": 1000},
     )
     binding = AskBinding(event=event_req, request=req, parked_at_ms=1000, idempotency_key=None)
 
     # 1. Missing intent sequence
-    cursor_no_intent = _Cursor()
-    exec_no_intent = _Execution(sess, cursor_no_intent, [intent_event, event_req], "a1")
+    cursor_no_intent = _Cursor(batch_sequence=1, next_call=0)
+    exec_no_intent = _Execution(sess, cursor_no_intent, [model_event, intent_event, event_req], "a1")
     with pytest.raises(ValueError, match="requires its parked tool intent"):
         manager.adopt_ask_terminal(exec_no_intent, binding, AskAnswered({}))
 
     # 2. AskAnswerConflict raises AskError
-    cursor = _Cursor(intent_sequence=1, ask_sequence=2, ask_request_id="req-1")
-    exec_ok = _Execution(sess, cursor, [intent_event, event_req], "a1")
+    cursor = _Cursor(batch_sequence=1, next_call=0, intent_sequence=2, ask_sequence=3, ask_request_id="req-1")
+    exec_ok = _Execution(sess, cursor, [model_event, intent_event, event_req], "a1")
     host.report.side_effect = AskAnswerConflict("s1", "req-1")
     with pytest.raises(AskError, match="was already answered"):
         manager.adopt_ask_terminal(exec_ok, binding, AskAnswered({}))
 
     # 3. Successful answered
     host.report.side_effect = None
-    manager.adopt_ask_terminal(exec_ok, binding, AskAnswered({}))
+    manager.adopt_ask_terminal(exec_ok, binding, AskAnswered({"q1": "hello"}))
     args, kwargs = host.report.call_args
     assert args[1] == call
     assert isinstance(args[2], ToolSuccess)
+    assert args[2].body is not None
+    assert args[2].body.as_payload() == {"answers": {"q1": "hello"}, "status": "answered"}
     assert kwargs["ask_answer_guard"] == "req-1"
+    (answered,) = kwargs["prefix_events"]
+    assert answered.event_type == EventType.ASK_ANSWERED
+    assert answered.source == "client" and answered.actor == "user"
+    assert answered.payload == {"request_id": "req-1", "status": "answered", "values": {"q1": "hello"}}
 
     # 4. Cancelled
     manager.adopt_ask_terminal(exec_ok, binding, AskCancelled())
     args, kwargs = host.report.call_args
     assert isinstance(args[2], ToolFailure)
-    assert "cancelled by the user" in args[2].error
+    assert args[2].error == "ask req-1 was cancelled by the user"
+    (cancelled,) = kwargs["prefix_events"]
+    assert cancelled.event_type == EventType.ASK_ANSWERED
+    assert cancelled.source == "client" and cancelled.actor == "user"
+    assert cancelled.payload == {"request_id": "req-1", "status": "cancelled", "values": {}}
 
     # 5. Expired
     manager.adopt_ask_terminal(exec_ok, binding, AskExpired())
     args, kwargs = host.report.call_args
     assert isinstance(args[2], ToolFailure)
-    assert "expired without an answer" in args[2].error
+    assert args[2].error == "ask req-1 expired without an answer"
+    (expired,) = kwargs["prefix_events"]
+    assert expired.event_type == EventType.ASK_ANSWERED
+    assert expired.source == "core" and expired.actor == "core"
+    assert expired.payload == {"request_id": "req-1", "status": "expired", "values": {}}

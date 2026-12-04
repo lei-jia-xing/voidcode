@@ -23,6 +23,7 @@
 - [ ] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
   - [x] 将 pending tool-call 投影移到 `core/execution.py` 纯函数；RunCoordinator、ask、background 与 batch settlement 移除重复 Host 转发和 `TurnDriver` 继承依赖。
   - [x] **将 resume 的 batch interruption 判断提取为纯函数。** checkpoint/event validation、`RUN_RESUMED` 提交顺序和后续 drive 仍由协调器负责。
+  - [x] ask 的 answered/cancelled/expired 结果与 `ASK_ANSWERED` 事件映射已提取为纯投影；原子提交与冲突转换仍由协调层负责。
 - [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
 - [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
 - [ ] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。
