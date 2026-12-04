@@ -186,7 +186,7 @@ declares `read`+`execute` and flows through the existing approval/read-only gate
 ## Client Surfaces
 
 - **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
-- **TUI**: inline scrollback with a commit-once ledger; direct local controls such as `/model`, `/session`, and `/new`. Admitted commands use their catalog paths; exact conflicts keep the local control.
+- **TUI**: inline scrollback with a commit-once ledger; local slash controls `/session`, `/new`, `/model`, `/effort`, and `/quit`. Admitted plugin/core commands use their catalog paths; exact conflicts keep the local control.
 - **WebSocket RPC**: the generic `/api` contract — see [`contracts/client-transport.md`](./contracts/client-transport.md).
 
 ## State Directory

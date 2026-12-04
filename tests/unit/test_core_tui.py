@@ -25,7 +25,7 @@ from voidcode.sdk.client import (
     StreamCancellation,
     StreamEvent,
 )
-from voidcode.sdk.commands import CommandDescriptor, ConfirmationRequest
+from voidcode.sdk.commands import CommandDescriptor, ConfirmationRequest, PrefixEntry, SlashEntry
 from voidcode.sdk.provider import ProviderMessage, ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.tools import OutputBounds, TextOutput, ToolCall, ToolEffect, ToolFailure, ToolSuccess
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptPage, TranscriptRun, TranscriptTool
@@ -845,42 +845,6 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     assert app._overlays.queued_confirmation_ids == ()
 
 
-def test_automatic_refresh_is_silent_until_views_are_explicitly_requested() -> None:
-    """Reconnect refreshes only the catalog/status; optional views stay on demand."""
-    from voidcode.tui.terminal_app import CoreTuiApp
-    from voidcode.tui.views import InteractiveForm
-
-    status_view = PluginViewDescriptor(owner="goal", name="goal", title="Goal", view_type="status", data={"label": "Goal", "value": "No active goal"})
-    form_view = PluginViewDescriptor(
-        owner="goal",
-        name="goal.form",
-        title="Set Goal",
-        view_type="form",
-        data={
-            "fields": [{"name": "objective", "label": "Objective", "field_type": "multiline", "required": True}],
-            "action": "goal.set",
-            "initial_values": {},
-        },
-    )
-    client = _CommandClient(view_list=[status_view, form_view])
-    terminal = _StubTerminal()
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
-
-    _refresh_connection(app)
-    app._render_frame()
-    assert app.active_overlay is None
-    assert not any("No active goal" in row for row in terminal.committed)
-    app._handle_composer_key(Key("x", text="x"))
-    assert app.composer.value == "x"
-
-    app._show_views()
-    _settle_async(app)
-    app._render_frame()
-    assert isinstance(app.active_overlay, InteractiveForm)
-    assert any("No active goal" in row for row in terminal.committed)
-    assert any("Objective" in row for row in terminal.frames[-1]), terminal.frames[-1]
-
-
 def test_activation_refresh_is_silent_for_optional_views() -> None:
     """Activation refreshes the catalog only: no passive row, no form, no revision id."""
     from voidcode.tui.terminal_app import CoreTuiApp
@@ -957,12 +921,12 @@ def test_durable_gates_survive_automatic_view_refresh() -> None:
 def test_core_help_is_not_a_slash_entry() -> None:
     from voidcode.tui.terminal_app import CoreTuiApp
 
-    commands = [CommandDescriptor(name="help", owner="core", description="Show available commands and documentation")]
+    commands = [CommandDescriptor(name="help", owner="core", description="Show available commands and documentation", entry=None)]
     client = _CommandClient(catalog=commands, results={})
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     app.composer.set_text("/")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     assert "/help" not in app.composer.completion
 
     app._dispatch_slash_command("/help")
@@ -1806,7 +1770,7 @@ def test_spaced_slash_matches_longest_path_and_invokes_dotted_id() -> None:
             name="goal.set",
             owner="p",
             description="gs",
-            argument_schema={"type": "object", "properties": {"objective": {"type": "string"}}, "required": ["objective"]},
+            entry=SlashEntry(argument="objective"),
             effects=(ToolEffect.WRITE,),
         ),
     ]
@@ -1842,7 +1806,7 @@ def test_spaced_slash_preserves_json_tail_and_refuses_non_object() -> None:
             description="w",
             argument_schema={"type": "object", "properties": {"workflow": {"type": "string"}, "task": {}}, "required": ["workflow"]},
             effects=(ToolEffect.EXECUTE,),
-            client_syntax="/workflow run",
+            entry=SlashEntry(path=("workflow", "run")),
         ),
     ]
     terminal = _StubTerminal()
@@ -1879,7 +1843,7 @@ def test_ambiguous_public_path_fails_without_invoke() -> None:
             description="2",
             argument_schema={"type": "object", "properties": {}},
             effects=(ToolEffect.READ,),
-            client_syntax="/foo bar",
+            entry=SlashEntry(path=("foo", "bar")),
         ),
     ]
     terminal = _StubTerminal()
@@ -1906,7 +1870,7 @@ def test_dotted_syntax_hint_normalizes_to_spaced_path() -> None:
             description="2",
             argument_schema={"type": "object", "properties": {}},
             effects=(ToolEffect.READ,),
-            client_syntax="/foo.bar",
+            entry=SlashEntry(path=("foo", "bar")),
         ),
     ]
     terminal = _StubTerminal()
@@ -1933,9 +1897,7 @@ def test_bang_syntax_is_the_only_user_shell_entry() -> None:
             description="Run a shell command locally (the `!` escape).",
             argument_schema={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
             effects=(ToolEffect.EXECUTE,),
-            client_syntax="!",
-            slash_visible=False,
-            usage="!<command>",
+            entry=PrefixEntry(prefix="!", argument="command", label="Shell", dialect="posix"),
         ),
     ]
     terminal = _StubTerminal()
@@ -1957,9 +1919,14 @@ def test_bang_syntax_is_the_only_user_shell_entry() -> None:
     while not client.invoked and time.monotonic() < deadline:
         time.sleep(0.01)
     assert [(name, args) for _, name, args, _ in client.invoked] == [("shell", {"command": "!echo literal"})]
-
+    client.invoked.clear()
+    app._outcome(ComposerOutcome(ComposerAction.SUBMIT, '!{"literal": true}'))
+    deadline = time.monotonic() + 5
+    while not client.invoked and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [(name, args) for _, name, args, _ in client.invoked] == [("shell", {"command": '{"literal": true}'})]
     app.composer.set_text("/sh")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     assert "/shell" not in app.composer.completion
 
     client.invoked.clear()
@@ -1967,6 +1934,60 @@ def test_bang_syntax_is_the_only_user_shell_entry() -> None:
     app._dispatch_slash_command("/shell echo hi")
     assert client.invoked == []
     assert any("Unknown command" in row for row in terminal.committed), terminal.committed
+
+
+def test_prefix_feedback_tracks_catalog_admission_and_draft_edits() -> None:
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    descriptor = CommandDescriptor(
+        name="shell",
+        owner="p",
+        description="Shell",
+        entry=PrefixEntry(prefix="!", argument="command", label="Shell", dialect="posix"),
+    )
+    app = CoreTuiApp(
+        _CommandClient(catalog=[], results={}),
+        session_id="s1",
+        terminal=_StubTerminal(),
+        border="borderless",
+    )
+    app._handle_composer_key(Key("!", text="!"))
+    app._update_input_feedback()
+    assert app.composer.input_label == "Shell · unknown catalog"
+    assert app.composer.input_label_slot == "dim"
+    assert any("Shell · unknown catalog" in row for row in app.composer.render())
+
+    cache_catalog(app, (), "rev-1")
+    app._update_input_feedback()
+    assert app.composer.input_label == "Shell · unavailable"
+    assert app.composer.input_label_slot == "warning"
+
+    cache_catalog(app, (descriptor,), "rev-2")
+    app._update_input_feedback()
+    assert app.composer.input_label == "Shell"
+    assert app.composer.input_label_slot == "success"
+    app._handle_composer_key(Key("backspace"))
+    app._update_input_feedback()
+    assert app.composer.value == ""
+    assert app.composer.input_label == ""
+
+
+def test_enter_on_empty_prefix_does_not_invoke() -> None:
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    descriptor = CommandDescriptor(
+        name="shell",
+        owner="p",
+        description="Shell",
+        entry=PrefixEntry(prefix="!", argument="command", label="Shell", dialect="posix"),
+    )
+    client = _CommandClient(catalog=[descriptor], results={})
+    app = CoreTuiApp(client, session_id="s1", terminal=_StubTerminal())
+    cache_catalog(app, (descriptor,), "rev-1")
+    app.composer.set_text("!")
+    app._handle_composer_key(Key("enter"))
+    assert client.invoked == []
+    assert app.composer.value == "!"
 
 
 def test_disabled_shell_escape_is_visible_and_never_becomes_a_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1983,7 +2004,9 @@ def test_disabled_shell_escape_is_visible_and_never_becomes_a_prompt(monkeypatch
 
     assert prompts == []
     assert app.composer.value == "!echo should-not-reach-model"
-    assert any("user_shell plugin is not enabled" in row for row in terminal.committed), terminal.committed
+    app._update_input_feedback()
+    assert app.composer.input_label == "Shell · unavailable"
+    assert any("no command is admitted for `!`" in row for row in terminal.committed), terminal.committed
 
 
 def test_idle_shell_command_can_be_cancelled_without_a_run() -> None:
@@ -2003,7 +2026,7 @@ def test_idle_shell_command_can_be_cancelled_without_a_run() -> None:
                         description="shell",
                         argument_schema={"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
                         effects=(ToolEffect.EXECUTE,),
-                        client_syntax="!",
+                        entry=PrefixEntry(prefix="!", argument="command", label="Shell", dialect="posix"),
                     )
                 ],
                 results={},
@@ -2302,7 +2325,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
             return list(self._sessions)
 
         def command_catalog(self) -> CommandCatalog:
-            shadow = CommandDescriptor(name="other", owner="plugin", description="Other", client_syntax="/session")
+            shadow = CommandDescriptor(name="other", owner="plugin", description="Other", entry=SlashEntry(path=("session",)))
             return CommandCatalog(revision_id="rev-1", commands=(shadow,))
 
     s1 = _session_row("s1-abcde", status="idle", turn=1)

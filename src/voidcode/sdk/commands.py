@@ -6,9 +6,10 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from string import punctuation
+from typing import Annotated, Literal, Protocol, runtime_checkable
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from .arguments import Arguments, validation_error_message
 from .invocation import ToolContext
@@ -98,14 +99,87 @@ class ConfirmationRequest:
         return _decode_command(_CONFIRMATION_REQUEST_ADAPTER, payload, "confirmation request")
 
 
-def _validate_help_metadata(usage: str | None, examples: tuple[str, ...], group: str | None) -> None:
-    """Reject malformed help metadata at the declaration/ingress boundary."""
-    if usage is not None and (not isinstance(usage, str) or not usage.strip()):
-        raise ValueError("command usage must be a non-empty string or None")
-    if group is not None and (not isinstance(group, str) or not group.strip()):
-        raise ValueError("command group must be a non-empty string or None")
-    if not isinstance(examples, (tuple, list)) or not all(isinstance(example, str) and example.strip() for example in examples):
-        raise ValueError("command examples must be a sequence of non-empty strings")
+@dataclass(frozen=True, slots=True)
+class SlashEntry:
+    """A command addressable through the client's slash-command surface."""
+
+    kind: Literal["slash"] = field(default="slash", kw_only=True)
+    path: tuple[str, ...] = ()
+    argument: str | None = None
+    hint: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, tuple) or any(
+            not isinstance(part, str) or not part or not part.isprintable() or any(char.isspace() for char in part) or "." in part or "/" in part
+            for part in self.path
+        ):
+            raise ValueError("slash entry path must contain non-empty printable command tokens")
+        if self.kind != "slash":
+            raise ValueError("slash entry kind must be 'slash'")
+        _validate_entry_argument(self.argument)
+        if self.hint is not None and (not isinstance(self.hint, str) or (self.hint and (not self.hint.strip() or not self.hint.isprintable()))):
+            raise ValueError("slash entry hint must be a printable non-empty suffix or an empty string")
+
+
+@dataclass(frozen=True, slots=True)
+class PrefixEntry:
+    """A command addressable through a printable punctuation prefix."""
+
+    kind: Literal["prefix"] = field(default="prefix", kw_only=True)
+    prefix: str
+    argument: str
+    label: str
+    dialect: Literal["posix", "cmd"] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prefix, str) or len(self.prefix) != 1 or self.prefix not in punctuation or self.prefix in "/@":
+            raise ValueError("prefix entry prefix must be one ASCII punctuation character other than '/' or '@'")
+        if self.kind != "prefix":
+            raise ValueError("prefix entry kind must be 'prefix'")
+        if not isinstance(self.argument, str):
+            raise ValueError("prefix entry argument must be a non-empty field name")
+        _validate_entry_argument(self.argument)
+        if not isinstance(self.label, str) or not self.label.strip() or not self.label.isprintable() or self.label != self.label.strip():
+            raise ValueError("prefix entry label must be non-empty printable text")
+        if self.dialect not in (None, "posix", "cmd"):
+            raise ValueError("prefix entry dialect must be 'posix', 'cmd', or None")
+
+
+def _validate_entry_argument(argument: str | None) -> None:
+    if argument is not None and (
+        not isinstance(argument, str) or not argument or not argument.isprintable() or any(char.isspace() for char in argument)
+    ):
+        raise ValueError("command entry argument must be a non-empty printable field name or None")
+
+
+CommandEntry = Annotated[SlashEntry | PrefixEntry, Field(discriminator="kind")]
+
+
+def _entry_payload(entry: CommandEntry | None) -> dict[str, object] | None:
+    if entry is None:
+        return None
+    if isinstance(entry, SlashEntry):
+        return {"kind": "slash", "path": list(entry.path), "argument": entry.argument, "hint": entry.hint}
+    return {
+        "kind": "prefix",
+        "prefix": entry.prefix,
+        "argument": entry.argument,
+        "label": entry.label,
+        "dialect": entry.dialect,
+    }
+
+
+def _validate_entry(entry: CommandEntry | None) -> None:
+    if entry is not None and not isinstance(entry, (SlashEntry, PrefixEntry)):
+        raise ValueError("command entry must be a SlashEntry, PrefixEntry, or None")
+
+
+def _require_entry_payload(payload: object) -> None:
+    if not isinstance(payload, Mapping) or "entry" not in payload:
+        raise ValueError("command descriptor payload requires entry")
+    entry = payload["entry"]
+    if entry is not None and (not isinstance(entry, Mapping) or "kind" not in entry):
+        raise ValueError("command descriptor entry payload requires a kind")
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,30 +192,16 @@ class CommandDescriptor:
     argument_schema: Mapping[str, object] = field(default_factory=dict)
     effects: tuple[ToolEffect, ...] = ()
     busy_gate: bool = False
-    #: Declarative client syntax prefix, when the command declares one. A slash prefix
-    #: is the public display/input path (dots separate levels, one space per level); a
-    #: non-slash prefix such as ``!`` is that client surface's routing prefix.
-    client_syntax: str | None = None
+    entry: CommandEntry | None = field(default_factory=SlashEntry)
     has_input: bool = False
-    #: Hidden helpers are callable but not discovered; with a non-slash syntax they have
-    #: no slash alias (the declared prefix is their only client surface).
-    slash_visible: bool = True
-    text_argument: str | None = None
-    #: Canonical default key chord clients may bind (None means no default).
+    #: Canonical default-shortcut chords stay short enough for every client keymap.
     default_shortcut: str | None = None
-    #: Full client-facing usage line; derived from the syntax and schema when absent.
-    usage: str | None = None
-    #: Short client-facing invocation examples, shown verbatim by help renderers.
-    examples: tuple[str, ...] = ()
-    #: Help group label; defaults to the owner (``core`` renders as ``Core``).
-    group: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "argument_schema", own_json_object(self.argument_schema))
+        _validate_entry(self.entry)
         if self.default_shortcut is not None:
             object.__setattr__(self, "default_shortcut", normalize_default_shortcut(self.default_shortcut))
-        _validate_help_metadata(self.usage, self.examples, self.group)
-        object.__setattr__(self, "examples", tuple(self.examples))
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -151,18 +211,14 @@ class CommandDescriptor:
             "argument_schema": json_wire_object(self.argument_schema),
             "effects": [e.value for e in self.effects],
             "busy_gate": self.busy_gate,
-            "client_syntax": self.client_syntax,
+            "entry": _entry_payload(self.entry),
             "has_input": self.has_input,
-            "slash_visible": self.slash_visible,
-            "text_argument": self.text_argument,
             "default_shortcut": self.default_shortcut,
-            "usage": self.usage,
-            "examples": list(self.examples),
-            "group": self.group,
         }
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CommandDescriptor:
+        _require_entry_payload(payload)
         return _decode_command(_DESCRIPTOR_ADAPTER, payload, "command descriptor")
 
 
@@ -190,6 +246,11 @@ class CommandCatalog:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CommandCatalog:
+        commands = payload.get("commands")
+        if not isinstance(commands, (list, tuple)):
+            raise ValueError("command catalog payload commands must be a sequence")
+        for command in commands:
+            _require_entry_payload(command)
         return _decode_command(_CATALOG_ADAPTER, payload, "command catalog")
 
 
@@ -314,23 +375,9 @@ class CommandDefinition:
     argument_schema: Mapping[str, object] = field(default_factory=dict)
     effects: frozenset[ToolEffect] | Sequence[ToolEffect] = frozenset()
     busy_gate: bool = False
-    #: Declarative client syntax prefix (clients route it; the core never parses it). A
-    #: slash prefix is the public path: dots are level separators and every level is
-    #: joined by exactly one space; a non-slash prefix is that surface's only entry.
-    client_syntax: str | None = None
-    #: Optional string property receiving natural slash trailing text.
-    text_argument: str | None = None
-    #: Internal UI action helpers remain callable but need not appear in slash discovery;
-    #: a hidden command with a non-slash syntax therefore has no slash alias.
-    slash_visible: bool = True
+    entry: CommandEntry | None = field(default_factory=SlashEntry)
     #: Canonical default key chord (e.g. "alt+a"); clients bind it unless reserved or conflicting.
     default_shortcut: str | None = None
-    #: Full client-facing usage line; clients derive one from the schema when absent.
-    usage: str | None = None
-    #: Short client-facing invocation examples, shown verbatim by help renderers.
-    examples: tuple[str, ...] = ()
-    #: Help group label; defaults to the owning plugin id.
-    group: str | None = None
     #: Keep the handler's explicit error result and staged events when the command lease is
     #: cancelled. Default false: a cancelled command's partial/paid body is discarded.
     preserve_cancelled_result: bool = False
@@ -343,14 +390,13 @@ class CommandDefinition:
         object.__setattr__(self, "argument_schema", own_json_object(self.argument_schema))
         if not isinstance(self.effects, frozenset):
             object.__setattr__(self, "effects", frozenset(self.effects))
+        _validate_entry(self.entry)
         if type(self.preserve_cancelled_result) is not bool:
             raise ValueError("command preserve_cancelled_result must be a boolean")
         if type(self.retry_state_conflict) is not bool:
             raise ValueError("command retry_state_conflict must be a boolean")
         if self.default_shortcut is not None:
             object.__setattr__(self, "default_shortcut", normalize_default_shortcut(self.default_shortcut))
-        _validate_help_metadata(self.usage, self.examples, self.group)
-        object.__setattr__(self, "examples", tuple(self.examples))
 
 
 @runtime_checkable
@@ -398,6 +444,9 @@ __all__ = [
     "CommandCatalog",
     "CommandDefinition",
     "CommandDescriptor",
+    "CommandEntry",
+    "PrefixEntry",
+    "SlashEntry",
     "CommandInvocation",
     "CommandInput",
     "CommandInputSnapshot",

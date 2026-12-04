@@ -42,11 +42,12 @@ class ComposerRendering:
     """Status dock, frame rules, wrapped input rows, and popup rows."""
 
     def _prompt_gutter(self: Composer) -> str:
-        if self._gutter != "prompt":
-            return ""
-        if self.is_bash_mode:
-            return f"{self._styles.fg('accent', '!')} "
-        return f"{symbol('nav.cursor')} "
+        parts: list[str] = []
+        if self.input_label:
+            parts.append(self._styles.fg(self.input_label_slot, f"{self.input_label} "))
+        if self._gutter == "prompt":
+            parts.append(f"{symbol('nav.cursor')} ")
+        return "".join(parts)
 
     def _empty_content(self: Composer, layout_width: int) -> str:
         return clamp_row(self._styles.fg("dim", self._placeholder), layout_width) if self._placeholder else ""

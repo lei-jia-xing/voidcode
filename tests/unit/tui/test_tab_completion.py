@@ -9,7 +9,7 @@ from typing import Any
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, complete_workspace_paths
 from voidcode.sdk.client import CommandCatalog
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.tui.catalog import cache as cache_catalog
 from voidcode.tui.composer import Composer, ComposerAction
@@ -92,11 +92,11 @@ def test_typing_slash_opens_and_filters_without_tab() -> None:
     app, _ = _app()
     app._handle_composer_key(Key("/", text="/"))
     assert app.composer.completion
-    _type(app, "vi")
-    assert app.composer.completion == ("/views",)
+    _type(app, "ef")
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("backspace"))
-    assert app.composer.value == "/v"
-    assert app.composer.completion == ("/views",)
+    assert app.composer.value == "/e"
+    assert app.composer.completion == ("/effort",)
 
 
 def test_no_match_closes_and_editing_reopens() -> None:
@@ -151,10 +151,10 @@ def test_partial_enter_fills_without_running_exact_enter_submits() -> None:
     assert calls == ["/show"]
     assert app.composer.value == ""
 
-    _type(app, "/views")
-    assert app.composer.completion == ("/views",)
+    _type(app, "/effort")
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("enter"))
-    assert calls == ["/show", "/views"]
+    assert calls == ["/show", "/effort"]
     assert app.composer.value == ""
 
 
@@ -200,26 +200,26 @@ def test_midline_slash_completion_replaces_token_without_submitting() -> None:
     app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
 
     # Mid-line typing gives candidates. Tab replaces token without dispatching.
-    _type(app, "hello /vi")
-    assert app.composer.completion == ("/views",)
+    _type(app, "hello /ef")
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "hello /views"
-    assert app.composer.cursor == len("hello /views")
+    assert app.composer.value == "hello /effort"
+    assert app.composer.cursor == len("hello /effort")
     assert app.composer.completion == ()
     assert calls == []
 
     # Enter on mid-line replaces token without dispatching.
     app.composer.clear()
-    _type(app, "prefix /vi")
-    assert app.composer.completion == ("/views",)
+    _type(app, "prefix /ef")
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("enter"))
-    assert app.composer.value == "prefix /views"
-    assert app.composer.cursor == len("prefix /views")
+    assert app.composer.value == "prefix /effort"
+    assert app.composer.cursor == len("prefix /effort")
     assert app.composer.completion == ()
     assert calls == []
     # 2nd Enter dispatches the user prompt.
     app._handle_composer_key(Key("enter"))
-    assert calls == ["prefix /views"]
+    assert calls == ["prefix /effort"]
 
 
 def test_midline_trailing_arguments_preserved() -> None:
@@ -228,35 +228,35 @@ def test_midline_trailing_arguments_preserved() -> None:
     app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
     app._dispatch_user_prompt = lambda p: calls.append(p)  # type: ignore[method-assign]
 
-    # /vi now with cursor at /vi completes to /views now preserving " now"
-    _type(app, "/vi now")
+    # /ef now with cursor at /ef completes to /effort now preserving " now"
+    _type(app, "/ef now")
     assert app.composer.completion == ()
     for _ in range(4):
         app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 3
-    assert app.composer.completion == ("/views",)
+    assert app.composer.completion == ("/effort",)
 
     # Tab completes token and preserves arguments
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "/views now"
-    assert app.composer.cursor == len("/views")
+    assert app.composer.value == "/effort now"
+    assert app.composer.cursor == len("/effort")
     assert app.composer.completion == ()
     assert calls == []
 
     # 2nd Enter dispatches the command with arguments
     app._handle_composer_key(Key("enter"))
-    assert calls == ["/views now"]
+    assert calls == ["/effort now"]
 
-    # Enter on /vi now with cursor at /vi also completes without premature dispatch
+    # Enter on /ef now with cursor at /ef also completes without premature dispatch
     calls.clear()
     app.composer.clear()
-    _type(app, "/vi now")
+    _type(app, "/ef now")
     for _ in range(4):
         app._handle_composer_key(Key("left"))
-    assert app.composer.completion == ("/views",)
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("enter"))
-    assert app.composer.value == "/views now"
-    assert app.composer.cursor == len("/views")
+    assert app.composer.value == "/effort now"
+    assert app.composer.cursor == len("/effort")
     assert app.composer.completion == ()
     assert calls == []
 
@@ -284,13 +284,13 @@ def test_cursor_moving_outside_slash_token_closes_completion() -> None:
 
 def test_direct_control_completion_and_cjk_plain_text_safe() -> None:
     app, _ = _app()
-    app._handle_composer_key(Key("paste", text="/vi"))
-    assert app.composer.completion == ("/views",)
+    app._handle_composer_key(Key("paste", text="/ef"))
+    assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "/views"
+    assert app.composer.value == "/effort"
     assert app.composer.completion == ()
     app.composer.clear()
-    _type(app, "/views ")
+    _type(app, "/effort ")
     assert app.composer.completion == ()
     app.composer.clear()
     _type(app, "\u65e5\u672c\u8a9e")
@@ -337,7 +337,7 @@ def test_root_groups_and_tab_enter_children_without_dispatch() -> None:
     assert "/tui" not in app.composer.completion
     assert "/show more" not in app.composer.completion
     app.composer.set_text("/show")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     app._handle_composer_key(Key("tab"))
     assert app.composer.value == "/show "
     assert app.composer.completion == ("/show more",)
@@ -348,7 +348,7 @@ def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() ->
     cache_catalog(
         app,
         (
-            CommandDescriptor(name="workflow.run", owner="workflows", description="Run", client_syntax="/workflow  run"),
+            CommandDescriptor(name="workflow.run", owner="workflows", description="Run", entry=SlashEntry(path=("workflow", "run"))),
             CommandDescriptor(name="workflow.status", owner="workflows", description="Status"),
         ),
         "rev-1",
@@ -367,7 +367,7 @@ def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() ->
     assert any("/workflow subcommands: run, status" in row for row in terminal.committed), terminal.committed
 
     app.composer.set_text("/workflow")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     app._handle_composer_key(Key("enter"))
     assert app.composer.completion == ("/workflow run", "/workflow status")
     assert calls == []
@@ -427,8 +427,8 @@ def test_completion_rows_distinguish_catalog_and_local_descriptions() -> None:
     _type(app, "/shou")
     assert any("/shout — shout" in row for row in app.composer.completion_rows())
     app.composer.clear()
-    _type(app, "/vi")
-    assert any("/views — [name] — Open plugin views or forms." in row for row in app.composer.completion_rows())
+    _type(app, "/eff")
+    assert any("/effort — [level|off] — Show or set the reasoning effort." in row for row in app.composer.completion_rows())
 
 
 def test_live_command_presentation_mounts_under_its_revision_only() -> None:
@@ -522,14 +522,14 @@ def test_prepared_input_uses_dynamic_options_without_invoking_until_submit() -> 
 
 
 def test_natural_multi_field_arguments_preserve_text_and_explicit_json() -> None:
-    app, _ = _app()
+    app, terminal = _app()
     calls = []
     app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments))
     descriptor = CommandDescriptor(
         name="goal.set",
         owner="goal",
         description="Set",
-        text_argument="objective",
+        entry=SlashEntry(argument="objective"),
         argument_schema={
             "type": "object",
             "properties": {"objective": {"type": "string"}, "token_budget": {"type": "integer"}},
@@ -540,12 +540,22 @@ def test_natural_multi_field_arguments_preserve_text_and_explicit_json() -> None
     app._dispatch_catalog_command(descriptor, '{"objective":"With budget","token_budget":2000}')
     assert calls == [("goal.set", {"objective": "Ship it"}), ("goal.set", {"objective": "With budget", "token_budget": 2000})]
 
+    unbound = CommandDescriptor(
+        name="goal.raw",
+        owner="goal",
+        description="Raw",
+        argument_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    )
+    app._dispatch_catalog_command(unbound, "Do not guess")
+    assert len(calls) == 2
+    assert any("valid JSON" in row for row in terminal.committed)
 
-def test_internal_command_helpers_do_not_create_discovery_namespaces() -> None:
-    app, _ = _app()
+
+def test_commands_without_slash_entry_are_not_discoverable_or_routable() -> None:
+    app, terminal = _app()
     cache_catalog(
         app,
-        (CommandDescriptor(name="internal.only", owner="plugin", description="Helper", slash_visible=False),),
+        (CommandDescriptor(name="internal.only", owner="plugin", description="Helper", entry=None),),
         "rev-1",
     )
     _type(app, "/")
@@ -553,7 +563,8 @@ def test_internal_command_helpers_do_not_create_discovery_namespaces() -> None:
     calls = []
     app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append(name)
     app._dispatch_slash_command("/internal only")
-    assert calls == ["internal.only"]
+    assert calls == []
+    assert any("Unknown command" in row for row in terminal.committed)
 
 
 def test_typing_at_opens_workspace_path_suggestions() -> None:

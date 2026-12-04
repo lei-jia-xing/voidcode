@@ -17,7 +17,7 @@ from voidcode.bootstrap import state_directory
 from voidcode.cli import _resolve_command_name, main
 from voidcode.core.storage.store import SqliteStore
 from voidcode.sdk.client import ResumeRequest
-from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
 
 
 def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
@@ -191,10 +191,24 @@ def test_invoke_resolves_public_path_to_the_canonical_id() -> None:
     assert _resolve_command_name(core, "missing command") == "missing command"
 
 
-def test_invoke_refuses_an_ambiguous_public_path() -> None:
-    core = _catalog("goal.set", "goal set")
+def test_invoke_refuses_an_ambiguous_declared_public_path() -> None:
+    commands = tuple(
+        CommandDescriptor(name=name, owner="plugin", description=name, entry=SlashEntry(path=("goal", "set"))) for name in ("goal.set", "goal_set")
+    )
+    catalog = CommandCatalog(revision_id="rev-1", commands=commands)
+    core = SimpleNamespace(command_catalog=lambda: catalog)
     with pytest.raises(ValueError, match="Ambiguous command path: goal set"):
         _resolve_command_name(core, "goal set")
+
+
+def test_exact_command_id_wins_over_a_public_alias() -> None:
+    commands = (
+        CommandDescriptor(name="help", owner="core", description="Help", entry=None),
+        CommandDescriptor(name="help_alias", owner="plugin", description="Alias", entry=SlashEntry(path=("help",))),
+    )
+    catalog = CommandCatalog(revision_id="rev-1", commands=commands)
+    core = SimpleNamespace(command_catalog=lambda: catalog)
+    assert _resolve_command_name(core, "help") == "help"
 
 
 def test_bare_client_startup_error_writes_stderr_without_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

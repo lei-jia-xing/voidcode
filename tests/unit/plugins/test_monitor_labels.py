@@ -42,7 +42,7 @@ class MonitorServices(PluginServices):
 
 def _open(tmp_path: Path, services: MonitorServices, arguments: Mapping[str, object], *, invoke: bool) -> CommandPresentation:
     command = MonitorCommand()
-    validate(json_wire_object(arguments), json_wire_object(command.definition.argument_schema))
+    validate(json_wire_object(arguments), json_wire_object(command.args_model.model_json_schema()))
     context = ToolContext(workspace=tmp_path, session_id="root", run_id=None, invocation_id="monitor", revision_id="revision", actor="user")
     call = CommandInvocation(context=context, name=MONITOR_COMMAND, arguments=arguments)
     if invoke:

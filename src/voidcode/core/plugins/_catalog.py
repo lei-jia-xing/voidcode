@@ -12,7 +12,7 @@ from typing import Any, get_args
 
 import jsonschema
 
-from voidcode.sdk.commands import CommandDescriptor, CommandInput, PydanticCommand
+from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
 from voidcode.sdk.hooks import (
     ObservedFactKind,
 )
@@ -37,6 +37,18 @@ from ._state import PluginState
 def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
     if json_wire_object(declared) != json_wire_object(generated):
         raise ValueError(f"Plugin {owner} {name} argument schema must match its Pydantic declaration")
+
+
+def _schema_accepts_string(schema: object) -> bool:
+    if not isinstance(schema, Mapping):
+        return False
+    declared_type = schema.get("type")
+    if declared_type == "string" or (isinstance(declared_type, (list, tuple)) and "string" in declared_type):
+        return True
+    return any(
+        isinstance(variants, (list, tuple)) and any(_schema_accepts_string(item) for item in variants)
+        for variants in (schema.get("anyOf"), schema.get("oneOf"))
+    )
 
 
 class PluginCatalog(PluginState):
@@ -106,13 +118,14 @@ class PluginCatalog(PluginState):
 
         seen_commands: set[str] = set()
         for command in plugin_instance.commands:
-            name = command.definition.name
+            definition = command.definition
+            name = definition.name
             if name in RESERVED_COMMAND_NAMES or any(name.startswith(prefix) for prefix in RESERVED_COMMAND_PREFIXES):
                 raise ValueError(f"Command '{name}' in plugin {plugin_id} is a reserved command name or prefix")
             if name in seen_commands or name in self._commands:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate command name: {name}")
-            if isinstance(command, PydanticCommand):
-                _check_model_schema(plugin_id, f"command {name}", command.definition.argument_schema, command.argument_schema())
+            if isinstance(command, PydanticCommand) and definition.argument_schema:
+                raise ValueError(f"Plugin {plugin_id} command {name} must use args_model as its only argument schema")
             if isinstance(command, CommandInput):
                 _check_arity(command.prepare_input, 2, f"Plugin {plugin_id} command {name} input preparation")
             seen_commands.add(name)
@@ -198,38 +211,42 @@ class PluginCatalog(PluginState):
                 except jsonschema.exceptions.SchemaError as err:
                     plugin_id = self._tool_owners.get(name, "unknown")
                     raise ValueError(f"Plugin {plugin_id} tool {name} has an invalid output schema: {err.message}") from err
-        self._command_descs = tuple(
-            CommandDescriptor(
-                name=command.definition.name,
-                owner=plugin_id,
-                description=command.definition.description,
-                argument_schema=command.definition.argument_schema,
-                effects=tuple(sorted(command.definition.effects, key=lambda effect: effect.value)),
-                busy_gate=command.definition.busy_gate,
-                client_syntax=command.definition.client_syntax,
-                has_input=isinstance(command, CommandInput),
-                slash_visible=command.definition.slash_visible,
-                text_argument=command.definition.text_argument,
-                default_shortcut=command.definition.default_shortcut,
-                usage=command.definition.usage,
-                examples=command.definition.examples,
-                group=command.definition.group,
+        descriptors: list[CommandDescriptor] = []
+        prefix_claims: dict[str, str] = {}
+        for command, plugin_id in self._commands.values():
+            definition = command.definition
+            entry = definition.entry
+            if isinstance(entry, PrefixEntry):
+                previous = prefix_claims.get(entry.prefix)
+                if previous is not None:
+                    raise ValueError(f"Prefix {entry.prefix!r} is claimed by commands {previous!r} and {definition.name!r}")
+                prefix_claims[entry.prefix] = definition.name
+            schema = command.argument_schema() if isinstance(command, PydanticCommand) else definition.argument_schema
+            descriptors.append(
+                CommandDescriptor(
+                    name=definition.name,
+                    owner=plugin_id,
+                    description=definition.description,
+                    argument_schema=schema,
+                    effects=tuple(sorted(definition.effects, key=lambda effect: effect.value)),
+                    busy_gate=definition.busy_gate,
+                    entry=entry,
+                    has_input=isinstance(command, CommandInput),
+                    default_shortcut=definition.default_shortcut,
+                )
             )
-            for command, plugin_id in self._commands.values()
-        )
+        self._command_descs = tuple(descriptors)
         self._command_map = {desc.name: desc for desc in self._command_descs}
         self._command_map_view: Mapping[str, CommandDescriptor] = MappingProxyType(self._command_map)
         self._command_validators = {}
         self._command_prep_validators = {}
         for desc in self._command_descs:
-            if desc.text_argument is not None:
-                properties = desc.argument_schema.get("properties", {})
-                prop = properties.get(desc.text_argument) if isinstance(properties, Mapping) else None
-                is_string = isinstance(prop, Mapping) and (
-                    prop.get("type") == "string" or any(isinstance(item, Mapping) and item.get("type") == "string" for item in prop.get("anyOf", ()))
-                )
-                if not is_string:
-                    raise ValueError(f"Command {desc.name} text_argument must name a declared string property")
+            entry = desc.entry
+            if entry is not None and entry.argument is not None:
+                properties = desc.argument_schema.get("properties")
+                prop = properties.get(entry.argument) if isinstance(properties, Mapping) else None
+                if not _schema_accepts_string(prop):
+                    raise ValueError(f"Command {desc.name} entry argument must name a declared string property")
             if desc.argument_schema:
                 schema_json = json_wire_object(desc.argument_schema)
                 try:

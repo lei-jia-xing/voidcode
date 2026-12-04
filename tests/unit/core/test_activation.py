@@ -162,7 +162,7 @@ def test_same_session_reload_switches_generation_and_preserves_state(tmp_path: P
             assert row.payload == {"note": "v2"}
 
 
-@pytest.mark.parametrize("defect", ["syntax", "migration"])
+@pytest.mark.parametrize("defect", ["syntax", "migration", "duplicate prefix"])
 def test_failed_candidate_keeps_the_old_generation(tmp_path: Path, defect: str) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
@@ -180,15 +180,18 @@ def test_failed_candidate_keeps_the_old_generation(tmp_path: Path, defect: str) 
         before = core.revision_id
         if defect == "syntax":
             write_reload_plugin(source, tool_output="v2", syntax_error=True)
-        else:
+        elif defect == "migration":
             write_reload_plugin(source, tool_output="v2", state_schema_version=2, migration="raise")
-
+        else:
+            write_reload_plugin(source, tool_output="v2", duplicate_prefix=True)
         first = core.run("probe then upgrade", session_id=session.session_id)
         assert first.status == "completed"
         assert first.revision_id == before
-        types = [event.event_type for event in _events(core, session.session_id)]
-        assert "core.activation_failed" in types
-        assert "core.activation_committed" not in types
+        failures = [event for event in _events(core, session.session_id) if event.event_type == "core.activation_failed"]
+        assert failures
+        if defect == "duplicate prefix":
+            assert "Prefix '!'" in failures[0].payload["error"]
+        assert not any(event.event_type == "core.activation_committed" for event in _events(core, session.session_id))
 
         # Ordinary work continues on the old generation, with its own code and state.
         second = core.run("probe again", session_id=session.session_id)

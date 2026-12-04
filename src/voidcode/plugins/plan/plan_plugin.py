@@ -51,7 +51,6 @@ class PlanCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan",
         description="Enter plan mode: read-only exploration plus a structured plan.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -73,7 +72,6 @@ class PlanOffCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan.off",
         description="Leave plan mode.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -93,7 +91,6 @@ class PlanStatusCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan.status",
         description="Show whether plan mode is active.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )

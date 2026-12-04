@@ -19,7 +19,7 @@ from voidcode.plugins.user_shell.user_shell import (
     event_payload_size,
 )
 from voidcode.plugins.user_shell.user_shell_plugin import ShellCommand
-from voidcode.sdk.commands import CommandInvocation
+from voidcode.sdk.commands import CommandInvocation, PrefixEntry
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import (
     ArtifactPage,
@@ -172,13 +172,11 @@ def test_definition_declares_execute_timeout_and_cancellation_opt_in() -> None:
 
     assert definition.effects == frozenset({ToolEffect.EXECUTE})
     assert definition.busy_gate is False
-    assert definition.client_syntax == "!"
-    assert definition.slash_visible is False
-    assert definition.usage == "!<command>"
-    assert definition.examples == ("!git status",)
+    assert definition.entry == PrefixEntry("!", "command", "Shell", dialect="cmd" if os.name == "nt" else "posix")
     assert definition.preserve_cancelled_result is True
-    assert definition.argument_schema["properties"]["timeout"]["maximum"] == 600
-    assert definition.argument_schema["properties"]["timeout"]["default"] == DEFAULT_TIMEOUT_SECONDS
+    schema = ShellCommand.args_model.model_json_schema()
+    assert schema["properties"]["timeout"]["maximum"] == 600
+    assert schema["properties"]["timeout"]["default"] == DEFAULT_TIMEOUT_SECONDS
 
 
 def test_shell_argv_is_non_login_and_does_not_read_profiles() -> None:

@@ -75,6 +75,7 @@ from .commands import (
     CommandCatalog,
     CommandDefinition,
     CommandDescriptor,
+    CommandEntry,
     CommandInput,
     CommandInputSnapshot,
     CommandInvocation,
@@ -82,7 +83,9 @@ from .commands import (
     CommandResult,
     ConfirmationRequest,
     ConfirmationUIType,
+    PrefixEntry,
     PydanticCommand,
+    SlashEntry,
 )
 from .foreground import (
     CompositionDraft,
@@ -374,6 +377,9 @@ __all__ = [
     "CommandCatalog",
     "CommandDefinition",
     "CommandDescriptor",
+    "CommandEntry",
+    "PrefixEntry",
+    "SlashEntry",
     "CommandInvocation",
     "CommandInput",
     "CommandInputSnapshot",

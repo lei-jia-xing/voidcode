@@ -130,14 +130,14 @@ def test_footer_shortens_workspace_only_when_embedded_is_declared() -> None:
     assert "~/" not in rendering.footer_context(remote, 160)
 
 
-def test_remote_arm_refuses_model_and_thinking_switches_visibly(tmp_path: Path) -> None:
+def test_remote_arm_refuses_model_and_effort_switches_visibly(tmp_path: Path) -> None:
     terminal = _Terminal()
     client = _Client(ClientCapabilities())
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
     app.upgrade = _health("/srv/ws")
 
     app._tui_model("openai/gpt")
-    app._tui_thinking("high")
+    app._tui_effort("high")
 
     error = "Model config lives with the server: switch from the server workspace"
     assert _plain(terminal.committed).count(error) == 2
@@ -152,13 +152,17 @@ def test_remote_arm_still_shows_the_admitted_model_and_levels() -> None:
     app.upgrade = _health("/srv/ws")
 
     app._tui_model("")
-    app._tui_thinking("")
+    app._tui_effort("")
+    assert app._dispatch_slash_command("/thinking high") is True
+    assert app._dispatch_slash_command("/exit") is True
 
     text = _plain(terminal.committed)
     assert "=== Model (admitted) ===" in text
-    assert "=== Thinking (admitted) ===" in text
+    assert "=== Effort (admitted) ===" in text
     assert "openai/gpt" in text
     assert "low, high" in text
+    assert "Unknown command: /thinking high" in text
+    assert "Unknown command: /exit" in text
 
 
 @pytest.mark.parametrize(
@@ -203,15 +207,15 @@ def test_model_picker_refuses_selection_after_a_revision_change(tmp_path: Path, 
     assert client.invoked == []
 
 
-def test_declared_thinking_capability_switches_and_reloads(tmp_path: Path) -> None:
+def test_declared_effort_capability_switches_and_reloads(tmp_path: Path) -> None:
     terminal = _Terminal()
     client = _Client(_LOCAL)
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
     app.upgrade = _health("/srv/ws")
     catalog.cache(app, (), "rev-1")
 
-    app._tui_thinking("high")
-    assert app.status_line == "Switching reasoning_effort..."
+    assert app._dispatch_slash_command("/effort high") is True
+    assert app.status_line == "Switching effort..."
     _settle(app)
 
     import tomllib

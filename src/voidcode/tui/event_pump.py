@@ -65,8 +65,6 @@ from .events import (
     StreamErrorEvent,
     StreamEventEvent,
     StreamHeadEvent,
-    ViewsFailedEvent,
-    ViewsLoadedEvent,
     WakeEvent,
 )
 from .formatting import command_result_rows, model_segment, notice_row, prefixed_rows, safe
@@ -176,10 +174,6 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_session_created(app, frame, rows_to_commit)
             case SessionCreateFailedEvent():
                 _handle_session_create_failed(app, frame, rows_to_commit)
-            case ViewsLoadedEvent():
-                _handle_views_loaded(app, frame, rows_to_commit)
-            case ViewsFailedEvent():
-                _handle_views_failed(app, frame, rows_to_commit)
             case LiveViewsLoadedEvent():
                 _handle_live_views_loaded(app, frame, rows_to_commit)
             case LiveViewsFailedEvent():
@@ -568,15 +562,6 @@ def _handle_session_created(app: CoreTuiApp, frame: SessionCreatedEvent, rows: l
 
 def _handle_session_create_failed(app: CoreTuiApp, frame: SessionCreateFailedEvent, rows: list[str]) -> None:
     rows.append(app.styles.fg("error", f"Failed to create session: {safe(frame.error or 'unknown error')}"))
-
-
-def _handle_views_loaded(app: CoreTuiApp, frame: ViewsLoadedEvent, _rows: list[str]) -> None:
-    app.status_line = ""
-    app._present_views(frame.snapshot, frame.name_filter)
-
-
-def _handle_views_failed(app: CoreTuiApp, frame: ViewsFailedEvent, rows: list[str]) -> None:
-    rows.append(app.styles.fg("error", f"Failed to read views: {safe(frame.error or 'unknown error')}"))
 
 
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:

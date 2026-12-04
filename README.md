@@ -95,7 +95,7 @@ In a source checkout without the console script installed, use `uv run python -m
 
 ### In-session commands
 
-Every client dispatches commands from the admitted catalog. The TUI projects namespace dots into spaces such as `/core reload`; dotted slash spellings are not aliases. RPC invocation and the catalog keep the dotted catalog ID, for example `core.reload`; CLI `invoke` accepts either the ID or the quoted public path (`voidcode invoke <session_id> "core reload" --expected-revision <revision_id>`):
+Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route; empty slash paths derive tokens by splitting dots, so `core.reload` appears as `/core reload`. RPC invocation keeps the canonical command ID. CLI `invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path such as `voidcode invoke <session_id> "core reload" --expected-revision <revision>`; ambiguous aliases are refused.
 
 | Plugin | Commands |
 |---|---|
@@ -114,9 +114,9 @@ Every client dispatches commands from the admitted catalog. The TUI projects nam
 | `workflows` | `/workflow run`, `/workflow status`, `/workflow pause`, `/workflow resume`, `/workflow cancel` |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
-In the TUI, `/session` browses and switches sessions, `/session <id>` jumps directly, and `/new` starts a session. In an embedded session, `/model` opens a searchable catalog for configured providers; `/model <provider/model>` selects a custom ID directly. `/thinking` shows or sets the thinking level. Type `/` for suggestions, or type a command such as `/goal` and press Tab to see its subcommands and usage.
+In the TUI, the local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches sessions; `/model` opens the configured-model catalog and `/model <provider/model>` selects a custom ID; `/effort` shows or sets reasoning effort; `/quit` exits. `/thinking` is not an alias. Type `/` for suggestions, or type a plugin command such as `/goal` and press Tab to see its subcommands and usage.
 
-The composer opens quietly: no plugin views load until requested. `/views [name]` renders passive views inline and opens forms, choices, and confirmations in a dialog. The status line shows progress, errors, and gates without full session hashes; use `/status` or `/show` for diagnostics.
+Keyboard controls remain available: `Ctrl+O` opens the latest tool output, `Alt+I` attaches local images, `Alt+V` attaches a clipboard image, and `Alt+R` removes pending images; Esc dismisses completion or cancels an active run. Live status views may render inline instead; forms and choices do not auto-mount. `voidcode views` and RPC `session.views` remain explicit client operations. The status line shows progress, errors, and gates without full session hashes; use `/status` or `/show` for diagnostics.
 
 ## Architecture
 

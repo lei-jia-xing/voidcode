@@ -14,11 +14,13 @@ from dataclasses import dataclass
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
 from voidcode.sdk.client import SessionClient
+from voidcode.sdk.commands import PrefixEntry
 
 from . import events, operations
-from .composer import Composer
+from .composer import SHELL_ESCAPE_PREFIX, Composer
 from .formatting import NoticeTone, notice_row
-from .slash_catalog import SlashCatalog
+from .input_catalog import InputCatalog
+from .shell_completion import ShellPathToken, shell_path_replacement, shell_path_token
 from .styles import Styles
 from .work import WorkGroup
 
@@ -48,6 +50,8 @@ class _PathCompletionRound:
     token: events.AbortToken
     session_id: str
     generation: int
+    catalog_revision: str
+    shell_token: ShellPathToken | None = None
 
 
 def recursive_path_query(query: str) -> tuple[str, str] | None:
@@ -91,9 +95,8 @@ class CompletionController:
         self._event_queue = event_queue
         self._client = client
         self._serial = 0
-        self._active: int | None = None
+        self._active_round: _PathCompletionRound | None = None
         self._pending: _PathCompletionRound | None = None
-        self._token: events.AbortToken | None = None
         self._failure_reported: str | None = None
         self._replacements: dict[str, str] = {}
 
@@ -108,22 +111,21 @@ class CompletionController:
         self._pending = None
         if pending is not None:
             pending.token.abort()
-        if self._token is not None:
-            self._token.abort()
-            self._token = None
+        if self._active_round is not None:
+            self._active_round.token.abort()
 
     def reset_session(self) -> None:
-        """Drop the in-flight query and failure dedup when the session changes."""
+        """Drop pending work and failure dedup when the session changes."""
         self.cancel()
-        self._active = None
+        self._active_round = None
         self._failure_reported = None
 
     def sync(
         self,
         *,
         dismissed: bool = False,
-        catalog: SlashCatalog,
-        ensure_catalog: Callable[[], SlashCatalog],
+        catalog: InputCatalog,
+        ensure_catalog: Callable[[], InputCatalog],
         session_id: str,
         generation: int,
     ) -> None:
@@ -132,10 +134,14 @@ class CompletionController:
             self.cancel()
             self._close_slash()
             return
+        if self._composer.value.startswith(SHELL_ESCAPE_PREFIX) or catalog.is_prefix(self._composer.value):
+            self.cancel()
+            self._close_slash()
+            return
         path_token = self._path_completion_token()
         if path_token is not None:
             start, end, query = path_token
-            self._request_path_completion(query, (start, end), session_id=session_id, generation=generation)
+            self._request_path_completion(query, (start, end), catalog_revision=catalog.revision, session_id=session_id, generation=generation)
             return
         self.cancel()
         slash_token = self._slash_token()
@@ -164,25 +170,47 @@ class CompletionController:
         self._composer.completion_descriptions = {suggestion.path: suggestion.detail for suggestion in suggestions}
         self._composer.completion_groups = {suggestion.path for suggestion in suggestions if suggestion.has_children}
 
-    def apply(self, frame: events.PathCompletionEvent, rows: list[str]) -> None:
-        """Apply only the newest reply for the unchanged draft; never clear the draft."""
-        if frame.request_id == self._active:
-            self._active = None
-            self._token = None
+    def apply(
+        self,
+        frame: events.PathCompletionEvent,
+        rows: list[str],
+        *,
+        catalog_revision: str,
+        session_id: str,
+        generation: int,
+    ) -> None:
+        """Apply only the newest reply for its unchanged draft, session, and catalog."""
+        round_ = self._active_round
+        owns_round = round_ is not None and frame.request_id == round_.request_id
+        if owns_round:
+            self._active_round = None
         stale = (
-            frame.token.aborted or frame.request_id != self._serial or frame.draft != self._composer.value or frame.cursor != self._composer.cursor
+            not owns_round
+            or round_ is None
+            or frame.token.aborted
+            or frame.request_id != self._serial
+            or frame.draft != self._composer.value
+            or frame.cursor != self._composer.cursor
+            or round_.catalog_revision != catalog_revision
+            or round_.session_id != session_id
+            or round_.generation != generation
+            or frame.session_id != round_.session_id
+            or frame.generation != round_.generation
         )
         if not stale:
+            assert round_ is not None
             if frame.failure is not None or frame.result is None:
                 message = frame.error or "workspace path query failed"
-                prefix = _FAILURE_PREFIXES[frame.failure or "error"]
+                prefix = "Shell path completion unavailable" if round_.shell_token is not None else _FAILURE_PREFIXES[frame.failure or "error"]
                 if self._failure_reported != f"{prefix}: {message}":
                     self._failure_reported = f"{prefix}: {message}"
                     rows.append(notice_row(f"{prefix}: {message}", "warning" if frame.failure == "unavailable" else "error", self._styles))
                 self._close_slash()
             else:
                 self._failure_reported = None
-                self._render_path_completion(frame.result, frame.target_range)
+                rendered = self._render_path_completion(frame.result, frame.target_range, round_.shell_token)
+                if round_.shell_token is not None and frame.result.entries and not rendered:
+                    rows.append(notice_row("Shell path completion unavailable: no safe workspace paths", "warning", self._styles))
         self._start_pending()
 
     @staticmethod
@@ -242,26 +270,84 @@ class CompletionController:
             token_end += 1
         return slash_idx, token_end, prefix
 
-    def _request_path_completion(self, query: str, target_range: tuple[int, int], *, session_id: str, generation: int) -> None:
-        """Queue the newest workspace query without touching the draft or caret."""
-        self._serial += 1
-        request_id = self._serial
-        if self._pending is not None:
-            self._pending.token.abort()
-        if self._token is not None:
-            self._token.abort()
+    def request_shell_path_completion(
+        self,
+        *,
+        catalog: InputCatalog,
+        entry: PrefixEntry,
+        session_id: str,
+        generation: int,
+    ) -> str | None:
+        """Queue an explicit, dialect-bound shell token query; never read files here."""
+        if entry.dialect is None:
+            self.cancel()
+            self._close_slash()
+            return "Shell path completion unavailable: this prefix has no shell dialect"
+        token, reason = shell_path_token(self._composer.value, self._composer.cursor, entry.prefix, entry.dialect)
+        if token is None:
+            self.cancel()
+            self._close_slash()
+            return f"Shell path completion unavailable: {reason or 'unsupported shell path'}"
+        try:
+            request = PathCompletionRequest(query=token.query, limit=_PATH_COMPLETION_LIMIT)
+        except ValueError as exc:
+            self.cancel()
+            self._close_slash()
+            return f"Shell path completion unavailable: {exc}"
+        self._queue_path_completion(
+            request,
+            (token.start, token.end),
+            catalog_revision=catalog.revision,
+            session_id=session_id,
+            generation=generation,
+            shell_token=token,
+        )
+        return None
+
+    def _request_path_completion(
+        self,
+        query: str,
+        target_range: tuple[int, int],
+        *,
+        catalog_revision: str,
+        session_id: str,
+        generation: int,
+    ) -> None:
+        """Queue the newest automatic prompt path query."""
         try:
             request = self.path_request(query)
         except ValueError as exc:
-            # The query string itself is user input; an overlong token simply
-            # never completes, and the failure is reported once, not per key.
+            self.cancel()
             message = f"@path completion unavailable: {exc}"
-            self._pending = None
             if self._failure_reported != message:
                 self._failure_reported = message
                 self._notice(message, "warning", session_id=session_id, generation=generation)
             self._close_slash()
             return
+        self._queue_path_completion(
+            request,
+            target_range,
+            catalog_revision=catalog_revision,
+            session_id=session_id,
+            generation=generation,
+        )
+
+    def _queue_path_completion(
+        self,
+        request: PathCompletionRequest,
+        target_range: tuple[int, int],
+        *,
+        catalog_revision: str,
+        session_id: str,
+        generation: int,
+        shell_token: ShellPathToken | None = None,
+    ) -> None:
+        self._serial += 1
+        request_id = self._serial
+        if self._pending is not None:
+            self._pending.token.abort()
+        if self._active_round is not None:
+            self._active_round.token.abort()
         self._pending = _PathCompletionRound(
             request_id=request_id,
             request=request,
@@ -271,20 +357,20 @@ class CompletionController:
             token=events.AbortToken(),
             session_id=session_id,
             generation=generation,
+            catalog_revision=catalog_revision,
+            shell_token=shell_token,
         )
-        # A new prefix already invalidates the old popup; the reply owns the view.
         self._close_slash()
         self._start_pending()
 
     def _start_pending(self) -> None:
-        if self._active is not None:
+        if self._active_round is not None:
             return
         round_ = self._pending
         if round_ is None:
             return
         self._pending = None
-        self._active = round_.request_id
-        self._token = round_.token
+        self._active_round = round_
         self._work.submit(
             "PathCompletion",
             lambda: self._event_queue.put(
@@ -302,13 +388,31 @@ class CompletionController:
             ),
         )
 
-    def _render_path_completion(self, result: PathCompletionResult, target_range: tuple[int, int]) -> None:
+    def _render_path_completion(
+        self,
+        result: PathCompletionResult,
+        target_range: tuple[int, int],
+        shell_token: ShellPathToken | None,
+    ) -> bool:
         previous = self._composer.completion
         index = self._composer.completion_index
         selected = previous[index] if previous and 0 <= index < len(previous) else None
-        candidates = [entry.path for entry in result.entries]
-        descriptions: dict[str, str] = {entry.path: entry.kind for entry in result.entries}
-        replacements: dict[str, str] = {entry.path: entry.path if entry.kind == "directory" else f"{entry.path} " for entry in result.entries}
+        candidates: list[str] = []
+        descriptions: dict[str, str] = {}
+        replacements: dict[str, str] = {}
+        for entry in result.entries:
+            replacement = (
+                shell_path_replacement(shell_token, entry.path, entry.kind)
+                if shell_token is not None
+                else entry.path
+                if entry.kind == "directory"
+                else f"{entry.path} "
+            )
+            if replacement is None:
+                continue
+            candidates.append(entry.path)
+            descriptions[entry.path] = entry.kind
+            replacements[entry.path] = replacement
         self._composer.completion_descriptions = descriptions
         self._composer.completion_groups = set()
         self._composer.set_completion(
@@ -316,7 +420,8 @@ class CompletionController:
             index=candidates.index(selected) if selected in candidates else 0,
             target_range=target_range,
         )
-        self._replacements = replacements if candidates else {}
+        self._replacements = replacements
+        return bool(candidates)
 
     def _close_slash(self) -> None:
         self._composer.set_completion(())

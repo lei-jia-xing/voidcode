@@ -17,8 +17,8 @@ from voidcode.sdk.client import (
     CoreClientError,
     RunSpec,
 )
-from voidcode.sdk.command_help import public_command_path
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.command_help import command_label
+from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.tools import (
     ToolEffect,
 )
@@ -31,6 +31,9 @@ from .attachments import (
     PendingImage,
 )
 from .formatting import (
+    effort_segment as _effort_segment,
+)
+from .formatting import (
     levels_text as _levels_text,
 )
 from .formatting import (
@@ -39,7 +42,7 @@ from .formatting import (
 from .formatting import (
     safe as _safe,
 )
-from .slash_catalog import TuiControl
+from .input_catalog import PrefixMatch, TuiControl
 from .views import (
     InteractiveConfirmation,
     InteractiveForm,
@@ -54,18 +57,6 @@ if TYPE_CHECKING:
 
 
 class CommandActions:
-    def _client_syntax_command(self: CoreTuiApp, line: str) -> tuple[CommandDescriptor, str] | None:
-        """Match a non-slash catalog prefix (``!`` for shell), never a client table."""
-        descriptors = catalog.get(self)
-        if not self.catalog_revision:
-            catalog.unavailable(self)
-            return None
-        for descriptor in descriptors:
-            syntax = descriptor.client_syntax
-            if syntax and not syntax.startswith("/") and line.startswith(syntax):
-                return descriptor, line[len(syntax) :]
-        return None
-
     def _dispatch_user_prompt(self: CoreTuiApp, prompt: str, *, images: Sequence[PendingImage] = ()) -> None:
         # No optimistic commit: the durable core.user_message event is the one
         # and only source of the prompt row on screen.
@@ -152,8 +143,8 @@ class CommandActions:
         if not rest:
             return True
         head = rest.split(maxsplit=1)[0]
-        catalog.get(self, retry=not self._slash_catalog.is_local(head))
-        routes = self._slash_catalog
+        catalog.get(self, retry=not self._input_catalog.is_local(head))
+        routes = self._input_catalog
         match = routes.resolve(rest)
         if match is not None and match.target is not None:
             if isinstance(match.target, TuiControl):
@@ -171,32 +162,17 @@ class CommandActions:
 
     def _run_local_control(self: CoreTuiApp, control: TuiControl, arg_str: str) -> None:
         name = control.name
-        if name == "output":
-            self._show_truncated_output()
-        elif name == "session":
+        if name == "session":
             if arg_str:
                 self._switch_session(arg_str)
             else:
                 self._show_sessions()
         elif name == "new":
             self._create_session()
-        elif name == "cancel":
-            self._cancel_active_run()
-        elif name == "views":
-            self._show_views(arg_str)
-        elif name == "attach":
-            if not arg_str.strip():
-                self.status_line = "Usage: /attach <path> [path...]"
-            else:
-                self._attach_image_paths(self._attachment_paths(arg_str))
-        elif name == "image":
-            self._attach_clipboard_image()
-        elif name == "detach":
-            self._detach_images(arg_str)
         elif name == "model":
             self._tui_model(arg_str.strip())
-        elif name == "thinking":
-            self._tui_thinking(arg_str.strip())
+        elif name == "effort":
+            self._tui_effort(arg_str.strip())
         elif name == "quit":
             self.running = False
 
@@ -258,7 +234,7 @@ class CommandActions:
                 [
                     self.styles.render("accent", "=== Model (admitted) ==="),
                     f"  model: {_safe(_model_segment(model))}",
-                    f"  thinking: {_safe(getattr(model, 'reasoning_effort', None))}",
+                    f"  effort: {_safe(_effort_segment(model) or 'unknown')}",
                     f"  supported levels: {_safe(_levels_text(model))}",
                 ]
             )
@@ -275,14 +251,14 @@ class CommandActions:
             lambda: self.event_queue.put(operations.load_model_choices(workspace, picker=picker, session_id=session_id, generation=generation)),
         )
 
-    def _tui_thinking(self: CoreTuiApp, arg: str) -> None:
+    def _tui_effort(self: CoreTuiApp, arg: str) -> None:
         """Show current + supported levels, or set one (declared capability, idle only)."""
         model = getattr(self.upgrade, "model", None)
         if not arg:
             self.terminal.commit_rows(
                 [
-                    self.styles.render("accent", "=== Thinking (admitted) ==="),
-                    f"  current: {_safe(getattr(model, 'reasoning_effort', None))}",
+                    self.styles.render("accent", "=== Effort (admitted) ==="),
+                    f"  current: {_safe(_effort_segment(model) or 'unknown')}",
                     f"  supported levels: {_safe(_levels_text(model))}",
                 ]
             )
@@ -338,7 +314,8 @@ class CommandActions:
         workspace, revision = target
         session_id, generation = self.session_id, self._generation
         client = self.client
-        self.status_line = f"Switching {field}..."
+        label = "effort" if field == "reasoning_effort" else field
+        self.status_line = f"Switching {label}..."
 
         self._work.submit(
             "ModelSwitch",
@@ -384,7 +361,6 @@ class CommandActions:
         )
         raw_required = schema.get("required")
         required = tuple(name for name in raw_required if isinstance(name, str)) if isinstance(raw_required, (list, tuple)) else ()
-        single_required = properties.get(required[0]) if len(required) == 1 else None
 
         arguments: dict[str, object]
         if not arg_str and required and properties:
@@ -422,32 +398,40 @@ class CommandActions:
                 return
         if not arg_str:
             arguments = {}
-        elif cmd_desc.text_argument is not None and not arg_str.lstrip().startswith("{"):
-            arguments = {cmd_desc.text_argument: arg_str}
-        elif (
-            len(properties) == 1
-            and len(required) == 1
-            and required[0] in properties
-            and isinstance(single_required, Mapping)
-            and single_required.get("type") == "string"
-        ):
-            # A single required string schema maps slash trailing text generically.
-            arguments = {required[0]: arg_str}
+        elif isinstance(cmd_desc.entry, SlashEntry) and cmd_desc.entry.argument is not None and not arg_str.lstrip().startswith("{"):
+            arguments = {cmd_desc.entry.argument: arg_str}
         else:
             try:
                 parsed = json.loads(arg_str)
             except json.JSONDecodeError:
-                if len(properties) == 1:
-                    arguments = {next(iter(properties)): arg_str}
-                else:
-                    self.terminal.commit_rows([self.styles.fg("error", f"Arguments must be valid JSON: {_safe(arg_str)}")])
-                    return
+                self.terminal.commit_rows([self.styles.fg("error", f"Arguments must be valid JSON: {_safe(arg_str)}")])
+                return
             else:
                 if not isinstance(parsed, dict):
                     self.terminal.commit_rows([self.styles.fg("error", f"Arguments must be a JSON object: {_safe(arg_str)}")])
                     return
                 arguments = parsed
 
-        path = public_command_path(cmd_desc)
-        self.status_line = f"Dispatching /{path}..."
-        self._invoke_async(cmd_desc.name, arguments, revision, surface_result=surface_result, display_name=path)
+        path = command_label(cmd_desc)
+        self.status_line = f"Dispatching {path}..."
+        self._invoke_async(cmd_desc.name, arguments, revision, surface_result=surface_result, display_name=path.removeprefix("/"))
+
+    def _dispatch_prefix_command(self: CoreTuiApp, match: PrefixMatch) -> None:
+        """Invoke the declared field with the complete raw prefix tail."""
+        descriptor = match.target
+        entry = match.entry
+        if descriptor is None or entry is None:
+            return
+        if match.revision != self.catalog_revision:
+            self.status_line = "Prefix command is stale; submit the current draft again"
+            return
+        effects = frozenset(descriptor.effects)
+        surface_result = descriptor.owner == "core" and effects <= {ToolEffect.READ}
+        self.status_line = f"Dispatching {entry.label}..."
+        self._invoke_async(
+            descriptor.name,
+            {entry.argument: match.arguments},
+            match.revision,
+            surface_result=surface_result,
+            display_name=entry.label,
+        )

@@ -8,15 +8,15 @@ import pytest
 
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk.commands import CommandInputSnapshot
+from voidcode.sdk.commands import CommandInputSnapshot, SlashEntry
 from voidcode.sdk.views import FormViewData, validate_form_submission
 
 _SOURCE = """
-from voidcode.sdk.commands import CommandDefinition, CommandPresentation, CommandResult
+from voidcode.sdk.commands import CommandDefinition, CommandPresentation, CommandResult, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
 
 class Pick:
-    definition = CommandDefinition(name="pick", description="Pick target", text_argument="target",
+    definition = CommandDefinition(name="pick", description="Pick target", entry=SlashEntry(argument="target"),
         argument_schema={"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"], "additionalProperties": False})
     def prepare_input(self, invocation, services):
         return CommandPresentation(title="Pick target", view_type="form", data={"action": "pick", "fields": [
@@ -69,7 +69,7 @@ def core(tmp_path: Path):
 def test_preparation_does_not_invoke_and_submission_uses_normal_command(core):
     catalog = core.command_catalog()
     descriptor = next(command for command in catalog.commands if command.name == "pick")
-    assert descriptor.has_input and descriptor.text_argument == "target"
+    assert descriptor.has_input and descriptor.entry == SlashEntry(argument="target")
     assert not next(command for command in catalog.commands if command.name == "plain").has_input
     before = core.events_after("s")
     snapshot = core.command_input("s", "pick", expected_revision=catalog.revision_id)
@@ -104,3 +104,37 @@ def test_invalid_preparations_fail_without_committing(core, name, match):
 def test_stale_preparation_is_refused_before_handler(core):
     with pytest.raises(ValueError, match="stale"):
         core.command_input("s", "pick", expected_revision="old-revision")
+
+
+def test_admission_rejects_a_non_string_entry_argument(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "invalid-binding"
+    source.mkdir()
+    (source / "__init__.py").write_text(
+        """
+from voidcode.sdk.commands import CommandDefinition, CommandResult, SlashEntry
+from voidcode.sdk.plugin import Plugin, StateSchema
+
+class InvalidBinding:
+    definition = CommandDefinition(
+        name="invalid_binding",
+        description="Invalid text binding",
+        argument_schema={"type": "object", "properties": {"count": {"type": "integer"}}},
+        entry=SlashEntry(argument="count"),
+    )
+
+    def invoke(self, invocation, services):
+        return CommandResult(status="ok")
+
+def create_plugin(config):
+    return Plugin(commands=(InvalidBinding(),), state=StateSchema(version=1))
+""",
+        encoding="utf-8",
+    )
+    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins["invalid_binding"] = {"path": str(source)}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}))
+    with pytest.raises(ValueError, match="entry argument"):
+        with open_core(workspace, state_dir=tmp_path / "state"):
+            raise AssertionError("invalid command binding was admitted")

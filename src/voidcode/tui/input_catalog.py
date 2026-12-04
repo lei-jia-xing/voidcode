@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from voidcode.sdk.command_help import command_usage, public_command_parts
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import CommandDescriptor, PrefixEntry, SlashEntry
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,24 +15,17 @@ class TuiControl:
     name: str
     usage: str
     summary: str
-    aliases: tuple[str, ...] = ()
 
 
 _TUI_CONTROLS = (
-    TuiControl("output", "output", "View the latest truncated tool output.", aliases=("artifact",)),
     TuiControl("session", "session [id]", "Browse or switch sessions."),
     TuiControl("new", "new", "Create a new session."),
-    TuiControl("views", "views [name]", "Open plugin views or forms."),
-    TuiControl("attach", "attach <path> [path...]", "Attach image file(s) to the next prompt."),
-    TuiControl("image", "image", "Attach an image from the system clipboard.", aliases=("paste-image",)),
-    TuiControl("detach", "detach [index|all]", "Remove pending image attachments."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),
-    TuiControl("thinking", "thinking [level|off]", "Show or set the thinking level."),
-    TuiControl("cancel", "cancel", "Cancel the active run."),
-    TuiControl("quit", "quit", "Exit the TUI.", aliases=("exit",)),
+    TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
+    TuiControl("quit", "quit", "Exit the TUI."),
 )
 
-_LOCAL_PATHS = {(name,): control for control in _TUI_CONTROLS for name in (control.name, *control.aliases)}
+_LOCAL_PATHS = {(control.name,): control for control in _TUI_CONTROLS}
 type _Path = tuple[str, ...]
 type _Target = TuiControl | CommandDescriptor
 
@@ -44,32 +37,43 @@ class SlashMatch:
 
 
 @dataclass(frozen=True, slots=True)
+class PrefixMatch:
+    target: CommandDescriptor | None
+    entry: PrefixEntry | None
+    arguments: str
+    revision: str
+
+
+@dataclass(frozen=True, slots=True)
 class SlashSuggestion:
     path: str
     detail: str
     has_children: bool
 
 
-class SlashCatalog:
-    """Compile routes and discoverable branches when the catalog is replaced."""
+class InputCatalog:
+    """One immutable revision's slash and punctuation-prefix input routes."""
 
-    __slots__ = ("commands", "revision", "_targets", "_branches", "_details", "_depth")
+    __slots__ = ("commands", "revision", "_targets", "_prefixes", "_branches", "_details", "_depth")
 
     def __init__(self, commands: tuple[CommandDescriptor, ...] = (), *, revision: str = "") -> None:
         self.commands = commands
         self.revision = revision
         targets: dict[_Path, _Target | None] = dict(_LOCAL_PATHS)
+        prefixes: dict[str, CommandDescriptor | None] = {}
         for command in commands:
-            if command.owner == "core" and command.name == "help":
-                continue  # CLI/RPC retain catalog help; the TUI discovers commands inline.
-            path = public_command_parts(command)
-            if path in _LOCAL_PATHS:
+            entry = command.entry
+            if isinstance(entry, PrefixEntry):
+                prefixes[entry.prefix] = command if entry.prefix not in prefixes else None
                 continue
-            syntax = command.client_syntax
-            if not command.slash_visible and syntax is not None and not syntax.startswith("/"):
-                continue  # A hidden non-slash entry such as ! has no slash alias.
+            if not isinstance(entry, SlashEntry):
+                continue
+            path = public_command_parts(command)
+            if path is None or path in _LOCAL_PATHS:
+                continue
             targets[path] = None if path in targets else command
         self._targets = targets
+        self._prefixes = prefixes
         self._depth = max(map(len, targets))
 
         branches: dict[_Path, set[str]] = {}
@@ -77,7 +81,7 @@ class SlashCatalog:
         for path, target in targets.items():
             if isinstance(target, TuiControl) and path == (target.name,):
                 usage, summary = f"/{target.usage}", target.summary
-            elif isinstance(target, CommandDescriptor) and target.slash_visible:
+            elif isinstance(target, CommandDescriptor):
                 usage, summary = command_usage(target), target.description
             else:
                 continue
@@ -93,8 +97,26 @@ class SlashCatalog:
     def is_local(path: str) -> bool:
         return (path,) in _LOCAL_PATHS
 
+    def is_prefix(self, text: str) -> bool:
+        """Whether the first draft character names a declared prefix route."""
+        return bool(text) and text[0] in self._prefixes
+
+    def lookup_prefix(self, text: str) -> CommandDescriptor | None:
+        """Return the unambiguous descriptor for a leading prefix without slicing its tail."""
+        if not self.is_prefix(text):
+            return None
+        return self._prefixes[text[0]]
+
+    def resolve_prefix(self, text: str) -> PrefixMatch | None:
+        """Bind the complete raw tail to the declared field for this revision."""
+        if not self.is_prefix(text):
+            return None
+        target = self._prefixes[text[0]]
+        entry = target.entry if target is not None and isinstance(target.entry, PrefixEntry) else None
+        return PrefixMatch(target, entry, text[1:], self.revision)
+
     def resolve(self, text: str) -> SlashMatch | None:
-        """Match the longest path, keeping the original argument text."""
+        """Match the longest slash path, keeping the original argument text."""
         words = tuple(text.split(maxsplit=self._depth))
         for size in range(min(len(words), self._depth), 0, -1):
             path = words[:size]

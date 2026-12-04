@@ -1,32 +1,34 @@
-# Slash command interaction acceptance
+# Command entry interaction acceptance
 
-Command IDs, schemas, effects, and revision checks remain authoritative. The TUI
-names commands by their public path: the primary command, then exactly one space
-per subcommand level (`/goal set`, `/core reload`, `/workflow run`).
-CLI/RPC accept the same structured arguments as before. Interaction is a client
-presentation of those contracts.
+Canonical command IDs, schemas, effects, and revision checks remain authoritative.
+The catalog describes each client route; clients never keep their own command
+table.
 
-## Public command paths
+## Public command entries
 
-A public path is a pure projection of the admitted descriptor: its slash
-`client_syntax` when declared, otherwise the machine ID with dots as level
-separators. Clients never keep their own command table.
+`CommandDefinition.entry` selects the public route:
 
-- The dotted machine ID (`goal.set`) stays the catalog/RPC identity used by
-  `CommandDescriptor.name`, `command.invoke`, confirmations, and revision
-  checks. Typed schemas and revision binding are unchanged.
-- A dotted slash spelling (`/goal.set`) is not an alias and is refused.
-- Completion shows each primary root once and groups its subcommands beneath
-  it. A root with subcommands but no executable descriptor (`/core`,
-  `/workflow`) gets a derived entry. Submitting a bare namespace outside
-  completion names its subcommands instead of reporting only an unknown command.
-- CLI `voidcode invoke` accepts the canonical ID or the same space-separated
-  public path (quoted, e.g. `voidcode invoke SESSION "goal set"`). RPC/JSON keep
-  the canonical ID only.
-- `client_syntax` prefixes without a leading slash (`!`) and
-  `slash_visible=False` are unchanged: `!` remains the shell escape, and hidden
-  helpers stay callable without being advertised on the slash surface.
+- `SlashEntry` exposes a slash path. An empty `path` derives its tokens from the
+  canonical ID by splitting dots (`goal.set` becomes `/goal set`); an explicit
+  path can expose a different spelling. Dotted slash spellings are not aliases.
+- `SlashEntry.argument` binds natural trailing slash text to a declared string
+  field. Help derives its required/optional marker from the schema; `hint`
+  overrides that suffix, and `hint=""` hides internal fields. A tail beginning
+  with `{` continues to use structured parsing.
+- `PrefixEntry` exposes one printable ASCII punctuation character other than
+  `/` or `@`. Its label is semantic help text, its required `argument` receives
+  all remaining text literally, and `dialect` selects the client shell
+  completion rules.
+- `entry=None` keeps the canonical command callable by ID, form, or shortcut
+  without advertising a slash or prefix route. The core `help` command uses
+  this form.
 
+The dotted machine ID stays the catalog/RPC identity used by
+`CommandDescriptor.name`, `command.invoke`, confirmations, and revision checks.
+CLI `voidcode invoke` first accepts an exact canonical ID, then resolves a
+quoted public slash path (for example, `voidcode invoke SESSION "goal set"`).
+RPC/JSON keep the canonical ID only. If more than one descriptor declares the
+same public path, the CLI refuses the ambiguous alias.
 `CommandResult.presentation` provides a validated, bounded declarative view.
 Only a direct successful reply may open choices or an editor. Historical replay
 must render the receipt without reopening an editor or dispatching its action.
@@ -41,7 +43,7 @@ passed. Each scenario needs client behavior tests or a recorded manual check.
 | Commands | Current behavior / evidence | Interaction acceptance still required |
 | --- | --- | --- |
 | `/goal` | `goal/goal_plugin.py`: empty state opens creation; existing goal shows bounded status/objective/usage details and applicable Edit/Pause/Resume/Clear actions. Edit prepares the prefilled form without mutation | Physical client acceptance for lifecycle actions and large-objective loading |
-| `/goal set`, `/goal edit` | Prepared multiline creation and prefilled editing; natural objective text via catalog `text_argument`; explicit JSON retained | Physical client acceptance for large objective loading and validation/refusal recovery |
+| `/goal set`, `/goal edit` | Prepared multiline creation and prefilled editing; natural objective text via `SlashEntry(argument="objective")`; explicit JSON retained | Physical client acceptance for large objective loading and validation/refusal recovery |
 | `/goal pause`, `/goal resume`, `/goal clear`, `/goal load_objective` | Typed lifecycle commands / exact-read form helper | Actions offered from goal details; physical client acceptance remains; replacement confirmation and exact-read helper remain governed |
 | `/todo`, `/todo clear`, `/todo add`, `/todo edit` | Paged Markdown with Add/Edit actions, multiline creation and state-filtered task operations; the displayed list revision rejects another todo writer and bookkeeping-only churn is retried. Mutating ops require an explicit task/phase target; task text is escaped and delimited as untrusted data in context/reminders. 80/40-column PTY coverage includes creation, selection, passive replay and readable footer | Physical acceptance of every task operation, target-omission errors, and concurrent-edit recovery |
 | `/plan`, `/plan off`, `/plan status` | The core overlay is the only mode truth. Status reports `Plan mode: active`/`inactive` and notes a different read-only reason; reading status does not toggle. Unit interaction test covers enter/status/leave | Physical client acceptance incl. the empty-form Ctrl+S path; overlay, restart, concurrency, malformed-legacy-state, and frozen-policy integration tests remain authoritative |
@@ -57,6 +59,15 @@ passed. Each scenario needs client behavior tests or a recorded manual check.
 Source paths in the evidence column are relative to `src/voidcode/plugins/`.
 TUI status, command discovery, and navigation must work with zero plugins.
 Do not replace the catalog with a client-side list of plugin command names.
+
+## Local TUI controls
+
+The client-owned routes are exactly `/session [id]`, `/new`, `/model
+[provider/model]`, `/effort [level|off]`, and `/quit`. Artifact browsing stays
+on `Ctrl+O`; image attachment uses `Alt+I`/`Alt+V`, with `Alt+R` removing the
+last pending image. `Esc` cancels active work. These keyboard actions have no
+slash aliases. Live plugin views continue to refresh through admitted activity;
+they do not need an explicit `/views` request.
 
 ## Completion acceptance
 

@@ -15,7 +15,7 @@ Direct human invocation is the consent boundary: commands have no approval-mode 
 
 `user_shell` and `exec` are independent surfaces. Disabling `exec` removes the model-facing `shell_exec`/background tools but does **not** disable the human `!` escape; disable `user_shell` as well to remove shell execution.
 
-A running command holds a core dispatch slot, so capability activation/reload is refused while it is in flight. The timeout bounds that window; use ESC or `/cancel` in the TUI to cancel an idle-session command too.
+A running command holds a core dispatch slot, so capability activation/reload is refused while it is in flight. The timeout bounds that window; press Esc in the TUI to cancel an idle-session command too.
 
 ## Execution and limits
 

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import ClassVar
 
 from pydantic import Field, ValidationError
 
 from voidcode.capabilities.exec.shell_exec import SHELL_CAPTURE_BYTES, shell_argv
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PrefixEntry, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult, ProcessStream
 from voidcode.sdk.tools import ToolEffect
@@ -169,15 +170,9 @@ class ShellCommand(PydanticCommand[_ShellCommandArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="shell",
         description="Run a shell command on the core workspace (the `!` escape).",
-        argument_schema=_ShellCommandArgs.model_json_schema(),
+        entry=PrefixEntry("!", "command", "Shell", dialect="cmd" if os.name == "nt" else "posix"),
         effects=frozenset({ToolEffect.EXECUTE}),
         busy_gate=False,
-        client_syntax="!",
-        # The only client entry is `!`; the exact command id remains callable by RPC/CLI.
-        slash_visible=False,
-        usage="!<command>",
-        examples=("!git status",),
-        group="Shell",
         # A user shell keeps an explicit cancelled result and its bounded partial preview.
         preserve_cancelled_result=True,
     )

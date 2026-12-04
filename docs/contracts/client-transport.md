@@ -191,29 +191,36 @@ A request id from one gate is never sent to the other endpoint. Both are project
 ## TUI Client
 
 - Launched embedded against a direct in-process core (`CoreLocalClient`: no socket, same refusals and session-frame contract as the RPC arm) or remote with `--server`/`--token` (`CoreRpcClient`). Both implement the typed `SessionClient` Protocol (`sdk/client.py`); programmatic callers open either arm with `bootstrap.open_session_client()`.
-- Optional arm abilities are declared, never inferred: every `SessionClient` exposes an immutable `ClientCapabilities` set. The local arm declares `embedded`, `model_switch`, and `thinking_switch`; the remote arm declares none. Footer path shortening and `/model` and `/thinking` switching use these declarations. Undeclared operations refuse visibly.
+- Optional arm abilities are declared, never inferred: each `SessionClient`
+  exposes an immutable `ClientCapabilities` set. The local arm declares
+  `embedded`, `model_switch`, and reasoning-effort switching; the remote arm
+  declares none. Footer path shortening and `/model`/`/effort` switching use
+  these abilities. Undeclared operations refuse visibly.
 - Inline scrollback with a **commit-once ledger**: rows are committed to the native scrollback exactly once by the main loop, driven by a durable `last_sequence` cursor. Committed text wraps to terminal cell width without dropping long output; live input/dialog geometry remains bounded. Reconnects, follow polling, resizes, and session switches never replay or clear settled output; only the live region repaints.
 - Renders conversational rows from the canonical transcript (`core.user_message`, `core.model_turn`, `core.tool_completed`/`core.tool_interrupted`) plus the direct `CommandResult` of core read-only commands such as `status` and `show`, which have no command event. Plugin and run/resume results remain event-projected; one formatter renders each result once, preserving multi-line output and falling back to JSON for data-only receipts. Every model- and plugin-provided string is escaped for terminal control bytes.
 - User text is shown verbatim without role labels; thinking is muted, without a
   `Reasoning>` heading. System context, dispatch metadata, and child-session ids
   stay out of the chat view but remain in recorded history and model context.
   Explicit plugin notices and decision gates remain visible.
-- Startup, connect, reconnect, session switch, and capability activation never fetch optional plugin views. `/views [name]` explicitly fetches a revision-bound envelope: passive values render inline and wrap, while forms, choices, and confirmations open as dialogs. Event-projected decision gates are never closed or denied by a refresh.
+- Live plugin views mount and refresh automatically when available; editors
+  still open only from direct live presentations, never historical replay.
+  `session.views` remains an explicit CLI/RPC operation, not a TUI slash action.
 - The default composer uses two horizontal rules with no vertical padding, prompt marker, or placeholder. Input grows with its content. `tui.border` also accepts `box` and `borderless`; `--no-border` selects borderless. The footer context uses the terminal default foreground for readability.
 - Footer context row (server truth only): `workspace · [short session] · provider/model · effort · context · usage` (`no model` when unset; the effort segment hides when `reasoning_effort` is null — unknown, unset, non-reasoning, and numeric-budget configs show no marker). No run-state and no session id by default (`--show-session` adds the first eight id characters). The composer top border carries `<spinner> working` while a run is active (animating on the render tick; clean when idle); gates, errors, and transient notices render on separate rows below that `footer=off` never hides. Idle chrome carries no Attached/Created banners; `/status`, `/show`, and `/session` surface diagnostics and ids.
-- Typing `/` opens command suggestions automatically; edits filter the current
-  catalog plus local controls, one namespace level at a time, without requests per keystroke. Suggestions show the command's usage and description. Up/Down selects,
-  Tab or Enter fills a partial command, and Enter submits an exact selected
-  command. Tab on a parent enters its subcommands; Enter on a namespace without
-  its own command does the same. Bare commands with required scalar arguments
-  open a revision-bound form in the TUI; explicit arguments retain their existing
-  parsing. Esc closes the popup without cancelling the run. Command arguments
-  and ordinary multiline text do not trigger name completion. Catalog refreshes
-  update an open popup; dispatch still uses the displayed revision. Overlays
-  capture their rendered revision; Esc on confirmation submits an explicit deny.
+- Typing `/` opens command suggestions automatically; edits filter admitted
+  catalog routes plus the exact local controls `/session`, `/new`, `/model`,
+  `/effort`, and `/quit`, one namespace level at a time, without requests per
+  keystroke. Suggestions show usage and description. Up/Down selects, Tab or
+  Enter fills a partial command, and Enter submits an exact selected command.
+  Tab on a parent enters its subcommands; Enter on a namespace without its own
+  command does the same. Bare commands with required scalar arguments open a
+  revision-bound form; explicit arguments retain structured parsing. Esc closes
+  the popup without cancelling the run. Catalog refreshes update an open popup;
+  dispatch still uses the displayed revision. Esc on confirmation submits an
+  explicit deny.
 - The core `help` command remains available by ID to CLI/RPC callers. The TUI uses inline command suggestions instead.
-- `/session` opens a searchable session list; `/session <id>` switches directly. Local controls win exact slash-path conflicts without hiding longer catalog paths. Their names do not change CLI or RPC command IDs.
-- `/model` in an idle embedded session opens a searchable list of shipped model IDs for configured providers. Selecting a row or entering `/model <provider/model>` updates the workspace model and invokes `core.reload` once. The remote client shows the admitted model and refuses switching. `/thinking` lists admitted levels or sets a named level when the arm declares `thinking_switch`; numeric budgets remain valid backend configuration.
+- The exact local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches directly. Local controls win exact slash-path conflicts without hiding longer catalog paths; their names do not change CLI or RPC command IDs.
+- `/model` in an idle embedded session opens a searchable list of shipped model IDs for configured providers. Selecting a row or entering `/model <provider/model>` updates the workspace model and invokes `core.reload` once. `/effort` lists admitted reasoning levels or sets one; the remote client shows admitted state and refuses switching. Numeric budgets remain valid backend configuration.
 - All blocking client calls happen on worker threads; only the main loop writes rows.
 
 ### TUI footer and `health.model`
@@ -269,7 +276,7 @@ that the font has the codepoint.
 
 ## Inline TUI Rendering & Command Flows
 
-The TUI renders committed failures/interruption from durable events only, in transcript order. Run receipts update activity state without duplicating history; transport/admission failures without a run id display a local error. Failures show their reason once in history; terminal status never lingers in the footer. Esc cancels an active run (completion popups consume Esc first); idle cancellation is silent. Ctrl+C clears the draft and arms exit for 1.5 seconds; a second Ctrl+C exits, including while a dialog is open. Ctrl+C does not decide an approval or confirmation. Ctrl+D quits on empty input and otherwise deletes at the insertion point. Submitting another prompt during a run preserves it as a draft and offers Esc to interrupt.
+The TUI renders committed failures/interruption from durable events only, in transcript order. Run receipts update activity state without duplicating history; transport/admission failures without a run id display a local error. Failures show their reason once in history; terminal status never lingers in the footer. Esc cancels an active run (completion popups consume Esc first); idle cancellation is silent. `Ctrl+O` opens latest tool output, `Alt+I` attaches an image file, `Alt+V` attaches a clipboard image, and `Alt+R` removes a pending image. Ctrl+C clears the draft and arms exit for 1.5 seconds; a second Ctrl+C exits, including while a dialog is open. Ctrl+C does not decide an approval or confirmation. Ctrl+D quits on empty input and otherwise deletes at the insertion point. Submitting another prompt during a run preserves it as a draft and offers Esc to interrupt.
 
 Run failures show `Error:` with the recorded reason once. Deliberate user/owner
 cancellation is `Operation aborted`, not a provider error; limits show `Stopped:`
@@ -319,6 +326,9 @@ mismatching returned revision, and ignores superseded replies. Editing another
 draft or closing/replacing an editor invalidates its outstanding presentation;
 a late accepted action may close only the exact editor instance that submitted.
 Loading failures are visible, and no prepare failure falls through to invocation.
-Explicit arguments use the existing command path. Catalog `text_argument`
-metadata allows natural trailing text for a declared string field while keeping
-explicit JSON objects available.
+Explicit slash arguments use the declared `SlashEntry.argument` string field;
+requiredness comes from its schema, and `hint` may replace the displayed
+suffix. Prefix entries deliver the full remaining tail literally. Catalog
+descriptors carry a strict tagged `entry` value (`slash`, `prefix`, or `null`);
+obsolete syntax metadata is rejected. `session.views` and CLI `views` remain
+explicit non-TUI operations.

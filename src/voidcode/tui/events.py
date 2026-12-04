@@ -21,7 +21,7 @@ from voidcode.sdk.client import (
 from voidcode.sdk.commands import ConfirmationRequest
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import ArtifactPage
-from voidcode.sdk.views import PluginViewDescriptor, ViewsSnapshot
+from voidcode.sdk.views import PluginViewDescriptor
 
 from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import PendingImage
@@ -306,17 +306,6 @@ class SessionCreateFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ViewsLoadedEvent(TuiEvent):
-    snapshot: ViewsSnapshot
-    name_filter: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ViewsFailedEvent(TuiEvent):
-    error: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class LiveViewsLoadedEvent(TuiEvent):
     revision_id: str
     views: tuple[PluginViewDescriptor, ...]
@@ -425,8 +414,6 @@ type TuiFrame = (
     | SessionsFailedEvent
     | SessionCreatedEvent
     | SessionCreateFailedEvent
-    | ViewsLoadedEvent
-    | ViewsFailedEvent
     | LiveViewsLoadedEvent
     | LiveViewsFailedEvent
     | ModelChoicesLoadedEvent

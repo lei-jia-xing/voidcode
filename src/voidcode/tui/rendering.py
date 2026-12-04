@@ -330,7 +330,7 @@ def pending_attachment_rows(images: Sequence[PendingImage], *, width: int, style
         meta = f"{image.media_type}, {format_bytes(image.bytes)}"
         suffix = f" · {len(images)}/{MAX_PENDING_IMAGES}"
         if index == len(images) - 1:
-            suffix += f" · Alt+R remove last · /detach {index + 1}"
+            suffix += " · Alt+R remove last"
         prefix = f"[{index + 1}] "
         available = max(1, width - visible_width(prefix) - visible_width(meta) - visible_width(suffix) - 3)
         shown = label if visible_width(label) <= available else clamp_row(label, max(1, available - 1)) + "…"
@@ -524,6 +524,8 @@ def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...]) 
     height = app.terminal.height
     available = max(1, height - len(footer_rows))
     app.composer.set_max_height(app.composer.input_height(available, status_visible=app.border == "borderless" and app._run_active))
+
+    app._update_input_feedback()
     status = border_status(app)
     composer_rows = app.composer.render(status if app.border == "borderless" else "", border_status=status)
     cursor = app.composer.cursor_position

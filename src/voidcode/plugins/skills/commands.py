@@ -8,7 +8,7 @@ from typing import ClassVar
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -26,7 +26,6 @@ class SkillsCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="skills",
         description="List discovered workspace skills and whether each is enabled.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -138,9 +137,8 @@ class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="skills.show",
         description="Inspect a skill's source, enabled state and paged instructions.",
-        text_argument="name",
+        entry=SlashEntry(argument="name"),
         effects=frozenset({ToolEffect.READ}),
-        argument_schema=_SkillShowArgs.model_json_schema(),
     )
 
     def __init__(self, config: SkillsConfig) -> None:

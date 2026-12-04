@@ -82,7 +82,7 @@ def _read_target(backend: _Backend, target: str) -> bytes:
 def _single_image_path(uri_list: str) -> str:
     entries = [line.strip() for line in uri_list.splitlines() if line.strip() and not line.startswith("#")]
     if len(entries) != 1:
-        raise ClipboardImageUnavailable(f"clipboard holds {len(entries)} file entries; attach local images explicitly with /attach <path>")
+        raise ClipboardImageUnavailable(f"clipboard holds {len(entries)} file entries; attach local images with Alt+I")
     parsed = urlparse(entries[0])
     if parsed.scheme != "file":
         raise ClipboardImageUnavailable("clipboard URI is not a local file")

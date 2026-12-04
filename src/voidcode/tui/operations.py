@@ -36,8 +36,6 @@ from .events import (
     SessionCreateFailedEvent,
     SessionsFailedEvent,
     SessionsLoadedEvent,
-    ViewsFailedEvent,
-    ViewsLoadedEvent,
 )
 from .views import InteractiveModelPicker
 
@@ -112,14 +110,6 @@ def create_session(client: SessionClient, *, session_id: str, generation: int) -
     except Exception as exc:
         return SessionCreateFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return SessionCreatedEvent(new_session_id=created.session_id, session_id=session_id, generation=generation)
-
-
-def load_views(client: SessionClient, *, session_id: str, generation: int, name_filter: str) -> ViewsLoadedEvent | ViewsFailedEvent:
-    try:
-        snapshot = client.views(session_id)
-    except Exception as exc:
-        return ViewsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
-    return ViewsLoadedEvent(snapshot=snapshot, name_filter=name_filter, session_id=session_id, generation=generation)
 
 
 def load_live_views(client: SessionClient, *, session_id: str, generation: int) -> LiveViewsLoadedEvent | LiveViewsFailedEvent:

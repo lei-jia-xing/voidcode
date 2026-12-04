@@ -38,7 +38,7 @@ class _CountTool(PydanticTool[_CountArgs]):
 
 class _CountCommand(PydanticCommand[_CountArgs]):
     args_model = _CountArgs
-    definition = CommandDefinition(name="count", description="Count.", argument_schema=_CountArgs.model_json_schema())
+    definition = CommandDefinition(name="count", description="Count.")
 
     def invoke_args(self, args: _CountArgs, invocation: CommandInvocation, services: FakeServices) -> CommandResult:
         return CommandResult(status="ok", output=str(args.count))
@@ -87,7 +87,8 @@ def test_command_model_drives_schema_parsing_and_typed_rejection() -> None:
     success = command.invoke(invocation, FakeServices())
     assert success.status == "ok"
     assert success.output == "2"
-    assert json_wire_object(command.definition.argument_schema) == _CountArgs.model_json_schema()
+    assert command.definition.argument_schema == {}
+    assert command.argument_schema() == _CountArgs.model_json_schema()
 
     rejected = command.invoke(CommandInvocation(context=_context(), name="count", arguments={"count": 0}), FakeServices())
     assert rejected.status == "error"

@@ -25,7 +25,7 @@ from voidcode.plugins.review.review_plugin import (
 )
 from voidcode.plugins.review.workspace_review import WorkspaceReviewService, git_status_snapshot
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.commands import CommandInvocation, CommandResult
+from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import BudgetExhaustion, ChildOutcome
 from voidcode.sdk.tools import ToolEffect
@@ -723,8 +723,10 @@ def test_plugin_registers_the_review_command_with_spawn_and_session_effects() ->
     assert definition.name == "review"
     assert definition.busy_gate is True
     assert definition.effects == frozenset({ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION})
-    assert definition.argument_schema["properties"].keys() == {"focus", "target", "branch", "sha"}
-    assert definition.argument_schema["additionalProperties"] is False
+    assert definition.entry == SlashEntry(argument="focus", hint="[focus]")
+    schema = ReviewCommand.args_model.model_json_schema()
+    assert schema["properties"].keys() == {"focus", "target", "branch", "sha"}
+    assert schema["additionalProperties"] is False
 
 
 def test_git_inspection_failure_preserves_the_diagnostic(tmp_path: Path) -> None:

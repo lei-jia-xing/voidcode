@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import threading
@@ -63,8 +64,8 @@ def _settle(app: CoreTuiApp, predicate: Any, *, timeout: float = 10.0) -> None:
     raise AssertionError(f"completion did not settle; draft={app.composer.value!r} completion={app.composer.completion!r}")
 
 
-def _workspace_config(workspace: Path, *, files: bool) -> None:
-    plugins = {name: {"enabled": name == "files" and files} for name in bundled_sources()}
+def _workspace_config(workspace: Path, *, files: bool, user_shell: bool = False) -> None:
+    plugins = {name: {"enabled": (name == "files" and files) or (name == "user_shell" and user_shell)} for name in bundled_sources()}
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}), encoding="utf-8")
 
 
@@ -118,7 +119,7 @@ def remote(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     workspace.mkdir()
     (workspace / "remote-only.txt").write_text("server side\n", encoding="utf-8")
     (workspace / "server-dir").mkdir()
-    _workspace_config(workspace, files=True)
+    _workspace_config(workspace, files=True, user_shell=True)
     app = create_core_app(workspace=workspace, state_dir=tmp_path / "remote-state", bearer_token=TOKEN)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -175,3 +176,20 @@ def test_remote_completion_is_server_workspace_relative(remote: tuple[str, Path]
         _type(app, "@**/nstd")
         _settle(app, lambda: "server-dir/deep/nested.py" in app.composer.completion)
         assert app.composer.completion == ("server-dir/deep/nested.py",)
+        # The admitted shell prefix can consume a server-workspace path
+        # completion through the real RPC-backed composer without dispatching.
+
+        if os.name == "posix":
+            # CMD shell completion is intentionally unsupported; the @path
+            # coverage above remains cross-platform.
+            from voidcode.tui.keys import Key
+
+            before_sequence = client.get_session(session.session_id).last_event_sequence
+            app.composer.set_text("")
+            _type(app, "!cat remote")
+            app._handle_composer_key(Key("tab"))
+            _settle(app, lambda: bool(app.composer.completion))
+            assert app.composer.completion == ("remote-only.txt",)
+            app._handle_composer_key(Key("tab"))
+            assert app.composer.value == "!cat remote-only.txt "
+            assert client.get_session(session.session_id).last_event_sequence == before_sequence

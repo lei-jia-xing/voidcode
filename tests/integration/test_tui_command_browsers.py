@@ -20,6 +20,7 @@ from voidcode.capabilities.providers.native.model_catalog import static_catalog_
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import dumps_toml, load_config
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk.commands import PrefixEntry
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
 
@@ -147,6 +148,11 @@ def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Pa
 
     with TuiPty(workspace, tmp_path / "state", width=100) as terminal:
         terminal.until(current)
+        terminal.send(b"/effort\r")
+        terminal.until("=== Effort (admitted) ===")
+        terminal.until("  current: unknown")
+        terminal.until("  supported levels:")
+
         terminal.send(b"/session\r")
         terminal.until("Active Sessions")
         terminal.send(b"\x1b")
@@ -202,7 +208,9 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.send(b"edit\r")
         terminal.until("Edit Goal")
         terminal.send(b"\x1b")
-        terminal.until_gone("Edit Goal")
+        # Wait for the composer redraw, not just the erasure of an overlay row.
+        composer_row = "\n" + "─" * 20
+        terminal.until_screen(lambda screen: composer_row in screen.visible() and "Edit Goal" not in screen.visible(), "composer after edit")
 
         terminal.send(b"/goal\r")
         terminal.until("Keep the existing goal")
@@ -210,5 +218,52 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.send(b"\t\t\r")
         terminal.until("Replace Goal")
         terminal.send(b"\x1b")
-        terminal.until_gone("Replace Goal")
+        terminal.until_screen(lambda screen: composer_row in screen.visible() and "Replace Goal" not in screen.visible(), "composer after replace")
+        terminal.send(b"/quit\r")
+        assert terminal.process.wait(timeout=10) == 0
+
+
+def test_prefix_feedback_and_safe_shell_path_completion_in_real_terminal(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    (workspace / "shell completion.txt").write_text("FILE-COMPLETION-OK\n", encoding="utf-8")
+    plugins = {name: {"enabled": name in {"files", "user_shell"}} for name in bundled_sources()}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins}), encoding="utf-8")
+    with open_core(workspace, state_dir=state) as core:
+        core.auto_drain = False
+        session = core.create_session().session_id
+        shell = next(command for command in core.command_catalog().commands if command.name == "shell")
+        assert shell.entry == PrefixEntry(prefix="!", argument="command", label="Shell", dialect="posix")
+
+    with TuiPty(workspace, state, width=100, session_id=session) as terminal:
+        terminal.until("no model")
+        terminal.send(b"!")
+        terminal.until("Shell")
+        terminal.send(b"\x7f")
+        terminal.until_gone("Shell")
+
+        terminal.send(b"!cat shell")
+        terminal.send(b"\t")
+        terminal.until("❯ shell completion.txt — file")
+        assert "FILE-COMPLETION-OK" not in terminal.screen.visible()
+        terminal.send(b"\t")
+        terminal.until_screen(
+            lambda screen: "!cat 'shell completion.txt' " in screen.visible(),
+            "accepted relative shell path",
+        )
+        assert "FILE-COMPLETION-OK" not in terminal.screen.visible()
+        terminal.send(b"\r")
+        terminal.until("FILE-COMPLETION-OK")
         terminal.quit()
+
+    with open_core(workspace, state_dir=state) as core:
+        events = core.events_after(session)
+        shell_events = [event for event in events if event.event_type == "plugin.user_shell.shell_executed"]
+        assert len(shell_events) == 1
+        payload = shell_events[0].payload
+        assert payload["command"].strip() == "cat 'shell completion.txt'"
+        assert payload["exit_code"] == 0
+        assert payload["stdout_artifact"]["bytes"] == len(b"FILE-COMPLETION-OK\n")
+        assert core.read_artifact(payload["stdout_artifact"]["sha256"]).data == b"FILE-COMPLETION-OK\n"
+        assert not any(event.event_type == "core.user_message" for event in events)

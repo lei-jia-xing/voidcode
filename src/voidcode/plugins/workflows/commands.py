@@ -10,7 +10,15 @@ from uuid import uuid4
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, PydanticCommand
+from voidcode.sdk.commands import (
+    CommandDefinition,
+    CommandInvocation,
+    CommandPresentation,
+    CommandResult,
+    ConfirmationRequest,
+    PydanticCommand,
+    SlashEntry,
+)
 from voidcode.sdk.services import BackgroundActionStatus, PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -46,13 +54,11 @@ class WorkflowRunCommand(PydanticCommand[_WorkflowRunArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.run",
-        text_argument="workflow",
+        entry=SlashEntry(argument="workflow"),
         description="Start a configured workflow script in the background; returns a stable run receipt.",
-        argument_schema=_WorkflowRunArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
-        client_syntax="/workflow run",
     )
 
     def __init__(self, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
@@ -139,10 +145,9 @@ class WorkflowStatusCommand(PydanticCommand[_WorkflowStatusArgs], _WorkflowRunIn
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.status",
         description="Read one workflow run's graph and bounded node results.",
-        argument_schema=_WorkflowStatusArgs.model_json_schema(),
+        entry=SlashEntry(argument="run_id", hint=""),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
-        client_syntax="/workflow status",
     )
 
     def invoke_args(self, args: _WorkflowStatusArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
@@ -285,11 +290,10 @@ class WorkflowPauseCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInpu
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.pause",
         description="Park a workflow driver; running children keep running.",
-        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
+        entry=SlashEntry(argument="run_id", hint=""),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
-        client_syntax="/workflow pause",
     )
 
     def invoke_args(self, args: _WorkflowRunIdArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
@@ -325,11 +329,10 @@ class WorkflowResumeCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInp
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.resume",
         description="Resume a paused or parked run with the same script, input, and node keys.",
-        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
+        entry=SlashEntry(argument="run_id", hint=""),
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
-        client_syntax="/workflow resume",
     )
 
     def __init__(self, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
@@ -385,11 +388,10 @@ class WorkflowCancelCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInp
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.cancel",
         description="Stop a workflow driver and every child it owns; no new node is accepted afterward.",
-        argument_schema=_WorkflowRunIdArgs.model_json_schema(),
+        entry=SlashEntry(argument="run_id", hint=""),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
-        client_syntax="/workflow cancel",
     )
 
     def invoke_args(self, args: _WorkflowRunIdArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:

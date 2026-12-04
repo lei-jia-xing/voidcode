@@ -16,7 +16,7 @@ from voidcode.sdk.client import (
     CommandCatalog,
     SessionRow,
 )
-from voidcode.sdk.command_help import public_command_path
+from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.views import (
     ChoiceOption,
@@ -25,7 +25,6 @@ from voidcode.sdk.views import (
     FormViewData,
     MarkdownViewData,
     PluginViewDescriptor,
-    ViewsSnapshot,
     is_read_only_load,
     parse_view_data,
 )
@@ -45,7 +44,6 @@ from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveMarkdown,
-    render_plugin_view,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,42 +141,8 @@ class SessionActions:
             lambda: self.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
         )
 
-    def _show_views(self: CoreTuiApp, name_filter: str = "") -> None:
-        """Read plugin views off the UI thread; only explicit requests present them.
-
-        Passive views are committed inline. Interactive choices/forms/view-
-        confirmations are snapshots, not pending durable requests, so this is
-        the one path allowed to mount one; true approval and confirmation gates
-        are restored separately from their durable events.
-        """
-        self._follower.abort_interaction()
-        session_id, generation = self.session_id, self._generation
-        self.set_loading_status("Loading views...")
-        client = self.client
-
-        self._work.submit(
-            "CoreViews",
-            lambda: self.event_queue.put(operations.load_views(client, session_id=session_id, generation=generation, name_filter=name_filter)),
-        )
-
-    def _present_views(self: CoreTuiApp, snapshot: ViewsSnapshot, name_filter: str) -> None:
-        views_revision = snapshot.revision_id
-        descriptors: list[PluginViewDescriptor] = list(snapshot.views)
-        if name_filter:
-            wanted = name_filter.strip().lower()
-            descriptors = [v for v in descriptors if wanted in v.name.lower() or wanted in v.title.lower()]
-        if not descriptors:
-            self.terminal.commit_rows([self.styles.fg("warning", "No plugin views available for this session.")])
-            return
-        for v in descriptors:
-            if self._mount_interactive_view(v, views_revision):
-                return
-            # Non-interactive view: render rows and commit
-            rows = render_plugin_view(v, self.terminal.width, self.styles)
-            self.terminal.commit_rows(rows)
-
     def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str) -> bool:
-        """Mount an explicitly requested view with its captured revision."""
+        """Mount an interactive view returned by a command."""
         data = parse_view_data(view.view_type, view.data)
         if isinstance(data, MarkdownViewData):
             if not data.actions:
@@ -240,7 +204,7 @@ class SessionActions:
         owned_arguments = dict(arguments or {})
         # Hidden actions (Alt+A monitor) show their human description, never a
         # raw /dotted id a user could mistake for a slash command.
-        shown = _safe(descriptor.description) if not descriptor.slash_visible else "/" + public_command_path(descriptor)
+        shown = command_label(descriptor)
         self.set_loading_status(f"Loading {shown}...")
 
         self._work.submit(

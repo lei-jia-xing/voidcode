@@ -78,11 +78,8 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
         self._completion_range: tuple[int, int] | None = None
         self.completion_descriptions: dict[str, str] = {}
         self.completion_groups: set[str] = set()
-
-    @property
-    def is_bash_mode(self) -> bool:
-        """Whether the draft is a native `!` shell escape (upstream bash mode)."""
-        return self._text.startswith(SHELL_ESCAPE_PREFIX)
+        self.input_label = ""
+        self.input_label_slot = "accent"
 
     # -- accessors ---------------------------------------------------------
 
@@ -164,11 +161,6 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
     def handle_key(self, key: Key) -> ComposerOutcome:
         """Fold one key into the composer; report what the app should do."""
         name = key.name
-        if name == "escape" and self._text == "!":
-            # Upstream bash mode: Esc exits the empty `!` mode instead of
-            # cancelling a turn.
-            self.clear()
-            return ComposerOutcome()
         handler = _KEYMAP.get(name)
         if handler is not None:
             return handler(self, key)

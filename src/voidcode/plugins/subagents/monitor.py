@@ -403,10 +403,9 @@ class MonitorCommand(PydanticCommand[_MonitorArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name=MONITOR_COMMAND,
         description="Subagents",
-        argument_schema=_MonitorArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
-        slash_visible=False,
+        entry=None,
         default_shortcut="alt+a",
     )
 
@@ -428,10 +427,9 @@ class MonitorCancelCommand(PydanticCommand[_MonitorCancelArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name=MONITOR_CANCEL_COMMAND,
         description="Subagent monitor",
-        argument_schema=_MonitorCancelArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
-        slash_visible=False,
+        entry=None,
     )
 
     def invoke_args(self, args: _MonitorCancelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:

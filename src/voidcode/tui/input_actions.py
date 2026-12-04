@@ -157,7 +157,11 @@ class InputActions:
             self._withdraw_last_followup()
             return
         if name == "enter" and not self.composer.completion:
-            line = self.composer.value.strip()
+            draft = self.composer.value
+            prefix_match = self._input_catalog.resolve_prefix(draft)
+            if (draft.startswith(SHELL_ESCAPE_PREFIX) and not draft[1:].strip()) or (prefix_match is not None and not prefix_match.arguments.strip()):
+                return
+            line = draft.strip()
             if len(self._pending_images) and not line:
                 self.status_line = "Attached images are not sent alone — write a prompt; images kept"
                 return
@@ -170,14 +174,44 @@ class InputActions:
                         f"max {MAX_PROMPT_CHARS} chars, {MAX_PROMPT_BYTES} bytes) — draft kept, nothing sent"
                     )
                     return
+        prefix_draft = self.composer.value
+        if name == "tab" and (prefix_draft.startswith(SHELL_ESCAPE_PREFIX) or self._input_catalog.is_prefix(prefix_draft)):
+            if self.composer.completion:
+                selected = self.composer.completion[self.composer.completion_index]
+                if self._completion.path_replacement(selected) is None:
+                    self.composer.set_completion(())
+                    self._sync_input_completion()
+            if not self.composer.completion:
+                if not self.catalog_revision:
+                    catalog.get(self, retry=True)
+                if not self.catalog_revision:
+                    catalog.unavailable(self)
+                    return
+                match = self._input_catalog.resolve_prefix(prefix_draft)
+                if match is None or match.target is None or match.entry is None:
+                    message = (
+                        "Shell path completion unavailable: no admitted command uses `!`"
+                        if prefix_draft.startswith(SHELL_ESCAPE_PREFIX)
+                        else "Prefix path completion unavailable: no admitted command"
+                    )
+                    self.status_line = message
+                    return
+                message = self._completion.request_shell_path_completion(
+                    catalog=self._input_catalog,
+                    entry=match.entry,
+                    session_id=self.session_id,
+                    generation=self._generation,
+                )
+                self.status_line = message or ""
+                return
         if name in ("enter", "tab") and self.composer.completion:
             selected = self.composer.completion[self.composer.completion_index]
             replacement = self._completion.path_replacement(selected)
             if replacement is None:
-                replacement = self._slash_catalog.expand(selected, tab=name == "tab")
+                replacement = self._input_catalog.expand(selected, tab=name == "tab")
             if replacement is not None:
                 self.composer.accept_completion_with(replacement)
-                self._sync_slash_completion()
+                self._sync_input_completion()
                 return
         if name == "enter" and self.composer.completion and self.composer.value == self.composer.completion[self.composer.completion_index]:
             self.composer.set_completion(())
@@ -185,10 +219,10 @@ class InputActions:
             was_open = bool(self.composer.completion)
             outcome = self.composer.handle_key(key)
             if name not in ("up", "down") or not self.composer.completion:
-                self._sync_slash_completion(dismissed=(was_open and name in ("enter", "tab")) or name == "escape")
+                self._sync_input_completion(dismissed=(was_open and name in ("enter", "tab")) or name == "escape")
             return self._outcome(outcome)
         outcome = self.composer.handle_key(key)
-        self._sync_slash_completion()
+        self._sync_input_completion()
         return self._outcome(outcome)
 
     def _outcome(self: CoreTuiApp, outcome: ComposerOutcome) -> None:
@@ -220,21 +254,21 @@ class InputActions:
                 catalog.unavailable(self)
                 self.composer.set_text(outcome.text)
                 return
-            client_syntax = self._client_syntax_command(raw_line)
-            if client_syntax is not None:
-                descriptor, argument = client_syntax
-                self._dispatch_catalog_command(descriptor, argument)
-                return
-            if raw_line.startswith(SHELL_ESCAPE_PREFIX):
-                self.composer.set_text(outcome.text)
-                self.terminal.commit_rows(
-                    [
-                        self.styles.fg(
-                            "error",
-                            f"Shell escape `{SHELL_ESCAPE_PREFIX}` is unavailable: the user_shell plugin is not enabled",
-                        )
-                    ]
-                )
+            prefix_match = self._input_catalog.resolve_prefix(raw_line)
+            if raw_line.startswith(SHELL_ESCAPE_PREFIX) or prefix_match is not None:
+                if prefix_match is None or prefix_match.target is None or prefix_match.entry is None:
+                    message = (
+                        "Shell entry unavailable: no command is admitted for `!`"
+                        if raw_line.startswith(SHELL_ESCAPE_PREFIX)
+                        else "Prefix entry unavailable: no command is admitted"
+                    )
+                    self.terminal.commit_rows([self.styles.fg("warning", f"{message} — draft kept")])
+                    self.composer.set_text(outcome.text)
+                    return
+                if not prefix_match.arguments.strip():
+                    self.composer.set_text(outcome.text)
+                    return
+                self._dispatch_prefix_command(prefix_match)
                 return
             images = self._pending_images.take()
             if images:
@@ -381,30 +415,6 @@ class InputActions:
             return
         remaining = len(self._pending_images)
         self.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
-
-    def _detach_images(self: CoreTuiApp, argument: str) -> None:
-        text = argument.strip().lower()
-        if not len(self._pending_images):
-            self.status_line = "No pending images to remove"
-            return
-        if text in ("", "last"):
-            self._remove_last_image()
-            return
-        if text == "all":
-            removed = len(self._pending_images)
-            self._pending_images.clear()
-            self.status_line = f"Removed {removed} pending image(s)"
-            return
-        if text.isdigit() and int(text) > 0:
-            try:
-                removed = self._pending_images.remove_at(int(text) - 1)
-            except AttachmentError as exc:
-                self._commit_attachment_failure(str(exc))
-                return
-            remaining = len(self._pending_images)
-            self.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
-            return
-        self.status_line = "Usage: /detach [index|all]"
 
     def _commit_attachment_failure(self: CoreTuiApp, message: str, *, tone: str = "error") -> None:
         safe_message = _safe(message)

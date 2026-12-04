@@ -6,7 +6,7 @@ from typing import Any
 
 from voidcode.sdk.client import ClientCapabilities, CommandCatalog, SessionRow
 from voidcode.sdk.commands import CommandDescriptor
-from voidcode.sdk.views import ChoiceOption, ChoicesViewData, FormField, FormViewData, PluginViewDescriptor, ViewsSnapshot
+from voidcode.sdk.views import ChoiceOption, ChoicesViewData, FormField, FormViewData
 from voidcode.tui import catalog
 from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
@@ -59,16 +59,6 @@ class _FlakyClient:
             )
         ]
 
-    def views(self, session_id: str) -> ViewsSnapshot:
-        view = PluginViewDescriptor(
-            owner="t",
-            name="form",
-            title="Form",
-            view_type="form",
-            data={"fields": [{"name": "value", "label": "Value"}], "action": "demo.set"},
-        )
-        return ViewsSnapshot(revision_id="rev-1", views=(view,))
-
 
 def _app(client: _FlakyClient | None = None) -> tuple[CoreTuiApp, _StubTerminal, _FlakyClient]:
     terminal = _StubTerminal()
@@ -92,7 +82,7 @@ def test_failed_slash_submission_keeps_the_exact_draft() -> None:
 def test_failed_completion_reports_without_touching_the_draft() -> None:
     app, terminal, _ = _app()
     app.composer.set_text("/st")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     assert app.composer.value == "/st"
     _assert_unavailable(app)
 
@@ -103,9 +93,11 @@ def test_failed_catalog_shortcut_reports_instead_of_doing_nothing() -> None:
     _assert_unavailable(app)
 
 
-def test_failed_client_syntax_and_schema_are_visible() -> None:
+def test_failed_prefix_submission_and_schema_are_visible() -> None:
     app, terminal, _ = _app()
-    assert app._client_syntax_command("!ls") is None
+    app.composer.set_text("!ls")
+    app._handle_composer_key(Key("enter"))
+    assert app.composer.value == "!ls"
     _assert_unavailable(app)
     app.status_line = ""
     assert app._action_schema("demo.set") is None
@@ -141,16 +133,12 @@ def _settle(app: CoreTuiApp, *, timeout: float = 5.0) -> None:
     raise AssertionError("background TUI frames did not settle")
 
 
-def test_sessions_and_views_report_catalog_failure_without_raising() -> None:
+def test_sessions_report_catalog_failure_without_raising() -> None:
     app, terminal, _ = _app()
     app._show_sessions()
     _settle(app)
     assert app.status_line.startswith("Catalog unavailable:")
     app.status_line = ""
-    app._show_views()
-    _settle(app)
-    assert app.status_line.startswith("Catalog unavailable:")
-    assert isinstance(app.active_overlay, InteractiveForm)
 
 
 def test_successful_reload_clears_the_failure_and_restores_completion() -> None:
@@ -164,6 +152,6 @@ def test_successful_reload_clears_the_failure_and_restores_completion() -> None:
     assert app._catalog_error is None
     app.status_line = ""
     app.composer.set_text("/st")
-    app._sync_slash_completion()
+    app._sync_input_completion()
     assert app.composer.completion == ("/status",)
     assert not app.status_line

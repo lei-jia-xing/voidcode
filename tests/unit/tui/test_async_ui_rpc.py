@@ -1,4 +1,4 @@
-"""Session, view, and reload RPCs never block the UI thread; stale replies are dropped."""
+"""Session and reload RPCs never block the UI thread; stale replies are dropped."""
 
 from __future__ import annotations
 
@@ -9,11 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from voidcode.sdk.client import CommandCatalog, CommandResult, SessionRow
-from voidcode.sdk.views import PluginViewDescriptor, ViewsSnapshot
 from voidcode.tui import catalog
 from voidcode.tui.local_client import CoreLocalClient
 from voidcode.tui.terminal_app import CoreTuiApp
-from voidcode.tui.views import InteractiveChoices, InteractiveForm
+from voidcode.tui.views import InteractiveChoices
 
 
 class _StubTerminal:
@@ -75,20 +74,6 @@ class _BlockingClient:
         self.release.wait(5)
         self.calls.append(("create", "done"))
         return _row("s2")
-
-    def views(self, session_id: str) -> ViewsSnapshot:
-        self.calls.append(("views", "start"))
-        self.started.set()
-        self.release.wait(5)
-        self.calls.append(("views", "done"))
-        view = PluginViewDescriptor(
-            owner="t",
-            name="form",
-            title="Form",
-            view_type="form",
-            data={"fields": [{"name": "value", "label": "Value"}], "action": "demo.set"},
-        )
-        return ViewsSnapshot(revision_id="rev-1", views=(view,))
 
 
 def _app(client: Any) -> tuple[CoreTuiApp, _StubTerminal]:
@@ -157,17 +142,6 @@ def test_create_session_returns_before_the_rpc_and_switches_afterward(monkeypatc
     client.release.set()
     _settle(app)
     assert switched == ["s2"]
-
-
-def test_show_views_returns_before_the_rpc_and_mounts_the_form() -> None:
-    client = _BlockingClient()
-    app, _ = _app(client)
-    app._show_views()
-    assert client.started.wait(5)
-    assert client.calls == [("views", "start")]
-    client.release.set()
-    _settle(app)
-    assert isinstance(app.active_overlay, InteractiveForm)
 
 
 def test_stale_session_frames_never_mount_after_switching() -> None:

@@ -20,7 +20,7 @@ from voidcode.plugins.btw.btw_plugin import (
     clip_answer,
     wrap_side_question,
 )
-from voidcode.sdk.commands import CommandInvocation, CommandResult
+from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import (
@@ -289,9 +289,10 @@ def test_create_plugin_registers_the_btw_command_with_its_bounds() -> None:
     assert [command.name for command in commands] == ["btw"]
     definition = commands[0]
     assert definition.description == "ask a quick side question without interrupting the main conversation"
-    assert definition.argument_schema["required"] == ("question",)
-    assert definition.argument_schema["additionalProperties"] is False
-    question_schema = definition.argument_schema["properties"]["question"]
+    assert definition.entry == SlashEntry(argument="question")
+    schema = BtwCommand.args_model.model_json_schema()
+    assert schema["required"] == ["question"]
+    question_schema = schema["properties"]["question"]
     assert question_schema["maxLength"] == MAX_QUESTION_CHARS
     assert definition.effects == frozenset({"network"})
     assert definition.busy_gate is False

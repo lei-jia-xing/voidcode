@@ -1,13 +1,6 @@
 """Pure command-catalog projections shared by every help surface.
 
-The catalog is the only authority: help text, argument hints, grouping, and
-examples are derived from :class:`~voidcode.sdk.commands.CommandDescriptor`
-fields. Clients that need a different layout consume these entries; they never
-maintain a parallel command list.
-
-Public command paths are space-separated: a primary command followed by at
-most one space per subcommand level (``goal.set`` → ``goal set``). The dotted
-machine ID never becomes a slash alias; it stays the catalog/RPC identity.
+Catalog metadata is the only authority for command labels and usage.
 """
 
 from __future__ import annotations
@@ -15,100 +8,91 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from .commands import CommandDescriptor
+from .commands import CommandDescriptor, PrefixEntry, SlashEntry
 
 __all__ = [
     "CommandHelpEntry",
     "command_argument_hints",
+    "command_label",
     "command_usage",
     "grouped_help_entries",
     "help_entries",
     "public_command_parts",
-    "public_command_path",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class CommandHelpEntry:
-    """One visible catalog command with its derived help presentation.
-
-    Rows sort by primary root first, so a root and its subcommands stay
-    adjacent. ``derived`` marks a namespace heading that has children but no
-    executable descriptor of its own (``/workflow``); its ``name`` is the
-    public root, never a machine command ID.
-    """
+    """One visible catalog command with its derived help presentation."""
 
     name: str
     group: str
     path: str
     usage: str
     description: str
-    examples: tuple[str, ...]
-    shortcut: str | None
-    #: First public path token: the primary command root.
     root: str = ""
-    #: Number of public path tokens (1 = primary command, 2 = subcommand, …).
     depth: int = 1
-    #: True for a namespace heading synthesized from child paths.
     derived: bool = False
 
 
-def public_command_path(descriptor: CommandDescriptor) -> str:
-    """Public slash spelling without the leading slash (``goal.set`` → ``goal set``).
-
-    A slash ``client_syntax`` wins over the machine name; dots are path
-    separators in both spellings, and every separator collapses to exactly one
-    space.
-    """
-    syntax = descriptor.client_syntax
-    if syntax and syntax.startswith("/"):
-        path = " ".join(syntax[1:].strip().replace(".", " ").split())
-        if path:
-            return path
-    return " ".join(descriptor.name.replace(".", " ").split()) or descriptor.name
+def public_command_parts(descriptor: CommandDescriptor) -> tuple[str, ...] | None:
+    """Slash path tokens, or ``None`` when the command has no slash entry."""
+    entry = descriptor.entry
+    if not isinstance(entry, SlashEntry):
+        return None
+    parts = entry.path or tuple(descriptor.name.replace(".", " ").split())
+    return parts or None
 
 
-def public_command_parts(descriptor: CommandDescriptor) -> tuple[str, ...]:
-    """Public path tokens, primary command first (``goal set`` → ``("goal", "set")``)."""
-    return tuple(public_command_path(descriptor).split())
+def command_label(descriptor: CommandDescriptor) -> str:
+    """Visible label: slash spelling, semantic prefix label, or description."""
+    entry = descriptor.entry
+    if isinstance(entry, SlashEntry):
+        parts = public_command_parts(descriptor)
+        return "/" + " ".join(parts) if parts is not None else descriptor.description
+    if isinstance(entry, PrefixEntry):
+        return entry.label
+    return descriptor.description
 
 
 def command_argument_hints(descriptor: CommandDescriptor) -> tuple[str, ...]:
-    """Declared argument names in schema order, required first-class and optional bracketed."""
+    """Schema argument names, unless the entry defines one natural-text argument."""
+    entry = descriptor.entry
+    if not isinstance(entry, SlashEntry):
+        return ()
     properties = descriptor.argument_schema.get("properties")
     if not isinstance(properties, Mapping):
         properties = {}
     raw_required = descriptor.argument_schema.get("required")
     required = {name for name in raw_required if isinstance(name, str)} if isinstance(raw_required, (list, tuple, set, frozenset)) else set()
-
-    hints: list[str] = []
-    for name in properties:
-        if not isinstance(name, str) or not name:
-            continue
-        hints.append(f"<{name}>" if name in required else f"[{name}]")
-    if descriptor.text_argument and descriptor.text_argument not in properties:
-        hints.append(f"<{descriptor.text_argument}>")
-    return tuple(hints)
+    if entry.argument is not None:
+        return (f"<{entry.argument}>" if entry.argument in required else f"[{entry.argument}]",)
+    return tuple(f"<{name}>" if name in required else f"[{name}]" for name in properties if isinstance(name, str) and name)
 
 
 def command_usage(descriptor: CommandDescriptor) -> str:
-    """Full client usage line: explicit metadata wins, else path plus schema arguments."""
-    if descriptor.usage and descriptor.usage.strip():
-        return descriptor.usage.strip()
-    usage = f"/{public_command_path(descriptor)}"
+    """Render the public invocation form, including its declared trailing argument."""
+    entry = descriptor.entry
+    if entry is None:
+        return descriptor.description
+    if isinstance(entry, PrefixEntry):
+        return f"{entry.prefix}<{entry.argument}>"
+
+    parts = public_command_parts(descriptor)
+    if parts is None:
+        return descriptor.description
+    usage = "/" + " ".join(parts)
+    if entry.hint is not None:
+        return f"{usage} {entry.hint}" if entry.hint else usage
     hints = command_argument_hints(descriptor)
     if hints:
         return f"{usage} {' '.join(hints)}"
-    if descriptor.has_input:
-        return f"{usage} …"
-    if descriptor.argument_schema and not isinstance(descriptor.argument_schema.get("properties"), Mapping):
+    if descriptor.has_input or (descriptor.argument_schema and not isinstance(descriptor.argument_schema.get("properties"), Mapping)):
         return f"{usage} …"
     return usage
 
 
 def _help_group(descriptor: CommandDescriptor) -> str:
-    if descriptor.group and descriptor.group.strip():
-        return descriptor.group.strip()
     owner = descriptor.owner.strip()
     if owner == "core":
         return "Core"
@@ -116,26 +100,31 @@ def _help_group(descriptor: CommandDescriptor) -> str:
 
 
 def _visible_entry(descriptor: CommandDescriptor) -> CommandHelpEntry:
-    path = public_command_path(descriptor)
-    parts = tuple(path.split()) or (descriptor.name,)
+    parts = public_command_parts(descriptor)
+    if parts is None:
+        entry = descriptor.entry
+        path = entry.label if isinstance(entry, PrefixEntry) else descriptor.description
+        root, depth = path, 1
+    else:
+        path = " ".join(parts)
+        root, depth = parts[0], len(parts)
     return CommandHelpEntry(
         name=descriptor.name,
         group=_help_group(descriptor),
         path=path,
         usage=command_usage(descriptor),
         description=descriptor.description,
-        examples=tuple(descriptor.examples),
-        shortcut=descriptor.default_shortcut,
-        root=parts[0],
-        depth=len(parts),
+        root=root,
+        depth=depth,
     )
 
 
 def _derived_namespace_entries(entries: list[CommandHelpEntry]) -> list[CommandHelpEntry]:
-    """One heading per root that has subcommands but no executable top-level row."""
-    executable = {(entry.group, entry.path) for entry in entries if entry.depth == 1}
+    """Add headings for slash roots that have children but no executable root."""
+    slash_entries = [entry for entry in entries if entry.usage.startswith("/")]
+    executable = {(entry.group, entry.path) for entry in slash_entries if entry.depth == 1}
     by_root: dict[tuple[str, str], list[CommandHelpEntry]] = {}
-    for entry in entries:
+    for entry in slash_entries:
         by_root.setdefault((entry.group, entry.root), []).append(entry)
 
     derived: list[CommandHelpEntry] = []
@@ -152,8 +141,6 @@ def _derived_namespace_entries(entries: list[CommandHelpEntry]) -> list[CommandH
                 path=root,
                 usage=f"/{root}",
                 description=f"Subcommands: {', '.join(children)}",
-                examples=(),
-                shortcut=None,
                 root=root,
                 depth=1,
                 derived=True,
@@ -163,15 +150,8 @@ def _derived_namespace_entries(entries: list[CommandHelpEntry]) -> list[CommandH
 
 
 def help_entries(descriptors: Sequence[CommandDescriptor]) -> tuple[CommandHelpEntry, ...]:
-    """Visible commands as deterministic, root-grouped help entries.
-
-    ``slash_visible=False`` commands are internal UI helpers: still callable,
-    never advertised. Groups sort ``Core`` first, then by label; inside a group
-    the primary command root comes first and its subcommands follow in path
-    order. A root with subcommands but no executable descriptor gets one
-    derived heading, so every grouped command has a visible root.
-    """
-    entries = [_visible_entry(descriptor) for descriptor in descriptors if descriptor.slash_visible]
+    """Visible command entries grouped by owner and ordered by public path."""
+    entries = [_visible_entry(descriptor) for descriptor in descriptors if descriptor.entry is not None]
     entries.extend(_derived_namespace_entries(entries))
     return tuple(
         sorted(

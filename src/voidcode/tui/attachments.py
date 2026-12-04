@@ -117,12 +117,6 @@ class PendingAttachments:
             raise AttachmentError(f"attachments total {format_bytes(total)}; the per-prompt limit is {format_bytes(MAX_TOTAL_IMAGE_BYTES)}")
         self._items.append(image)
 
-    def remove_at(self, index: int) -> PendingImage:
-        """Remove the zero-based item; an empty/missing index is a visible refusal."""
-        if not 0 <= index < len(self._items):
-            raise AttachmentError(f"no pending image at position {index + 1}")
-        return self._items.pop(index)
-
     def remove_last(self) -> PendingImage:
         if not self._items:
             raise AttachmentError("no pending images to remove")

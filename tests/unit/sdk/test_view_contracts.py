@@ -82,15 +82,11 @@ def test_pending_command_result_confirmation_decoding() -> None:
 
 
 def test_command_catalog_decode_rejects_bad_effects() -> None:
-    catalog = CommandCatalog.from_payload(
-        {
-            "revision_id": "rev-1",
-            "commands": [{"name": "get", "owner": "o", "description": "d", "effects": ["read"]}],
-        }
-    )
+    descriptor = {"name": "get", "owner": "o", "description": "d", "entry": {"kind": "slash"}}
+    catalog = CommandCatalog.from_payload({"revision_id": "rev-1", "commands": [{**descriptor, "effects": ["read"]}]})
     assert catalog.commands[0].effects == (ToolEffect.READ,)
-    with pytest.raises(ValueError):
-        CommandCatalog.from_payload({"revision_id": "rev-1", "commands": [{"name": "x", "owner": "o", "description": "d", "effects": ["bogus"]}]})
+    with pytest.raises(ValueError, match="effects"):
+        CommandCatalog.from_payload({"revision_id": "rev-1", "commands": [{**descriptor, "effects": ["bogus"]}]})
 
 
 def test_choices_dispatch_rejects_unknown_option() -> None:

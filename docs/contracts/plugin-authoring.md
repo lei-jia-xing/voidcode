@@ -159,9 +159,21 @@ must not infer its fields from current counters or acknowledge it as completion.
 
 ## 4. Commands: revision binding, busy gate
 
-Commands declare `argument_schema`, `effects`, `busy_gate`,
-and optional `client_syntax` and `default_shortcut`.
-Clients render namespace dots as spaces (`/goal set`); CLI/RPC invocation and persisted facts retain the canonical ID (`goal.set`). A slash `client_syntax` chooses one preferred public path, with dots normalized the same way. There is no client-side command table or dotted slash alias.
+Commands declare `entry`, `default_shortcut`, `effects`, and `busy_gate`. A
+`SlashEntry` with an empty path derives its slash tokens by splitting the
+canonical ID on dots; set `path=("goal", "set")` to declare a different path.
+Its optional `argument` binds natural trailing slash text to a string field,
+and `hint` overrides the help suffix. A `PrefixEntry` uses one printable ASCII
+punctuation character other than `/` or `@`, a semantic `label`, and a required
+string `argument`. Prefixes are exclusive across admitted commands. Set
+`entry=None` for commands without a public text route.
+
+Raw `Command` implementations declare their `argument_schema` on
+`CommandDefinition`. `PydanticCommand` uses its `args_model` as the sole schema
+source; do not repeat the generated schema on the definition. CLI/RPC
+invocation and persisted facts retain the canonical ID (`goal.set`), while
+clients render declared slash paths such as `/goal set`. There is no client-side
+command table or dotted slash alias.
 
 - `expected_revision` is REQUIRED and must equal the catalog revision the
   client displayed; a mismatch is a visible stale error with no side
@@ -171,8 +183,7 @@ Clients render namespace dots as spaces (`/goal set`); CLI/RPC invocation and pe
   `CommandResult(status="error")` naming the schema violation.
 - `default_shortcut`, such as `alt+a`, is declarative catalog metadata, not a
   keyboard callback. The TUI binds a uniquely claimed, non-reserved chord;
-  conflicts bind nobody and name every claimant. Hidden commands can expose this
-  entry without adding a public slash command.
+  conflicts bind nobody and name every claimant.
 
 All commands follow the same effects/read-only rules: there is no command
 trust classification and no read-only exemption for particular commands.
@@ -427,14 +438,19 @@ fields remain absent, and labels never become submitted values. The TUI supports
 Left/Right/Space selection. The final action still
 passes through the command schema, effects, busy policy, and confirmation gate.
 
-A `CommandDefinition.text_argument` may name a declared string property. Clients
-map natural slash trailing text to that property, including when the command has
-additional optional fields. A tail beginning with `{` is parsed as a structured
-JSON object. Admission rejects undeclared/non-string text targets. Neither this
-metadata nor input preparation changes canonical command IDs or structured RPC
-arguments. Examples: `/goal set Ship the command UI`, `/review Focus on races`,
-and `/workflow run review`; bare forms provide guided optional arguments.
+`SlashEntry.argument` names a declared string property. Clients map natural
+slash trailing text to that field, with requiredness taken from the schema.
+`hint` overrides the displayed suffix, and `hint=""` hides schema fields from
+the usage line. A tail beginning with `{` remains structured slash input.
 
+`PrefixEntry.argument` receives the entire remaining input literally after its
+single punctuation prefix. A `dialect` may select client completion behavior;
+the SDK does not parse shell syntax. Admission rejects an undeclared or
+non-string argument binding.
+
+For example, a slash command can bind `SlashEntry(argument="objective")`, while
+a shell surface can declare `PrefixEntry(prefix="!", argument="command",
+label="Shell command", dialect="posix")`.
 Markdown details may declare `actions` as `ViewAction(label, action, arguments)`.
 Clients show these controls only for live presentations. Set `prepare_input=True`
 to pass those arguments to the target command's declared input without invoking
@@ -445,5 +461,5 @@ retain the producing revision and pass through governed command invocation.
 Forms may provide fixed `arguments` alongside editable fields, for identifiers
 and concurrency tokens. Field names cannot shadow those arguments. Submission
 merges validated fields into the fixed arguments; identifiers are not editors.
-Use `slash_visible=False` for implementation helpers that should remain callable
-through forms but should not appear in slash discovery or human help.
+Set `entry=None` for implementation helpers that remain callable by canonical
+ID, forms, or shortcuts but should not appear in command discovery or help.

@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadCaller
@@ -375,9 +375,8 @@ class ReviewCommand(PydanticCommand[_ReviewArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="review",
-        text_argument="focus",
+        entry=SlashEntry(argument="focus", hint="[focus]"),
         description="Review current workspace Git changes with a read-only child (not the review subagent profile).",
-        argument_schema=_ReviewArgs.model_json_schema(),
         # SESSION is required to stage this command's durable dispatch event. The
         # host git reads stay host-side, trusted read-side behavior: this command
         # deliberately does not declare EXECUTE, so it remains admissible in a

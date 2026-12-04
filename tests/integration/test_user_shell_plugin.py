@@ -18,6 +18,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.plugins.user_shell.user_shell import MAX_SHELL_EVENT_BYTES, PREVIEW_BYTES
+from voidcode.sdk.commands import PrefixEntry
 from voidcode.sdk.json_values import json_wire_object
 
 _SHELL_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "user_shell"
@@ -74,10 +75,7 @@ def test_shell_escape_runs_and_records_one_compact_fact(tmp_path: Path) -> None:
     session_id = core.create_session().session_id
 
     descriptor = {command.name: command for command in core.command_catalog().commands}["shell"]
-    assert descriptor.client_syntax == "!"
-    assert descriptor.slash_visible is False
-    assert descriptor.usage == "!<command>"
-    assert descriptor.examples == ("!git status",)
+    assert descriptor.entry == PrefixEntry("!", "command", "Shell", dialect="cmd" if os.name == "nt" else "posix")
     assert "execute" in {effect.value for effect in descriptor.effects}
 
     result = _invoke(core, session_id, "shell", {"command": "echo hello-from-shell"})

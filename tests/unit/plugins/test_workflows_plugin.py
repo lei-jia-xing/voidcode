@@ -115,12 +115,13 @@ def test_encode_result_distinguishes_null_empty_and_rejects_other_objects() -> N
 
 def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
     from voidcode.plugins.workflows.workflows_plugin import WorkflowRunCommand
-    from voidcode.sdk.commands import CommandInvocation
+    from voidcode.sdk.commands import CommandInvocation, SlashEntry
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import FormViewData, validate_form_submission
 
     context = ToolContext(tmp_path, "s", "r", "i", "v", "user")
     command = WorkflowRunCommand({"review": "flows/review.py", "test": "flows/test.py"})
+    assert command.definition.entry == SlashEntry(argument="workflow")
     form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, "workflow.run"), None).data)
     assert [option.id for option in form.fields[0].options] == ["review", "test"]
     assert validate_form_submission(form, {"workflow": "test", "task": "Check changes"}) == {"workflow": "test", "task": "Check changes"}
@@ -128,10 +129,18 @@ def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
 
 
 def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
-    from voidcode.plugins.workflows.workflows_plugin import WorkflowPauseCommand, WorkflowResumeCommand, WorkflowStatusCommand
-    from voidcode.sdk.commands import CommandInvocation
+    from voidcode.plugins.workflows.workflows_plugin import (
+        WorkflowCancelCommand,
+        WorkflowPauseCommand,
+        WorkflowResumeCommand,
+        WorkflowStatusCommand,
+    )
+    from voidcode.sdk.commands import CommandInvocation, SlashEntry
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import FormViewData
+
+    for command_type in (WorkflowStatusCommand, WorkflowPauseCommand, WorkflowResumeCommand, WorkflowCancelCommand):
+        assert command_type.definition.entry == SlashEntry(argument="run_id", hint="")
 
     runs = {
         status: WorkflowRun(

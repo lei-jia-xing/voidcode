@@ -16,7 +16,7 @@ from voidcode.sdk.client import (
     SessionClient,
     StreamCancellation,
 )
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
 from voidcode.sdk.views import (
     PluginViewDescriptor,
 )
@@ -34,9 +34,10 @@ from .attachments import (
 )
 from .command_actions import CommandActions
 from .completion import CompletionController
-from .composer import Composer
+from .composer import SHELL_ESCAPE_PREFIX, Composer
 from .formatting import StatusLineKind, safe
 from .input_actions import InputActions
+from .input_catalog import InputCatalog
 from .keys import KeyDecoder
 from .overlay_actions import OverlayActions
 from .overlays import OverlayStack
@@ -44,7 +45,6 @@ from .rendering import ActiveToolProgress, render_frame
 from .runtime import RuntimeActions
 from .session_actions import SessionActions
 from .session_follower import SessionFollower
-from .slash_catalog import SlashCatalog
 from .stream_actions import StreamActions
 from .styles import Styles
 from .term import Terminal
@@ -153,7 +153,7 @@ class CoreTuiApp(
         self._cancel_pending = False
         self._queued_followups: tuple[QueuedFollowup, ...] = ()
         self._followup_withdrawing = False
-        self._slash_catalog = SlashCatalog()
+        self._input_catalog = InputCatalog()
         #: Last catalog acquisition failure; visible until a reload succeeds.
         self._catalog_error: str | None = None
         self._status_line = "Connecting to server..."
@@ -259,28 +259,53 @@ class CoreTuiApp(
     @property
     def catalog_revision(self) -> str:
         """The displayed catalog revision; overlays retain their own captured revision."""
-        return self._slash_catalog.revision
+        return self._input_catalog.revision
+
+    def _update_input_feedback(self) -> None:
+        """Render the active prefix's admission state without changing the draft."""
+        value = self.composer.value
+        descriptor = self._input_catalog.lookup_prefix(value)
+        entry = descriptor.entry if descriptor is not None else None
+        if isinstance(entry, PrefixEntry):
+            label, slot = entry.label, "success"
+        elif value.startswith(SHELL_ESCAPE_PREFIX):
+            if not self.catalog_revision and self._catalog_error is None:
+                label, slot = "Shell · unknown catalog", "dim"
+            else:
+                label, slot = "Shell · unavailable", "warning"
+        elif self._input_catalog.is_prefix(value):
+            label, slot = "Prefix unavailable", "warning"
+        else:
+            label, slot = "", "accent"
+        self.composer.input_label = label
+        self.composer.input_label_slot = slot
 
     def _apply_path_completion(self, frame: events.PathCompletionEvent, rows: list[str]) -> None:
         """Apply only the newest reply for the unchanged draft; never clear the draft."""
-        self._completion.apply(frame, rows)
-
-    def _sync_slash_completion(self, *, dismissed: bool = False) -> None:
-        """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
-        self._completion.sync(
-            dismissed=dismissed,
-            catalog=self._slash_catalog,
-            ensure_catalog=self._ensure_completion_catalog,
+        self._completion.apply(
+            frame,
+            rows,
+            catalog_revision=self.catalog_revision,
             session_id=self.session_id,
             generation=self._generation,
         )
 
-    def _ensure_completion_catalog(self) -> SlashCatalog:
+    def _sync_input_completion(self, *, dismissed: bool = False) -> None:
+        """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
+        self._completion.sync(
+            dismissed=dismissed,
+            catalog=self._input_catalog,
+            ensure_catalog=self._ensure_input_catalog,
+            session_id=self.session_id,
+            generation=self._generation,
+        )
+
+    def _ensure_input_catalog(self) -> InputCatalog:
         """Report once when completion is the first visible catalog-dependent action."""
         catalog.get(self)
         if not self.catalog_revision:
             catalog.unavailable(self)
-        return self._slash_catalog
+        return self._input_catalog
 
     _path_request = staticmethod(CompletionController.path_request)
 

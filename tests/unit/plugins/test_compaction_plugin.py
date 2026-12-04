@@ -936,7 +936,8 @@ def test_compact_command_declares_a_busy_gated_session_effect() -> None:
     assert definition.name == "compact"
     assert definition.busy_gate is True
     assert {effect.value for effect in definition.effects} == {"session"}
-    assert definition.client_syntax == "/compact"
+    assert definition.entry.path == ()
+    assert definition.entry.argument is None
 
 
 # --- State and config validation ---

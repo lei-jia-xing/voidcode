@@ -8,7 +8,7 @@ from typing import ClassVar
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -40,12 +40,10 @@ class CronLoopCommand(PydanticCommand[_CronLoopArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop",
-        text_argument="input",
+        entry=SlashEntry(argument="input", hint="[interval] <prompt>"),
         description="Run a prompt on a recurring interval (minimum 1 minute), firing it immediately.",
-        argument_schema=_CronLoopArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
-        client_syntax="/loop",
     )
 
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
@@ -136,7 +134,6 @@ class CronListCommand(PydanticCommand[_CronListArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.list",
         description="Browse this session's scheduled prompts.",
-        argument_schema=_CronListArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -187,8 +184,7 @@ class CronDeleteCommand(PydanticCommand[_CronDeleteArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.delete",
         description="Cancel a scheduled prompt by ID. A run already in flight is not interrupted.",
-        text_argument="id",
-        argument_schema=_CronDeleteArgs.model_json_schema(),
+        entry=SlashEntry(argument="id", hint=""),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )

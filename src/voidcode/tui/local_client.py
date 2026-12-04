@@ -79,7 +79,7 @@ class CoreLocalClient(SessionClient):
     """Direct client for a core owned by this process."""
 
     #: Embedded core: local workspace shortening and workspace-config rewriting
-    #: via ``/model``/``/thinking`` are available.
+    #: via ``/model``/``/effort`` workspace-config rewriting are available.
     capabilities = ClientCapabilities(frozenset({ClientCapability.EMBEDDED, ClientCapability.MODEL_SWITCH, ClientCapability.THINKING_SWITCH}))
 
     def __init__(self, core: Core, *, workspace: Path) -> None:

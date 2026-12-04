@@ -36,7 +36,7 @@ from voidcode.plugins.goal.goal_plugin import (
     render_context_prompt,
     spill_objective_if_needed,
 )
-from voidcode.sdk.commands import CommandInvocation, ConfirmationRequest
+from voidcode.sdk.commands import CommandInvocation, ConfirmationRequest, SlashEntry
 from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderTokenUsage
@@ -383,6 +383,14 @@ def test_update_goal_tool_3_turn_blocked_discipline(tmp_path: Path) -> None:
 
 
 def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
+    assert GoalCommand.definition.entry == SlashEntry()
+    assert GoalSetCommand.definition.entry == SlashEntry(argument="objective", hint="[objective]")
+    assert GoalEditCommand.definition.entry == SlashEntry(argument="objective", hint="[objective]")
+    assert GoalPauseCommand.definition.entry == SlashEntry(hint="")
+    assert GoalResumeCommand.definition.entry == SlashEntry(hint="")
+    assert GoalClearCommand.definition.entry == SlashEntry(hint="")
+    assert GoalLoadObjectiveCommand.definition.entry is None
+
     services = FakeServices(through_sequence=5)
     ctx_client = _make_context(tmp_path, actor="client")
     ctx_user = _make_context(tmp_path, actor="user")

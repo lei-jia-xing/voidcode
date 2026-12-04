@@ -11,7 +11,7 @@ from typing import ClassVar, TypedDict
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.services import PluginServices
 
 from .lsp_manager import LspManager
@@ -39,8 +39,7 @@ class LspInventoryCommand(PydanticCommand[_LspInventoryArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="lsp",
         description="List the language servers this workspace resolves to and their state.",
-        argument_schema=_LspInventoryArgs.model_json_schema(),
-        text_argument="server",
+        entry=SlashEntry(argument="server"),
     )
 
     def __init__(self, manager: LspManager) -> None:

@@ -457,11 +457,9 @@ class CompactCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="compact",
         description="Summarize the covered conversation prefix into one system message.",
-        argument_schema=NoArguments.model_json_schema(),
         # The projection is session state the core owns; the command declares it as such.
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=True,
-        client_syntax="/compact",
     )
 
     def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:

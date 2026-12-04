@@ -9,7 +9,7 @@ from typing import ClassVar
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -22,7 +22,6 @@ class McpPromptsCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp.prompts",
         description="List prompts exposed by configured MCP servers without starting a model turn.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
     )
 
@@ -71,8 +70,7 @@ class McpPromptCommand(PydanticCommand[_McpPromptArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp.prompt",
         description="Render one MCP prompt and enqueue it as a user message for the next model turn.",
-        argument_schema=_McpPromptArgs.model_json_schema(),
-        text_argument="prompt",
+        entry=SlashEntry(argument="prompt"),
         effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK, ToolEffect.SESSION}),
     )
 

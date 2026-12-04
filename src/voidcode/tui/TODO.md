@@ -35,8 +35,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **接通模型交互式问答（`ask`）浮层。**
   - `InteractiveAsk` 浮层完整支持表单文本输入与多选项切换（Space/x 切换，Enter 提交，Esc 取消），`stream_handlers.py` 与 `terminal_app.py` 完整接通 `core.ask_requested`、`pending_ask` 以及 `answer_ask` / `cancel_ask` 客户端方法。
 - [x] **支持在 Composer 中附加/粘贴图片（`ImageAttachment`）。**
-  - `Alt+I`/`/attach <path> [path...]` 通过输入行或命令行附加本地图片且不触碰草稿/光标；扩展名与魔数必须一致（PNG/JPEG/GIF/WebP），单图 ≤2 MiB、合计 ≤2 MiB、最多 4 张，违规在 transcript 明示。
-  - `Alt+V`/`/image` 异步读取系统剪贴板：仅在 `wl-paste`/`xclip` 声明的 image target 或单一 `text/uri-list` 本地图片 URI 上读取，普通文本剪贴板绝不回退为文件路径；不可用时明示 `Clipboard image unavailable`。`Alt+R`/`/detach [index|all]` 移除待发图片，输入框上方逐项显示名称、类型、大小与移除入口。
+  - `Alt+I` opens a path prompt for local images without touching the draft/caret; extension and magic bytes must match (PNG/JPEG/GIF/WebP), one image ≤2 MiB, total ≤2 MiB, at most 4, with violations shown in the transcript.
+  - `Alt+V` asynchronously reads the system clipboard: only image targets declared by `wl-paste`/`xclip` or one `text/uri-list` local image URI are read; ordinary text is never treated as a file path; unavailable clipboard reports `Clipboard image unavailable`. `Alt+R` removes the last pending image; pending items show name, type, size and the removal key.
   - 待发图片随 `RunSpec.images` 进入空闲运行与排队追问（core 已用 artifact 引用溢出/回填）；发送失败/升级拒绝会在草稿为空时恢复图片。`Alt+Up` 撤回已排队追问只能恢复文本，`image_count > 0` 时明确提示图片不能在 composer 中重新编辑。
 - [x] **修复流式思考输出丢失与落盘思考 trace 折叠。**
   - `_live_stream_rows` 现将 `_stream_reasoning` 内容实时展示为 `Thinking… (N chars)`；落盘后 `render_thinking` 默认以 `💭 Thought (N chars) · <preview>` 紧凑单行折叠展示，避免输出刷屏。
@@ -69,7 +69,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - `views.py` 与 `artifact_viewer.py` 的 `handle_key` 现返回封闭的结果类型（`OverlayCancelled`、`OverlayActionSelected`、`ConfirmationDecided`、`ApprovalDecided`、`AskAnswered`、`AskCancelled`、`ArtifactPageRequested`、`ArtifactOpenRequested`）；`InteractiveForm.values` 为有界 JSON `FormValue` 快照，`InteractiveAsk.values` 为 `AskValue`。
 - [x] **以客户端能力声明替代 `isinstance(CoreLocalClient)`。**
   - `SessionClient` 现暴露冻结的 `ClientCapabilities`（`ClientCapability.EMBEDDED`/`MODEL_SWITCH`/`THINKING_SWITCH`）：本地客户端声明三项，RPC 客户端声明空集。
-  - `footer_context` 的本地 `~` 缩短和 `/model`·`/thinking` 切换均按声明分派；未声明能力沿用可见拒绝。
+  - `footer_context` local `~` shortening and `/model`·`/effort` switches dispatch by declared capability; undeclared switches retain the visible refusal.
 - [x] **删除重复与魔法数字。**
   - 删除 `terminal_app.py` 的重复 `_BUILTIN_BANNER`；页脚提示与退出判定共用 `rendering.py` 的 `QUIT_ARM_SECONDS`。
   - `views.py` 统一 `OVERLAY_MAX_ROWS`（22）与 `_PAGE_SCROLL_ROWS`（8），live 回退周期 `_LIVE_REFRESH_FALLBACK_SECONDS`（60s）取代两处重复字面量。

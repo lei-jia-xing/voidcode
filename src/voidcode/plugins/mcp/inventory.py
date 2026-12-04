@@ -7,7 +7,7 @@ from typing import ClassVar, Literal, Required, TypedDict
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
@@ -74,8 +74,7 @@ class McpInventoryCommand(PydanticCommand[_McpInventoryArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp",
         description="List configured MCP servers and their known tools or prompts.",
-        argument_schema=_McpInventoryArgs.model_json_schema(),
-        text_argument="server",
+        entry=SlashEntry(argument="server"),
     )
 
     def __init__(self, manager: McpManager) -> None:

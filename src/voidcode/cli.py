@@ -49,16 +49,14 @@ _DEFAULT_WAIT_TIMEOUT = 300.0
 
 
 def _resolve_command_name(core: Core, name: str) -> str:
-    """Resolve the public space-separated path (``goal set``) to its canonical ID.
-
-    Dotted canonical IDs pass through unchanged, so RPC/CLI compatibility never
-    depends on a display projection; an ambiguous public path is refused rather
-    than silently choosing one command.
-    """
+    """Resolve a public slash path to its ID unless the input is already an ID."""
+    descriptors = core.command_catalog().commands
+    if any(descriptor.name == name for descriptor in descriptors):
+        return name
     requested = tuple(name.split())
     if not requested:
         return name
-    matches = sorted({descriptor.name for descriptor in core.command_catalog().commands if public_command_parts(descriptor) == requested})
+    matches = sorted({descriptor.name for descriptor in descriptors if public_command_parts(descriptor) == requested})
     if len(matches) == 1:
         return matches[0]
     if matches:

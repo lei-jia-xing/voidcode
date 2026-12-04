@@ -9,7 +9,7 @@ from typing import ClassVar, Final
 from pydantic import Field, ValidationError
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
@@ -135,7 +135,7 @@ class BtwCommand(PydanticCommand[_BtwArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="btw",
         description="ask a quick side question without interrupting the main conversation",
-        argument_schema=_BtwArgs.model_json_schema(),
+        entry=SlashEntry(argument="question"),
         # One provider turn: no plugin state or workspace mutation, so a read-only session keeps it.
         effects=frozenset({ToolEffect.NETWORK}),
         # A side question may be asked while the session is busy.

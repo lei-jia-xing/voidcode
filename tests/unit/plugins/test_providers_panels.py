@@ -14,7 +14,7 @@ import voidcode.plugins.providers as providers_plugin
 from tests.provider_loopback import OpenAILoopbackServer
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
-from voidcode.sdk.commands import Command, CommandInvocation, CommandResult
+from voidcode.sdk.commands import Command, CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.hooks import RequestWindow
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin
@@ -194,6 +194,7 @@ def test_model_reports_a_turn_without_its_intent_as_no_dispatch() -> None:
 
 def test_model_lists_the_shipped_catalog_of_one_provider() -> None:
     result = _invoke(_plugin(), "model", _services(), {"provider": "deepseek"})
+    assert _command(_plugin(), "model").definition.entry == SlashEntry(path=("providers", "models"), argument="provider")
 
     assert result.status == "ok"
     expected = static_catalog_model_ids("deepseek")

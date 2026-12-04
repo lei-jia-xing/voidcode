@@ -42,6 +42,7 @@ def write_reload_plugin(
     services_read_probe: bool = False,
     process_tool: bool = False,
     overlay_command: bool = False,
+    duplicate_prefix: bool = False,
     post_tool_hook: bool = False,
     post_tool_match: tuple[str, ...] = (),
     post_tool_stage: bool = False,
@@ -71,6 +72,7 @@ def write_reload_plugin(
         services_read_probe=services_read_probe,
         process_tool=process_tool,
         overlay_command=overlay_command,
+        duplicate_prefix=duplicate_prefix,
         post_tool_hook=post_tool_hook,
         post_tool_match=post_tool_match,
         post_tool_stage=post_tool_stage,
@@ -112,6 +114,7 @@ def _plugin_code(
     services_read_probe: bool,
     process_tool: bool,
     overlay_command: bool,
+    duplicate_prefix: bool,
     post_tool_hook: bool,
     post_tool_match: tuple[str, ...],
     post_tool_stage: bool,
@@ -150,7 +153,7 @@ import os
 import time
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.commands import CommandDefinition, CommandResult, PrefixEntry, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
 
@@ -525,7 +528,7 @@ class OverlayCommand:
             "additionalProperties": False,
         }},
         effects=frozenset({{ToolEffect.SESSION}}),
-        client_syntax="/plan",
+        entry=SlashEntry(path=("plan",)),
     )
 
     def invoke(self, invocation, services):
@@ -537,6 +540,35 @@ class OverlayCommand:
             services.clear_overlay()
             return CommandResult(status="ok", output="overlay cleared")
         return CommandResult(status="error", error=f"unknown overlay action: {{action}}")
+
+class PrefixAnyOfCommand:
+    definition = CommandDefinition(
+        name="prefix_any_of",
+        description="A prefix command with nullable string input.",
+        argument_schema={{
+            "type": "object",
+            "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
+        }},
+        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
+    )
+
+    def invoke(self, invocation, services):
+        return CommandResult(status="ok")
+
+
+class PrefixTypeArrayCommand:
+    definition = CommandDefinition(
+        name="prefix_type_array",
+        description="A prefix command with a JSON Schema type array.",
+        argument_schema={{
+            "type": "object",
+            "properties": {{"command": {{"type": ("string", "null")}}}},
+        }},
+        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
+    )
+
+    def invoke(self, invocation, services):
+        return CommandResult(status="ok")
 
 
 def _session_start(lifecycle, context, services):
@@ -619,6 +651,8 @@ def create_plugin(config):
         tools.append(Probe())
         tools.append(ReadNote())
     commands = (OverlayCommand(),) if {overlay_command!r} else ()
+    if {duplicate_prefix!r}:
+        commands += (PrefixAnyOfCommand(), PrefixTypeArrayCommand())
     post_tool = _post_tool if {post_tool_hook!r} else None
     pre_tool = _pre_tool if {pre_tool_gate!r} else None
     session_start = _session_start if {lifecycle_hooks!r} else None

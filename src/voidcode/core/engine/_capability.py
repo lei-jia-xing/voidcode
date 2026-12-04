@@ -14,7 +14,7 @@ from typing import Any
 
 import jsonschema
 
-from ...sdk.commands import CommandDescriptor
+from ...sdk.commands import CommandDescriptor, SlashEntry
 from ...sdk.icons import Icon
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolDefinition, ToolEffect
@@ -82,6 +82,7 @@ def _core_command_descriptors(*, with_reload: bool) -> tuple[CommandDescriptor, 
             argument_schema=dict(schema),
             effects=effects,
             busy_gate=busy_gate,
+            entry=SlashEntry(argument="prompt") if name == "run" else None if name == "help" else SlashEntry(),
         )
         for name, description, schema, effects, busy_gate in specs
     )

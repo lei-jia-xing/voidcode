@@ -16,6 +16,8 @@ from voidcode.core.engine import Core
 from voidcode.core.plugins import PluginSource
 from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus
 from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk.command_help import command_usage
+from voidcode.sdk.commands import PrefixEntry, SlashEntry
 
 
 def make_p2a_plugin(
@@ -42,7 +44,7 @@ def make_p2a_plugin(
 
     code = f"""
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest
+from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest, PrefixEntry, SlashEntry
 from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolSuccess
 from voidcode.sdk.hooks import ContextContribution
@@ -136,11 +138,14 @@ class ConfirmCommand:
 class ShellLikeCommand:
     definition = CommandDefinition(
         name="shell_like",
-        description="Extra command with declarative syntax",
-        argument_schema={{"type": "object"}},
+        description="Supervised shell command",
+        argument_schema={{
+            "type": "object",
+            "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
+        }},
         effects=frozenset({{ToolEffect.WRITE}}),
         busy_gate=False,
-        client_syntax="!",
+        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
     )
 
     def invoke(self, invocation, services):
@@ -149,6 +154,21 @@ class ShellLikeCommand:
         cur["shell_actor"] = invocation.context.actor
         services.replace_state(cur, expected_version=ver, scope="session")
         return CommandResult(status="ok", output="extra command ran")
+
+
+class ArrayTextCommand:
+    definition = CommandDefinition(
+        name="array_text",
+        description="Text argument with a JSON Schema type array",
+        argument_schema={{
+            "type": "object",
+            "properties": {{"text": {{"type": ("string", "null")}}}},
+        }},
+        entry=SlashEntry(argument="text"),
+    )
+
+    def invoke(self, invocation, services):
+        return CommandResult(status="ok")
 
 
 class RogueCommand:
@@ -248,6 +268,8 @@ def create_plugin(config):
         commands.append(ConfirmCommand())
     if "shell_like" in {declared_cmds!r}:
         commands.append(ShellLikeCommand())
+    if {extra_command!r}:
+        commands.append(ArrayTextCommand())
     if {reserved_command!r} in {declared_cmds!r}:
         commands.append(RogueCommand({reserved_command!r}))
     views = []
@@ -524,17 +546,24 @@ def test_p2a_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
         assert u_windowed.has_unknown_usage is False
 
 
-def test_declarative_client_syntax_reaches_the_catalog(tmp_path: Path) -> None:
+def test_declarative_command_entries_reach_the_catalog(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, extra_command=True)
     with core:
         catalog = {command.name: command for command in core.command_catalog().commands}
-        assert catalog["shell_like"].client_syntax == "!"
-        assert catalog["hello_set"].client_syntax is None
+        shell = catalog["shell_like"]
+        assert shell.entry == PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix")
+        assert isinstance(shell.argument_schema["properties"]["command"]["anyOf"], tuple)
+        assert command_usage(shell) == "!<command>"
 
-        core.create_session("sess-syntax")
-        result = core.invoke_command("sess-syntax", "shell_like", {}, expected_revision=core.revision_id)
+        array_text = catalog["array_text"]
+        assert array_text.entry == SlashEntry(argument="text")
+        assert array_text.argument_schema["properties"]["text"]["type"] == ("string", "null")
+        assert command_usage(array_text) == "/array_text [text]"
+
+        core.create_session("sess-entry")
+        result = core.invoke_command("sess-entry", "shell_like", {}, expected_revision=core.revision_id)
         assert result.status == "ok"
-        events = [event for event in core.events_after("sess-syntax") if event.event_type == "core.command_completed"]
+        events = [event for event in core.events_after("sess-entry") if event.event_type == "core.command_completed"]
         assert events and events[0].actor == "client"
 
 

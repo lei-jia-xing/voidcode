@@ -14,6 +14,7 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
+    SlashEntry,
 )
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -109,7 +110,6 @@ class GoalCommand(PydanticCommand[NoArguments]):
     definition = CommandDefinition(
         name="goal",
         description="Open the session goal panel.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -159,10 +159,8 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
 
     definition = CommandDefinition(
         name="goal.set",
-        usage="/goal set [objective]",
-        text_argument="objective",
+        entry=SlashEntry(argument="objective", hint="[objective]"),
         description="Create a new goal or replace existing goal.",
-        argument_schema=_GoalSetArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -249,10 +247,8 @@ class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
 
     definition = CommandDefinition(
         name="goal.edit",
-        usage="/goal edit [objective]",
-        text_argument="objective",
+        entry=SlashEntry(argument="objective", hint="[objective]"),
         description="Edit current goal objective or token budget.",
-        argument_schema=_GoalEditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -389,9 +385,8 @@ class GoalPauseCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.pause",
-        usage="/goal pause",
+        entry=SlashEntry(hint=""),
         description="Pause the active goal.",
-        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -439,9 +434,8 @@ class GoalResumeCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.resume",
-        usage="/goal resume",
+        entry=SlashEntry(hint=""),
         description="Resume paused, blocked, or limited goal.",
-        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -518,9 +512,8 @@ class GoalClearCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.clear",
-        usage="/goal clear",
+        entry=SlashEntry(hint=""),
         description="Clear current goal.",
-        argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )
@@ -550,9 +543,8 @@ class GoalLoadObjectiveCommand(PydanticCommand[NoArguments]):
 
     definition = CommandDefinition(
         name="goal.load_objective",
-        slash_visible=False,
+        entry=None,
         description="Retrieve full objective text for large goals.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )

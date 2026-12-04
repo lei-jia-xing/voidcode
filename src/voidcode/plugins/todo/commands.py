@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 from pydantic import ConfigDict, Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -38,7 +38,6 @@ class TodoStatusCommand(PydanticCommand[_TodoStatusArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo",
         description="Show the current todo list.",
-        argument_schema=_TodoStatusArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -79,8 +78,7 @@ class TodoEditCommand(PydanticCommand[_TodoEditArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.edit",
         description="Choose a task operation without changing the todo list.",
-        text_argument="task",
-        argument_schema=_TodoEditArgs.model_json_schema(),
+        entry=SlashEntry(argument="task", hint="[task]"),
         effects=frozenset({ToolEffect.READ}),
     )
 
@@ -156,9 +154,8 @@ class TodoUpdateCommand(PydanticCommand[_TodoUpdateArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.update",
-        slash_visible=False,
+        entry=None,
         description="Apply a selected todo operation under its displayed list revision.",
-        argument_schema=_TodoUpdateArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
     )
 
@@ -190,7 +187,6 @@ class TodoAddCommand(PydanticCommand[_TodoAddArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.add",
         description="Add tasks to a phase, one task per line.",
-        argument_schema=_TodoAddArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
     )
 
@@ -235,7 +231,6 @@ class TodoClearCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.clear",
         description="Clear the todo list.",
-        argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         # Deliberate: clear is an explicit user reset and must remain available while
         # a run is busy. The list CAS is retried and owner-scoped queue cancellation

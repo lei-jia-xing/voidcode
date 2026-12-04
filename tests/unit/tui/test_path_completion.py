@@ -12,6 +12,7 @@ import pytest
 
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
 from voidcode.sdk.client import CommandCatalog, CoreClientError
+from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.tui import catalog
 from voidcode.tui.client import CoreRpcClient
@@ -48,6 +49,7 @@ class _PathClient:
         self.answers = answers or {}
         self.error = error
         self.queries: list[str] = []
+        self.sessions: list[str] = []
         self.releases: dict[str, threading.Event] = {}
         self.started: dict[str, threading.Event] = {}
         self.block = True
@@ -56,7 +58,7 @@ class _PathClient:
         return CommandCatalog(revision_id="rev-1", commands=())
 
     def complete_paths(self, session_id: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
-        del session_id
+        self.sessions.append(session_id)
         query = str(arguments.get("query", ""))
         self.queries.append(query)
         event = threading.Event()
@@ -246,3 +248,46 @@ def test_rpc_completion_error_codes_survive_as_typed_errors(monkeypatch: pytest.
     monkeypatch.setattr(client, "_call", refuse)
     with pytest.raises(error_type):
         client.complete_paths("session", {"query": ""})
+
+
+def test_session_switch_starts_new_path_completion_while_old_reply_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _PathClient()
+    app, _terminal = _app(client)
+    _type(app, "@")
+    assert client.started[""].wait(5)
+
+    monkeypatch.setattr(app, "_start_event_stream", lambda: None)
+    app._switch_session("s2")
+    app.composer.set_text("@")
+    _type(app, "s")
+    assert client.started["s"].wait(5)
+    assert client.sessions == ["s1", "s2"]
+
+    client.releases["s"].set()
+    _drain_until(app, lambda: bool(app.composer.completion))
+    assert app.composer.completion == ("src/", "README.md")
+    assert app.composer.value == "@s"
+
+    client.releases[""].set()
+    _settle_all(app)
+
+
+def test_reconciling_the_same_catalog_keeps_the_shell_choice_ready() -> None:
+    path = "note with spaces.txt"
+    response = PathCompletionResult(query="note", entries=(PathCompletionEntry(path=path, kind="file"),), truncated=False)
+    client = _PathClient({"note": response.as_payload()})
+    client.block = False
+    app, _terminal = _app(client)
+    commands = (CommandDescriptor(name="shell", owner="user_shell", description="Run shell", entry=PrefixEntry("!", "command", "Shell", "posix")),)
+    catalog.cache(app, commands, "shell-revision")
+    _type(app, "!cat note")
+    app._handle_composer_key(Key("tab"))
+    _settle_all(app)
+    assert app.composer.completion == (path,)
+
+    catalog.cache(app, commands, "shell-revision")
+    app._handle_composer_key(Key("tab"))
+    assert app.composer.value == "!cat 'note with spaces.txt' "
+    assert app.composer.completion == ()
