@@ -20,6 +20,10 @@ run = "uv run ruff format ."
 [tasks.typecheck]
 run = "uv run ty check src"
 
+[tasks."audit:dead-code"]
+description = "Report unused Python code candidates with Vulture (not a gate)"
+run = "uv tool run --python 3.14 vulture@2.16 --sort-by-size src/voidcode"
+
 [tasks.test]
 description = "Run the Python test suite"
 run = "uv run python -X utf8 -m pytest -n 8"

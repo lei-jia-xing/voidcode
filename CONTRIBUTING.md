@@ -40,6 +40,7 @@ Common development tasks are configured in `mise.toml`:
 mise run lint            # Check Python code with Ruff
 mise run format          # Format Python code with Ruff
 mise run typecheck       # Static typecheck with ty
+mise run audit:dead-code # Review unused code candidates with Vulture
 
 # Testing
 mise run test            # Run unit and integration tests
@@ -49,6 +50,10 @@ mise run test:coverage   # Run tests with terminal coverage
 mise run check           # Run lint, typecheck, and Python tests
 mise run pre-commit      # Run all pre-commit hooks
 ```
+
+The dead-code audit is opt-in. Review its findings before deleting code:
+plugin entry points, callbacks, and other dynamically used names may look unused.
+A report with findings exits nonzero without affecting `mise run check`.
 
 ## Contribution Guidelines
 
