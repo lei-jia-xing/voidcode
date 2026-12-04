@@ -6,7 +6,9 @@ Ruff lint covers source and test Python: `mise run lint` checks `src`, `scripts`
 and `examples`, while `mise run test:lint` checks `tests`. `mise run typecheck`
 continues to run ty on `src` only. A baseline `ty check src tests` emitted 2,396
 test diagnostics; gradual typing remains future work and is not suppressed.
-Pre-commit, CI, and release verification apply equivalent Ruff coverage.
+Commit hooks lint and format only the selected Python files. `pre-commit run
+--all-files`, CI, and `mise run check` retain their project-wide check scopes;
+the ty hook still checks `src` as a whole.
 
 ## Test Suite Structure
 

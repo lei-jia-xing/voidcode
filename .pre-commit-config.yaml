@@ -11,23 +11,22 @@ repos:
     hooks:
       - id: ruff
         name: ruff check (non-tests)
-        entry: uv run ruff check --fix src scripts examples
+        entry: uv run ruff check --fix --force-exclude
         language: system
-        pass_filenames: false
+        files: ^(src|scripts|examples)/
         types_or: [python, pyi]
 
       - id: ruff-tests
         name: ruff check (tests)
-        entry: uv run ruff check --fix tests
+        entry: uv run ruff check --fix --force-exclude
         language: system
-        pass_filenames: false
+        files: ^tests/
         types_or: [python, pyi]
 
       - id: ruff-format
         name: ruff format
-        entry: uv run ruff format .
+        entry: uv run ruff format --force-exclude
         language: system
-        pass_filenames: false
         types_or: [python, pyi]
 
       - id: ty
