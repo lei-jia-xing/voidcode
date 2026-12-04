@@ -2,7 +2,7 @@
 
 ## 插件生产化与能力收敛
 
-- [ ] **为官方插件建立真实任务的生产化门槛，先覆盖 files、exec、mcp、lsp、subagents、workflows。**
+- [x] **为官方插件建立真实任务的生产化门槛，先覆盖 files、exec、mcp、lsp、subagents、workflows。**
 - [x] **让正常截图/图片读取真正可用，贯通工具结果和客户端显示。**
   - `capabilities/images.py` 接入 Pillow 共享栅格检查与 Kitty PNG 转码：`capabilities/files/read_tool.py` 在发布前执行容器完整性校验（`verify=True`）及尺寸/像素/体积护栏（`MAX_RASTER_DIMENSION` / `MAX_RASTER_PIXELS` / `MAX_RASTER_BYTES`），拒绝损坏图像与解压炸弹并避免延迟失败；`tui/artifact_viewer.py` 支持 PNG/JPEG/WebP/GIF（含 EXIF 方向校正）的 Kitty Graphics 预览并保留原字节外部打开。
 - [x] **删除没有边界依据的 PREVIEW/MAX，以及同一数据链路的重复截断。**

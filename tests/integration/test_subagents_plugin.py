@@ -115,57 +115,86 @@ def _full_task_body(core: Core, projection: Mapping[str, object]) -> dict[str, o
     return dict(result.body.as_payload())
 
 
-def test_parent_spawns_a_real_child_and_receives_its_output(tmp_path: Path) -> None:
+def test_parent_delegates_stock_file_analysis_to_child(tmp_path: Path) -> None:
     replies: list[dict[str, object]] = [
         # Parent: delegate the work and wait for the child in the same call.
         openai_response(
             message={
                 "role": "assistant",
                 "content": None,
-                "tool_calls": [_task_call("call-task-1", {"prompt": "count the visitor guide doors", "label": "doors", "run_in_background": False})],
+                "tool_calls": [
+                    _task_call(
+                        "call-task-1",
+                        {
+                            "prompt": "Read stock.txt and report the total inventory.",
+                            "label": "inventory",
+                            "run_in_background": False,
+                        },
+                    )
+                ],
             },
             finish="tool_calls",
             usage={"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
         ),
-        # Child: one turn, one answer.
+        # Child: read the workspace data before calculating its answer.
         openai_response(
-            message={"role": "assistant", "content": "child answer: 12 doors"},
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-read-stock",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": json.dumps({"path": "stock.txt"})},
+                    }
+                ],
+            },
+            finish="tool_calls",
+        ),
+        openai_response(
+            message={"role": "assistant", "content": "The stock has 42 items: 12 screws and 30 nails."},
             finish="stop",
-            usage={"prompt_tokens": 20, "completion_tokens": 8, "total_tokens": 28},
         ),
         # Parent: the tool result is in context, so the run can finish.
         openai_response(
-            message={"role": "assistant", "content": "delegation complete"},
+            message={"role": "assistant", "content": "The stock has 42 items: 12 screws and 30 nails."},
             finish="stop",
             usage={"prompt_tokens": 80, "completion_tokens": 6, "total_tokens": 86},
         ),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server)
+        core = _core(tmp_path, server, minimal=True)
+        stock = core.workspace / "stock.txt"
+        stock.write_text("screws: 12\nnails: 30\n", encoding="utf-8")
         parent_id = core.create_session("parent").session_id
-        result = core.run("count the doors", session_id=parent_id)
+        result = core.run("How many items are in stock?", session_id=parent_id)
         assert result.status == "completed"
-        assert result.output == "delegation complete"
+        assert result.output == "The stock has 42 items: 12 screws and 30 nails."
 
         # The real child session ran the delegated prompt itself.
-        assert len(server.requests) == 3
+        assert len(server.requests) == 4
         assert "task" in _tool_names(server.requests[0])
         child_prompt = _messages(server.requests[1])[-1]
         assert child_prompt["role"] == "user"
-        assert child_prompt["content"] == "count the visitor guide doors"
+        assert child_prompt["content"] == "Read stock.txt and report the total inventory."
+        assert "read" in _tool_names(server.requests[1])
+        child_tool_messages = [message for message in _messages(server.requests[2]) if message.get("role") == "tool"]
+        assert len(child_tool_messages) == 1
+        assert "screws: 12" in str(child_tool_messages[0]["content"])
+        assert "nails: 30" in str(child_tool_messages[0]["content"])
 
         # The child's own output came back inside the parent's tool result.
-        tool_messages = [message for message in _messages(server.requests[2]) if message.get("role") == "tool"]
+        tool_messages = [message for message in _messages(server.requests[3]) if message.get("role") == "tool"]
         assert len(tool_messages) == 1
         tool_text = str(tool_messages[0]["content"])
         projection = json.loads(tool_text.splitlines()[0])
         assert projection["status"] == "ok"
         body = _full_task_body(core, projection)
         assert body["operation"] == "spawn"
-        assert body["label"] == "doors"
+        assert body["label"] == "inventory"
         assert body["status"] == "completed"
-        assert body["output"] == "child answer: 12 doors"
-        assert "child answer: 12 doors" in tool_text
+        assert body["output"] == "The stock has 42 items: 12 screws and 30 nails."
+        assert "The stock has 42 items: 12 screws and 30 nails." in tool_text
         child_id = str(body["task_id"])
 
         # A real child session is linked to the parent, and its run left a durable terminal fact.
@@ -178,12 +207,13 @@ def test_parent_spawns_a_real_child_and_receives_its_output(tmp_path: Path) -> N
         finished = [event for event in parent_events if event.event_type == "core.child_finished"]
         assert len(spawned) == 1
         assert spawned[0].payload["child_session_id"] == child_id
-        assert spawned[0].payload["label"] == "doors"
+        assert spawned[0].payload["label"] == "inventory"
         assert spawned[0].payload["depth"] == 1
         assert len(finished) == 1
         assert finished[0].payload["child_session_id"] == child_id
         assert finished[0].payload["status"] == "completed"
-        assert finished[0].payload["output"] == "child answer: 12 doors"
+        assert finished[0].payload["output"] == "The stock has 42 items: 12 screws and 30 nails."
+        assert stock.read_text(encoding="utf-8") == "screws: 12\nnails: 30\n"
 
         # The plugin's own session state records the child it started.
         stored = core.store.plugin_state("subagents", "session", parent_id)

@@ -370,7 +370,6 @@ def test_manual_compact_projects_on_demand_then_noops(tmp_path: Path) -> None:
 
         state_schema = create_compaction_plugin(None).state.schema
         assert state_schema is not None
-        # Exactly how the core validates an owner's state copy against the declaration.
         jsonschema.Draft202012Validator(json_wire_object(state_schema)).validate(json_wire_object(stored))
         assert stored["schema_version"] == 2
         assert stored["cursor_sequence"] >= row.covered_to_sequence

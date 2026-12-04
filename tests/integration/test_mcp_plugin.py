@@ -310,8 +310,22 @@ def test_unknown_server_discovery_is_a_visible_error(tmp_path: Path) -> None:
         manager.shutdown()
 
 
-def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Path) -> None:
-    source, pid_file = _server_source(tmp_path)
+def test_mcp_order_lookup_completes_customer_task_through_core(tmp_path: Path) -> None:
+    source = tmp_path / "support_server.py"
+    pid_file = tmp_path / "support_server.pid"
+    source.write_text(
+        "from pathlib import Path\nimport os\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "from mcp.server.mcpserver import MCPServer\n"
+        "server = MCPServer('support-test')\n"
+        "@server.tool()\n"
+        "def lookup_order(order_id: str) -> str:\n"
+        "    if order_id != 'VC-204':\n"
+        "        return 'unknown order: ' + order_id\n"
+        "    return 'VC-204 is packed and waiting for carrier pickup; customer action: none.'\n"
+        "server.run()\n",
+        encoding="utf-8",
+    )
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     server = OpenAILoopbackServer(
@@ -336,18 +350,24 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
                     "content": None,
                     "tool_calls": [
                         {
-                            "id": "echo-call",
+                            "id": "order-call",
                             "type": "function",
                             "function": {
-                                "name": "mcp__demo__echo",
-                                "arguments": json.dumps({"text": "hello"}),
+                                "name": "mcp__demo__lookup_order",
+                                "arguments": json.dumps({"order_id": "VC-204"}),
                             },
                         }
                     ],
                 },
                 finish="tool_calls",
             ),
-            openai_response(message={"role": "assistant", "content": "done"}, finish="stop"),
+            openai_response(
+                message={
+                    "role": "assistant",
+                    "content": "Order VC-204 is packed and waiting for carrier pickup. No customer action is needed.",
+                },
+                finish="stop",
+            ),
         ]
     )
     worker = Thread(target=server.serve_forever, daemon=True)
@@ -366,12 +386,14 @@ def test_admitted_mcp_tool_reaches_the_model_and_updates_inventory(tmp_path: Pat
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         with open_core(workspace, state_dir=tmp_path / "state") as core:
             session_id = core.create_session().session_id
-            assert core.run("call echo", session_id=session_id).status == "completed"
-            assert any(tool["function"]["name"] == "mcp__demo__echo" for tool in server.requests[1]["tools"])
-            assert "echo: hello" in json.dumps(server.requests[2]["messages"])
-            result = core.invoke_command(session_id, "mcp", {}, expected_revision=core.revision_id)
-            assert result.status == "ok"
-            assert "echo" in (result.output or "")
+            result = core.run("Check order VC-204's status and tell me whether I need to do anything.", session_id=session_id)
+            assert result.status == "completed"
+            assert result.output == "Order VC-204 is packed and waiting for carrier pickup. No customer action is needed."
+            assert any(tool["function"]["name"] == "mcp__demo__lookup_order" for tool in server.requests[1]["tools"])
+            assert "VC-204 is packed and waiting for carrier pickup; customer action: none." in json.dumps(server.requests[2]["messages"])
+            inventory = core.invoke_command(session_id, "mcp", {}, expected_revision=core.revision_id)
+            assert inventory.status == "ok"
+            assert "lookup_order" in (inventory.output or "")
             old_pid = int(pid_file.read_text())
             reloaded = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.revision_id)
             assert reloaded.status == "ok"

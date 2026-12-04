@@ -296,6 +296,7 @@ def test_resource_reader_cannot_clear_caller_cancellation(harness) -> None:
     finally:
         runtime._revoke_lease(lease)
 
+
 def test_resource_enumeration_and_search_preserve_failure_distinctions(harness) -> None:
     runtime, _store, context = harness
     with pytest.raises(ResourceUnavailable):

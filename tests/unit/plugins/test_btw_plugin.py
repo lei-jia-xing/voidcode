@@ -56,8 +56,8 @@ class _Abort:
 class _RecordingServices(FakeServices):
     """FakeServices that records the model-query output cap requested by the plugin."""
 
-    def __init__(self, **kwargs: object) -> None:
-        super().__init__(**kwargs)
+    def __init__(self) -> None:
+        super().__init__()
         self.output_caps: list[int | None] = []
 
     def model_query(

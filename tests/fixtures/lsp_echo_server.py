@@ -53,6 +53,7 @@ def main() -> int:
     parser.add_argument("--grandchild", default=None)
     parser.add_argument("--hang-after", type=int, default=None)
     parser.add_argument("--initialize-result", default=None)
+    parser.add_argument("--diagnostics-result", default=None)
     parser.add_argument("--server-request-id", choices=("same", "different", "string"))
     args = parser.parse_args()
     encoding = os.environ.get("LSP_ENCODING", "utf-16")
@@ -99,15 +100,19 @@ def main() -> int:
                     record.write(json.dumps({"method": "__client_reply__", "reply": reply}) + "\n")
                     record.flush()
                 next_id = message.get("id", 0)
+                capabilities: dict[str, object] = {
+                    "positionEncoding": encoding,
+                    "textDocumentSync": {"openClose": True, "change": 1},
+                }
+                if args.diagnostics_result is not None:
+                    capabilities["diagnosticProvider"] = {"interFileDependencies": False, "workspaceDiagnostics": False}
                 response = {
                     "jsonrpc": "2.0",
                     "id": message.get("id"),
-                    "result": (
-                        json.loads(args.initialize_result)
-                        if args.initialize_result is not None
-                        else {"capabilities": {"positionEncoding": encoding, "textDocumentSync": {"openClose": True, "change": 1}}}
-                    ),
+                    "result": (json.loads(args.initialize_result) if args.initialize_result is not None else {"capabilities": capabilities}),
                 }
+            elif method == "textDocument/diagnostic" and args.diagnostics_result is not None:
+                response = {"jsonrpc": "2.0", "id": message.get("id"), "result": json.loads(args.diagnostics_result)}
             elif method == "textDocument/hover":
                 response = {
                     "jsonrpc": "2.0",

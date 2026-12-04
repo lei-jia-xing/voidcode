@@ -671,7 +671,6 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         plugins = {name: {"enabled": name == "providers"} for name in BUNDLED_PLUGIN_IDS}
-        plugins["parallel_fixture"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(
             dumps_toml(
                 {

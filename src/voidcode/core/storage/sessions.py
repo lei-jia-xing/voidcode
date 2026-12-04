@@ -304,4 +304,3 @@ class _SessionsMixin(_ConnectionStore):
                 status=session.status,
             )
             return True
-

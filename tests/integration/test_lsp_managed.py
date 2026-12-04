@@ -59,6 +59,7 @@ def _core(
     approval_mode: str = "yolo",
     grandchild: str | None = None,
     hang_after: int | None = None,
+    diagnostics_result: dict[str, object] | None = None,
     files_enabled: bool = True,
     external_plugins: dict[str, dict[str, object]] | None = None,
 ) -> tuple[Core, Path]:
@@ -71,6 +72,8 @@ def _core(
         command += ["--grandchild", grandchild]
     if hang_after is not None:
         command += ["--hang-after", str(hang_after)]
+    if diagnostics_result is not None:
+        command += ["--diagnostics-result", json.dumps(diagnostics_result)]
     config = {
         "schema_version": 1,
         "model": {"model": "endpoint/test-model"},
@@ -190,6 +193,52 @@ def test_yolo_lsp_spawns_fixture_and_opens_document(tmp_path: Path) -> None:
         methods = [entry["method"] for entry in _record_methods(record)]
         assert methods[:2] == ["initialize", "initialized"]
         assert "textDocument/didOpen" in methods
+
+
+def test_diagnostics_task_runs_through_core_without_modifying_file(tmp_path: Path) -> None:
+    record = tmp_path / "record.jsonl"
+    content = "total = missing\n"
+    diagnostic_result = {
+        "kind": "full",
+        "items": [
+            {
+                "range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 15}},
+                "severity": 1,
+                "code": "E0602",
+                "source": "pyright",
+                "message": "Undefined name 'missing'.",
+            }
+        ],
+    }
+    expected_answer = "note.txt has one error at 1:9: undefined name 'missing'. It needs a definition or a spelling correction."
+    replies = [
+        _turn(_call("call-diagnostics-1", "lsp", operation="diagnostics", path="note.txt")),
+        _turn(output=expected_answer),
+    ]
+    with loopback_server(replies) as server:
+        core, workspace = _core(
+            tmp_path,
+            server,
+            record,
+            read_only=True,
+            approval_mode="ask",
+            diagnostics_result=diagnostic_result,
+        )
+        note = workspace / "note.txt"
+        note.write_text(content, encoding="utf-8")
+        session_id = core.create_session().session_id
+
+        result = core.run("Check note.txt for errors and tell me what needs attention.", session_id=session_id, max_steps=8)
+
+        assert result.status == "completed", result.error
+        assert result.output == expected_answer
+        (completed,) = _completed(core, session_id)
+        assert isinstance(completed, ToolSuccess)
+        assert isinstance(completed.output, TextOutput)
+        assert "[ERROR] 1:9 - Undefined name 'missing'. (pyright E0602)" in completed.output.text
+        assert "Undefined name 'missing'." in json.dumps(server.requests[1]["messages"])
+        assert "textDocument/diagnostic" in [entry["method"] for entry in _record_methods(record)]
+        assert note.read_text(encoding="utf-8") == content
 
 
 def test_edit_range_version_match_and_stale_refusal(tmp_path: Path) -> None:
