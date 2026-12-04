@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Literal
 
 from ...sdk.json_values import json_wire_object
 from ..events import EventType
@@ -33,6 +33,7 @@ from ..storage.store import (
 )
 from ._lifecycle import CoreLifecycle
 from .commit_pipeline import CheckpointBinding, RootBudgetGrant
+from .governance import GovernanceSnapshot
 
 
 class CorePersistence(CoreLifecycle):
@@ -231,7 +232,7 @@ class CorePersistence(CoreLifecycle):
     def lifecycle_events(
         self,
         execution: _Execution,
-        snapshot: Any,
+        snapshot: GovernanceSnapshot,
         kind: Literal["session_start", "session_end"],
         *,
         status: Literal["completed", "failed", "interrupted", ""] = "",

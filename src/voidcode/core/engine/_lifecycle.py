@@ -16,7 +16,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from threading import Lock
-from typing import Any, Literal, Self
+from typing import Literal, Self
 from uuid import uuid4
 
 from ...sdk.client import BudgetExhaustion
@@ -791,7 +791,7 @@ class CoreLifecycle(ABC):
     def measured_run_elapsed_fields(execution: _Execution) -> dict[str, int]: ...
 
     @abstractmethod
-    def visible_tool_names_for_session(self, session_id: str, snapshot: Any) -> tuple[str, ...]: ...
+    def visible_tool_names_for_session(self, session_id: str, snapshot: _Snapshot) -> tuple[str, ...]: ...
 
     @abstractmethod
     def session_read_only(self, session_id: str) -> bool: ...

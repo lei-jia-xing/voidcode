@@ -14,7 +14,7 @@ from uuid import uuid4
 from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup, ResumeSpec, validated_session_id
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
-from ...sdk.services import ArtifactPage, SessionUsageReport
+from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
 from ..events import EventType
@@ -509,7 +509,7 @@ class CoreSessions(CoreLifecycle):
                 self.notify_commit()
             return revoked
 
-    def session_budgets(self, session_id: str) -> Sequence[Any]:
+    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]:
         return self.store.session_budgets(session_id)
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:

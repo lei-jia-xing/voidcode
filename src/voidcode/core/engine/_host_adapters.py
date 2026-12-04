@@ -53,7 +53,7 @@ class CoreHostAdapters(CoreLifecycle):
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
         return self._governance.denial(call, definition, read_only=read_only)
 
-    def gate_denial(self, execution: _Execution, snapshot: Any, call: ToolCall, *, readonly: bool) -> str | None:
+    def gate_denial(self, execution: _Execution, snapshot: GovernanceSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
         return self._governance.gate_denial(execution, snapshot, call, readonly=readonly)
 
     def needs_approval(self, definition: ToolDefinition) -> bool:
