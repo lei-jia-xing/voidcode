@@ -11,6 +11,7 @@ from voidcode.capabilities.files.path_queries import PathCompletionRequest, comp
 from voidcode.sdk.client import CommandCatalog
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.plugin import PluginQueryCaller
+from voidcode.tui.catalog import cache as cache_catalog
 from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.events import CommandPresentationEvent
 from voidcode.tui.keys import Key
@@ -47,7 +48,6 @@ class _StubClient:
         return CommandCatalog(
             revision_id="rev-1",
             commands=(
-                CommandDescriptor(name="help", owner="core", description="help"),
                 CommandDescriptor(name="show", owner="core", description="show"),
                 CommandDescriptor(name="show.more", owner="core", description="more"),
                 CommandDescriptor(name="shout", owner="core", description="shout"),
@@ -61,9 +61,10 @@ class _StubClient:
 
 def _app(workspace: Path | None = None) -> tuple[CoreTuiApp, _StubTerminal]:
     terminal = _StubTerminal()
-    app = CoreTuiApp(_StubClient(workspace), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_cache = _StubClient().command_catalog().commands
-    app.catalog_revision = "rev-1"
+    client = _StubClient(workspace)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    shown = client.command_catalog()
+    cache_catalog(app, shown.commands, shown.revision_id)
     return app, terminal
 
 
@@ -91,11 +92,11 @@ def test_typing_slash_opens_and_filters_without_tab() -> None:
     app, _ = _app()
     app._handle_composer_key(Key("/", text="/"))
     assert app.composer.completion
-    _type(app, "he")
-    assert app.composer.completion == ("/help",)
+    _type(app, "vi")
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("backspace"))
-    assert app.composer.value == "/h"
-    assert app.composer.completion == ("/help",)
+    assert app.composer.value == "/v"
+    assert app.composer.completion == ("/views",)
 
 
 def test_no_match_closes_and_editing_reopens() -> None:
@@ -150,10 +151,10 @@ def test_partial_enter_fills_without_running_exact_enter_submits() -> None:
     assert calls == ["/show"]
     assert app.composer.value == ""
 
-    _type(app, "/help")
-    assert app.composer.completion == ("/help",)
+    _type(app, "/views")
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("enter"))
-    assert calls == ["/show", "/help"]
+    assert calls == ["/show", "/views"]
     assert app.composer.value == ""
 
 
@@ -199,26 +200,26 @@ def test_midline_slash_completion_replaces_token_without_submitting() -> None:
     app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
 
     # Mid-line typing gives candidates. Tab replaces token without dispatching.
-    _type(app, "hello /he")
-    assert app.composer.completion == ("/help",)
+    _type(app, "hello /vi")
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "hello /help"
-    assert app.composer.cursor == len("hello /help")
+    assert app.composer.value == "hello /views"
+    assert app.composer.cursor == len("hello /views")
     assert app.composer.completion == ()
     assert calls == []
 
     # Enter on mid-line replaces token without dispatching.
     app.composer.clear()
-    _type(app, "prefix /he")
-    assert app.composer.completion == ("/help",)
+    _type(app, "prefix /vi")
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("enter"))
-    assert app.composer.value == "prefix /help"
-    assert app.composer.cursor == len("prefix /help")
+    assert app.composer.value == "prefix /views"
+    assert app.composer.cursor == len("prefix /views")
     assert app.composer.completion == ()
     assert calls == []
     # 2nd Enter dispatches the user prompt.
     app._handle_composer_key(Key("enter"))
-    assert calls == ["prefix /help"]
+    assert calls == ["prefix /views"]
 
 
 def test_midline_trailing_arguments_preserved() -> None:
@@ -227,35 +228,35 @@ def test_midline_trailing_arguments_preserved() -> None:
     app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
     app._dispatch_user_prompt = lambda p: calls.append(p)  # type: ignore[method-assign]
 
-    # /he now with cursor at /he completes to /help now preserving " now"
-    _type(app, "/he now")
+    # /vi now with cursor at /vi completes to /views now preserving " now"
+    _type(app, "/vi now")
     assert app.composer.completion == ()
     for _ in range(4):
         app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 3
-    assert app.composer.completion == ("/help",)
+    assert app.composer.completion == ("/views",)
 
     # Tab completes token and preserves arguments
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "/help now"
-    assert app.composer.cursor == 5
+    assert app.composer.value == "/views now"
+    assert app.composer.cursor == len("/views")
     assert app.composer.completion == ()
     assert calls == []
 
     # 2nd Enter dispatches the command with arguments
     app._handle_composer_key(Key("enter"))
-    assert calls == ["/help now"]
+    assert calls == ["/views now"]
 
-    # Enter on /he now with cursor at /he also completes without premature dispatch
+    # Enter on /vi now with cursor at /vi also completes without premature dispatch
     calls.clear()
     app.composer.clear()
-    _type(app, "/he now")
+    _type(app, "/vi now")
     for _ in range(4):
         app._handle_composer_key(Key("left"))
-    assert app.composer.completion == ("/help",)
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("enter"))
-    assert app.composer.value == "/help now"
-    assert app.composer.cursor == 5
+    assert app.composer.value == "/views now"
+    assert app.composer.cursor == len("/views")
     assert app.composer.completion == ()
     assert calls == []
 
@@ -301,9 +302,7 @@ def test_live_catalog_refresh_updates_open_menu_and_submit_history_intact() -> N
     app, _ = _app()
     _type(app, "/sh")
     assert app.composer.completion == ("/shout", "/show")
-    app.catalog_cache = (CommandDescriptor(name="show", owner="core", description="show"),)
-    app.catalog_revision = "rev-1"
-    app._sync_slash_completion()
+    cache_catalog(app, (CommandDescriptor(name="show", owner="core", description="show"),), "rev-2")
     assert app.composer.completion == ("/show",)
     app.composer.clear()
     prompts: list[str] = []
@@ -346,11 +345,14 @@ def test_root_groups_and_tab_enter_children_without_dispatch() -> None:
 
 def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() -> None:
     app, terminal = _app()
-    app.catalog_cache = (
-        CommandDescriptor(name="workflow.run", owner="workflows", description="Run", client_syntax="/workflow  run"),
-        CommandDescriptor(name="workflow.status", owner="workflows", description="Status"),
+    cache_catalog(
+        app,
+        (
+            CommandDescriptor(name="workflow.run", owner="workflows", description="Run", client_syntax="/workflow  run"),
+            CommandDescriptor(name="workflow.status", owner="workflows", description="Status"),
+        ),
+        "rev-1",
     )
-    app.catalog_revision = "rev-1"
     _type(app, "/work")
     assert app.composer.completion == ("/workflow",)
     assert app.composer.completion_descriptions["/workflow"] == "Subcommands: run, status"
@@ -364,11 +366,16 @@ def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() ->
     assert any("Unknown command: /workflow" in row for row in terminal.committed), terminal.committed
     assert any("/workflow subcommands: run, status" in row for row in terminal.committed), terminal.committed
 
+    app.composer.set_text("/workflow")
+    app._sync_slash_completion()
+    app._handle_composer_key(Key("enter"))
+    assert app.composer.completion == ("/workflow run", "/workflow status")
+    assert calls == []
+
 
 def test_spaced_core_path_dispatches_canonical_id_without_dotted_alias() -> None:
     app, terminal = _app()
-    app.catalog_cache = (CommandDescriptor(name="core.reload", owner="core", description="Reload"),)
-    app.catalog_revision = "rev-1"
+    cache_catalog(app, (CommandDescriptor(name="core.reload", owner="core", description="Reload"),), "rev-1")
     calls: list[tuple[str, Any, str]] = []
     app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments, revision))
 
@@ -396,7 +403,7 @@ def test_required_arguments_open_revision_bound_form_without_invocation() -> Non
             "additionalProperties": False,
         },
     )
-    app.catalog_revision = "shown-revision"
+    cache_catalog(app, (descriptor,), "shown-revision")
     app._dispatch_catalog_command(descriptor, "")
     assert isinstance(app.active_overlay, InteractiveForm)
     assert app.active_overlay.revision_id == "shown-revision"
@@ -420,8 +427,8 @@ def test_completion_rows_distinguish_catalog_and_local_descriptions() -> None:
     _type(app, "/shou")
     assert any("/shout — shout" in row for row in app.composer.completion_rows())
     app.composer.clear()
-    _type(app, "/he")
-    assert any("/help — Show this help." in row for row in app.composer.completion_rows())
+    _type(app, "/vi")
+    assert any("/views — [name] — Open plugin views or forms." in row for row in app.composer.completion_rows())
 
 
 def test_live_command_presentation_mounts_under_its_revision_only() -> None:
@@ -429,7 +436,6 @@ def test_live_command_presentation_mounts_under_its_revision_only() -> None:
     from voidcode.tui.views import InteractiveChoices
 
     app, _ = _app()
-    app.catalog_revision = "rev-1"
     view = PluginViewDescriptor(
         owner="subagents",
         name="test_view",
@@ -501,7 +507,6 @@ def test_prepared_input_uses_dynamic_options_without_invoking_until_submit() -> 
 
     app, _ = _app()
     app.client = client = Client()
-    app.catalog_revision = "rev-1"
     descriptor = CommandDescriptor(name="test.input", owner="subagents", description="Inspect", has_input=True)
     app._dispatch_catalog_command(descriptor, "")
     frame = app.event_queue.get(timeout=2)
@@ -538,11 +543,11 @@ def test_natural_multi_field_arguments_preserve_text_and_explicit_json() -> None
 
 def test_internal_command_helpers_do_not_create_discovery_namespaces() -> None:
     app, _ = _app()
-    app.catalog_cache = (
-        CommandDescriptor(name="help", owner="core", description="Help"),
-        CommandDescriptor(name="internal.only", owner="plugin", description="Helper", slash_visible=False),
+    cache_catalog(
+        app,
+        (CommandDescriptor(name="internal.only", owner="plugin", description="Helper", slash_visible=False),),
+        "rev-1",
     )
-    app.catalog_revision = "rev-1"
     _type(app, "/")
     assert "/internal" not in app.composer.completion
     calls = []

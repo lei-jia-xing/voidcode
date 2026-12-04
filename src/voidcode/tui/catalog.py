@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from voidcode.sdk.commands import CommandDescriptor
 
 from .formatting import prefixed_rows, safe, shortcut_bindings
+from .slash_catalog import SlashCatalog
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
@@ -19,9 +20,8 @@ logger = logging.getLogger(__name__)
 
 
 def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: str) -> None:
-    """Store one catalog revision and rebuild its cached shortcut bindings."""
-    app.catalog_cache = commands
-    app.catalog_revision = revision
+    """Replace the displayed revision and all of its derived command paths."""
+    app._slash_catalog = SlashCatalog(commands, revision=revision)
     app._catalog_error = None
     app._shortcut_bindings, app._shortcut_conflicts = shortcut_bindings(commands)
     if app.composer.completion:
@@ -59,11 +59,11 @@ def get(app: CoreTuiApp, *, retry: bool = False) -> tuple[CommandDescriptor, ...
     ``retry=True`` because the user asked for this action now.
     """
     if app.catalog_revision:
-        return app.catalog_cache
+        return app._slash_catalog.commands
     if app._catalog_error is not None and not retry:
         return ()
     load(app)
-    return app.catalog_cache
+    return app._slash_catalog.commands
 
 
 def displayed_revision(app: CoreTuiApp) -> str:

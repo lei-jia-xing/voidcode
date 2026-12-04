@@ -207,10 +207,10 @@ def test_notice_is_a_separate_row_from_context() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
-    app.status_line = "Dispatching /help..."
+    app.status_line = "Dispatching /status..."
     app._render_frame()
     text = _frame_text(terminal)
-    assert "Dispatching /help..." in text
+    assert "Dispatching /status..." in text
     assert "/srv/ws · openai/gpt-5.2 · xhigh" in text
     assert "idle" not in text
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from voidcode.sdk.client import ClientCapabilities, CommandCatalog, SessionRow
@@ -71,10 +70,6 @@ class _FlakyClient:
         return ViewsSnapshot(revision_id="rev-1", views=(view,))
 
 
-def _plain(rows: list[str]) -> str:
-    return "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows)
-
-
 def _app(client: _FlakyClient | None = None) -> tuple[CoreTuiApp, _StubTerminal, _FlakyClient]:
     terminal = _StubTerminal()
     stub = client or _FlakyClient()
@@ -96,9 +91,9 @@ def test_failed_slash_submission_keeps_the_exact_draft() -> None:
 
 def test_failed_completion_reports_without_touching_the_draft() -> None:
     app, terminal, _ = _app()
-    app.composer.set_text("/he")
+    app.composer.set_text("/st")
     app._sync_slash_completion()
-    assert app.composer.value == "/he"
+    assert app.composer.value == "/st"
     _assert_unavailable(app)
 
 
@@ -158,8 +153,8 @@ def test_sessions_and_views_report_catalog_failure_without_raising() -> None:
     assert isinstance(app.active_overlay, InteractiveForm)
 
 
-def test_successful_reload_clears_the_failure_and_restores_dispatch() -> None:
-    app, terminal, client = _app()
+def test_successful_reload_clears_the_failure_and_restores_completion() -> None:
+    app, _, client = _app()
     assert catalog.get(app, retry=True) == ()
     _assert_unavailable(app)
     client.fail = False
@@ -168,7 +163,7 @@ def test_successful_reload_clears_the_failure_and_restores_dispatch() -> None:
     assert app.catalog_revision == "rev-2"
     assert app._catalog_error is None
     app.status_line = ""
-    app._show_help()
-    text = _plain(terminal.committed)
-    assert "Catalog unavailable:" not in text
-    assert "/status" in text
+    app.composer.set_text("/st")
+    app._sync_slash_completion()
+    assert app.composer.completion == ("/status",)
+    assert not app.status_line

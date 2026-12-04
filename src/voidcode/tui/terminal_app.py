@@ -33,7 +33,7 @@ from .attachments import (
     PendingAttachments,
 )
 from .command_actions import CommandActions
-from .completion import CompletionCatalog, CompletionController
+from .completion import CompletionController
 from .composer import Composer
 from .formatting import StatusLineKind, safe
 from .input_actions import InputActions
@@ -44,6 +44,7 @@ from .rendering import ActiveToolProgress, render_frame
 from .runtime import RuntimeActions
 from .session_actions import SessionActions
 from .session_follower import SessionFollower
+from .slash_catalog import SlashCatalog
 from .stream_actions import StreamActions
 from .styles import Styles
 from .term import Terminal
@@ -152,10 +153,7 @@ class CoreTuiApp(
         self._cancel_pending = False
         self._queued_followups: tuple[QueuedFollowup, ...] = ()
         self._followup_withdrawing = False
-        self.catalog_cache: tuple[CommandDescriptor, ...] = ()
-        #: The capability revision the displayed catalog came from; slash dispatch
-        #: echoes it verbatim. Rendered overlays carry their own captured revision.
-        self.catalog_revision: str = ""
+        self._slash_catalog = SlashCatalog()
         #: Last catalog acquisition failure; visible until a reload succeeds.
         self._catalog_error: str | None = None
         self._status_line = "Connecting to server..."
@@ -258,6 +256,11 @@ class CoreTuiApp(
             if pending is not None:
                 pending.put_nowait(events.WakeEvent())
 
+    @property
+    def catalog_revision(self) -> str:
+        """The displayed catalog revision; overlays retain their own captured revision."""
+        return self._slash_catalog.revision
+
     def _apply_path_completion(self, frame: events.PathCompletionEvent, rows: list[str]) -> None:
         """Apply only the newest reply for the unchanged draft; never clear the draft."""
         self._completion.apply(frame, rows)
@@ -266,18 +269,18 @@ class CoreTuiApp(
         """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
         self._completion.sync(
             dismissed=dismissed,
-            catalog=CompletionCatalog(revision=self.catalog_revision, commands=self.catalog_cache),
+            catalog=self._slash_catalog,
             ensure_catalog=self._ensure_completion_catalog,
             session_id=self.session_id,
             generation=self._generation,
         )
 
-    def _ensure_completion_catalog(self) -> CompletionCatalog:
+    def _ensure_completion_catalog(self) -> SlashCatalog:
         """Report once when completion is the first visible catalog-dependent action."""
         catalog.get(self)
         if not self.catalog_revision:
             catalog.unavailable(self)
-        return CompletionCatalog(revision=self.catalog_revision, commands=self.catalog_cache)
+        return self._slash_catalog
 
     _path_request = staticmethod(CompletionController.path_request)
 

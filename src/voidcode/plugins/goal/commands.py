@@ -22,16 +22,10 @@ from .budget import _apply_budget, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
 from .creation import build_goal_state
 from .objective import read_full_objective, spill_objective_if_needed
-from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _finite_budget_remainder, _store, close_open_windows, unbound_run_id
-from .views import GoalFormView
+from .state import ActiveWindow, GoalState, _finite_budget_remainder, _store, close_open_windows, unbound_run_id
+from .views import _goal_form, _goal_identity
 
-
-def _action_arguments(goal: GoalState, state_version: int) -> dict[str, object]:
-    return {
-        "expected_goal_id": goal.goal_id,
-        "expected_goal_status": goal.status,
-        "expected_state_version": state_version,
-    }
+_STALE_GOAL = "Goal identity or status changed; reopen /goal."
 
 
 def _retired_run_id(goal: GoalState | None) -> str | None:
@@ -39,18 +33,6 @@ def _retired_run_id(goal: GoalState | None) -> str | None:
     if goal is None or goal.active_run_id is None:
         return None
     return None if goal.active_run_id == unbound_run_id(goal.goal_id) else goal.active_run_id
-
-
-def _action_argument_schema() -> dict[str, object]:
-    return {
-        "type": "object",
-        "properties": {
-            "expected_goal_id": {"type": "string", "minLength": 1},
-            "expected_goal_status": {"type": "string", "enum": sorted(VALID_GOAL_STATUSES)},
-            "expected_state_version": {"type": "integer", "minimum": 0},
-        },
-        "additionalProperties": False,
-    }
 
 
 def _action_guard(args: _GoalActionArgs, goal: GoalState | None, state_version: int) -> str | None:
@@ -75,6 +57,21 @@ def _action_guard(args: _GoalActionArgs, goal: GoalState | None, state_version: 
     return None
 
 
+def _matches_goal(goal: GoalState | None, expected_id: object, expected_status: object) -> bool:
+    return (expected_id is None and expected_status is None) or (goal is not None and expected_id == goal.goal_id and expected_status == goal.status)
+
+
+def _prepare_goal_form(invocation: CommandInvocation, services: PluginServices, *, replacing: bool) -> CommandPresentation:
+    goal, _ = _store(services).load()
+    expected_id = invocation.arguments.get("expected_goal_id")
+    expected_status = invocation.arguments.get("expected_goal_status")
+    if not _matches_goal(goal, expected_id, expected_status):
+        return CommandPresentation(title="Goal changed", view_type="notice", data={"message": _STALE_GOAL})
+    if goal is None and not replacing:
+        return CommandPresentation(title="Edit Goal", view_type="notice", data={"message": "No active goal. Open /goal to set one."})
+    return _goal_form(goal, replacing=replacing)
+
+
 def _goal_presentation(goal: GoalState, state_version: int) -> CommandPresentation:
     objective = goal.objective[:1800]
     if len(goal.objective) > len(objective) or goal.objective_file_ref is not None:
@@ -92,12 +89,14 @@ def _goal_presentation(goal: GoalState, state_version: int) -> CommandPresentati
         f"Tokens used: {goal.tokens_used if goal.tokens_used is not None else 'Unknown'}",
         f"Remaining tokens: {remaining}",
     ]
-    action_args = _action_arguments(goal, state_version)
-    actions: list[dict[str, object]] = [{"label": "Edit goal", "action": "goal.edit", "prepare_input": True}]
+    target = _goal_identity(goal)
+    action_args = {**target, "expected_state_version": state_version}
+    actions: list[dict[str, object]] = [{"label": "Edit goal", "action": "goal.edit", "arguments": target, "prepare_input": True}]
     if goal.status in {"active", "blocked", "usage-limited", "budget-limited"}:
         actions.append({"label": "Pause goal", "action": "goal.pause", "arguments": action_args})
     if goal.status in {"paused", "blocked", "usage-limited", "budget-limited"}:
         actions.append({"label": "Resume goal", "action": "goal.resume", "arguments": action_args})
+    actions.append({"label": "Replace goal", "action": "goal.set", "arguments": target, "prepare_input": True})
     actions.append({"label": "Clear goal", "action": "goal.clear", "arguments": action_args})
     return CommandPresentation(title="Current goal", view_type="markdown", data={"content": "\n\n".join(lines), "actions": actions})
 
@@ -109,23 +108,21 @@ class GoalCommand(PydanticCommand[NoArguments]):
 
     definition = CommandDefinition(
         name="goal",
-        description="Show current goal status and details.",
+        description="Open the session goal panel.",
         argument_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
 
     def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
+        _ = (args, invocation)
         goal, version = _store(services).load()
         if goal is None:
-            form = GoalFormView().render(invocation.context.session_id, services)
-            presentation = CommandPresentation(title=form.title, view_type="form", data=form.data)
             return CommandResult(
                 status="ok",
                 output="No active goal",
                 data={"goal": None, "remaining_tokens": None},
-                presentation=presentation,
+                presentation=_goal_form(None),
             )
         return CommandResult(
             status="ok",
@@ -162,6 +159,7 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
 
     definition = CommandDefinition(
         name="goal.set",
+        usage="/goal set [objective]",
         text_argument="objective",
         description="Create a new goal or replace existing goal.",
         argument_schema=_GoalSetArgs.model_json_schema(),
@@ -170,21 +168,12 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
     )
 
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        _ = (invocation, services)
-        return CommandPresentation(
-            title="Set goal",
-            view_type="form",
-            data={
-                "action": self.definition.name,
-                "fields": [
-                    {"name": "objective", "label": "Objective", "field_type": "multiline", "required": True},
-                    {"name": "token_budget", "label": "Token Budget", "field_type": "integer", "required": False},
-                ],
-            },
-        )
+        return _prepare_goal_form(invocation, services, replacing=True)
 
     def invoke_args(self, args: _GoalSetArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         existing, version = _store(services).load()
+        if not _matches_goal(existing, args.expected_goal_id, args.expected_goal_status):
+            return CommandResult(status="error", error=_STALE_GOAL)
 
         # Replacement of unfinished goal requires user confirmation
         if existing is not None and existing.status != "complete":
@@ -198,8 +187,7 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
                         command_name=self.definition.name,
                         arguments={
                             **invocation.arguments,
-                            "expected_goal_id": existing.goal_id,
-                            "expected_goal_status": existing.status,
+                            **_goal_identity(existing),
                         },
                         ui_type="confirmation",
                         ui_data={
@@ -209,23 +197,6 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
                         },
                         expected_state_version=None,
                     ),
-                )
-
-        expected_id = args.expected_goal_id
-        expected_status = args.expected_goal_status
-        if expected_id is not None or expected_status is not None:
-            if (
-                not isinstance(expected_id, str)
-                or not expected_id
-                or not isinstance(expected_status, str)
-                or not expected_status
-                or existing is None
-                or existing.goal_id != expected_id
-                or existing.status != expected_status
-            ):
-                return CommandResult(
-                    status="error",
-                    error="goal identity or status changed since confirmation; reissue /goal set",
                 )
 
         objective = args.objective
@@ -278,6 +249,7 @@ class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
 
     definition = CommandDefinition(
         name="goal.edit",
+        usage="/goal edit [objective]",
         text_argument="objective",
         description="Edit current goal objective or token budget.",
         argument_schema=_GoalEditArgs.model_json_schema(),
@@ -286,35 +258,27 @@ class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
     )
 
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        # Existence probe only: the form renders without state, so this never parses.
-        state, _ = services.get_state("session")
-        if not state:
-            return CommandPresentation(title="Edit goal", view_type="notice", data={"message": "No active goal. Use /goal set to create one."})
-        view = GoalFormView().render(invocation.context.session_id, services)
-        return CommandPresentation(title=view.title, view_type="form", data=view.data)
+        return _prepare_goal_form(invocation, services, replacing=False)
 
     def invoke_args(self, args: _GoalEditArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
+        _ = invocation
         goal, version = _store(services).load()
+        if not _matches_goal(goal, args.expected_goal_id, args.expected_goal_status):
+            return CommandResult(status="error", error=_STALE_GOAL)
         if goal is None:
             return CommandResult(status="error", error="No goal exists to edit")
 
         if "objective" not in args.model_fields_set and "token_budget" not in args.model_fields_set:
-            # Bounded form only: the full objective is served by the READ loader
-            # (goal.load_objective); a view frame is size-bounded.
-            init_vals: dict[str, object] = {}
-            load_action: str | None = None
-            if goal.objective_file_ref is None:
-                init_vals["objective"] = goal.objective
-            else:
-                load_action = "goal.load_objective"
-            if goal.token_budget is not None:
-                init_vals["token_budget"] = goal.token_budget
+            presentation = _goal_form(goal)
             return CommandResult(
                 status="ok",
                 output=f"Goal edit form ({goal.status})",
-                data={"goal": goal.to_dict(), "initial_values": init_vals, "load_action": load_action},
-                presentation=self.prepare_input(invocation, services),
+                data={
+                    "goal": goal.to_dict(),
+                    "initial_values": presentation.data["initial_values"],
+                    "load_action": presentation.data.get("load_action"),
+                },
+                presentation=presentation,
             )
 
         now = int(time.time() * 1000)
@@ -425,6 +389,7 @@ class GoalPauseCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.pause",
+        usage="/goal pause",
         description="Pause the active goal.",
         argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
@@ -474,6 +439,7 @@ class GoalResumeCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.resume",
+        usage="/goal resume",
         description="Resume paused, blocked, or limited goal.",
         argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
@@ -552,6 +518,7 @@ class GoalClearCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.clear",
+        usage="/goal clear",
         description="Clear current goal.",
         argument_schema=_GoalActionArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
@@ -568,16 +535,12 @@ class GoalClearCommand(PydanticCommand[_GoalActionArgs]):
         services.clear_budget()
         services.cancel_continuations()
         if goal is None:
-            return CommandResult(
-                status="ok", output="No goal to clear", data={"cleared": True}, presentation=GoalSetCommand().prepare_input(invocation, services)
-            )
+            return CommandResult(status="ok", output="No goal to clear", data={"cleared": True}, presentation=_goal_form(None))
         goal_id = goal.goal_id
 
         _store(services).save(None, version)
         services.stage_event("goal_cleared", {"goal_id": goal_id})
-        return CommandResult(
-            status="ok", output="Goal cleared", data={"cleared": True}, presentation=GoalSetCommand().prepare_input(invocation, services)
-        )
+        return CommandResult(status="ok", output="Goal cleared", data={"cleared": True}, presentation=_goal_form(None))
 
 
 class GoalLoadObjectiveCommand(PydanticCommand[NoArguments]):

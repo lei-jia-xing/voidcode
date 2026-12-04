@@ -2,10 +2,46 @@
 
 from __future__ import annotations
 
+from voidcode.sdk.commands import CommandPresentation
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.views import PluginViewDescriptor
 
-from .state import _store
+from .state import GoalState, _store
+
+
+def _goal_identity(goal: GoalState) -> dict[str, object]:
+    return {"expected_goal_id": goal.goal_id, "expected_goal_status": goal.status}
+
+
+def _goal_form(goal: GoalState | None, *, replacing: bool = False) -> CommandPresentation:
+    title, action = "Set Goal", "goal.set"
+    initial_values: dict[str, object] = {}
+    load_action = None
+    if goal is not None:
+        if replacing:
+            title = "Replace Goal"
+        else:
+            title, action = "Edit Goal", "goal.edit"
+            if goal.objective_file_ref is None:
+                initial_values["objective"] = goal.objective
+            else:
+                load_action = "goal.load_objective"
+            if goal.token_budget is not None:
+                initial_values["token_budget"] = goal.token_budget
+    return CommandPresentation(
+        title=title,
+        view_type="form",
+        data={
+            "fields": [
+                {"name": "objective", "label": "Objective", "field_type": "multiline", "required": True},
+                {"name": "token_budget", "label": "Token Budget", "field_type": "integer", "required": False},
+            ],
+            "action": action,
+            "arguments": {} if goal is None else _goal_identity(goal),
+            "initial_values": initial_values,
+            "load_action": load_action,
+        },
+    )
 
 
 class GoalStatusView:
@@ -86,34 +122,11 @@ class GoalFormView:
     ) -> PluginViewDescriptor:
         _ = session_id
         goal, _ = _store(services).load()
-
-        init_vals: dict[str, object] = {}
-        load_action: str | None = None
-        if goal is None:
-            title = "Set Goal"
-            action = "goal.set"
-        else:
-            title = "Edit Goal"
-            action = "goal.edit"
-            if goal.objective_file_ref is None:
-                init_vals["objective"] = goal.objective
-            else:
-                load_action = "goal.load_objective"
-            if goal.token_budget is not None:
-                init_vals["token_budget"] = goal.token_budget
-
+        form = _goal_form(goal)
         return PluginViewDescriptor(
             owner="goal",
             name=self.name,
-            title=title,
-            view_type="form",
-            data={
-                "fields": [
-                    {"name": "objective", "label": "Objective", "field_type": "multiline", "required": True},
-                    {"name": "token_budget", "label": "Token Budget", "field_type": "integer", "required": False},
-                ],
-                "action": action,
-                "initial_values": init_vals,
-                "load_action": load_action,
-            },
+            title=form.title,
+            view_type=form.view_type,
+            data=form.data,
         )

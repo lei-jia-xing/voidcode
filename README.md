@@ -95,13 +95,13 @@ In a source checkout without the console script installed, use `uv run python -m
 
 ### In-session commands
 
-Every client dispatches commands from the admitted catalog. The TUI projects namespace dots into spaces such as `/core reload` and `/goal set`; dotted slash spellings are not aliases. RPC invocation and the catalog keep the dotted catalog ID, for example `core.reload`; CLI `invoke` accepts either the ID or the quoted public path (`voidcode invoke <session_id> "core reload" --expected-revision <revision_id>`):
+Every client dispatches commands from the admitted catalog. The TUI projects namespace dots into spaces such as `/core reload`; dotted slash spellings are not aliases. RPC invocation and the catalog keep the dotted catalog ID, for example `core.reload`; CLI `invoke` accepts either the ID or the quoted public path (`voidcode invoke <session_id> "core reload" --expected-revision <revision_id>`):
 
 | Plugin | Commands |
 |---|---|
 | `plan` | `/plan`, `/plan off`, `/plan status` |
 | `todo` | `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
-| `goal` | `/goal`, `/goal set`, `/goal edit`, `/goal pause`, `/goal resume`, `/goal clear` |
+| `goal` | `/goal` (Enter opens the panel; Tab shows actions and their usage) |
 | `skills` | `/skills`, `/skills show` |
 | `providers` | `/providers`, `/providers models [provider]` |
 | `subagents` | alt+a (subagent monitor) |
@@ -114,7 +114,7 @@ Every client dispatches commands from the admitted catalog. The TUI projects nam
 | `workflows` | `/workflow run`, `/workflow status`, `/workflow pause`, `/workflow resume`, `/workflow cancel` |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
-In the TUI, `/session` browses and switches sessions, `/session <id>` jumps directly, and `/new` starts a session. In an embedded session, `/model` opens a searchable catalog for configured providers; `/model <provider/model>` selects a custom ID directly. `/thinking` shows or sets the thinking level. Type `/` for suggestions or `/help` for commands and key bindings.
+In the TUI, `/session` browses and switches sessions, `/session <id>` jumps directly, and `/new` starts a session. In an embedded session, `/model` opens a searchable catalog for configured providers; `/model <provider/model>` selects a custom ID directly. `/thinking` shows or sets the thinking level. Type `/` for suggestions, or type a command such as `/goal` and press Tab to see its subcommands and usage.
 
 The composer opens quietly: no plugin views load until requested. `/views [name]` renders passive views inline and opens forms, choices, and confirmations in a dialog. The status line shows progress, errors, and gates without full session hashes; use `/status` or `/show` for diagnostics.
 

@@ -21,12 +21,10 @@ from voidcode.sdk.client import (
     HealthModel,
     HealthStatus,
 )
-from voidcode.tui import rendering
+from voidcode.tui import catalog, rendering
 from voidcode.tui.client import CoreRpcClient
-from voidcode.tui.help_view import TUI_CONTROLS, render_help
 from voidcode.tui.keys import Key
 from voidcode.tui.local_client import CoreLocalClient
-from voidcode.tui.styles import Styles
 from voidcode.tui.terminal_app import CoreTuiApp
 
 _LOCAL = ClientCapabilities(frozenset({ClientCapability.EMBEDDED, ClientCapability.MODEL_SWITCH, ClientCapability.THINKING_SWITCH}))
@@ -120,13 +118,6 @@ def test_client_arms_declare_their_capabilities() -> None:
         raise AssertionError("client capabilities must be frozen")
 
 
-def test_gated_controls_name_the_capability_they_require() -> None:
-    controls = {control.name: control for control in TUI_CONTROLS}
-    assert controls["model"].requires is ClientCapability.MODEL_SWITCH
-    assert controls["thinking"].requires is ClientCapability.THINKING_SWITCH
-    assert all(control.requires is None for name, control in controls.items() if name not in {"model", "thinking"})
-
-
 def test_footer_shortens_workspace_only_when_embedded_is_declared() -> None:
     workspace = str(Path.home() / "capability-workspace")
     embedded = CoreTuiApp(_Client(_LOCAL), session_id="s1", terminal=_Terminal())
@@ -204,7 +195,7 @@ def test_model_picker_refuses_selection_after_a_revision_change(tmp_path: Path, 
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
     app._tui_model("")
     _settle(app)
-    app.catalog_revision = "rev-2"
+    catalog.cache(app, (), "rev-2")
     app._handle_overlay_key(Key("enter"))
     _settle(app)
     assert "Model catalog is stale; reopen /model" in _plain(terminal.committed)
@@ -217,7 +208,7 @@ def test_declared_thinking_capability_switches_and_reloads(tmp_path: Path) -> No
     client = _Client(_LOCAL)
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
     app.upgrade = _health("/srv/ws")
-    app.catalog_revision = "rev-1"
+    catalog.cache(app, (), "rev-1")
 
     app._tui_thinking("high")
     assert app.status_line == "Switching reasoning_effort..."
@@ -231,31 +222,9 @@ def test_declared_thinking_capability_switches_and_reloads(tmp_path: Path) -> No
     assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
 
 
-def test_help_marks_gated_controls_only_when_their_capability_is_missing() -> None:
-    def rows(capabilities: ClientCapabilities) -> str:
-        return "\n".join(
-            render_help(
-                (),
-                revision="",
-                width=120,
-                styles=Styles(None),
-                bindings={},
-                conflicts={},
-                quit_arm_seconds=1.5,
-                capabilities=capabilities,
-            )
-        )
-
-    remote = rows(ClientCapabilities())
-    assert remote.count("(embedded only)") == 2
-    assert "Browse or switch the model. (embedded only)" in remote
-    assert "Show or set the thinking level. (embedded only)" in remote
-    assert "(embedded only)" not in rows(_LOCAL)
-
-
 def test_tui_client_dispatch_has_no_transport_identity_checks() -> None:
     root = Path(__file__).resolve().parents[3] / "src" / "voidcode" / "tui"
-    for name in ("terminal_app.py", "rendering.py", "help_view.py"):
+    for name in ("terminal_app.py", "rendering.py", "command_actions.py"):
         source = (root / name).read_text(encoding="utf-8")
         assert "CoreLocalClient" not in source, name
         assert "CoreRpcClient" not in source, name

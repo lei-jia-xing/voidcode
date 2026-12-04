@@ -74,8 +74,7 @@ def _choices(ids: list[str], *, refresh_after_ms: int | None = 1000, title: str 
 def _app(client: _LiveClient) -> tuple[CoreTuiApp, _StubTerminal]:
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_cache = client.command_catalog().commands
-    app.catalog_revision = "rev-1"
+    catalog.cache(app, client.command_catalog().commands, "rev-1")
     return app, terminal
 
 

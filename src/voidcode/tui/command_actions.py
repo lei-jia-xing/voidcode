@@ -17,6 +17,7 @@ from voidcode.sdk.client import (
     CoreClientError,
     RunSpec,
 )
+from voidcode.sdk.command_help import public_command_path
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.tools import (
     ToolEffect,
@@ -38,11 +39,7 @@ from .formatting import (
 from .formatting import (
     safe as _safe,
 )
-from .formatting import (
-    slash_public_path as _slash_public_path,
-)
-from .help_view import TUI_CONTROLS_BY_NAME, render_help, shadowed_by_control
-from .rendering import QUIT_ARM_SECONDS
+from .slash_catalog import TuiControl
 from .views import (
     InteractiveConfirmation,
     InteractiveForm,
@@ -154,66 +151,27 @@ class CommandActions:
         rest = line[1:].strip()
         if not rest:
             return True
-        head, _, arg_str = rest.partition(" ")
-
-        # A hidden command whose declared entry is a non-slash client syntax has no
-        # slash alias: `!` is its only surface. Hidden internal helpers without a
-        # client syntax remain exact-callable as before.
-        descriptors = tuple(
-            entry
-            for entry in catalog.get(self, retry=head not in TUI_CONTROLS_BY_NAME)
-            if not shadowed_by_control(entry) and (entry.slash_visible or entry.client_syntax is None or entry.client_syntax.startswith("/"))
-        )
-        tokens = rest.split()
-        ranked = sorted(
-            (
-                (len(parts), index, entry)
-                for index, entry in enumerate(descriptors)
-                if (parts := _slash_public_path(entry).split()) and parts == tokens[: len(parts)]
-            ),
-            key=lambda item: (item[0], -item[1]),
-            reverse=True,
-        )
-        if ranked and (len(ranked) == 1 or ranked[0][0] > ranked[1][0]):
-            width, _, entry = ranked[0]
-            tail = rest.split(maxsplit=width)[width] if len(tokens) > width else ""
-            self._dispatch_catalog_command(entry, tail)
+        head = rest.split(maxsplit=1)[0]
+        catalog.get(self, retry=not self._slash_catalog.is_local(head))
+        routes = self._slash_catalog
+        match = routes.resolve(rest)
+        if match is not None and match.target is not None:
+            if isinstance(match.target, TuiControl):
+                self._run_local_control(match.target, match.arguments)
+            else:
+                self._dispatch_catalog_command(match.target, match.arguments)
             return True
-        if ranked:
-            self.terminal.commit_rows([f"{self.styles.fg('error', f'Unknown command: /{_safe(rest)}')} (try /help)"])
-            return True
-
-        if self._run_local_control(head, arg_str.strip()):
-            return True
-        if not self.catalog_revision:
+        if not routes.revision:
             catalog.unavailable(self)
             return False
-        self._dispatch_catalog_command(None, rest)
-        hint = self._namespace_hint(tokens, descriptors)
-        if hint:
-            self.terminal.commit_rows([self.styles.fg("muted", hint)])
+        self.terminal.commit_rows([f"{self.styles.fg('error', f'Unknown command: /{_safe(rest)}')} (type / for suggestions)"])
+        if match is None and (hint := routes.namespace_hint(rest)):
+            self.terminal.commit_rows([self.styles.fg("muted", _safe(hint))])
         return True
 
-    @staticmethod
-    def _namespace_hint(tokens: list[str], descriptors: Sequence[CommandDescriptor]) -> str | None:
-        """Name the subcommands of the longest matching visible namespace prefix."""
-        paths = [_slash_public_path(entry).split() for entry in descriptors if entry.slash_visible]
-        for width in range(len(tokens), 0, -1):
-            prefix = tokens[:width]
-            children = sorted({parts[width] for parts in paths if len(parts) > width and parts[:width] == prefix})
-            if children:
-                return f"/{' '.join(prefix)} subcommands: {', '.join(children)}"
-        return None
-
-    def _run_local_control(self: CoreTuiApp, cmd: str, arg_str: str) -> bool:
-        """Run one client-local control; False when the name is not a control."""
-        control = TUI_CONTROLS_BY_NAME.get(cmd)
-        if control is None:
-            return False
+    def _run_local_control(self: CoreTuiApp, control: TuiControl, arg_str: str) -> None:
         name = control.name
-        if name == "help":
-            self._show_help()
-        elif name == "output":
+        if name == "output":
             self._show_truncated_output()
         elif name == "session":
             if arg_str:
@@ -241,7 +199,6 @@ class CommandActions:
             self._tui_thinking(arg_str.strip())
         elif name == "quit":
             self.running = False
-        return True
 
     def _action_schema(self: CoreTuiApp, name: str) -> Mapping[str, object] | None:
         """The target command's declared argument schema, the form's field authority."""
@@ -288,26 +245,6 @@ class CommandActions:
                     generation=generation,
                 )
             ),
-        )
-
-    def _show_help(self: CoreTuiApp) -> None:
-        """Commit the client help screen; catalog failure degrades to local controls."""
-        catalog.get(self)
-        catalog_error = self._catalog_error
-        if catalog_error is not None:
-            catalog.unavailable(self)
-        self.terminal.commit_rows(
-            render_help(
-                self.catalog_cache,
-                revision=self.catalog_revision,
-                width=self.terminal.content_width,
-                styles=self.styles,
-                bindings=self._shortcut_bindings,
-                conflicts=self._shortcut_conflicts,
-                quit_arm_seconds=QUIT_ARM_SECONDS,
-                capabilities=self.client.capabilities,
-                catalog_error=catalog_error,
-            )
         )
 
     def _tui_model(self: CoreTuiApp, arg: str) -> None:
@@ -428,10 +365,7 @@ class CommandActions:
             return
         self._dispatch_catalog_command(descriptor, "")
 
-    def _dispatch_catalog_command(self: CoreTuiApp, cmd_desc: CommandDescriptor | None, arg_str: str) -> None:
-        if cmd_desc is None:
-            self.terminal.commit_rows([f"{self.styles.fg('error', f'Unknown command: /{_safe(arg_str)}')} (try /help)"])
-            return
+    def _dispatch_catalog_command(self: CoreTuiApp, cmd_desc: CommandDescriptor, arg_str: str) -> None:
         # The revision of the catalog this descriptor was read from.
         revision = self.catalog_revision
         if not arg_str and cmd_desc.has_input:
@@ -514,5 +448,6 @@ class CommandActions:
                     return
                 arguments = parsed
 
-        self.status_line = f"Dispatching /{_slash_public_path(cmd_desc)}..."
-        self._invoke_async(cmd_desc.name, arguments, revision, surface_result=surface_result, display_name=_slash_public_path(cmd_desc))
+        path = public_command_path(cmd_desc)
+        self.status_line = f"Dispatching /{path}..."
+        self._invoke_async(cmd_desc.name, arguments, revision, surface_result=surface_result, display_name=path)

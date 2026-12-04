@@ -1328,8 +1328,8 @@ def test_goal_details_offer_applicable_actions_without_mutation(tmp_path: Path, 
     before = services.get_state("session")
     result = GoalCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
     detail = MarkdownViewData.from_payload(result.presentation.data)
-    assert {action.action for action in detail.actions} == expected
-    assert next(action for action in detail.actions if action.action == "goal.edit").prepare_input
+    assert {action.action for action in detail.actions} == expected | {"goal.set"}
+    assert {action.action for action in detail.actions if action.prepare_input} == {"goal.edit", "goal.set"}
     assert "Unbounded" in detail.content
     assert "Objective preview" in detail.content
     assert services.get_state("session") == before
@@ -1927,16 +1927,30 @@ def test_goal_clear_with_malformed_state_stays_fail_visible(tmp_path: Path) -> N
     assert not services.cancelled_continuations
 
 
-def test_goal_forms_agree_on_required_and_labels(tmp_path: Path) -> None:
-    plugin = create_plugin({})
-    form = next(view for view in plugin.views if view.name == "goal.form").render("session-1", FakeServices())
-    set_form = GoalSetCommand().prepare_input(CommandInvocation(context=_make_context(tmp_path), name="goal.set"), FakeServices())
-    assert form.data["fields"] == set_form.data["fields"]
-    fields = {field["name"]: field for field in form.data["fields"]}  # type: ignore[index]
-    assert fields["objective"]["label"] == "Objective"
-    assert fields["objective"]["required"] is True
-    assert fields["token_budget"]["label"] == "Token Budget"
-    assert fields["token_budget"]["required"] is False
+@pytest.mark.parametrize("name", ["goal.edit", "goal.set"])
+def test_goal_panel_form_cannot_update_a_replaced_goal(tmp_path: Path, name: str) -> None:
+    from voidcode.sdk.views import FormViewData, validate_form_submission
+
+    services = FakeServices()
+    ctx = _make_context(tmp_path, actor="user")
+    setter = GoalSetCommand()
+    assert setter.invoke(CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Original"}), services).status == "ok"
+    panel = GoalCommand().invoke(CommandInvocation(context=ctx, name="goal"), services)
+    detail = MarkdownViewData.from_payload(panel.presentation.data)
+    action = next(action for action in detail.actions if action.action == name)
+    command = GoalEditCommand() if name == "goal.edit" else setter
+    prepare = CommandInvocation(context=ctx, name=name, arguments=action.arguments)
+    form = FormViewData.from_payload(command.prepare_input(prepare, services).data)
+    assert form.initial_values == ({"objective": "Original"} if name == "goal.edit" else {})
+
+    assert setter.invoke(CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Replacement"}), services).status == "ok"
+    current = services.get_state("session")
+    blocked = command.prepare_input(prepare, services)
+    assert blocked.view_type == "notice" and "reopen /goal" in blocked.data["message"]
+    submitted = validate_form_submission(form, {"objective": "Stale edit"})
+    result = command.invoke(CommandInvocation(context=ctx, name=name, arguments=submitted), services)
+    assert result.status == "error" and "reopen /goal" in (result.error or "")
+    assert services.get_state("session") == current
 
 
 def test_goal_details_note_truncated_objective_and_pause_reports_remaining(tmp_path: Path) -> None:

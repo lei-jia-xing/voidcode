@@ -38,10 +38,6 @@ from .formatting import (
 from .formatting import (
     slash_display as _slash_display,
 )
-from .formatting import (
-    slash_public_path as _slash_public_path,
-)
-from .help_view import TUI_CONTROLS_BY_NAME
 from .keys import Key
 from .rendering import QUIT_ARM_SECONDS
 from .term import copy_to_clipboard
@@ -177,16 +173,10 @@ class InputActions:
         if name in ("enter", "tab") and self.composer.completion:
             selected = self.composer.completion[self.composer.completion_index]
             replacement = self._completion.path_replacement(selected)
+            if replacement is None:
+                replacement = self._slash_catalog.expand(selected, tab=name == "tab")
             if replacement is not None:
                 self.composer.accept_completion_with(replacement)
-                self._sync_slash_completion()
-                return
-            path = selected[1:]
-            is_group = path not in TUI_CONTROLS_BY_NAME and not any(
-                entry.slash_visible and _slash_public_path(entry) == path for entry in self.catalog_cache
-            )
-            if is_group or (name == "tab" and selected in self.composer.completion_groups):
-                self.composer.accept_completion_with(selected + " ")
                 self._sync_slash_completion()
                 return
         if name == "enter" and self.composer.completion and self.composer.value == self.composer.completion[self.composer.completion_index]:

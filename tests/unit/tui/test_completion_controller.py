@@ -8,20 +8,22 @@ from typing import Any
 
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
 from voidcode.sdk.commands import CommandDescriptor
-from voidcode.tui.completion import CompletionCatalog, CompletionController
+from voidcode.tui.completion import CompletionController
 from voidcode.tui.composer import Composer
 from voidcode.tui.events import AbortToken, PathCompletionEvent
 from voidcode.tui.keys import Key
+from voidcode.tui.slash_catalog import SlashCatalog
 from voidcode.tui.styles import Styles
 from voidcode.tui.work import WorkGroup
 
 COMMANDS = (
-    CommandDescriptor(name="help", owner="core", description="Show help"),
     CommandDescriptor(name="show", owner="core", description="Show data"),
     CommandDescriptor(name="show.more", owner="core", description="Show more"),
     CommandDescriptor(name="shout", owner="core", description="Shout"),
     CommandDescriptor(name="hidden", owner="core", description="Hidden", slash_visible=False),
 )
+CATALOG = SlashCatalog(COMMANDS, revision="rev-1")
+EMPTY_CATALOG = SlashCatalog()
 
 
 class _Client:
@@ -31,38 +33,32 @@ class _Client:
         raise AssertionError(f"unexpected path query: {session_id} {arguments}")
 
 
-def _controller(monkeypatch: Any | None = None) -> tuple[CompletionController, Composer, list[str], queue.Queue[Any]]:
+def _controller(monkeypatch: Any | None = None) -> tuple[CompletionController, Composer, queue.Queue[Any]]:
     composer = Composer(styles=Styles(None), width=100)
     work = WorkGroup()
     events: queue.Queue[Any] = queue.Queue()
-    ensured: list[str] = []
-
-    def ensure() -> CompletionCatalog:
-        ensured.append("ensure")
-        return CompletionCatalog(revision="rev-1", commands=COMMANDS)
-
     controller = CompletionController(composer=composer, styles=Styles(None), work=work, event_queue=events, client=_Client())  # type: ignore[arg-type]
     if monkeypatch is not None:
         monkeypatch.setattr(work, "submit", lambda *_args, **_kwargs: None)
-    return controller, composer, ensured, events
+    return controller, composer, events
 
 
 def _sync(controller: CompletionController, ensure: Any, *, dismissed: bool = False) -> None:
     controller.sync(
         dismissed=dismissed,
-        catalog=CompletionCatalog(revision="rev-1", commands=COMMANDS),
+        catalog=CATALOG,
         ensure_catalog=ensure,
         session_id="s1",
         generation=0,
     )
 
 
-def _catalog_present() -> CompletionCatalog:
+def _catalog_present() -> SlashCatalog:
     raise AssertionError("a present catalog must not be re-ensured")
 
 
 def test_slash_completion_filters_hides_hidden_and_preserves_selection(monkeypatch: Any) -> None:
-    controller, composer, _ensured, _events = _controller(monkeypatch)
+    controller, composer, _events = _controller(monkeypatch)
     composer.set_text("/sh")
     _sync(controller, _catalog_present)
     assert composer.completion == ("/shout", "/show")
@@ -85,16 +81,16 @@ def test_slash_completion_filters_hides_hidden_and_preserves_selection(monkeypat
 
 
 def test_builtin_tui_controls_complete_even_without_an_available_catalog(monkeypatch: Any) -> None:
-    controller, composer, _ensured, _events = _controller(monkeypatch)
+    controller, composer, _events = _controller(monkeypatch)
     ensured: list[str] = []
 
-    def ensure() -> CompletionCatalog:
+    def ensure() -> SlashCatalog:
         ensured.append("ensure")
-        return CompletionCatalog(revision="", commands=())
+        return EMPTY_CATALOG
 
     composer.set_text("/vi")
     controller.sync(
-        catalog=CompletionCatalog(revision="", commands=()),
+        catalog=EMPTY_CATALOG,
         ensure_catalog=ensure,
         session_id="s1",
         generation=0,
@@ -104,40 +100,40 @@ def test_builtin_tui_controls_complete_even_without_an_available_catalog(monkeyp
 
 
 def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) -> None:
-    controller, composer, _ensured, _events = _controller(monkeypatch)
+    controller, composer, _events = _controller(monkeypatch)
     ensured: list[str] = []
 
-    def ensure() -> CompletionCatalog:
+    def ensure() -> SlashCatalog:
         ensured.append("ensure")
-        return CompletionCatalog(revision="", commands=())
+        return EMPTY_CATALOG
 
     composer.set_text("hello")
-    controller.sync(catalog=CompletionCatalog(revision="", commands=()), ensure_catalog=ensure, session_id="s1", generation=0)
+    controller.sync(catalog=EMPTY_CATALOG, ensure_catalog=ensure, session_id="s1", generation=0)
     assert ensured == []
 
     composer.set_text("/")
-    controller.sync(catalog=CompletionCatalog(revision="", commands=()), ensure_catalog=ensure, session_id="s1", generation=0)
+    controller.sync(catalog=EMPTY_CATALOG, ensure_catalog=ensure, session_id="s1", generation=0)
     assert ensured == ["ensure"]
-    assert {"/model", "/session", "/help"} <= set(composer.completion)
+    assert {"/model", "/session"} <= set(composer.completion)
     assert "/tui" not in composer.completion
 
 
 def test_dismissed_popup_clears_without_touching_the_draft(monkeypatch: Any) -> None:
-    controller, composer, _ensured, _events = _controller(monkeypatch)
-    composer.set_text("/he")
-    _sync(controller, lambda: CompletionCatalog(revision="rev-1", commands=COMMANDS))
+    controller, composer, _events = _controller(monkeypatch)
+    composer.set_text("/vi")
+    _sync(controller, _catalog_present)
     assert composer.completion
 
-    _sync(controller, lambda: CompletionCatalog(revision="rev-1", commands=COMMANDS), dismissed=True)
+    _sync(controller, _catalog_present, dismissed=True)
     assert composer.completion == ()
-    assert composer.value == "/he"
+    assert composer.value == "/vi"
     assert composer.completion_descriptions == {}
 
 
 def test_path_reply_renders_candidates_and_replacements_only_for_the_live_draft(monkeypatch: Any) -> None:
-    controller, composer, _ensured, _events = _controller(monkeypatch)
+    controller, composer, _events = _controller(monkeypatch)
     composer.set_text("@s")
-    _sync(controller, lambda: CompletionCatalog(revision="rev-1", commands=COMMANDS))
+    _sync(controller, _catalog_present)
     result = PathCompletionResult(
         query="s",
         entries=(PathCompletionEntry(path="src/a.py", kind="file"), PathCompletionEntry(path="src/dir/", kind="directory")),

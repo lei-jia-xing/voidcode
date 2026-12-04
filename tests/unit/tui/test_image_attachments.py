@@ -74,7 +74,6 @@ def _app() -> tuple[CoreTuiApp, _Terminal, _Client]:
     terminal = _Terminal()
     client = _Client()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_cache = ()
     app.status_line = ""
     return app, terminal, client
 
@@ -265,7 +264,6 @@ def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None
     queued_terminal = _Terminal()
     queued_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="queued"))
     app = CoreTuiApp(queued_client, session_id="s1", terminal=queued_terminal)  # type: ignore[arg-type]
-    app.catalog_cache = ()
     app.status_line = ""
     app._run_active = True
     image = PendingImage(ImageAttachment("image/png", base64.b64encode(_PNG).decode("ascii")), "chart.png", len(_PNG))
@@ -296,7 +294,6 @@ def test_failed_queued_followup_restores_prompt_and_images() -> None:
     terminal = _Terminal()
     failed_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="failed", error="queue exploded"))
     app = CoreTuiApp(failed_client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_cache = ()
     app.status_line = ""
     app._run_active = True
     image = PendingImage(ImageAttachment("image/png", base64.b64encode(_PNG).decode("ascii")), "chart.png", len(_PNG))

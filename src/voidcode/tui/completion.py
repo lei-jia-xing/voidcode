@@ -14,13 +14,11 @@ from dataclasses import dataclass
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
 from voidcode.sdk.client import SessionClient
-from voidcode.sdk.command_help import command_argument_hints
-from voidcode.sdk.commands import CommandDescriptor
 
 from . import events, operations
 from .composer import Composer
-from .formatting import NoticeTone, notice_row, slash_public_path
-from .help_view import TUI_CONTROLS, shadowed_by_control
+from .formatting import NoticeTone, notice_row
+from .slash_catalog import SlashCatalog
 from .styles import Styles
 from .work import WorkGroup
 
@@ -36,14 +34,6 @@ _FAILURE_PREFIXES: Mapping[str, str] = {
     "contract": "@path completion contract failure",
     "error": "@path completion failed",
 }
-
-
-@dataclass(frozen=True, slots=True)
-class CompletionCatalog:
-    """The currently displayed command catalog snapshot."""
-
-    revision: str
-    commands: tuple[CommandDescriptor, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,8 +122,8 @@ class CompletionController:
         self,
         *,
         dismissed: bool = False,
-        catalog: CompletionCatalog,
-        ensure_catalog: Callable[[], CompletionCatalog],
+        catalog: SlashCatalog,
+        ensure_catalog: Callable[[], SlashCatalog],
         session_id: str,
         generation: int,
     ) -> None:
@@ -157,10 +147,11 @@ class CompletionController:
             # Completion is the first visible hint that commands are unavailable;
             # report once (no forced retry) and keep the typed draft untouched.
             catalog = ensure_catalog()
-        candidates = self._slash_candidates(catalog.commands, prefix)
-        if not candidates:
+        suggestions = catalog.complete(prefix)
+        if not suggestions:
             self._close_slash()
             return
+        candidates = [suggestion.path for suggestion in suggestions]
         previous = self._composer.completion
         index = self._composer.completion_index
         selected = previous[index] if previous and 0 <= index < len(previous) else None
@@ -170,9 +161,8 @@ class CompletionController:
             target_range=(slash_idx, token_end),
         )
         self._replacements = {}
-        descriptions, groups = self._slash_descriptions(catalog.commands, candidates)
-        self._composer.completion_descriptions = descriptions
-        self._composer.completion_groups = groups
+        self._composer.completion_descriptions = {suggestion.path: suggestion.detail for suggestion in suggestions}
+        self._composer.completion_groups = {suggestion.path for suggestion in suggestions if suggestion.has_children}
 
     def apply(self, frame: events.PathCompletionEvent, rows: list[str]) -> None:
         """Apply only the newest reply for the unchanged draft; never clear the draft."""
@@ -251,40 +241,6 @@ class CompletionController:
         while token_end < len(text) and (text[token_end].isalnum() or text[token_end] in "_-"):
             token_end += 1
         return slash_idx, token_end, prefix
-
-    @staticmethod
-    def _slash_candidates(commands: tuple[CommandDescriptor, ...], prefix: str) -> list[str]:
-        """Slash-command names matching the draft token after ``/``."""
-        names = [control.name for control in TUI_CONTROLS]
-        names.extend(slash_public_path(entry) for entry in commands if entry.slash_visible and not shadowed_by_control(entry))
-        parent, _, partial = prefix.rpartition(" ")
-        base = f"{parent} " if parent else ""
-        candidates = {base + name[len(base) :].split(" ", 1)[0] for name in names if name.startswith(base) and name[len(base) :].startswith(partial)}
-        return sorted(f"/{name}" for name in candidates if name and name != parent)
-
-    @staticmethod
-    def _slash_descriptions(
-        commands: tuple[CommandDescriptor, ...],
-        candidates: list[str],
-    ) -> tuple[dict[str, str], set[str]]:
-        """Hints for visible commands plus one summary per namespace root."""
-        visible_paths: list[str] = []
-        descriptions = {f"/{control.name}": control.summary for control in TUI_CONTROLS}
-        for entry in commands:
-            if not entry.slash_visible or shadowed_by_control(entry):
-                continue
-            path = f"/{slash_public_path(entry)}"
-            visible_paths.append(path)
-            hints = " ".join(command_argument_hints(entry))
-            descriptions[path] = f"{hints} — {entry.description}" if hints else entry.description
-        groups = {candidate for candidate in candidates if any(path.startswith(candidate + " ") for path in visible_paths)}
-        for candidate in groups:
-            if candidate in descriptions:
-                continue
-            children = sorted({path[len(candidate) + 1 :].split(" ", 1)[0] for path in visible_paths if path.startswith(candidate + " ")})
-            if children:
-                descriptions[candidate] = f"Subcommands: {', '.join(children)}"
-        return descriptions, groups
 
     def _request_path_completion(self, query: str, target_range: tuple[int, int], *, session_id: str, generation: int) -> None:
         """Queue the newest workspace query without touching the draft or caret."""
@@ -365,10 +321,11 @@ class CompletionController:
     def _close_slash(self) -> None:
         self._composer.set_completion(())
         self._composer.completion_descriptions = {}
+        self._composer.completion_groups = set()
         self._replacements = {}
 
     def _notice(self, text: str, tone: NoticeTone, *, session_id: str, generation: int) -> None:
         self._event_queue.put(events.NoticeEvent(text=text, tone=tone, session_id=session_id, generation=generation))
 
 
-__all__ = ["CompletionCatalog", "CompletionController", "recursive_path_query"]
+__all__ = ["CompletionController", "recursive_path_query"]

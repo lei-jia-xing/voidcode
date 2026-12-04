@@ -16,6 +16,7 @@ from voidcode.sdk.client import (
     CommandCatalog,
     SessionRow,
 )
+from voidcode.sdk.command_help import public_command_path
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.views import (
     ChoiceOption,
@@ -38,9 +39,6 @@ from .artifact_viewer import (
 )
 from .formatting import (
     safe as _safe,
-)
-from .formatting import (
-    slash_public_path as _slash_public_path,
 )
 from .views import (
     InteractiveChoices,
@@ -242,7 +240,7 @@ class SessionActions:
         owned_arguments = dict(arguments or {})
         # Hidden actions (Alt+A monitor) show their human description, never a
         # raw /dotted id a user could mistake for a slash command.
-        shown = _safe(descriptor.description) if not descriptor.slash_visible else "/" + _slash_public_path(descriptor)
+        shown = _safe(descriptor.description) if not descriptor.slash_visible else "/" + public_command_path(descriptor)
         self.set_loading_status(f"Loading {shown}...")
 
         self._work.submit(

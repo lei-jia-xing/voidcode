@@ -1,4 +1,4 @@
-"""Catalog shortcut bindings: cached chords, conflicts, and help discovery."""
+"""Catalog shortcut bindings and conflict handling."""
 
 from __future__ import annotations
 
@@ -111,55 +111,14 @@ def test_shortcut_ignored_under_gates_and_overlays() -> None:
     assert isinstance(app.active_overlay, InteractiveForm)
 
 
-def test_conflict_chord_reports_claimants_without_dispatch() -> None:
-    app, terminal, _ = _app(
-        (
-            CommandDescriptor(name="one", owner="p", description="One", default_shortcut="alt+a"),
-            CommandDescriptor(name="two", owner="p", description="Two", default_shortcut="alt+a"),
-        )
-    )
+def test_catalog_refresh_disables_conflicting_shortcuts_and_names_claimants() -> None:
+    monitor = CommandDescriptor(name="monitor", owner="p", description="Monitor", has_input=True, default_shortcut="alt+a")
+    app, terminal, _ = _app((monitor,))
     calls: list[str] = []
     app._prepare_command_input_async = lambda entry, **kwargs: calls.append(entry.name)  # type: ignore[method-assign]
     app._handle_composer_key(Key("alt+a"))
-    assert calls == []
-    assert "alt+a" in _plain(terminal.committed)
-    assert "/one" in _plain(terminal.committed)
-    assert "/two" in _plain(terminal.committed)
+    assert calls == ["monitor"]
 
-
-def test_help_hides_non_slash_commands_and_lists_shortcuts() -> None:
-    app, terminal, _ = _app(
-        (
-            CommandDescriptor(name="monitor", owner="p", description="Monitor", has_input=True, slash_visible=False, default_shortcut="alt+a"),
-            CommandDescriptor(name="visible", owner="p", description="Visible"),
-        )
-    )
-    app._show_help()
-    text = _plain(terminal.committed)
-    assert "/monitor" not in text
-    assert "/visible" in text
-    assert "alt+a" in text
-    assert "Monitor" in text
-
-
-def test_help_catalog_failure_renders_local_controls_without_raising() -> None:
-    class _BrokenClient(_StubClient):
-        def command_catalog(self) -> CommandCatalog:
-            raise RuntimeError("server unavailable")
-
-    terminal = _StubTerminal()
-    app = CoreTuiApp(_BrokenClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app._show_help()
-    text = _plain(terminal.committed)
-    assert "Catalog unavailable:" in text
-    assert "(retry)" in text
-    assert "server unavailable" in text
-    assert "/help" in text
-
-
-def test_bindings_rebuild_and_conflicts_show_in_help() -> None:
-    app, terminal, _ = _app((CommandDescriptor(name="monitor", owner="p", description="Monitor", default_shortcut="alt+a"),))
-    assert set(app._shortcut_bindings) == {"alt+a"}
     catalog.cache(
         app,
         (
@@ -168,8 +127,8 @@ def test_bindings_rebuild_and_conflicts_show_in_help() -> None:
         ),
         "rev-2",
     )
-    assert app._shortcut_bindings == {}
-    app._show_help()
-    text = _plain(terminal.committed)
-    assert "conflicts" in text
-    assert "/one" in text and "/two" in text
+    app._handle_composer_key(Key("alt+a"))
+    assert calls == ["monitor"]
+    assert "alt+a" in _plain(terminal.committed)
+    assert "/one" in _plain(terminal.committed)
+    assert "/two" in _plain(terminal.committed)

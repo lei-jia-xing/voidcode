@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.tui_pty import TuiPty
-from voidcode.bootstrap import bundled_sources
+from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import dumps_toml, load_config
@@ -172,4 +172,43 @@ def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Pa
         terminal.send(b"/providers models deepseek\r")
         terminal.until("shipped catalog model")
         assert load_config(workspace).model.model == target
+        terminal.quit()
+
+
+def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    plugins = {name: {"enabled": name == "goal"} for name in bundled_sources()}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins}), encoding="utf-8")
+    with open_core(workspace, state_dir=state) as core:
+        core.auto_drain = False
+        session = core.create_session().session_id
+        revision = core.command_catalog().revision_id
+        assert core.invoke_command(session, "goal.set", {"objective": "Keep the existing goal"}, expected_revision=revision).status == "ok"
+        assert core.invoke_command(session, "goal.pause", {}, expected_revision=revision).status == "ok"
+
+    with TuiPty(workspace, state, width=100, session_id=session) as terminal:
+        terminal.until("no model")
+        terminal.send(b"/help\r")
+        terminal.until("Unknown command: /help")
+
+        terminal.send(b"/goal\t")
+        terminal.until("/goal set")
+        terminal.until("[objective] — Edit current goal")
+        assert "/goal load" not in terminal.screen.visible()
+        assert "expected_goal" not in terminal.screen.visible()
+        assert "expected_state_version" not in terminal.screen.visible()
+        terminal.send(b"edit\r")
+        terminal.until("Edit Goal")
+        terminal.send(b"\x1b")
+        terminal.until_gone("Edit Goal")
+
+        terminal.send(b"/goal\r")
+        terminal.until("Keep the existing goal")
+        terminal.until("Edit goal")
+        terminal.send(b"\t\t\r")
+        terminal.until("Replace Goal")
+        terminal.send(b"\x1b")
+        terminal.until_gone("Replace Goal")
         terminal.quit()

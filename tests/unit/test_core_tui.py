@@ -39,6 +39,7 @@ from voidcode.sdk.views import (
     ViewsSnapshot,
 )
 from voidcode.tui import rendering
+from voidcode.tui.catalog import cache as cache_catalog
 from voidcode.tui.events import (
     CommandDoneEvent,
     CommandPresentationEvent,
@@ -953,60 +954,21 @@ def test_durable_gates_survive_automatic_view_refresh() -> None:
     assert any("Apply goal?" in row for row in terminal.frames[-1]), terminal.frames[-1]
 
 
-def test_slash_help_renders_the_displayed_catalog_without_dispatching() -> None:
-    """One local help screen uses the same catalog as completion and dispatch."""
+def test_core_help_is_not_a_slash_entry() -> None:
     from voidcode.tui.terminal_app import CoreTuiApp
 
-    commands = [
-        CommandDescriptor(
-            name="help",
-            owner="core",
-            description="Show available commands and documentation",
-            argument_schema={"type": "object", "properties": {}},
-            effects=(ToolEffect.READ,),
-        ),
-        CommandDescriptor(
-            name="status",
-            owner="core",
-            description="Show workspace status",
-            argument_schema={"type": "object", "properties": {}},
-            effects=(ToolEffect.READ,),
-        ),
-        CommandDescriptor(
-            name="goal.set",
-            owner="goal",
-            description="Create or replace the goal",
-            argument_schema={
-                "type": "object",
-                "properties": {"objective": {"type": "string"}, "token_budget": {"type": "integer"}},
-                "required": ["objective"],
-            },
-        ),
-        CommandDescriptor(
-            name="monitor",
-            owner="subagents",
-            description="Open the subagent monitor",
-            has_input=True,
-            slash_visible=False,
-            default_shortcut="alt+a",
-        ),
-    ]
+    commands = [CommandDescriptor(name="help", owner="core", description="Show available commands and documentation")]
     client = _CommandClient(catalog=commands, results={})
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)
+    app.composer.set_text("/")
+    app._sync_slash_completion()
+    assert "/help" not in app.composer.completion
 
     app._dispatch_slash_command("/help")
     assert client.invoked == []
-    import re
-
-    text = "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in terminal.committed)
-    assert "Core" in text and "goal" in text
-    assert "/goal set <objective> [token_budget]" in text
-    assert "alt+a" in text
-    assert "/monitor" not in text
-    assert text.count("/help") == 1
-    assert "/session [id]" in text
-    assert "/model [provider/model]" in text
+    assert any("Unknown command: /help" in row for row in terminal.committed)
+    assert any("type / for suggestions" in row for row in terminal.committed)
 
 
 def test_core_data_receipt_preserves_empty_mapping_and_falsy_values() -> None:
@@ -1696,7 +1658,7 @@ def test_queued_followup_panel_and_alt_up_withdraw_to_composer() -> None:
     client = _WithdrawClient()
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)
-    app.catalog_revision = "rev-1"
+    cache_catalog(app, (), "rev-1")
     app.status_line = ""
     rows: list[str] = []
 
@@ -1958,7 +1920,7 @@ def test_dotted_syntax_hint_normalizes_to_spaced_path() -> None:
     assert [name for _, name, _, _ in client.invoked] == ["other"]
 
 
-def test_bang_syntax_is_the_only_user_shell_entry_and_help_hides_it() -> None:
+def test_bang_syntax_is_the_only_user_shell_entry() -> None:
     """`!` is the only advertised shell entry; the shell id is hidden from slash discovery."""
     import time
 
@@ -1975,15 +1937,11 @@ def test_bang_syntax_is_the_only_user_shell_entry_and_help_hides_it() -> None:
             slash_visible=False,
             usage="!<command>",
         ),
-        CommandDescriptor(
-            name="goal.set", owner="p", description="gs", argument_schema={"type": "object", "properties": {}}, effects=(ToolEffect.READ,)
-        ),
     ]
     terminal = _StubTerminal()
     client = _CommandClient(catalog=catalog, results={})
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)
-    app.catalog_cache = tuple(catalog)
-    app.catalog_revision = "rev-1"
+    cache_catalog(app, tuple(catalog), "rev-1")
 
     from voidcode.tui.composer import ComposerAction, ComposerOutcome
 
@@ -2009,12 +1967,6 @@ def test_bang_syntax_is_the_only_user_shell_entry_and_help_hides_it() -> None:
     app._dispatch_slash_command("/shell echo hi")
     assert client.invoked == []
     assert any("Unknown command" in row for row in terminal.committed), terminal.committed
-
-    terminal.committed.clear()
-    app._dispatch_slash_command("/help")
-    assert any("/goal set" in row for row in terminal.committed), terminal.committed
-    assert not any("/shell" in row for row in terminal.committed), terminal.committed
-    assert not any("goal.set" in row for row in terminal.committed), terminal.committed
 
 
 def test_disabled_shell_escape_is_visible_and_never_becomes_a_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2218,7 +2170,7 @@ def test_command_choices_open_only_on_live_reply_and_dispatch_displayed_revision
     client = _CommandClient(results={"demo": result})
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_revision = "rev-1"
+    cache_catalog(app, (), "rev-1")
     rows: list[str] = []
     handle_stream_event(app, _event(1, "core.command_completed", name="demo", result=result.as_payload()), rows)
     assert app.active_overlay is None
@@ -2256,7 +2208,7 @@ def test_late_command_reply_never_closes_or_reopens_an_editor_after_cancel() -> 
             )
 
     app = CoreTuiApp(DelayedClient(), session_id="s1", terminal=_StubTerminal())  # type: ignore[arg-type]
-    app.catalog_revision = "rev-1"
+    cache_catalog(app, (), "rev-1")
     old = InteractiveForm(FormViewData(fields=(FormField(name="text", label="Text"),), action="edit"), revision_id="rev-1")
     old.values["text"] = "Old"
     app._overlays.show(old)

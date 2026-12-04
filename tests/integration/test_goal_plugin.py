@@ -204,7 +204,9 @@ def test_goal_command_opens_create_then_details_and_prepared_edit_without_mutati
         detail = MarkdownViewData.from_payload(shown.presentation.data)
         edit_action = next(action for action in detail.actions if action.action == "goal.edit")
         assert edit_action.prepare_input is True
-        prepared = core.command_input(session, edit_action.action, expected_revision=core.command_catalog().revision_id)
+        prepared = core.command_input(
+            session, edit_action.action, arguments=edit_action.arguments, expected_revision=core.command_catalog().revision_id
+        )
         edit = FormViewData.from_payload(prepared.presentation.data)
         assert edit.action == "goal.edit"
         assert edit.initial_values["objective"] == "Improve command UX"

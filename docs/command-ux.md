@@ -16,11 +16,10 @@ separators. Clients never keep their own command table.
   `CommandDescriptor.name`, `command.invoke`, confirmations, and revision
   checks. Typed schemas and revision binding are unchanged.
 - A dotted slash spelling (`/goal.set`) is not an alias and is refused.
-- Help and completion show each primary root once and group its subcommands
-  beneath it. A root that has subcommands but no executable descriptor
-  (`/core`, `/workflow`) gets one derived heading instead of disappearing.
-  Completion names those children, and a bare namespace that cannot execute
-  reports its subcommands instead of a bare unknown-command error.
+- Completion shows each primary root once and groups its subcommands beneath
+  it. A root with subcommands but no executable descriptor (`/core`,
+  `/workflow`) gets a derived entry. Submitting a bare namespace outside
+  completion names its subcommands instead of reporting only an unknown command.
 - CLI `voidcode invoke` accepts the canonical ID or the same space-separated
   public path (quoted, e.g. `voidcode invoke SESSION "goal set"`). RPC/JSON keep
   the canonical ID only.
@@ -55,10 +54,9 @@ passed. Each scenario needs client behavior tests or a recorded manual check.
 | `/mcp`, `/lsp` | Passive service selectors open status/error details; MCP tools page through the full cached surface and distinguish undiscovered from known-empty. Unit tests verify selection, failures, disabled-configuration reporting and 61-tool Unicode pagination | Physical client acceptance of server navigation and recovery; configuration changes still require admission |
 | `/btw`, `!<command>` (hidden command ID `shell`) | Separate question / supervised shell commands | Preserve natural raw text and cancellation semantics; `!` is client-invoked and has no approval/hook gate, and an idle command is cancellable from the TUI |
 
-Source paths in the evidence column are relative to `src/voidcode/plugins/`. Core help/status and
-client navigation also need keyboard and empty-state acceptance; they must keep
-working with zero plugins. Do not replace the catalog with a client-side list of
-plugin command names.
+Source paths in the evidence column are relative to `src/voidcode/plugins/`.
+TUI status, command discovery, and navigation must work with zero plugins.
+Do not replace the catalog with a client-side list of plugin command names.
 
 ## Completion acceptance
 
@@ -67,8 +65,8 @@ plugin command names.
 - A root with subcommands but no executable command (`/core`, `/workflow`) shows
   a derived `Subcommands: …` summary instead of an empty description. Typing
   the bare root and submitting names those subcommands; no command is invoked.
-- Help lists the root first and indents its subcommands under the full
-  `/root subcommand` spelling; the dotted machine ID never appears.
+- Core help invoked by ID from CLI/RPC lists the root first and indents its
+  subcommands under the full `/root subcommand` spelling.
 - Tab enters child namespaces. Enter on a namespace with no command enters it;
   Enter on an exact executable selection dispatches only that command.
 - Descriptions and required `<argument>` / optional `[argument]` hints come from

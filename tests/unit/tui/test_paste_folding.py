@@ -302,7 +302,6 @@ def _app() -> tuple[CoreTuiApp, _StubTerminal, _StubClient]:
     terminal = _StubTerminal()
     client = _StubClient()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.catalog_cache = ()
     app.status_line = ""
     return app, terminal, client
 

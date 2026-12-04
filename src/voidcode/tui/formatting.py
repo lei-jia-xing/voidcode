@@ -12,7 +12,6 @@ from enum import StrEnum
 from typing import Literal
 
 from voidcode.sdk.client import CommandResult
-from voidcode.sdk.command_help import public_command_path
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.views import PluginViewDescriptor
 
@@ -147,11 +146,6 @@ def prefixed_rows(prefix: str, text: str, styles: Styles, *, slot: str) -> list[
 def pad_visible_row(text: str, width: int) -> str:
     """Pad an ANSI-styled row to ``width`` visible cells (never shrink it)."""
     return text + " " * max(0, width - visible_width(text))
-
-
-def slash_public_path(descriptor: CommandDescriptor) -> str:
-    """One public slash path per catalog entry, derived by the SDK projectors."""
-    return public_command_path(descriptor)
 
 
 def slash_display(name: str) -> str:
