@@ -18,6 +18,7 @@ def test_bundled_catalog_admits_model_schema_parity(tmp_path: Path) -> None:
         "ast_grep",
         "ast_grep_replace",
         "lsp",
+        "ask",
         "web_search",
         "web_fetch",
     } <= tool_names
