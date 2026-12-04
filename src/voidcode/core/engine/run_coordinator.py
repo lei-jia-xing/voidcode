@@ -22,7 +22,7 @@ from ..cancellation import Cancellation
 from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event
+from ..execution import _Cursor, _Execution, committed_event, pending_tool_call
 from ..plugins import EffectiveTool
 from ..storage.store import (
     Checkpoint,
@@ -73,6 +73,10 @@ def _reserved_cancelled(events: list[StoredEvent]) -> bool:
         if event.event_type == EventType.RUN_INTERRUPTED and event.payload.get("stop_cause") == "owner_cancel":
             cancelled = True
     return cancelled
+
+
+def _resume_interrupts_batch(cursor: _Cursor, replay_policy_never: bool) -> bool:
+    return cursor.abandon_batch or (cursor.intent_sequence is not None and replay_policy_never)
 
 
 class RunCoordinatorHost(Protocol):
@@ -167,7 +171,7 @@ class RunCoordinatorHost(Protocol):
         tool_schema_characters: int = 0,
         allow_pending: bool = False,
     ) -> tuple[ProviderMessage, ...]: ...
-    def pending(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]: ...
+
     def report(
         self,
         execution: _Execution,
@@ -474,7 +478,7 @@ class RunCoordinator:
                 self._host.project_messages(execution, allow_pending=True)
                 if cursor.intent_sequence is not None:
                     intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
-                    batch, call = self._host.pending(execution)
+                    batch, call = pending_tool_call(execution)
                     if intent.payload["batch_sequence"] != batch.sequence or json_wire_object(intent.payload)["call"] != encode_tool_call(call):
                         raise ValueError("pending intent does not match its native batch member")
                 approval: StoredEvent | None = None
@@ -482,7 +486,7 @@ class RunCoordinator:
                     approval = committed_event(execution, cursor.approval_sequence, EventType.APPROVAL_REQUESTED)
                     if decision not in {"allow", "deny"} or approval_request_id != approval.payload["request_id"]:
                         raise ValueError("approval resume requires the exact pending request identity and decision")
-                    batch, call = self._host.pending(execution)
+                    batch, call = pending_tool_call(execution)
                     if approval.payload["batch_sequence"] != batch.sequence or json_wire_object(approval.payload)["call"] != encode_tool_call(call):
                         raise ValueError("pending approval does not match its native batch member")
                 elif approval_request_id is not None or decision is not None:
@@ -520,7 +524,6 @@ class RunCoordinator:
                 )
                 if approval is not None:
                     cursor.approval_sequence = None
-                    _, call = self._host.pending(execution)
                     policy_rule_id: str | None = None
                     if decision == "allow" and grant_session_policy:
                         policy_rule_id = uuid4().hex
@@ -592,14 +595,14 @@ class RunCoordinator:
                             else:
                                 stopped = self._host.invoke(execution, call, effective)
                                 stopped_result = stopped
-                elif cursor.abandon_batch:
+                elif _resume_interrupts_batch(cursor, False):
                     self._host.interrupt_batch(execution)
                 elif cursor.intent_sequence is not None:
                     intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
-                    _, call = self._host.pending(execution)
+                    _, call = pending_tool_call(execution)
                     if json_wire_object(intent.payload)["call"] != encode_tool_call(call):
                         raise ValueError("pending intent does not match its native batch member")
-                    if intent.payload["replay_policy"] == "never":
+                    if _resume_interrupts_batch(cursor, intent.payload["replay_policy"] == "never"):
                         self._host.interrupt_batch(execution)
                     # A safe read reuses the durable invocation identity below.
                 result = stopped_result if stopped_result is not None else self._host.drive(execution)

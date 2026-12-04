@@ -41,7 +41,7 @@ from ..activation_coordinator import ActivationFenced
 from ..cancellation import Cancellation
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
-from ..execution import _Execution, committed_event, wire_object
+from ..execution import _Execution, committed_event, pending_tool_call, wire_object
 from ..plugins import EffectiveTool, PluginRuntime, ToolInvocationOutcome, ToolSuspension
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
@@ -134,8 +134,6 @@ class ToolExecutionHost(Protocol):
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]: ...
-
-    def pending_call(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]: ...
 
     def commit(
         self,
@@ -937,7 +935,7 @@ class ToolExecutionManager:
         ) and execution.cursor.deferred_sequence is not None
         execution.cursor.abandon_batch = True
         while execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
-            _, call = self._host.pending_call(execution)
+            _, call = pending_tool_call(execution)
             message = (
                 "execution was interrupted; external effects are unknown; not replayed"
                 if first

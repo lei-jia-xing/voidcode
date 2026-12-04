@@ -13,7 +13,7 @@ from voidcode.core.engine.turn_execution import (
     _tool_calls_from_content,
 )
 from voidcode.core.events import EventType
-from voidcode.core.execution import _Cursor, _Execution
+from voidcode.core.execution import _Cursor, _Execution, pending_tool_call
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent
 from voidcode.core.usage import budget_block
 from voidcode.sdk.provider import ProviderExecutionError
@@ -234,14 +234,7 @@ def test_budget_admission_keeps_an_unknown_metric_a_failure(monkeypatch: pytest.
     stop.assert_not_called()
 
 
-def test_turn_driver_pending_resolution() -> None:
-    from unittest.mock import MagicMock
-
-    from voidcode.core.engine.turn_execution import TurnDriver
-
-    host = MagicMock()
-    driver = TurnDriver(host)
-
+def test_pending_tool_call_resolution() -> None:
     sess = SessionRecord(
         session_id="s1",
         workspace="/tmp",
@@ -264,7 +257,7 @@ def test_turn_driver_pending_resolution() -> None:
     )
     execution = _Execution(sess, cursor, [event], "r1")
 
-    ev, call = driver.pending(execution)
+    ev, call = pending_tool_call(execution)
     assert ev == event
     assert call.tool_name == "echo"
     assert call.arguments == {"msg": "hi"}

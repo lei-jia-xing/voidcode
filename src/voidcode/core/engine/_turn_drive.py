@@ -10,7 +10,7 @@ from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provid
 from ...sdk.provider import ProviderExecutionError, ProviderTurnRequest
 from ...sdk.tools import ToolFailure
 from ..events import EventType
-from ..execution import _Cursor, _Execution, wire_object
+from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
 from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionStatus
 from ._provider_turn import TurnStreamMixin
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult
@@ -383,7 +383,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         reason = (session_abort.reason if session_abort and session_abort.cancelled else default_abort.reason) or "cancelled"
                         return self.stop(execution, reason, stop_cause=cause)
 
-            batch, call = self.pending(execution)
+            batch, call = pending_tool_call(execution)
             if cursor.batch_sequence is not None and execution.effective_tools is None:
                 expected_digest = batch.payload.get("tool_catalog_digest")
                 try:

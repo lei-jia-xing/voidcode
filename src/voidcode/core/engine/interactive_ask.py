@@ -23,7 +23,7 @@ from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSucc
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event, wire_object
+from ..execution import _Cursor, _Execution, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     AskAnswerConflict,
     CheckpointKind,
@@ -167,8 +167,6 @@ class InteractiveAskHost(Protocol):
 
     def project_messages(self, execution: _Execution, *, allow_pending: bool = False) -> object: ...
 
-    def pending(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]: ...
-
     def report(
         self,
         execution: _Execution,
@@ -254,7 +252,7 @@ class InteractiveAskManager:
         request = binding.request
         if execution.cursor.intent_sequence is None:
             raise ValueError("ask adoption requires its parked tool intent")
-        _, call = self._host.pending(execution)
+        _, call = pending_tool_call(execution)
         intent = committed_event(execution, execution.cursor.intent_sequence, EventType.TOOL_INTENT)
         if json_wire_object(intent.payload)["call"] != encode_tool_call(call):
             raise ValueError("parked ask intent does not match its native batch member")

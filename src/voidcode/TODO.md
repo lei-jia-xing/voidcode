@@ -16,11 +16,13 @@
 
 - [x] **统一 `resume` 的入口校验与内部类型。** 贯通 CLI、RPC、本地客户端到 Core 的审批与预算提交。用 Pydantic v2 在输入边界声明共享字段约束，内部用不可变类型表达审批决定和预算扩展。依赖会话状态的审批与预算判断由 Core 负责。
   - `ResumeSpec`/`ResumeRequest` 是严格冻结的共享模型；CLI 在 `open_core` 前校验，RPC、本地客户端与 Core 不再各自复制规则。审批与根预算扩展在 Core 边界提取为 `ApprovalDecision`/`RootActionExtension`，会话、checkpoint、grant idempotency 与治理检查仍由 Core 持有。
-- [ ] **重写工具与命令的调用契约。** 先拆掉 `return_outcome` 控制返回形状的接口，让 Core 的执行入口始终接收带暂存变更的结果，参数拒绝也进入同一结果类型。内置工具和命令从同一份参数声明派生 schema 和解析逻辑，处理函数直接接收已解析的参数。动态工具在注册时明确声明其 JSON Schema 输入契约。
+- [x] **重写工具与命令的调用契约。** 先拆掉 `return_outcome` 控制返回形状的接口，让 Core 的执行入口始终接收带暂存变更的结果，参数拒绝也进入同一结果类型。内置工具和命令从同一份参数声明派生 schema 和解析逻辑，处理函数直接接收已解析的参数。动态工具在注册时明确声明其 JSON Schema 输入契约。
   - [x] 删除 `return_outcome`：`PluginRuntime.invoke` 始终返回 `ToolInvocationOutcome`，schema 拒绝、取消、抛错与正常返回共享同一形状。
   - [x] 新增 `Arguments`/`NoArguments`/`PydanticTool`/`PydanticCommand`，支持模型与 `TypeAdapter` union；admission 强制 schema 与声明一致。全部官方工具与命令及 Core 保留命令/`core_reload` 已迁移，handler 直接接收解析后的参数。
   - [x] 复杂操作 union 与动态 descriptor：todo 工具、workflow_run、subagents task/task_batch 已迁移到 PydanticTool（保留 allOf/union schema 与稳定错误消息）；MCP 继续使用显式 JSON Schema envelope 与 discovered descriptor。
 - [ ] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
+  - [x] 将 pending tool-call 投影移到 `core/execution.py` 纯函数；RunCoordinator、ask、background 与 batch settlement 移除重复 Host 转发和 `TurnDriver` 继承依赖。
+  - [x] **将 resume 的 batch interruption 判断提取为纯函数。** checkpoint/event validation、`RUN_RESUMED` 提交顺序和后续 drive 仍由协调器负责。
 - [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
 - [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
 - [ ] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。

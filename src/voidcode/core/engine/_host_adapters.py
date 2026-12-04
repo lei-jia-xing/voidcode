@@ -98,12 +98,6 @@ class CoreHostAdapters(CoreLifecycle):
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]:
         return self._projection.prepare_report(result)
 
-    def pending_call(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]:
-        return self._turn_driver.pending(execution)
-
-    def pending(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]:
-        return self._turn_driver.pending(execution)
-
     def stop(
         self,
         execution: _Execution,

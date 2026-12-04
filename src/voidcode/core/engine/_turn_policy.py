@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ...sdk.codec import decode_provider_result, decode_tool_call
 from ...sdk.tools import ToolCall, ToolEffect
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Execution, committed_event, wire_object
+from ..execution import _Execution
 from ..storage.store import StoredEvent
 from ..usage import budget_block
 from ._turn_contracts import CoreResult, TurnExecutionSnapshot
@@ -47,19 +46,6 @@ class TurnPolicyMixin(TurnTerminalMixin):
         if default_abort.cancelled:
             return self.stop(execution, default_abort.reason or "cancelled", stop_cause=default_abort.stop_cause or "shutdown")
         return None
-
-    def pending(self, execution: _Execution) -> tuple[StoredEvent, ToolCall]:
-        cursor = execution.cursor
-        if cursor.deferred_sequence is not None:
-            event = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
-            return event, decode_tool_call(wire_object(event.payload["call"], "deferred tool call"))
-        if cursor.batch_sequence is None:
-            raise ValueError("checkpoint has no pending batch")
-        event = committed_event(execution, cursor.batch_sequence, EventType.MODEL_TURN)
-        turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
-        if cursor.next_call >= len(turn.tool_calls):
-            raise ValueError("checkpoint is outside its native batch")
-        return event, turn.tool_calls[cursor.next_call]
 
     def next_deferred(self, execution: _Execution) -> StoredEvent | None:
         """Unsettled requests of this chain, in commit order; no synthetic provider turns."""

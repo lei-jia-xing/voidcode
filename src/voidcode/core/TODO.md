@@ -55,5 +55,5 @@
 - [ ] **继续精确收敛 Core `Any`；旧“64 处 AST `Any`”统计已过期。**
   - Storage 内剩余 `Any` 集中在 `storage/_rows.py` 的 `Sequence[Any]` decoder 输入：SQLite fetch row 是异构值序列，随后立即解包为按查询定义的 `NamedTuple`，保留为数据库读边界。
   - `engine` 内 `Any` 的具体位置为：`_host_adapters.py`、`_lifecycle.py`、`_persistence.py` 的 snapshot 参数；`_sessions.py` 与 `run_coordinator.py` 的 follow-up claim；`_sessions.py` 与 `_turn_contracts.py` 的 session budgets；`_capability.py`、`governance.py`、`_turn_contracts.py`、`tool_execution.py` 的 schema validator。snapshot、claim、budget 均有明确 Core 类型候选，留给相应 owner 收敛，不归为动态边界。
-  - `plugins` 的动态边界 `Any` 位于 `_base.py`/`_catalog.py` 的 validator registry、`_catalog.py` 的 plugin drivers/arity callback、`_dispatch.py` 的 query/provider dispatch；另见下一项标准 `__exit__` 参数。插件实现选择与 SQLite 原始行解码保留为边界 TODO。
-  - `plugins/_lifecycle.py::__exit__` 仍以 `Any` 标注标准异常三元组（`exc_type`/`exc_val`/`exc_tb`），这是可具体化的 context-manager 类型，不应归入动态插件边界。
+  - `plugins` 的动态边界 `Any` 位于 `_base.py`/`_catalog.py` 的 validator registry、`_catalog.py` 的 plugin drivers/arity callback、`_dispatch.py` 的 query/provider dispatch。插件实现选择与 SQLite 原始行解码保留为边界 TODO。
+  - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。

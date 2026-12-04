@@ -18,7 +18,7 @@ from ...sdk.tools import ToolFailure
 from ..cancellation import Cancellation
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event, wire_object
+from ..execution import _Cursor, _Execution, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     CheckpointKind,
     ContinuationRecord,
@@ -107,7 +107,7 @@ class CoreBackground(CoreLifecycle):
             ):
                 raise StoreConflict("foreground composition request and terminal identities disagree")
             intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
-            _, call = self._turn_driver.pending(execution)
+            _, call = pending_tool_call(execution)
             if (
                 json_wire_object(intent.payload).get("call") != encode_tool_call(call)
                 or call.tool_name != request.payload.get("tool_name")
@@ -297,7 +297,7 @@ class CoreBackground(CoreLifecycle):
             parent_payload = cursor.foreground_resume_payload
             settlement_events: list[EventDraft] = []
             if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
-                _, nested_call = self._turn_driver.pending(execution)
+                _, nested_call = pending_tool_call(execution)
                 prefix_events: list[EventDraft] = []
                 ask_guard: str | None = None
                 if cursor.ask_sequence is not None:
@@ -383,7 +383,7 @@ class CoreBackground(CoreLifecycle):
             return False
         try:
             request = committed_event(execution, cursor.composition_sequence, EventType.COMPOSITION_REQUESTED)
-            _, call = self._turn_driver.pending(execution)
+            _, call = pending_tool_call(execution)
         except StoreConflict, ValueError:
             return False
         action = record.payload.get("action")
@@ -613,7 +613,7 @@ class CoreBackground(CoreLifecycle):
                             composition_sequence,
                             EventType.COMPOSITION_REQUESTED,
                         )
-                        _, parent_call = self._turn_driver.pending(parent_execution)
+                        _, parent_call = pending_tool_call(parent_execution)
                         if (
                             composition_request.payload.get("composition_id") != action_id
                             or composition_request.payload.get("tool_name") != parent_call.tool_name

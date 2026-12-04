@@ -286,9 +286,6 @@ def test_tool_execution_manager_interrupt_batch() -> None:
     call = ToolCall(tool_name="tool_a", arguments={})
     execution = _make_execution(tool_calls=(call,))
 
-    ev = execution.events[0]
-    host.pending_call.return_value = (ev, call)
-
     manager.interrupt_batch(execution)
     assert execution.cursor.batch_sequence is None
     assert host.commit.call_count == 1

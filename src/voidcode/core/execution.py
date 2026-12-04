@@ -14,9 +14,12 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..sdk.codec import decode_provider_result, decode_tool_call
 from ..sdk.hooks import StopCause
 from ..sdk.json_values import json_wire_object
+from ..sdk.tools import ToolCall
 from .coverage import ProjectionAllocation
+from .events import EventType
 from .storage.store import SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
@@ -97,3 +100,18 @@ def committed_event(execution: _Execution, sequence: int, kind: str) -> StoredEv
     if event.sequence != sequence or event.event_type != kind:
         raise ValueError("checkpoint references the wrong event kind")
     return event
+
+
+def pending_tool_call(execution: _Execution) -> tuple[StoredEvent, ToolCall]:
+    """Resolve the tool call named by the execution's current checkpoint."""
+    cursor = execution.cursor
+    if cursor.deferred_sequence is not None:
+        event = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
+        return event, decode_tool_call(wire_object(event.payload["call"], "deferred tool call"))
+    if cursor.batch_sequence is None:
+        raise ValueError("checkpoint has no pending batch")
+    event = committed_event(execution, cursor.batch_sequence, EventType.MODEL_TURN)
+    turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+    if cursor.next_call >= len(turn.tool_calls):
+        raise ValueError("checkpoint is outside its native batch")
+    return event, turn.tool_calls[cursor.next_call]
