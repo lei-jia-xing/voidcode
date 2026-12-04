@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 BUNDLED_PLUGIN_IDS = (
     "ast_grep",
+    "ask",
     "btw",
     "compaction",
     "cron",

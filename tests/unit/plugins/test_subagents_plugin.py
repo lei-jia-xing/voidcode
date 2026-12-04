@@ -15,6 +15,7 @@ from voidcode.core.activation import plan_state_copies, validate_state_payload
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.storage.store import PluginStateRow
 from voidcode.plugins.subagents import create_plugin, subagents_plugin
+from voidcode.plugins.subagents import output as subagents_output
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
 from voidcode.plugins.subagents.profiles.registry import load_agent_registry
 from voidcode.plugins.subagents.subagents_plugin import (
@@ -775,7 +776,7 @@ def test_structured_validation_refuses_full_output_above_the_byte_cap(tmp_path: 
         output_bytes=reference.bytes,
         run_id="run-capped",
     )
-    monkeypatch.setattr(subagents_plugin, "MAX_STRUCTURED_OUTPUT_BYTES", 4)
+    monkeypatch.setattr(subagents_output, "MAX_STRUCTURED_OUTPUT_BYTES", 4)
 
     result = _task(services, tmp_path, {"operation": "output", "task_id": "child-1"})
 

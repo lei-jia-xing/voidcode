@@ -219,6 +219,11 @@ def _parse_goal_artifact_ref(data: Mapping[str, object]) -> tuple[str | None, st
     return file_ref, file_sha
 
 
+def _finite_budget_remainder(token_budget: int, tokens_used: int) -> int:
+    """Return the non-negative tokens left in a finite budget."""
+    return max(0, token_budget - tokens_used)
+
+
 @dataclass(frozen=True, slots=True)
 class GoalState:
     """Strongly typed session state for an active, paused, or completed goal."""
@@ -266,7 +271,7 @@ class GoalState:
     def remaining_tokens(self) -> int | None:
         if self.token_budget is None or self.tokens_used is None:
             return None
-        return max(0, self.token_budget - self.tokens_used)
+        return _finite_budget_remainder(self.token_budget, self.tokens_used)
 
     def to_dict(self) -> dict[str, object]:
         return {

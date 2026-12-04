@@ -8,8 +8,8 @@ from .constants import RESULT_PAGE_BYTES
 from .state import WorkflowNode, WorkflowRun
 
 
-def _read_full_artifact(services: ArtifactServices, sha256: str) -> str:
-    """Read one artifact whole: bounded pages joined as bytes, decoded once as strict UTF-8."""
+def _read_full_artifact(services: ArtifactServices, sha256: str) -> bytes:
+    """Read one artifact whole in bounded pages, preserving its bytes."""
     chunks: list[bytes] = []
     offset = 0
     while True:
@@ -20,7 +20,7 @@ def _read_full_artifact(services: ArtifactServices, sha256: str) -> str:
         if page.eof:
             break
         offset += len(page.data)
-    return b"".join(chunks).decode("utf-8")
+    return b"".join(chunks)
 
 
 def _run_result_page(services: ArtifactServices, run: WorkflowRun, offset: int) -> tuple[str, int]:

@@ -1,12 +1,13 @@
-"""Bounded log scanning and readiness polling for background processes."""
+"""Bounded log scanning and background-process polling."""
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ProcessServices
+from voidcode.sdk.services import ProcessHandle, ProcessServices
 
 from . import background_limits as _limits
 from .background_models import _StreamName
@@ -73,4 +74,33 @@ def _wait_for_ready(services: ProcessServices, process_id: str, *, pattern: str 
                 return True
         if (not running and drained) or time.monotonic() >= deadline:
             return False
-        time.sleep(_limits._READY_POLL_SECONDS)
+        time.sleep(_limits._PROCESS_POLL_SECONDS)
+
+
+@dataclass(frozen=True, slots=True)
+class _ProcessWaitResult:
+    handle: ProcessHandle
+    status: Literal["completed", "timed_out", "cancelled"]
+
+
+def _wait_for_exit(
+    services: ProcessServices,
+    handle: ProcessHandle,
+    *,
+    timeout: float,
+    context: ToolContext,
+) -> _ProcessWaitResult | None:
+    """Wait for this supervised process to exit, time out, or be cancelled."""
+    deadline = time.monotonic() + timeout
+    while handle.running:
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return _ProcessWaitResult(handle, "cancelled")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return _ProcessWaitResult(handle, "timed_out")
+        time.sleep(min(_limits._PROCESS_POLL_SECONDS, remaining))
+        current = next((candidate for candidate in services.list_processes() if candidate.process_id == handle.process_id), None)
+        if current is None:
+            return None
+        handle = current
+    return _ProcessWaitResult(handle, "completed")

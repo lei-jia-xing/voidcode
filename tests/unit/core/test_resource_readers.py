@@ -17,6 +17,7 @@ import pytest
 from voidcode.core.plugins import PluginRuntime, PluginSource
 from voidcode.core.services import RuntimeServices
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk.codec import decode_tool_result, encode_tool_result
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
     ResourceContractError,
@@ -198,6 +199,11 @@ def _read(harness, path: str, **arguments: object) -> ToolResult:
     return runtime.invoke(ToolCall(tool_name="read", arguments={"path": path, **arguments}), context=context).result
 
 
+def _grep(harness, path: str, **arguments: object) -> ToolResult:
+    runtime, _store, context = harness
+    return runtime.invoke(ToolCall(tool_name="grep", arguments={"path": path, **arguments}), context=context).result
+
+
 def _spill(harness, data: bytes, *, media_type: str = "text/plain"):
     runtime, _store, context = harness
     lease = runtime._open_lease(
@@ -239,8 +245,10 @@ def test_capability_discovery_enumeration_and_search_are_caller_scoped(harness) 
     runtime, store, context = harness
     store.create_session("session-other", str(context.workspace), context.revision_id)
     capabilities = runtime.resource_capabilities()
-    assert tuple(caps.scheme for caps in capabilities) == ("memo",)
-    assert capabilities[0].inventory_uri == "memo://"
+    capabilities_by_scheme = {caps.scheme: caps for caps in capabilities}
+    assert set(capabilities_by_scheme) == {"artifact", "memo"}
+    assert capabilities_by_scheme["artifact"].searchable is True
+    assert capabilities_by_scheme["memo"].inventory_uri == "memo://"
 
     lease, services = _open_reader_services(runtime, context, "inv-resource-discovery")
     try:
@@ -539,3 +547,74 @@ def test_files_plugin_is_the_only_resource_dispatcher(tmp_path: Path) -> None:
             page = runtime.read_resource(ResourceReadRequest(uri="memo://hello"), context=context)
             assert page is not None
             assert page.body["type"] == "memo"
+
+
+def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> None:
+    artifact = _spill(harness, b"before\nneedle first\nneedle second\n")
+    first = _grep(harness, artifact.uri, pattern="needle", limit=1)
+    assert isinstance(first, ToolSuccess)
+    assert first.body is not None
+    first_payload = first.body.as_payload()
+    assert first_payload["path"] == artifact.uri
+    assert first_payload["next_offset"] == 2
+    first_match = first_payload["matches"][0]
+    assert first_match["file"] == artifact.uri
+    assert first_match["line"] == 2
+    assert first_match["byte_offset"] == 7
+
+    replayed = decode_tool_result(encode_tool_result(first))
+    assert isinstance(replayed, ToolSuccess)
+    assert replayed.body is not None
+    replayed_payload = replayed.body.as_payload()
+    assert replayed_payload["path"] == artifact.uri
+    replayed_match = replayed_payload["matches"][0]
+    assert replayed_match["file"] == artifact.uri
+    assert replayed_match["byte_offset"] == first_match["byte_offset"]
+
+    continued = _grep(harness, artifact.uri, pattern="needle", offset=first_payload["next_offset"], limit=1)
+    assert isinstance(continued, ToolSuccess)
+    assert continued.body is not None
+    assert continued.body.as_payload()["matches"][0]["line"] == 3
+
+    read_match = _read(
+        harness,
+        replayed_match["file"],
+        byte_offset=replayed_match["byte_offset"],
+        byte_limit=12,
+    )
+    assert isinstance(read_match, ToolSuccess)
+    assert read_match.body is not None
+    assert "needle first" in read_match.body.as_payload()["raw_content"]
+
+
+def test_grep_keeps_resource_search_failures_distinct(harness) -> None:
+    unavailable = _grep(harness, "unknown://scope", pattern="needle")
+    assert isinstance(unavailable, ToolFailure)
+    assert unavailable.diagnostics is not None
+    assert unavailable.diagnostics.details["reason"] == "unsupported_resource_uri"
+
+    unsupported = _grep(harness, "tool://read", pattern="needle")
+    assert isinstance(unsupported, ToolFailure)
+    assert unsupported.diagnostics is not None
+    assert unsupported.diagnostics.details["reason"] == "resource_operation_unsupported"
+
+    missing = _grep(harness, f"artifact://{'0' * 64}", pattern="needle")
+    assert isinstance(missing, ToolFailure)
+    assert missing.diagnostics is not None
+    assert missing.diagnostics.details["reason"] == "target_not_found"
+
+    contract = _grep(harness, "memo://badshape", pattern="needle")
+    assert isinstance(contract, ToolFailure)
+    assert contract.diagnostics is not None
+    assert contract.diagnostics.details["reason"] == "resource_contract_violation"
+
+    handler_error = _grep(harness, "memo://boom", pattern="needle")
+    assert isinstance(handler_error, ToolFailure)
+    assert "memo search exploded" in handler_error.error
+    assert "unsupported resource URI" not in handler_error.error
+
+    binary = _spill(harness, b"\x00\xff", media_type="application/octet-stream")
+    binary_unsupported = _grep(harness, binary.uri, pattern="needle")
+    assert isinstance(binary_unsupported, ToolFailure)
+    assert binary_unsupported.diagnostics is not None
+    assert binary_unsupported.diagnostics.details["reason"] == "resource_operation_unsupported"

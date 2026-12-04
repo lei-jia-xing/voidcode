@@ -18,7 +18,7 @@ from voidcode.sdk.services import PluginServices
 
 from .budget import _accum_float, _accum_int, _apply_budget, _fact_total_tokens, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
-from .state import _store, close_open_windows, unbound_run_id
+from .state import _finite_budget_remainder, _store, close_open_windows, unbound_run_id
 
 
 def goal_observer(fact: PluginFact, ctx: ToolContext, services: PluginServices) -> None:
@@ -78,7 +78,7 @@ def goal_observer(fact: PluginFact, ctx: ToolContext, services: PluginServices) 
                     services.cancel_continuations()
                     services.stage_event("goal_usage_limited", {"goal_id": goal.goal_id})
                 else:
-                    allowance = max(0, goal.token_budget - closed_spend)
+                    allowance = _finite_budget_remainder(goal.token_budget, closed_spend)
                     if allowance != goal.window_allowance:
                         _apply_budget(services, since_sequence=open_window.start_sequence, max_total_tokens=allowance)
                     updated = replace(updated, window_allowance=allowance)

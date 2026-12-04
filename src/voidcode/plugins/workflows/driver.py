@@ -14,6 +14,7 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object, json_wire_value, own_json_value
 from voidcode.sdk.services import BackgroundContext, PluginServices, ScheduledWorkServices, StateConflict, StateServices
 
+from .artifacts import _read_full_artifact
 from .constants import _NO_CONFIG, _STATE_CONFLICT_ATTEMPTS, _TERMINAL_RUN, INLINE_OUTPUT_BYTES, RunStatus
 from .nodes import (
     WorkflowContext,
@@ -333,17 +334,7 @@ class _ReadSource:
 
     def __call__(self, context: ToolContext, services: PluginServices) -> bytes:
         _ = context
-        chunks: list[bytes] = []
-        offset = 0
-        while True:
-            page = services.read_artifact(self.sha256, offset=offset, limit=65536)
-            if not page.data and not page.eof:
-                raise ValueError(f"artifact {self.sha256} read made no progress at offset {offset}")
-            chunks.append(bytes(page.data))
-            if page.eof:
-                break
-            offset += len(page.data)
-        return b"".join(chunks)
+        return _read_full_artifact(services, self.sha256)
 
 
 def _describe_source(

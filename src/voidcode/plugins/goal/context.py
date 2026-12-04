@@ -34,12 +34,13 @@ def render_context_prompt(goal: GoalState) -> str:
     safe_objective = html.escape(goal.objective)
     token_budget_str = str(goal.token_budget) if goal.token_budget is not None else "none"
     used_str = str(goal.tokens_used) if goal.tokens_used is not None else "unknown"
+    remaining_tokens = goal.remaining_tokens
     if goal.token_budget is None:
         remaining = "unbounded"
-    elif goal.tokens_used is None:
+    elif remaining_tokens is None:
         remaining = "unknown"
     else:
-        remaining = str(max(0, goal.token_budget - goal.tokens_used))
+        remaining = str(remaining_tokens)
     # Whole seconds; never invent 0 for unknown.
     time_str = f"{int(goal.time_used_seconds)} seconds" if goal.time_used_seconds is not None else "unknown"
     context_block = _prompt_objective_block(_CONTEXT_HEADLINE, safe_objective)

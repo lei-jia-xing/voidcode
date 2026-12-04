@@ -168,6 +168,20 @@ class BackgroundProcessStopBody:
 
 
 @dataclass(frozen=True, slots=True)
+class BackgroundProcessWaitBody:
+    process_id: str
+    status: Literal["completed", "timed_out", "cancelled"]
+    exit_code: int | None
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "process_id": self.process_id,
+            "status": self.status,
+            "exit_code": self.exit_code,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class BackgroundProcessExternalBody:
     """A persisted identity this host does not supervise: what the caller may know, and no more."""
 

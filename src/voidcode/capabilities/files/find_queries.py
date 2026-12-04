@@ -172,6 +172,8 @@ def _raise_tool_failure(result: ToolFailure) -> NoReturn:
 
 
 def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGrepResult:
+    if "://" in request.path:
+        raise QueryContractError("workspace.find_grep accepts workspace file paths, not resource URIs")
     arguments: dict[str, object] = {
         "pattern": request.pattern,
         "path": request.path,
@@ -190,8 +192,13 @@ def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGr
     body = result.body
     if not isinstance(body, GrepResultBody):
         raise QueryContractError("grep query returned no typed result body")
+    matches: list[FindGrepMatch] = []
+    for match in body.matches:
+        if match.line is None:
+            raise QueryContractError("workspace.find_grep requires line-numbered file matches")
+        matches.append(FindGrepMatch(file=match.file, line=match.line, text=match.text))
     return FindGrepResult(
-        matches=[FindGrepMatch(file=match.file, line=match.line, text=match.text) for match in body.matches],
+        matches=matches,
         truncated=body.truncated,
         skipped_undecodable=body.skipped_undecodable,
     )

@@ -547,7 +547,7 @@ def _stage_pending_node(
     _check_topology(run, key, depends_on, existing, plan.effective_input)
     if existing is not None:
         if existing.status == "completed" and existing.output_sha256 is not None:
-            settled = _read_full_artifact(services, existing.output_sha256)
+            settled = _read_full_artifact(services, existing.output_sha256).decode("utf-8")
             return _StagedNode(node=existing, plan=None, settled=settled, settled_structured=_settled_structured(existing, settled))
         if existing.status == "completed" and existing.output is not None:
             return _StagedNode(node=existing, plan=None, settled=existing.output, settled_structured=_settled_structured(existing, existing.output))
@@ -724,7 +724,7 @@ def _finish_node(context: ToolContext, services: PluginServices, run_id: str, ke
     text: str | None = None
     if status == "completed" and not preview_only:
         if output_sha256 is not None:
-            text = _read_full_artifact(services, output_sha256)
+            text = _read_full_artifact(services, output_sha256).decode("utf-8")
         else:
             text = output
     error = outcome.error if status != "completed" else None

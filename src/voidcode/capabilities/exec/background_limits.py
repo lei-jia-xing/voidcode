@@ -19,5 +19,5 @@ _LOG_LINE_SUFFIX = f"... (line truncated to {_LOG_LINE_CHARS} chars)"
 _LOG_RENDER_BYTES = TOOL_OUTPUT_BYTES - 4096
 #: Tail window of both streams scanned for the ready pattern, as the legacy wait scanned.
 _READY_SCAN_BYTES = 64 * 1024
-#: Poll interval of the ready wait, as the legacy manager polled.
-_READY_POLL_SECONDS = 0.03
+#: Poll interval shared by readiness and process-exit waits.
+_PROCESS_POLL_SECONDS = 0.03

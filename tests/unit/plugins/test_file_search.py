@@ -90,6 +90,17 @@ def test_grep_default_path_and_immutable_filters_work(tmp_path: Path):
     assert "path" not in GrepTool.definition.input_schema["required"]
 
 
+def test_grep_offset_pages_matching_lines(tmp_path: Path) -> None:
+    (tmp_path / "matches.txt").write_text("needle first\nskip\nneedle second\nneedle third\n", encoding="utf-8")
+    result = invoke(GrepTool(), tmp_path, {"pattern": "needle", "offset": 2, "limit": 1})
+    assert result.status == "ok"
+    payload = result.body.as_payload()
+    assert payload["matches"][0]["line"] == 3
+    assert payload["matches"][0]["text"] == "needle second"
+    assert payload["next_offset"] == 3
+    assert payload["truncated"] is True
+
+
 @pytest.mark.parametrize("tool,pattern", [(GlobTool(), "*.txt"), (GrepTool(), "needle")])
 def test_search_limit_reports_an_incomplete_page(tmp_path: Path, tool, pattern):
     for name in ("first.txt", "second.txt"):

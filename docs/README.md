@@ -20,6 +20,7 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 | Plugin | Entry doc |
 |---|---|
 | `ast_grep` | [README](../src/voidcode/plugins/ast_grep/README.md) |
+| `ask` | [README](../src/voidcode/plugins/ask/README.md) |
 | `btw` | [README](../src/voidcode/plugins/btw/README.md) |
 | `compaction` | [README](../src/voidcode/plugins/compaction/README.md) |
 | `cron` | [README](../src/voidcode/plugins/cron/README.md) |

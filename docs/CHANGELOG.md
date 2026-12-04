@@ -23,6 +23,8 @@ Historical verification entries describe the tree at the time. References to the
 - Core delegation recovery decodes birth records into typed values before use; the core package now has no `cast(...)` calls. Current docs no longer describe the removed web client or HTTP/SSE transport.
 - Resource readers expose capability discovery, bound enum/search paging, and Core enforces requested limits and advancing cursors.
 - Storage splits session read projections/keyset recovery paging into `session_queries.py` and atomic continuation claims into `_continuation_claims.py`; typing cleanups preserve behavior.
+- Added the default-enabled bundled `ask` tool for durable structured user questions. It reuses the SDK ask contract, checks referenced artifacts before parking, and returns the typed answer body without routing information gathering through approval gates.
+
 
 ### C1 image slices: magic raster ingress and OpenAI tool structure
 - `read` classifies raster attachments by magic bytes, sharing one PNG/JPEG/GIF/WebP sniffer with TUI attachments. A raster extension must agree with the bytes; extensionless or non-raster filenames with proven raster bytes attach under the detected MIME. Empty, truncated-header, and extension/bytes-mismatched rasters fail as typed `invalid_image` results before any artifact spill. The shared Python artifact-scene fixture at `tests/fixtures/artifact_scene.py`, used by TUI acceptance, now exercises the extensionless screenshot.

@@ -26,7 +26,7 @@ from voidcode.sdk.tools import (
 )
 
 from . import background_limits as _limits
-from .background_args import _ARGS_ADAPTER, _LogsArgs, _PsArgs, _SendArgs, _StartArgs, _StopArgs
+from .background_args import _ARGS_ADAPTER, _LogsArgs, _PsArgs, _SendArgs, _StartArgs, _StopArgs, _WaitArgs
 from .background_models import (
     BackgroundProcessListBody,
     BackgroundProcessLogsBody,
@@ -34,6 +34,7 @@ from .background_models import (
     BackgroundProcessSendBody,
     BackgroundProcessStartBody,
     BackgroundProcessStopBody,
+    BackgroundProcessWaitBody,
     ProcessLiveness,
     _StreamName,
 )
@@ -49,22 +50,22 @@ from .background_render import (
     _start_guidance,
     _write_message,
 )
-from .background_scan import _scan_stream, _wait_for_ready
+from .background_scan import _scan_stream, _wait_for_exit, _wait_for_ready
 from .background_state import _identity_record, _live_handle, _ProcessRecord, _read_records, _with_exit, _write_records
 from .shell_exec import shell_argv
 
 
 @final
-class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _LogsArgs | _SendArgs | _StopArgs]):
+class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs]):
     args_adapter = _ARGS_ADAPTER
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="background_process",
         icon=Icon(glyph="◷"),
         description=(
-            "Manage a long-running background process. Use op=start to launch, ps to list this session's processes, "
-            "logs to read bounded output, send to write stdin, or stop to terminate a process. "
-            "Process rows are scoped to the current owner, workspace, and session."
+            "Manage a long-running background process. Use op=start to launch, wait to await exit without stopping, "
+            "ps to list this session's processes, logs to read bounded output, send to write stdin, or stop to terminate. "
+            "Process rows are scoped to the current owner, workspace, and session. Wait requires timeout_seconds 1-30."
         ),
         input_schema={"type": "object", **_ARGS_ADAPTER.json_schema()},
         effects=frozenset({ToolEffect.EXECUTE}),
@@ -73,7 +74,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _LogsArgs | _Sen
     @expected_failures
     def invoke_args(
         self,
-        args: _StartArgs | _PsArgs | _LogsArgs | _SendArgs | _StopArgs,
+        args: _StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs,
         *,
         context: ToolContext,
         services: PluginServices,
@@ -102,6 +103,8 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _LogsArgs | _Sen
                 services=services,
                 context=context,
             )
+        if isinstance(args, _WaitArgs):
+            return self._wait(args, services=services, context=context)
         if isinstance(args, _LogsArgs):
             return self._logs(args, services=services, context=context)
         if isinstance(args, _SendArgs):
@@ -315,6 +318,56 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _LogsArgs | _Sen
                 guidance="Use ps to confirm the process state before starting another.",
             ),
             execution=execution,
+        )
+
+    def _wait(self, args: _WaitArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
+        records, version = _read_records(services)
+        record = records.get(args.process_id)
+        if (
+            record is not None
+            and record.origin_session_id is not None
+            and record.origin_session_id != context.session_id
+        ):
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+        handle = _live_handle(services, args.process_id)
+        if handle is None:
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+        wait = _wait_for_exit(services, handle, timeout=float(args.timeout_seconds), context=context)
+        if wait is None:
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+
+        handle = wait.handle
+        if wait.status == "completed" and record is not None and record.origin_session_id == context.session_id:
+            updated = _with_exit(record, exit_code=handle.exit_code)
+            if updated != record:
+                records[args.process_id] = updated
+                _write_records(services, records, version)
+
+        body = BackgroundProcessWaitBody(process_id=args.process_id, status=wait.status, exit_code=handle.exit_code)
+        if wait.status == "cancelled":
+            message = f"background_process wait was cancelled for {args.process_id}; the process was not stopped."
+            return ToolFailure(
+                tool_name=self.definition.name,
+                error=message,
+                output=TextOutput(message),
+                body=body,
+                diagnostics=ToolDiagnostics(
+                    kind="tool_cancelled",
+                    summary=message,
+                    details={"reason": "wait_cancelled", "process_id": args.process_id},
+                    guidance="The process was not stopped. Use ps to check its state; wait again or use stop if termination is wanted.",
+                ),
+                execution=ConfirmedStop(cancellation_signalled=True),
+            )
+        if wait.status == "timed_out":
+            message = f"Wait timed out after {args.timeout_seconds}s; background process {args.process_id} is still running."
+            return ToolSuccess(tool_name=self.definition.name, output=TextOutput(message), body=body)
+
+        exit_message = f" with code {handle.exit_code}" if handle.exit_code is not None else "; exit code unavailable"
+        return ToolSuccess(
+            tool_name=self.definition.name,
+            output=TextOutput(f"Background process {args.process_id} exited{exit_message}."),
+            body=body,
         )
 
     def _ps(self, *, services: PluginServices, context: ToolContext) -> ToolResult:

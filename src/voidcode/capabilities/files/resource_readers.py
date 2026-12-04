@@ -11,28 +11,95 @@ them: ``artifact://`` pages bytes by default and lines with ``offset``
 UTF-8 byte cursor and rejects ``offset``, and ``tool://`` is a single
 document with no paging arguments.
 """
-
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from urllib.parse import parse_qs
 
-from voidcode.capabilities.resource_pages import format_resource_text, render_stored_artifact_page
+from voidcode.capabilities.resource_pages import format_resource_text, raise_if_cancelled, render_stored_artifact_page
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
+    MAX_RESOURCE_PAGE_ITEMS,
     ResourcePage,
     ResourceReadCaller,
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
+    ResourceSchemeCaps,
+    ResourceSearchMatch,
+    ResourceSearchPage,
+    ResourceSearchRequest,
+    ResourceUnsupported,
 )
+from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.tools import OutputBounds, is_read_tier
 
 _ARTIFACT_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_ARTIFACT_LIMIT = 2000
 DEFAULT_TRANSCRIPT_LIMIT = 20
 MAX_EVENT_PAGE = 200
+_SEARCH_CHUNK_BYTES = 64 * 1024
+
+
+def _artifact_id(uri: str) -> str:
+    artifact_id = uri[len("artifact://") :].strip()
+    if not artifact_id:
+        raise ValueError("artifact://<id> requires an artifact id")
+    if _ARTIFACT_ID_PATTERN.fullmatch(artifact_id) is None:
+        raise ValueError(f"invalid artifact id: {artifact_id}")
+    return artifact_id
+
+
+def _decode_artifact_line(raw_line: bytes) -> str:
+    try:
+        return raw_line.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ResourceUnsupported("artifact search requires valid UTF-8 content") from exc
+
+
+def _iter_artifact_lines(
+    digest: str,
+    first_page: ArtifactPage,
+    *,
+    caller: ResourceReadCaller,
+    services: ResourceReaderServices,
+) -> Iterator[tuple[int, int, str]]:
+    page = first_page
+    line_number = 1
+    line_offset = page.offset
+    pending = bytearray()
+    while True:
+        raise_if_cancelled(caller)
+        data = page.data
+        cursor = 0
+        while (newline := data.find(b"\n", cursor)) >= 0:
+            segment = data[cursor:newline]
+            if len(pending) + len(segment) > MAX_RESOURCE_PAGE_BYTES:
+                raise ResourceUnsupported("artifact search does not support lines larger than one resource page")
+            pending.extend(segment)
+            raw_line = bytes(pending)
+            pending.clear()
+            if raw_line.endswith(b"\r"):
+                raw_line = raw_line[:-1]
+            yield line_number, line_offset, _decode_artifact_line(raw_line)
+            line_number += 1
+            cursor = newline + 1
+            line_offset = page.offset + cursor
+        tail = data[cursor:]
+        if len(pending) + len(tail) > MAX_RESOURCE_PAGE_BYTES:
+            raise ResourceUnsupported("artifact search does not support lines larger than one resource page")
+        pending.extend(tail)
+        if page.eof:
+            break
+        page = services.read_artifact(digest, offset=page.offset + len(data), limit=_SEARCH_CHUNK_BYTES)
+    if pending:
+        raw_line = bytes(pending)
+        if raw_line.endswith(b"\r"):
+            raw_line = raw_line[:-1]
+        yield line_number, line_offset, _decode_artifact_line(raw_line)
 
 
 def _reject_byte_args(request: ResourceReadRequest, *, scheme_label: str) -> None:
@@ -83,11 +150,7 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
 
 
 def read_artifact_resource(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
-    artifact_id = request.uri[len("artifact://") :].strip()
-    if not artifact_id:
-        raise ValueError("artifact://<id> requires an artifact id")
-    if _ARTIFACT_ID_PATTERN.fullmatch(artifact_id) is None:
-        raise ValueError(f"invalid artifact id: {artifact_id}")
+    artifact_id = _artifact_id(request.uri)
     return render_stored_artifact_page(
         uri=request.uri,
         digest=artifact_id,
@@ -98,6 +161,49 @@ def read_artifact_resource(request: ResourceReadRequest, caller: ResourceReadCal
         byte_offset=request.byte_offset,
         byte_limit=request.byte_limit,
     )
+
+
+def search_artifact_resource(
+    request: ResourceSearchRequest,
+    caller: ResourceReadCaller,
+    services: ResourceReaderServices,
+) -> ResourceSearchPage | None:
+    artifact_id = _artifact_id(request.uri)
+    raise_if_cancelled(caller)
+    try:
+        first_page = services.read_artifact(artifact_id, offset=0, limit=_SEARCH_CHUNK_BYTES)
+    except FileNotFoundError:
+        return None
+    media_type = first_page.artifact.media_type.split(";", 1)[0].strip().lower()
+    if not (media_type.startswith("text/") or media_type == "application/json" or media_type.endswith("+json")):
+        raise ResourceUnsupported("artifact search requires text or JSON content")
+
+    expression_source = request.pattern if request.regex else re.escape(request.pattern)
+    expression = re.compile(expression_source, re.IGNORECASE if request.ignore_case else 0)
+    limit = request.limit or MAX_RESOURCE_PAGE_ITEMS
+    uri_bytes = len(request.uri.encode("utf-8"))
+    content_bytes = 0
+    result_index = 0
+    matches: list[ResourceSearchMatch] = []
+    next_offset = None
+    for line, byte_offset, text in _iter_artifact_lines(artifact_id, first_page, caller=caller, services=services):
+        if expression.search(text) is None:
+            continue
+        result_index += 1
+        if result_index < request.offset:
+            continue
+        if len(matches) == limit:
+            next_offset = request.offset + len(matches)
+            break
+        match_bytes = uri_bytes + len(text.encode("utf-8"))
+        if match_bytes > MAX_RESOURCE_PAGE_BYTES or content_bytes + match_bytes > MAX_RESOURCE_PAGE_BYTES:
+            if not matches:
+                raise ResourceUnsupported("artifact search match exceeds the resource page byte limit")
+            next_offset = request.offset + len(matches)
+            break
+        matches.append(ResourceSearchMatch(request.uri, text, line=line, byte_offset=byte_offset))
+        content_bytes += match_bytes
+    return ResourceSearchPage(tuple(matches), next_offset, truncated=next_offset is not None)
 
 
 def read_transcript_resource(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
@@ -173,6 +279,18 @@ def create_resource_readers() -> tuple[ResourceReader, ...]:
     """The default resource namespaces the files plugin serves."""
     return (
         ResourceReader("tool", read_tool_documentation),
-        ResourceReader("artifact", read_artifact_resource),
+        ResourceReader(
+            scheme="artifact",
+            handler=read_artifact_resource,
+            capabilities=ResourceSchemeCaps(
+                scheme="artifact",
+                enumerable=False,
+                searchable=True,
+                line_paging=True,
+                byte_paging=True,
+                detail="Content-addressed text artifacts support search and line/byte paging.",
+            ),
+            search=search_artifact_resource,
+        ),
         ResourceReader("transcript", read_transcript_resource),
     )

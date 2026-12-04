@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -16,23 +16,6 @@ from voidcode.sdk.tools import TextOutput
 from .bodies import TaskBody
 from .constants import _STRUCTURED_READ_PAGE_BYTES, MAX_STRUCTURED_OUTPUT_BYTES
 from .uris import _agent_uri, _artifact_uri, _transcript_uri
-
-
-def _default_structured_output_cap() -> int:
-    return MAX_STRUCTURED_OUTPUT_BYTES
-
-
-_structured_output_cap: Callable[[], int] = _default_structured_output_cap
-
-
-def _configure_structured_output_cap(provider: Callable[[], int]) -> None:
-    """Point the validation read at the facade's live byte cap.
-
-    The facade owns the documented cap and remains the historical monkeypatch surface;
-    the provider keeps that attribute authoritative without a circular import.
-    """
-    global _structured_output_cap
-    _structured_output_cap = provider
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,14 +132,14 @@ class _FullOutput:
 
 
 def _full_output_text(services: ArtifactServices, outcome: ChildOutcome) -> _FullOutput:
-    """Full terminal text for structured validation, bounded by the facade's output cap.
+    """Full terminal text for structured validation, bounded by the output cap.
 
     Artifact-backed output is joined as bytes and decoded once as strict UTF-8; inline
     output is already whole. Preview bytes are never returned, and an artifact over the
     cap is refused before the read can grow without bound.
     """
     if outcome.output_sha256 is not None:
-        cap = _structured_output_cap()
+        cap = MAX_STRUCTURED_OUTPUT_BYTES
         chunks: list[bytes] = []
         offset = 0
         while True:

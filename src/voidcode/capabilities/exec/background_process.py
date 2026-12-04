@@ -2,7 +2,7 @@
 
 The implementation lives in cohesive sibling modules. This module re-exports the
 surface used by plugin registration, the `proc` resource reader, and tests, and
-keeps the historical ``background_process._LOG_*``/``_READY_*``/limit
+keeps the historical ``background_process._LOG_*``/``_PROCESS_*``/limit
 monkeypatch paths working by forwarding bound writes to the shared limits module.
 """
 
@@ -20,6 +20,7 @@ from .background_models import (
     BackgroundProcessSendBody,
     BackgroundProcessStartBody,
     BackgroundProcessStopBody,
+    BackgroundProcessWaitBody,
 )
 from .background_models import (
     ProcessLiveness as ProcessLiveness,
@@ -45,7 +46,7 @@ _LOG_LINE_SUFFIX = _limits._LOG_LINE_SUFFIX
 _LOG_PAGE_BYTES = _limits._LOG_PAGE_BYTES
 _LOG_RENDER_BYTES = _limits._LOG_RENDER_BYTES
 _LOG_SCAN_BYTES = _limits._LOG_SCAN_BYTES
-_READY_POLL_SECONDS = _limits._READY_POLL_SECONDS
+_PROCESS_POLL_SECONDS = _limits._PROCESS_POLL_SECONDS
 _READY_SCAN_BYTES = _limits._READY_SCAN_BYTES
 
 __all__ = [
@@ -56,6 +57,7 @@ __all__ = [
     "BackgroundProcessSendBody",
     "BackgroundProcessStartBody",
     "BackgroundProcessStopBody",
+    "BackgroundProcessWaitBody",
     "BackgroundProcessTool",
 ]
 
@@ -68,7 +70,7 @@ _LIMIT_NAMES = frozenset(
         "_LOG_PAGE_BYTES",
         "_LOG_RENDER_BYTES",
         "_LOG_SCAN_BYTES",
-        "_READY_POLL_SECONDS",
+        "_PROCESS_POLL_SECONDS",
         "_READY_SCAN_BYTES",
     }
 )

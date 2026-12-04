@@ -1,0 +1,371 @@
+"""OpenAI Responses API provider behavior through the real SDK transport."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
+
+import pytest
+
+from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
+from voidcode.sdk.provider import ProviderExecutionError, ProviderMessage, ProviderTurnRequest
+from voidcode.sdk.tools import ToolCall, ToolDefinition
+
+
+class _ResponsesLoopback(ThreadingHTTPServer):
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _ResponsesHandler)
+        self.requests: list[dict[str, object]] = []
+        self.paths: list[str] = []
+        self.replies: list[dict[str, object]] = []
+        self.status = 200
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server_port}/v1"
+
+    def serve_forever(self, poll_interval: float = 0.01) -> None:
+        super().serve_forever(poll_interval=poll_interval)
+
+
+class _ResponsesHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        server = cast(_ResponsesLoopback, self.server)
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.requests.append(payload)
+        server.paths.append(self.path)
+        if self.path != "/v1/responses":
+            self.send_error(404)
+            return
+        reply = server.replies.pop(0)
+        if payload.get("stream") is True:
+            events = reply["events"]
+            assert isinstance(events, list)
+            body = b"".join(
+                f"event: {event['type']}\ndata: {json.dumps(event, separators=(',', ':'))}\n\n".encode()
+                for event in events
+                if isinstance(event, Mapping) and isinstance(event.get("type"), str)
+            )
+            content_type = "text/event-stream"
+        else:
+            body = json.dumps(reply).encode()
+            content_type = "application/json"
+        self.send_response(server.status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        _ = format, args
+
+
+@pytest.fixture
+def server() -> Iterator[_ResponsesLoopback]:
+    loopback = _ResponsesLoopback()
+    thread = threading.Thread(target=loopback.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield loopback
+    finally:
+        loopback.shutdown()
+        loopback.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture
+def provider(server: _ResponsesLoopback) -> Iterator[RegisteredProvider]:
+    adapters = {
+        adapter.name: adapter
+        for adapter in build_registered_providers(
+            {"providers": {"openai": {"api": "responses", "api_key": "responses-loopback-key", "base_url": server.base_url}}}
+        )
+    }
+    adapter = adapters["openai"]
+    try:
+        yield adapter
+    finally:
+        adapter.close()
+
+
+def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
+    fields: dict[str, object] = {
+        "messages": messages,
+        "provider_name": "openai",
+        "model_name": "loopback-model",
+        "raw_model": "openai/loopback-model",
+        "reasoning_effort": "medium",
+    }
+    fields.update(overrides)
+    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+
+
+def _tool() -> ToolDefinition:
+    return ToolDefinition(
+        name="read_file",
+        description="Read one file",
+        input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+    )
+
+
+def _response(
+    response_id: str,
+    output: list[dict[str, object]],
+    *,
+    status: str = "completed",
+    usage: dict[str, object] | None = None,
+) -> dict[str, object]:
+    return {
+        "id": response_id,
+        "object": "response",
+        "created_at": 1,
+        "completed_at": 2,
+        "model": "loopback-model",
+        "status": status,
+        "output": output,
+        "usage": usage,
+    }
+
+
+def _summary(text: str = '  compare both options\nchoose "b"  ') -> dict[str, object]:
+    return {
+        "id": "rs_reasoning",
+        "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": text}],
+        "encrypted_content": "opaque-provider-reasoning",
+    }
+
+
+def _message(text: str) -> dict[str, object]:
+    return {
+        "id": "msg_answer",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+
+
+def _function_call(arguments: str = '{"path":"a.txt"}') -> dict[str, object]:
+    return {
+        "id": "fc_item_1",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call-1",
+        "name": "read_file",
+        "arguments": arguments,
+    }
+
+
+def test_non_streaming_response_preserves_reasoning_summary_and_usage(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
+    reasoning = _summary()
+    answer = _message("The second choice is stronger.")
+    server.replies.append(
+        _response(
+            "resp_summary",
+            [reasoning, answer],
+            usage={
+                "input_tokens": 100,
+                "input_tokens_details": {"cached_tokens": 5},
+                "output_tokens": 20,
+                "output_tokens_details": {"reasoning_tokens": 8},
+                "total_tokens": 120,
+            },
+        )
+    )
+
+    result = provider.propose_turn(_request(ProviderMessage("system", "Be concise."), ProviderMessage("user", "Compare these.")))
+
+    assert server.paths == ["/v1/responses"]
+    wire_request = server.requests[0]
+    assert wire_request["stream"] is False
+    assert wire_request["store"] is True
+    assert wire_request["instructions"] == "Be concise."
+    assert wire_request["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert wire_request["include"] == ["reasoning.encrypted_content"]
+    assert result.reasoning == '  compare both options\nchoose "b"  '
+    assert result.output == "The second choice is stronger."
+    assert result.done_reason == "completed"
+    assert result.finish_reason_reported is True
+    assert result.usage is not None
+    assert (
+        result.usage.input_tokens,
+        result.usage.output_tokens,
+        result.usage.cache_read_tokens,
+        result.usage.uncached_input_tokens,
+    ) == (100, 20, 5, 95)
+    state = result.metadata["openai_responses"]
+    assert isinstance(state, Mapping)
+    assert state["id"] == "resp_summary"
+    saved_items = state["output"]
+    assert isinstance(saved_items, list)
+    saved_reasoning = saved_items[0]
+    assert isinstance(saved_reasoning, Mapping)
+    assert saved_reasoning["encrypted_content"] == reasoning["encrypted_content"]
+    assert saved_reasoning["summary"] == reasoning["summary"]
+
+
+def test_tool_call_continuation_uses_prior_response_id_and_keeps_opaque_items(
+    provider: RegisteredProvider, server: _ResponsesLoopback
+) -> None:
+    reasoning = _summary("use the file tool")
+    call = _function_call()
+    server.replies.extend(
+        [
+            _response("resp_tool", [reasoning, call]),
+            _response("resp_after_tool", [_message("The file says hello.")]),
+        ]
+    )
+    first = provider.propose_turn(
+        _request(ProviderMessage("system", "Follow the user's request."), ProviderMessage("user", "Read a.txt"), available_tools=(_tool(),))
+    )
+
+    assert first.done_reason == "tool_calls"
+    assert first.tool_calls == (ToolCall("read_file", {"path": "a.txt"}, "call-1"),)
+    first_state = first.metadata["openai_responses"]
+    assert isinstance(first_state, Mapping)
+    first_items = first_state["output"]
+    assert isinstance(first_items, list)
+    saved_reasoning = first_items[0]
+    assert isinstance(saved_reasoning, Mapping)
+    assert saved_reasoning["encrypted_content"] == reasoning["encrypted_content"]
+
+    next_turn = provider.propose_turn(
+        _request(
+            ProviderMessage("system", "Follow the user's request."),
+            ProviderMessage("user", "Read a.txt"),
+            ProviderMessage("assistant", first.output, tool_calls=first.tool_calls, reasoning=first.reasoning, metadata=first.metadata or {}),
+            ProviderMessage("tool", "hello", tool_call_id="call-1", tool_name="read_file"),
+            available_tools=(_tool(),),
+        )
+    )
+
+    assert next_turn.output == "The file says hello."
+    assert next_turn.done_reason == "completed"
+    assert server.paths == ["/v1/responses", "/v1/responses"]
+    first_request, followup_request = server.requests
+    assert first_request["tools"] == [
+        {
+            "type": "function",
+            "name": "read_file",
+            "description": "Read one file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+        }
+    ]
+    assert followup_request["previous_response_id"] == "resp_tool"
+    assert followup_request["instructions"] == "Follow the user's request."
+    assert followup_request["input"] == [{"type": "function_call_output", "call_id": "call-1", "output": "hello"}]
+
+
+def test_incomplete_response_maps_the_native_terminal_reason(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
+    server.replies.append(
+        _response("resp_partial", [_message("partial")], status="incomplete", usage={"input_tokens": 10, "output_tokens": 4})
+        | {"incomplete_details": {"reason": "max_output_tokens"}}
+    )
+
+    result = provider.propose_turn(_request(ProviderMessage("user", "Continue.")))
+
+    assert result.output == "partial"
+    assert result.done_reason == "length"
+    assert result.finish_reason_reported is True
+
+
+def _stream_event(event_type: str, sequence: int, **fields: object) -> dict[str, object]:
+    return {"type": event_type, "sequence_number": sequence, **fields}
+
+
+def test_streaming_responses_emit_summary_tool_events_and_terminal_usage(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
+    summary = "streamed summary"
+    function_call = _function_call()
+    terminal = _response(
+        "resp_stream",
+        [_summary(summary), function_call, _message("Read completed.")],
+        usage={"input_tokens": 41, "input_tokens_details": {"cached_tokens": 7}, "output_tokens": 22, "total_tokens": 63},
+    )
+    server.replies.append(
+        {
+            "events": [
+                _stream_event("response.reasoning_summary_text.delta", 0, item_id="rs_reasoning", output_index=0, summary_index=0, delta=summary),
+                _stream_event("response.output_text.delta", 1, item_id="msg_answer", output_index=2, content_index=0, delta="Read completed."),
+                _stream_event("response.output_item.added", 2, output_index=1, item={**function_call, "arguments": "", "status": "in_progress"}),
+                _stream_event("response.function_call_arguments.delta", 3, item_id="fc_item_1", output_index=1, delta='{"path":'),
+                _stream_event("response.function_call_arguments.delta", 4, item_id="fc_item_1", output_index=1, delta='"a.txt"}'),
+                _stream_event("response.function_call_arguments.done", 5, item_id="fc_item_1", output_index=1, arguments='{"path":"a.txt"}'),
+                _stream_event("response.output_item.done", 6, output_index=1, item=function_call),
+                _stream_event("response.completed", 7, response=terminal),
+            ]
+        }
+    )
+
+    events = list(provider.stream_turn(_request(ProviderMessage("user", "Read a.txt"), available_tools=(_tool(),))))
+
+    assert server.paths == ["/v1/responses"]
+    wire_request = server.requests[0]
+    assert wire_request["stream"] is True
+    assert "stream_options" not in wire_request
+    assert [(event.kind, event.channel, event.text) for event in events if event.kind == "delta"] == [
+        ("delta", "reasoning", summary),
+        ("delta", "text", "Read completed."),
+    ]
+    assert [event.kind for event in events if event.kind.startswith("tool_call_")] == [
+        "tool_call_start",
+        "tool_call_delta",
+        "tool_call_delta",
+        "tool_call_end",
+    ]
+    done = events[-1]
+    assert done.kind == "done"
+    assert done.done_reason == "tool_calls"
+    assert done.usage is not None
+    assert (done.usage.input_tokens, done.usage.output_tokens, done.usage.cache_read_tokens, done.usage.uncached_input_tokens) == (41, 22, 7, 34)
+    state = done.metadata["openai_responses"]
+    assert isinstance(state, Mapping)
+    assert state["id"] == "resp_stream"
+
+
+class _AbortSignal:
+    def __init__(self) -> None:
+        self.cancelled = False
+        self.reason: str | None = None
+
+    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+        self.cancelled = value
+        self.reason = reason
+
+
+def test_stream_cancellation_stops_after_the_observed_summary_delta(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
+    abort = _AbortSignal()
+    terminal = _response("resp_cancel", [_summary("partial")])
+    server.replies.append(
+        {
+            "events": [
+                _stream_event("response.reasoning_summary_text.delta", 0, item_id="rs_reasoning", output_index=0, summary_index=0, delta="partial"),
+                _stream_event("response.completed", 1, response=terminal),
+            ]
+        }
+    )
+    events = iter(provider.stream_turn(_request(ProviderMessage("user", "Think."), abort_signal=abort)))
+
+    first = next(events)
+    assert first.kind == "delta" and first.channel == "reasoning"
+    abort.set_cancelled(True, reason="caller stopped")
+    remaining = list(events)
+
+    assert [event.kind for event in remaining] == ["error", "done"]
+    assert remaining[-1].done_reason == "cancelled"
+    assert server.paths == ["/v1/responses"]
+
+
+def test_responses_http_errors_are_reported_without_chat_completions_fallback(
+    provider: RegisteredProvider, server: _ResponsesLoopback
+) -> None:
+    server.status = 400
+    server.replies.append({"error": {"message": "unknown model", "type": "invalid_request_error", "code": "model_not_found"}})
+
+    with pytest.raises(ProviderExecutionError):
+        provider.propose_turn(_request(ProviderMessage("user", "Hello.")))
+
+    assert server.paths == ["/v1/responses"]

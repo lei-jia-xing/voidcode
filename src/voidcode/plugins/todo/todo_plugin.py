@@ -1,27 +1,19 @@
 """Stable facade for the todo plugin modules.
 
 The implementation lives in cohesive sibling modules. This module re-exports the
-public surface used by plugin registration and tests, and keeps the historical
-``todo_plugin.MAX_TODO_*`` monkeypatch path working by forwarding bound writes to
-the shared :mod:`voidcode.plugins.todo.limits` module.
+public surface used by plugin registration and tests.
 """
 
 from __future__ import annotations
 
-import sys
-import types
-
-from . import limits as _limits
 from .commands import TodoAddCommand, TodoClearCommand, TodoEditCommand, TodoStatusCommand, TodoUpdateCommand
 from .context import prepare_todo_deactivation, todo_context
 from .identity import TASK_ID_PATTERN
 from .limits import (
     MAX_TODO_BLOCKER_BYTES,
     MAX_TODO_COMMAND_OUTPUT_BYTES,
-    MAX_TODO_CONTEXT_BYTES,
     MAX_TODO_PHASE_NAME_BYTES,
     MAX_TODO_PHASES,
-    MAX_TODO_REMINDER_BYTES,
     MAX_TODO_STATE_CONFLICT_ATTEMPTS,
     MAX_TODO_TASK_CONTENT_BYTES,
     MAX_TODO_TASKS,
@@ -92,10 +84,8 @@ __all__ = [
     "INCOMPLETE_STATUSES",
     "MAX_TODO_BLOCKER_BYTES",
     "MAX_TODO_COMMAND_OUTPUT_BYTES",
-    "MAX_TODO_CONTEXT_BYTES",
     "MAX_TODO_PHASE_NAME_BYTES",
     "MAX_TODO_PHASES",
-    "MAX_TODO_REMINDER_BYTES",
     "MAX_TODO_STATE_CONFLICT_ATTEMPTS",
     "MAX_TODO_TASK_CONTENT_BYTES",
     "MAX_TODO_TASKS",
@@ -169,29 +159,3 @@ _TERMINAL_STATUSES = TERMINAL_STATUSES
 _INCOMPLETE_STATUSES = INCOMPLETE_STATUSES
 _ACTIVE_PROVIDER_STATUSES = ACTIVE_PROVIDER_STATUSES
 
-_LIMIT_NAMES = frozenset(
-    {
-        "MAX_TODO_BLOCKER_BYTES",
-        "MAX_TODO_COMMAND_OUTPUT_BYTES",
-        "MAX_TODO_CONTEXT_BYTES",
-        "MAX_TODO_PHASES",
-        "MAX_TODO_PHASE_NAME_BYTES",
-        "MAX_TODO_REMINDER_BYTES",
-        "MAX_TODO_STATE_CONFLICT_ATTEMPTS",
-        "MAX_TODO_TASK_CONTENT_BYTES",
-        "MAX_TODO_TASKS",
-        "MAX_TODO_TASKS_PER_PHASE",
-    }
-)
-
-
-class _TodoFacade(types.ModuleType):
-    """Keep the documented facade monkeypatch path in sync with shared limits."""
-
-    def __setattr__(self, name: str, value: object) -> None:
-        if name in _LIMIT_NAMES:
-            setattr(_limits, name, value)
-        super().__setattr__(name, value)
-
-
-sys.modules[__name__].__class__ = _TodoFacade

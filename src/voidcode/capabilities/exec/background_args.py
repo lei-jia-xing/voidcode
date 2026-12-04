@@ -34,6 +34,12 @@ class _ProcessIdArgs(_StrictArgs):
     process_id: NonEmptyProcessId = Field(description="Process id returned by op=start.")
 
 
+
+class _WaitArgs(_ProcessIdArgs):
+    op: Literal["wait"] = Field(description="Wait for a supervised process to exit without stopping it.")
+    timeout_seconds: int = Field(ge=1, le=30, description="Maximum seconds to wait for exit (1-30).")
+
+
 class _LogsArgs(_ProcessIdArgs):
     op: Literal["logs"] = Field(description="Read a bounded, line-paged window of a process's output.")
     stream: Literal["stdout", "stderr", "both"] = Field(default="both", description="Which output stream to read.")
@@ -51,5 +57,5 @@ class _StopArgs(_ProcessIdArgs):
     op: Literal["stop"] = Field(description="Stop a process and its whole process group.")
 
 
-_ProcessArgs = Annotated[_StartArgs | _PsArgs | _LogsArgs | _SendArgs | _StopArgs, Field(discriminator="op")]
+_ProcessArgs = Annotated[_StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs, Field(discriminator="op")]
 _ARGS_ADAPTER = TypeAdapter(_ProcessArgs)

@@ -158,7 +158,13 @@ With the bundled `providers` plugin enabled, recognized non-blank credentials su
 |---|---|---|
 | `api_key` | string or `false` | Optional. Explicit values win, including `false` (no environment credential). Otherwise built-ins use their table-declared credential variables; explicitly configured names also accept `<PROVIDER>_API_KEY`, uppercased with `-` replaced by `_`. |
 | `base_url` | string | Optional for built-ins, which use their own vendor endpoint. Custom provider names still require it. Explicit URLs override defaults; the `endpoint` provider also accepts `ENDPOINT_BASE_URL`. |
-| *any other field* | any TOML value | Passed to the declaring plugin verbatim and validated there against that plugin's own configuration schema. The product layer assigns no vendor meaning to them: for OpenAI-wire providers the plugin accepts `organization`, `project`, and `timeout_seconds`. `api_key` and `base_url` may not be repeated here, and a nested `extra` table is forbidden — configure provider fields flat. |
+| *any other field* | any TOML value | Passed to the declaring plugin verbatim and validated there against that plugin's own configuration schema. The product layer assigns no vendor meaning to them: for `providers.openai`, the plugin accepts `api = "chat_completions"` (default) or the explicit `api = "responses"` route, plus `organization`, `project`, and `timeout_seconds`. Responses mode uses the Responses endpoint only; errors never fall back to Chat Completions. `api_key` and `base_url` may not be repeated here, and a nested `extra` table is forbidden — configure provider fields flat. |
+
+When `providers.openai.api` is `"responses"`, the adapter requests reasoning
+summaries and persists the provider-issued response ID with the original output
+items, including opaque reasoning items. Follow-up turns continue with that
+authentic `previous_response_id`.
+
 
 Credentials never reach events or revisions, which carry digests only: resolved credentials are written only into the private 0600 snapshot inside the state directory. The core never writes environment-resolved keys back to the workspace; an `api_key` written explicitly in `voidcode.toml` stays where the user put it.
 

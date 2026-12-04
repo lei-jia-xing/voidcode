@@ -7,10 +7,7 @@ downward, and this facade is the single import surface for plugin registration,
 tests, and historical callers.
 
 No orchestration lives here. Public names are listed in ``__all__``; private
-names remain importable because the existing suites exercise helpers directly
-and monkeypatch the module-level output cap. The cap stays a facade attribute:
-``output`` reads it through a provider so the historical monkeypatch path still
-controls the bounded structured-output read.
+names remain importable because the existing suites exercise helpers directly.
 """
 
 from __future__ import annotations
@@ -52,7 +49,6 @@ from .constants import (
     MAX_BATCH_SIZE,
     MAX_HISTORY_EVENTS,
     MAX_OUTPUT_PAGE_BYTES,
-    MAX_STRUCTURED_OUTPUT_BYTES,
     OUTPUT_PAGE_BYTES,
     SCHEMA_VERSION,
 )
@@ -60,7 +56,6 @@ from .lifecycle import prepare_subagents_deactivation
 from .notices import _acknowledge, stage_batch_spawned, stage_task_spawned
 from .output import (
     _artifact_output_facts,
-    _configure_structured_output_cap,
     _full_output_text,
     _FullOutput,
     _output_facts,
@@ -86,7 +81,6 @@ from .state import ChildRecord, DelegationState, _store, _with_children
 from .tools import TASK_BATCH_DESCRIPTION, TASK_DESCRIPTION, TaskBatchTool, TaskTool, WaitTool
 from .uris import _agent_uri, _artifact_uri, _transcript_uri
 
-_configure_structured_output_cap(lambda: MAX_STRUCTURED_OUTPUT_BYTES)
 
 __all__ = [
     "CANCEL_REASON",
@@ -97,7 +91,6 @@ __all__ = [
     "MAX_BATCH_SIZE",
     "MAX_HISTORY_EVENTS",
     "MAX_OUTPUT_PAGE_BYTES",
-    "MAX_STRUCTURED_OUTPUT_BYTES",
     "OUTPUT_PAGE_BYTES",
     "SCHEMA_VERSION",
     "TASK_BATCH_DESCRIPTION",

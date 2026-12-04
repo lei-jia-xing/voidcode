@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -13,6 +14,13 @@ from pydantic import Field, field_validator
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_ITEMS,
+    ResourceContractError,
+    ResourceSearchRequest,
+    ResourceUnavailable,
+    ResourceUnsupported,
+)
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
@@ -44,15 +52,15 @@ _MAX_LINE_CHARS = 64 * 1024
 
 class GrepArgs(Arguments):
     pattern: str = Field(description="Text to search for; treated literally unless regex=true.")
-    path: str = Field(default=".", description="File or directory to search, relative to the workspace; defaults to workspace root.")
+    path: str = Field(default=".", description="File, directory, or searchable resource URI; defaults to workspace root.")
     regex: bool = Field(default=False, description="Treat pattern as a regular expression; defaults to false.")
     ignore_case: bool = Field(default=False, description="Match case-insensitively; defaults to false.")
-    context: int = Field(default=0, ge=0, le=100, description="Number of surrounding lines per match (max 100).")
+    context: int = Field(default=0, ge=0, le=100, description="Number of surrounding file lines per match; unavailable for resource URIs.")
     include: list[str] | None = Field(
         default=None,
-        description="Optional glob filters for files to include; matches workspace-relative paths (so '*.py' matches at any depth).",
+        description="Optional glob filters for workspace files; matches workspace-relative paths (so '*.py' matches at any depth).",
     )
-    exclude: list[str] | None = Field(default=None, description="Optional glob filters for files to exclude.")
+    exclude: list[str] | None = Field(default=None, description="Optional glob filters for workspace files.")
     include_hidden: bool = Field(
         default=True,
         description="Include hidden files and directories (name starts with '.'); defaults to true, matching glob.",
@@ -65,6 +73,7 @@ class GrepArgs(Arguments):
             "defaults to false. Global excludes are not read."
         ),
     )
+    offset: int = Field(default=1, ge=1, description="1-based matching-line cursor for result paging; defaults to 1.")
     limit: int = Field(default=MAX_MATCHES, ge=1, le=MAX_RESULT_LIMIT, description="Maximum matching lines to return; defaults to 200.")
 
     _non_empty = field_validator("pattern", "path", mode="after")(validate_non_empty)
@@ -74,14 +83,15 @@ class GrepArgs(Arguments):
 @dataclass(frozen=True, slots=True)
 class GrepResultMatch:
     file: str
-    line: int
+    line: int | None
     text: str
     columns: tuple[int, ...]
     before: tuple[tuple[int, str], ...]
     after: tuple[tuple[int, str], ...]
+    byte_offset: int | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "file": self.file,
             "line": self.line,
             "text": self.text,
@@ -89,6 +99,9 @@ class GrepResultMatch:
             "before": [{"line": number, "text": text} for number, text in self.before],
             "after": [{"line": number, "text": text} for number, text in self.after],
         }
+        if self.byte_offset is not None:
+            payload["byte_offset"] = self.byte_offset
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,9 +115,10 @@ class GrepResultBody:
     truncated: bool
     matches: tuple[GrepResultMatch, ...]
     skipped_undecodable: int = 0
+    next_offset: int | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "path": self.path,
             "pattern": self.pattern,
             "regex": self.regex,
@@ -116,6 +130,9 @@ class GrepResultBody:
             "skipped_undecodable": self.skipped_undecodable,
             "matches": [match.as_payload() for match in self.matches],
         }
+        if self.next_offset is not None:
+            payload["next_offset"] = self.next_offset
+        return payload
 
 
 class GrepTool(PydanticTool[GrepArgs]):
@@ -125,12 +142,9 @@ class GrepTool(PydanticTool[GrepArgs]):
         name="grep",
         icon=Icon(glyph="⌕"),
         description=(
-            "Search workspace files. Pattern is literal by default; set regex=true to use regular expressions, "
-            "and ignore_case=true for case-insensitive matching. Standard dependency, VCS, and build directories "
-            "(.git, node_modules, __pycache__, dist, build, target, vendor, .venv, ...) are skipped at any depth; "
-            "pass one explicitly as path to search inside it. Hidden entries are included and .gitignore is not "
-            "applied unless you ask for it, matching glob's defaults. Files that are not UTF-8 text are skipped "
-            "and reported."
+            "Search workspace files or resource URIs whose declared reader supports search. Pattern is literal by default; "
+            "set regex=true for regular expressions and ignore_case=true for case-insensitive matching. Use offset to "
+            "continue a matching-line result page. Filesystem-only context and filters are unavailable for resource URIs."
         ),
         input_schema=GrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
@@ -250,16 +264,208 @@ class GrepTool(PydanticTool[GrepArgs]):
             except StopIteration:
                 pass
 
+    @staticmethod
+    def _compile_pattern(args: GrepArgs) -> re.Pattern[str]:
+        try:
+            return re.compile(args.pattern if args.regex else re.escape(args.pattern), re.IGNORECASE if args.ignore_case else 0)
+        except re.error as exc:
+            raise_tool_diagnostic(
+                message=(
+                    "grep Validation error: pattern: invalid regex pattern "
+                    f"({exc.msg}) (received str). "
+                    "Please retry with corrected arguments that satisfy the tool schema."
+                ),
+                error_kind="tool_input_validation",
+                reason="invalid_regex",
+                retry_guidance="Retry with a valid regex pattern, or set regex=false for a literal search.",
+                details={"pattern": args.pattern, "regex_error": exc.msg},
+            )
+
+    @staticmethod
+    def _cancelled() -> ToolFailure:
+        return ToolFailure(
+            tool_name="grep",
+            error="grep search cancelled",
+            output=TextOutput("grep search cancelled", bounds=OutputBounds(partial=True)),
+            execution=ConfirmedStop(cancellation_signalled=True),
+        )
+
+    @staticmethod
+    def _success(
+        args: GrepArgs,
+        *,
+        path_display: str,
+        matches: list[GrepResultMatch],
+        truncated: bool,
+        next_offset: int | None = None,
+        skipped_undecodable: int = 0,
+    ) -> ToolSuccess[GrepResultBody]:
+        total_occurrences = sum(len(match.columns) for match in matches)
+        preview_lines: dict[tuple[str, int | None], tuple[str, tuple[int, ...]]] = {}
+        for match in matches:
+            for line_number, line_text in (*match.before, (match.line, match.text), *match.after):
+                columns = match.columns if line_number == match.line else ()
+                key = (match.file, line_number)
+                if key not in preview_lines or columns:
+                    preview_lines[key] = (line_text, columns)
+        rendered_lines = [
+            f"{file}:{line_number if line_number is not None else '-'}:{','.join(map(str, columns)) or '-'}: {text}"
+            for (file, line_number), (text, columns) in preview_lines.items()
+        ]
+        summary = f"Found {total_occurrences} match(es) for {args.pattern!r} in {path_display}"
+        if rendered_lines:
+            summary += "\n" + "\n".join(rendered_lines)
+        if skipped_undecodable:
+            summary += f"\nSkipped {skipped_undecodable} file(s) that are not UTF-8 text."
+
+        body = GrepResultBody(
+            path=path_display,
+            pattern=args.pattern,
+            regex=args.regex,
+            ignore_case=args.ignore_case,
+            context=args.context,
+            match_count=total_occurrences,
+            truncated=truncated,
+            matches=tuple(matches),
+            skipped_undecodable=skipped_undecodable,
+            next_offset=next_offset,
+        )
+        return ToolSuccess(
+            tool_name="grep",
+            output=TextOutput(summary, bounds=OutputBounds(truncated=truncated, partial=truncated)),
+            body=body,
+        )
+
+    def _search_resource(
+        self,
+        args: GrepArgs,
+        *,
+        context: ToolContext,
+        services: PluginServices,
+        pattern: re.Pattern[str],
+    ) -> ToolResult:
+        if args.context or args.include is not None or args.exclude is not None or not args.include_hidden or args.respect_gitignore:
+            raise_tool_diagnostic(
+                message="grep resource searches do not support file context or filesystem filters",
+                error_kind="tool_input_mismatch",
+                reason="resource_search_arguments_unsupported",
+                retry_guidance="Retry with only pattern, regex, ignore_case, offset, and limit for a resource URI.",
+                details={"uri": args.path},
+            )
+        try:
+            request = ResourceSearchRequest(
+                uri=args.path,
+                pattern=args.pattern,
+                regex=args.regex,
+                ignore_case=args.ignore_case,
+                offset=args.offset,
+                limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
+            )
+        except ValueError as exc:
+            raise_tool_diagnostic(
+                message=f"grep rejected resource URI {args.path}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="invalid_arguments",
+                retry_guidance="Retry with a valid resource URI and search cursor.",
+                details={"uri": args.path},
+            )
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return self._cancelled()
+        try:
+            page = services.search_resource(request)
+        except ResourceUnavailable:
+            raise_tool_diagnostic(
+                message=f"grep cannot use resource URI {args.path}: no admitted reader serves its scheme",
+                error_kind="tool_input_mismatch",
+                reason="unsupported_resource_uri",
+                retry_guidance="Retry with a resource URI whose scheme has an admitted reader.",
+                details={"uri": args.path},
+            )
+        except ResourceUnsupported as exc:
+            raise_tool_diagnostic(
+                message=f"grep cannot search resource URI {args.path}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="resource_operation_unsupported",
+                retry_guidance="Retry with a URI whose declared reader supports search.",
+                details={"uri": args.path},
+            )
+        except ResourceContractError as exc:
+            raise_tool_diagnostic(
+                message=f"grep could not use search results for {args.path}: {exc}",
+                error_kind="tool_execution_error",
+                reason="resource_contract_violation",
+                retry_guidance="The resource provider violated its SDK contract; fix the provider before retrying.",
+                details={"uri": args.path},
+            )
+        except PermissionError as exc:
+            raise_tool_diagnostic(
+                message=f"grep was denied resource URI {args.path}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="resource_access_denied",
+                retry_guidance="Retry with a resource this session may search.",
+                details={"uri": args.path},
+            )
+        except FileNotFoundError as exc:
+            raise_tool_diagnostic(
+                message=f"grep cannot resolve resource URI {args.path}: {exc}",
+                error_kind="tool_environment_error",
+                reason="target_not_found",
+                retry_guidance="Check the resource id; it may have been removed or never stored.",
+                details={"uri": args.path},
+            )
+        except CancelledError:
+            return self._cancelled()
+        except OSError as exc:
+            raise_tool_diagnostic(
+                message=f"grep failed while searching {args.path}: {exc}",
+                error_kind="tool_environment_error",
+                reason="resource_search_failed",
+                retry_guidance="Retry the search; if the failure persists, check the resource backend.",
+                details={"uri": args.path},
+            )
+        if page is None:
+            raise_tool_diagnostic(
+                message=f"grep cannot resolve resource URI {args.path}: no such resource",
+                error_kind="tool_input_mismatch",
+                reason="target_not_found",
+                retry_guidance="Check the resource id or name, then retry.",
+                details={"uri": args.path},
+            )
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return self._cancelled()
+
+        matches = [
+            GrepResultMatch(
+                file=match.uri,
+                line=match.line,
+                text=match.text,
+                columns=tuple(found.start() + 1 for found in pattern.finditer(match.text)),
+                before=(),
+                after=(),
+                byte_offset=match.byte_offset,
+            )
+            for match in page.matches
+        ]
+        return self._success(
+            args,
+            path_display=args.path,
+            matches=matches,
+            truncated=page.truncated or page.next_offset is not None,
+            next_offset=page.next_offset,
+        )
+
     @expected_failures
     def invoke_args(
         self,
         args: GrepArgs,
         *,
         context: ToolContext,
-        services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
+        services: PluginServices,
     ) -> ToolResult:
-        workspace = context.require_workspace()
+        if "://" in args.path:
+            return self._search_resource(args, context=context, services=services, pattern=self._compile_pattern(args))
 
+        workspace = context.require_workspace()
         workspace_root = workspace.resolve()
         try:
             candidate, relative_path = resolve_workspace_path(workspace, args.path)
@@ -283,24 +489,7 @@ class GrepTool(PydanticTool[GrepArgs]):
             )
 
         effective_root = candidate if is_external and candidate.is_dir() else workspace_root
-
-        try:
-            pattern = re.compile(
-                args.pattern if args.regex else re.escape(args.pattern),
-                re.IGNORECASE if args.ignore_case else 0,
-            )
-        except re.error as exc:
-            raise_tool_diagnostic(
-                message=(
-                    "grep Validation error: pattern: invalid regex pattern "
-                    f"({exc.msg}) (received str). "
-                    "Please retry with corrected arguments that satisfy the tool schema."
-                ),
-                error_kind="tool_input_validation",
-                reason="invalid_regex",
-                retry_guidance=("Retry with a valid regex pattern, or set regex=false for a literal search."),
-                details={"pattern": args.pattern, "regex_error": exc.msg},
-            )
+        pattern = self._compile_pattern(args)
         gitignore = GitIgnoreMatcher.load(effective_root) if args.respect_gitignore else None
         targets = self._iter_targets(
             candidate,
@@ -314,14 +503,20 @@ class GrepTool(PydanticTool[GrepArgs]):
 
         matches: list[GrepResultMatch] = []
         truncated = False
+        next_offset = None
+        result_index = 0
         skipped_undecodable = 0
         try:
             for target in targets:
                 file_display = str(target.resolve()) if is_external else target.relative_to(workspace_root).as_posix()
                 try:
                     for match in self._iter_matches(target, relative_path=file_display, pattern=pattern, context=args.context, invocation=context):
+                        result_index += 1
+                        if result_index < args.offset:
+                            continue
                         if len(matches) == args.limit:
                             truncated = True
+                            next_offset = args.offset + len(matches)
                             break
                         matches.append(match)
                 except UnicodeDecodeError:
@@ -338,42 +533,14 @@ class GrepTool(PydanticTool[GrepArgs]):
             )
 
         if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="grep search cancelled",
-                output=TextOutput("grep search cancelled", bounds=OutputBounds(partial=True)),
-                execution=ConfirmedStop(cancellation_signalled=True),
-            )
+            return self._cancelled()
 
-        total_occurrences = sum(len(match.columns) for match in matches)
         path_display = str(candidate.resolve()) if is_external else relative_path
-        preview_lines: dict[tuple[str, int], tuple[str, tuple[int, ...]]] = {}
-        for match in matches:
-            for line_number, line_text in (*match.before, (match.line, match.text), *match.after):
-                columns = match.columns if line_number == match.line else ()
-                key = (match.file, line_number)
-                if key not in preview_lines or columns:
-                    preview_lines[key] = (line_text, columns)
-        rendered_lines = [f"{file}:{line}:{','.join(map(str, columns)) or '-'}: {text}" for (file, line), (text, columns) in preview_lines.items()]
-        summary = f"Found {total_occurrences} match(es) for {args.pattern!r} in {path_display}"
-        if rendered_lines:
-            summary += "\n" + "\n".join(rendered_lines)
-        if skipped_undecodable:
-            summary += f"\nSkipped {skipped_undecodable} file(s) that are not UTF-8 text."
-
-        body = GrepResultBody(
-            path=path_display,
-            pattern=args.pattern,
-            regex=args.regex,
-            ignore_case=args.ignore_case,
-            context=args.context,
-            match_count=total_occurrences,
+        return self._success(
+            args,
+            path_display=path_display,
+            matches=matches,
             truncated=truncated,
-            matches=tuple(matches),
+            next_offset=next_offset,
             skipped_undecodable=skipped_undecodable,
-        )
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(summary, bounds=OutputBounds(truncated=truncated, partial=truncated)),
-            body=body,
         )

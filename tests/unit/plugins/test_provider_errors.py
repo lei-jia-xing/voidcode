@@ -78,6 +78,14 @@ def test_provider_timeout_accepts_null_and_positive_numbers(value):
     assert configs.openai.timeout_seconds == value
 
 
+@pytest.mark.parametrize("api", ["chat", "responses_api", "", None])
+def test_openai_api_protocol_is_explicit_and_strict(api):
+    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
+
+    with pytest.raises(ValueError, match="api"):
+        parse_provider_configs_payload({"openai": {"api": api}}, source="test")
+
+
 @pytest.mark.parametrize(("field", "value"), [("api_key", 123), ("base_url", False), ("ssl_verify", "false"), ("ssl_verify", 1)])
 def test_provider_config_does_not_coerce_strings_or_booleans(field, value):
     from voidcode.capabilities.providers.native.config import parse_provider_configs_payload

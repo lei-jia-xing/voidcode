@@ -1,16 +1,14 @@
-"""OpenAI Chat Completions provider facade.
+"""OpenAI native provider facade.
 
-Wire codec/response parsing lives in :mod:`openai_wire`, request serialization in
-:mod:`openai_payload`, HTTP ownership in :mod:`openai_transport`, and the stream
-loop in :mod:`openai_stream`. This module keeps the public provider/transport
-surface and the existing SDK monkeypatch seams stable.
+The Chat Completions and Responses wire codecs live in separate modules; this
+module owns API selection, provider configuration, and the shared SDK transport.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx2
 from openai import APIError as OpenAIAPIError
@@ -37,6 +35,8 @@ from ._wire_common import (
 from .config import OpenAIProviderConfig, ProviderEndpointConfig
 from .model_catalog import catalog_model_limits
 from .openai_payload import build_messages, build_payload
+from .openai_responses import build_responses_payload, decode_responses_payload, parse_responses_response
+from .openai_responses_stream import stream_responses_events
 from .openai_stream import stream_turn_events
 from .openai_transport import OpenAIHttpTransport
 from .openai_wire import OpenAIWireCodec as OpenAIWireCodec
@@ -49,7 +49,32 @@ from .provider_config import openai_wire_default_base_url
 
 
 class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
-    """OpenAI SDK transport for the Chat Completions wire protocol."""
+    """OpenAI SDK transport with an explicitly selected request API."""
+
+    def __init__(
+        self,
+        *,
+        api: Literal["chat_completions", "responses"] = "chat_completions",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        organization: str | None = None,
+        project: str | None = None,
+        auth_header: str | None = None,
+        auth_scheme: str = "bearer",
+        ssl_verify: bool | None = None,
+        http_client: httpx2.Client | None = None,
+    ) -> None:
+        super().__init__(
+            base_url=OpenAIWireCodec.normalize_base_url(base_url),
+            api_key=api_key,
+            organization=organization,
+            project=project,
+            auth_header=auth_header,
+            auth_scheme=auth_scheme,
+            ssl_verify=ssl_verify,
+            http_client=http_client,
+        )
+        self.api = api
 
     def _sdk(self) -> OpenAI:
         with self._client_lock:
@@ -73,7 +98,14 @@ class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
 
     def request(self, payload: dict[str, object], *, timeout_seconds: float) -> object:
         try:
-            result = self._sdk().chat.completions.create(**cast(Any, self._request_headers(payload)), timeout=timeout_seconds)
+            sdk = self._sdk()
+            kwargs = self._request_headers(payload)
+            if self.api == "responses":
+                result = sdk.responses.create(**cast(Any, kwargs), timeout=timeout_seconds)
+            elif self.api == "chat_completions":
+                result = sdk.chat.completions.create(**cast(Any, kwargs), timeout=timeout_seconds)
+            else:
+                raise ValueError(f"unsupported OpenAI API route: {self.api!r}")
         except OpenAIAPIError as exc:
             raise TransportError(api_error_payload(exc)) from exc
         return result
@@ -118,6 +150,9 @@ class OpenAIChatCompletionsProvider:
         """The endpoint-shaped config, ``None`` for OpenAI's own shape or no config."""
         config = self.config
         return config if isinstance(config, ProviderEndpointConfig) else None
+
+    def _uses_responses_api(self) -> bool:
+        return isinstance(self.config, OpenAIProviderConfig) and self.config.api == "responses"
 
     def _model_name(self, request: ProviderTurnRequest) -> str:
         model_name = request.model_name
@@ -164,6 +199,14 @@ class OpenAIChatCompletionsProvider:
 
     def _transport(self) -> Transport:
         if self.transport is not None:
+            if self._uses_responses_api() and getattr(self.transport, "api", None) != "responses":
+                raise ProviderExecutionError(
+                    kind="unsupported_feature",
+                    provider_name=self.name,
+                    model_name="",
+                    message="The configured Responses API requires a Responses-capable transport",
+                    retryable=False,
+                )
             return self.transport
         owned = self._owned_transport
         with owned.lock:
@@ -202,6 +245,7 @@ class OpenAIChatCompletionsProvider:
                     organization = endpoint.openai_organization
                     project = endpoint.openai_project
                 owned.value = OpenAIChatCompletionsTransport(
+                    api=openai_config.api if openai_config is not None else "chat_completions",
                     base_url=base_url,
                     api_key=None if config is None else config.api_key,
                     organization=organization,
@@ -230,6 +274,14 @@ class OpenAIChatCompletionsProvider:
                 retryable=False,
                 details={"source": "payload", "reason": "unsupported_cache_retention"},
             )
+        if self._uses_responses_api():
+            return build_responses_payload(
+                request,
+                provider_name=request.provider_name or self.name,
+                model_name=self._model_name(request),
+                extra_request_headers=self.extra_request_headers,
+                stream=stream,
+            )
         return build_payload(
             request,
             provider_name=request.provider_name or self.name,
@@ -247,9 +299,14 @@ class OpenAIChatCompletionsProvider:
         model_name = request.model_name or "unknown"
         try:
             payload = self._payload(request, stream=False)
-            response_payload = decode_response_payload(self._transport().request(payload, timeout_seconds=self._timeout()))
+            raw_response = self._transport().request(payload, timeout_seconds=self._timeout())
+            response_payload = (
+                decode_responses_payload(raw_response) if self._uses_responses_api() else decode_response_payload(raw_response)
+            )
             if response_payload.get("error") is not None or response_payload.get("type") == "error":
                 raise TransportError(response_payload)
+            if self._uses_responses_api():
+                return parse_responses_response(response_payload, request, provider_name=provider_name, model_name=model_name)
             return parse_chat_response(response_payload, request, provider_name=provider_name, model_name=model_name)
         except Exception as exc:
             raise map_openai_exception(exc, provider_name=provider_name, model_name=model_name, source="api") from exc
@@ -262,13 +319,22 @@ class OpenAIChatCompletionsProvider:
             return
         try:
             payload = self._payload(request, stream=True)
-            yield from stream_turn_events(
-                request,
-                default_provider_name=self.name,
-                transport=self._transport(),
-                payload=payload,
-                timeout_seconds=self._timeout(),
-            )
+            if self._uses_responses_api():
+                yield from stream_responses_events(
+                    request,
+                    default_provider_name=self.name,
+                    transport=self._transport(),
+                    payload=payload,
+                    timeout_seconds=self._timeout(),
+                )
+            else:
+                yield from stream_turn_events(
+                    request,
+                    default_provider_name=self.name,
+                    transport=self._transport(),
+                    payload=payload,
+                    timeout_seconds=self._timeout(),
+                )
         except Exception as exc:
             raise map_openai_exception(exc, provider_name=provider_name, model_name=model_name, source="stream") from exc
 

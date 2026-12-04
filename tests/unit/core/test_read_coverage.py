@@ -47,6 +47,11 @@ def test_canonical_path_resolves_relative_and_symlink_free_paths(tmp_path: Path)
     assert canonical_path(tmp_path, str(tmp_path / "a.txt")) == _resolved(tmp_path, "a.txt")
 
 
+def test_canonical_path_preserves_resource_uri(tmp_path: Path) -> None:
+    uri = f"artifact://{DIGEST_A}"
+    assert canonical_path(tmp_path, uri) == uri
+
+
 def _read_success(
     path: str,
     digest: str,

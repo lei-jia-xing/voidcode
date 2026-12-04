@@ -10,24 +10,25 @@
 - [x] **Provide a model-facing persistent Python `eval`, distinct from shell execution.**
   - The bundled tool is `EXECUTE`-governed and never replayed; cell source runs only in a generation-owned process, using the configured sandbox when present and running unconfined otherwise. Nested `tool(name, arguments)` requests re-enter Core with captured/current visibility intersected with the draft allowlist.
   - JSON-safe namespace values persist per session/namespace; volatile values are reported and are not restored after restart. Recovery settles interrupted cells without re-executing their source.
-- [ ] **让 URI 成为跨工具的资源身份，而不只是一条 `read` 特例。**
+- [x] **让 URI 成为跨工具的资源身份，而不只是一条 `read` 特例。**
+  - files 的 `artifact://` reader 仅对 UTF-8 文本/JSON 声明搜索；`grep` 通过 `search_resource` 分页返回原 URI 和 byte offset，结果经 durable codec replay 后仍可交给 `read`。未知 scheme、未支持操作、contract violation 和 handler error 保持不同的可见结果。
 - [ ] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
   - [x] `subagents` 提供可供客户端渲染的实时子任务状态投影（`SubagentStatusView`，含运行/审批/排队/失败状态、最近活动、已用时间 `elapsed_ms` 及 `Alt+A monitor` 入口）。
   - [x] parent→child 的 `send`、当前 run 的 `wait`/`output`、durable completion notice 与 `agent://<child>` 已形成可寻址结果闭环；残留仅剩 child 主动发起的对话协议，当前没有 SDK/Core 契约。
 - [x] **提供工作区路径补全查询。**
   - files 能力经 `workspace.path_completion` 回答路径前缀/模糊匹配，支持递归深度、默认/嵌套 `.gitignore` 与根 `.git/info/exclude` 忽略、隐藏项显式请求、确定排序与 64 KiB 结果上限；模糊模式匹配请求目录下的相对路径，便于递归命中嵌套文件；路径始终相对服务端工作区，越界符号链接不返回。插件禁用即 `QueryUnavailable`，客户端不再直接读本地文件系统。
 - [ ] **统一有限命令、后台任务与长期服务的使用和收尾体验。**
-- [ ] **增加模型可调用的结构化问答，而不滥用确认门。**
-  - Core `suspend_for_ask` 与客户端已接通，但尚无官方插件暴露通用 `ask` 工具；后续优先以单一可复用插件/Core 契约提供，避免各插件重复造轮子。
+- [x] **增加模型可调用的结构化问答，而不滥用确认门。**
+  - The bundled `ask` tool exposes the existing `AskRequestDraft` / `suspend_for_ask` contract, checks supplied artifact references before parking, and resumes with the typed answer body instead of creating a confirmation gate.
 - [ ] **扩展统一读取入口，覆盖常见工作材料而不是一律退回 shell。**
 - [ ] **把 LSP 语义重构、安全编辑和诊断连成一次可靠操作（部分完成）。**
   - `[x]` `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
   - 残留：仍需补齐端到端重构编辑协同体验，避免大改动编辑链路割裂。
-- [ ] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
+- [x] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
   - 四者已完成包化拆分；`[x]` subagents 的 spawn/output/wait outcome 投影收敛到单一 `_outcome_projection`；`[x]` goal 的 open-window 关闭收敛到 `close_open_windows`；`[x]` todo clear 与普通 mutation 共用 `_commit_state` CAS，reminder policy 拒绝另一种状态机的字段。
   - `[x]` `todo.update` 保留稳定 `task_id` 直到 mutation 边界，重复内容不再误选；`todo.clear`/`add`/`update` 移除永远不会触发的 Core retry 声明，保留内部 CAS 重试并补 clear 冲突测试。
   - `[x]` goal creation 共用 `build_goal_state`；workflows cancellation 复用 `_settled_open_nodes`，run/node result paging 共用 `_stored_result_page`。
-  - 残留：goal finite-budget remainder helper、workflows whole-artifact read helper，以及仅供测试 monkeypatch 的 facade 导出。
+  - [x] 移除仅供测试 monkeypatch 的 facade cap/limit 导出与写入转发；相关测试直接 patch 所属实现模块，保留公开 helper 与 package constants。
 
 ## P0/P1：安全、正确性与能力缺口
 
@@ -46,7 +47,7 @@
   - `[x]` MCP 已移除 overloaded `mcp` tool：`mcp_discover` 受治理发现后，远端 tools 直接投影为 `mcp__<server>__<tool>`；resources 保留 list/read/templates 明确工具，prompts 走 `/mcp prompts` 与 `/mcp prompt` 命令。
   - `[x]` 全部发现走有界分页，prompt 参数严格校验，text/blob/media 投影与取消/in-flight 边界统一；连接/缓存按 `(session, server)` 隔离，tools/prompts `list_changed` 同步失效缓存，resources/templates 每次重新发现。
   - Core 新增通用 passive `tool_source` 契约与每轮 pinned effective catalog，动态工具携带 target/definition digest，审批恢复拒绝变更后的 binding（见 `plugins/mcp/README.md`）。
-- [ ] **收敛 Provider 适配器重复实现并补齐现代特性。**
+- [x] **收敛 Provider 适配器重复实现并补齐现代特性。**
   - [x] 消除 `openai_native.py` 与 `anthropic_native.py` 重复的 `_tool_maps` 及重复 `_MAX_TOOL_NAME_LENGTH` 常量（已收敛至 `_wire_common.py` 的 `tool_name_maps` 与 `_MAX_TOOL_NAME_LENGTH`）。
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。
-  - 残留：`openai_native.py` 补充 OpenAI Responses API 支持（推理摘要与状态化推理）。
+- [x] 补齐 `openai_native.py` 的 OpenAI Responses API（推理摘要与状态化推理）：通过显式 `providers.openai.api = "responses"` 路由，保留 Chat Completions 默认行为。

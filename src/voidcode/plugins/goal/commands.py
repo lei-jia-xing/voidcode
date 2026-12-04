@@ -22,7 +22,7 @@ from .budget import _apply_budget, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
 from .creation import build_goal_state
 from .objective import read_full_objective, spill_objective_if_needed
-from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _store, close_open_windows, unbound_run_id
+from .state import VALID_GOAL_STATUSES, ActiveWindow, GoalState, _finite_budget_remainder, _store, close_open_windows, unbound_run_id
 from .views import GoalFormView
 
 
@@ -358,8 +358,8 @@ class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
                         status="error",
                         error="Cannot set finite budget on an active goal with no open accounting window; pause and resume the goal",
                     )
-                remaining = new_budget - closed_spend
-                if remaining <= 0:
+                remaining = _finite_budget_remainder(new_budget, closed_spend)
+                if remaining == 0:
                     return CommandResult(
                         status="error",
                         error=(
@@ -512,7 +512,7 @@ class GoalResumeCommand(PydanticCommand[_GoalActionArgs]):
                         "uncap with goal.edit token_budget=null or create a new goal"
                     ),
                 )
-            remaining_limit = max(0, goal.token_budget - closed_spend)
+            remaining_limit = _finite_budget_remainder(goal.token_budget, closed_spend)
             if remaining_limit == 0:
                 return CommandResult(
                     status="error",

@@ -1,8 +1,7 @@
-"""Bounded ingress and rendering limits shared by the todo plugin modules.
+"""Shared bounded ingress and rendering limits for the todo plugin.
 
-These names are also re-exported from :mod:`voidcode.plugins.todo.todo_plugin`
-so existing callers and tests keep patching the documented facade path. The
-facade forwards those writes here; consumers must read this module at call time.
+Consumers read this module at call time, so tests can patch the owning limits
+directly without routing writes through facade aliases.
 """
 
 from __future__ import annotations

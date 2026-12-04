@@ -25,7 +25,8 @@ def _start_guidance(process_id: str) -> str:
     resource_uri = f"proc://{process_id}"
     return (
         f"Read {resource_uri} for status and stdout, or {resource_uri}/stderr for stderr; "
-        "use background_process with op=logs, send, or stop for line paging and process control."
+        "use background_process with op=wait (timeout_seconds 1-30) to await exit, "
+        "op=logs to page output, op=send for stdin, or op=stop to terminate the process group."
     )
 
 

@@ -26,6 +26,7 @@ from voidcode.capabilities.exec.background_process import (
     BackgroundProcessSendBody,
     BackgroundProcessStartBody,
     BackgroundProcessStopBody,
+    BackgroundProcessWaitBody,
 )
 from voidcode.capabilities.exec.process_reader import read_process_resource
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
@@ -260,6 +261,24 @@ def _invoke(arguments: Mapping[str, object], tmp_path: Path, services: _FakeServ
     )
 
 
+def _freeze_wait_clock(monkeypatch, *, poll_seconds: float) -> None:
+    from voidcode.capabilities.exec import background_process, background_scan
+
+    current = 0.0
+
+    def monotonic() -> float:
+        return current
+
+    def sleep(seconds: float) -> None:
+        nonlocal current
+        current += seconds
+
+    monkeypatch.setattr(background_process, "_PROCESS_POLL_SECONDS", poll_seconds)
+    monkeypatch.setattr(background_scan.time, "monotonic", monotonic)
+    monkeypatch.setattr(background_scan.time, "sleep", sleep)
+
+
+
 def test_the_plugin_registers_both_tools() -> None:
     definitions = {tool.definition.name: tool.definition for tool in create_plugin({}).tools}
 
@@ -280,6 +299,11 @@ def test_the_plugin_registers_both_tools() -> None:
         ({"op": "start"}, False),
         ({"op": "ps"}, True),
         ({"op": "ps", "process_id": "proc-1"}, False),
+        ({"op": "wait", "process_id": "proc-1", "timeout_seconds": 1}, True),
+        ({"op": "wait", "process_id": "proc-1", "timeout_seconds": 30}, True),
+        ({"op": "wait", "process_id": "proc-1", "timeout_seconds": 0}, False),
+        ({"op": "wait", "process_id": "proc-1", "timeout_seconds": 31}, False),
+        ({"op": "wait", "process_id": "proc-1"}, False),
         ({"op": "logs", "process_id": "proc-1"}, True),
         ({"op": "logs", "process_id": "proc-1", "stream": "stderr", "offset": 10, "limit": 500}, True),
         ({"op": "logs", "process_id": "proc-1", "stream": "sideways"}, False),
@@ -329,7 +353,8 @@ def test_start_launches_the_workspace_shell_and_persists_the_identity(tmp_path: 
     assert body.exit_code is None
     guidance = (
         f"Read proc://{handle.process_id} for status and stdout, or proc://{handle.process_id}/stderr for stderr; "
-        "use background_process with op=logs, send, or stop for line paging and process control."
+        "use background_process with op=wait (timeout_seconds 1-30) to await exit, "
+        "op=logs to page output, op=send for stdin, or op=stop to terminate the process group."
     )
     assert body.guidance == guidance
     started = f"Started background process {handle.process_id} (pid={handle.pid}) for command: python -m http.server."
@@ -415,6 +440,102 @@ def test_start_reports_a_process_that_exited_before_readiness(tmp_path: Path) ->
     assert record["exit_code"] == 3
     # The identity was written before the wait, and the confirmed exit written after it.
     assert [call["expected_version"] for call in services.spawns_of("replace_state")] == [0, 1]
+
+
+def test_wait_returns_the_final_exit_code(tmp_path: Path, monkeypatch) -> None:
+    handle = _handle("proc-wait-complete", pid=12)
+
+    class ExitWhenPolled(_FakeServices):
+        def list_processes(self) -> tuple[ProcessHandle, ...]:
+            processes = super().list_processes()
+            if len(self.spawns_of("list_processes")) == 2:
+                self.handles = [replace(process, running=False, exit_code=7) for process in self.handles]
+                return tuple(self.handles)
+            return processes
+
+    services = ExitWhenPolled(handles=[handle], state=_state(_persisted(handle)))
+    _freeze_wait_clock(monkeypatch, poll_seconds=0)
+
+    result = _invoke({"op": "wait", "process_id": handle.process_id, "timeout_seconds": 5}, tmp_path, services)
+
+    assert isinstance(result, ToolSuccess)
+    body = result.body
+    assert isinstance(body, BackgroundProcessWaitBody)
+    assert body.status == "completed"
+    assert body.exit_code == 7
+    assert result.output.text == f"Background process {handle.process_id} exited with code 7."
+    assert services.state["processes"][handle.process_id]["state"] == "exited"
+    assert services.state["processes"][handle.process_id]["exit_code"] == 7
+    assert "cancel_process" not in services.names()
+
+
+def test_wait_timeout_leaves_process_available_to_logs_and_stop(tmp_path: Path, monkeypatch) -> None:
+    handle = _handle("proc-wait-timeout", pid=13)
+    services = _FakeServices(
+        handles=[handle],
+        logs={("proc-wait-timeout", "stdout"): b"still working\n"},
+        state=_state(_persisted(handle)),
+    )
+    _freeze_wait_clock(monkeypatch, poll_seconds=0.5)
+
+    waited = _invoke({"op": "wait", "process_id": handle.process_id, "timeout_seconds": 1}, tmp_path, services)
+
+    assert isinstance(waited, ToolSuccess)
+    wait_body = waited.body
+    assert isinstance(wait_body, BackgroundProcessWaitBody)
+    assert wait_body.status == "timed_out"
+    assert wait_body.exit_code is None
+    assert "timed out after 1s" in waited.output.text
+    assert "still running" in waited.output.text
+    assert "cancel_process" not in services.names()
+
+    logs = _invoke({"op": "logs", "process_id": handle.process_id, "stream": "stdout"}, tmp_path, services)
+    assert isinstance(logs, ToolSuccess)
+    assert isinstance(logs.body, BackgroundProcessLogsBody)
+    assert logs.body.running is True
+    assert logs.body.stdout == "still working\n"
+
+    stopped = _invoke({"op": "stop", "process_id": handle.process_id}, tmp_path, services)
+    assert isinstance(stopped, ToolSuccess)
+    assert isinstance(stopped.body, BackgroundProcessStopBody)
+    assert stopped.body.state == "exited"
+    assert services.call("cancel_process")["process_id"] == handle.process_id
+
+
+def test_wait_cancellation_does_not_stop_the_process(tmp_path: Path, monkeypatch) -> None:
+    handle = _handle("proc-wait-cancelled", pid=14)
+    signal = _AbortSignal()
+
+    class CancelDuringPoll(_FakeServices):
+        def list_processes(self) -> tuple[ProcessHandle, ...]:
+            processes = super().list_processes()
+            if len(self.spawns_of("list_processes")) == 2:
+                signal.cancel()
+            return processes
+
+    services = CancelDuringPoll(handles=[handle], state=_state(_persisted(handle)))
+    _freeze_wait_clock(monkeypatch, poll_seconds=0)
+
+    result = _invoke(
+        {"op": "wait", "process_id": handle.process_id, "timeout_seconds": 5},
+        tmp_path,
+        services,
+        abort_signal=signal,
+    )
+
+    assert isinstance(result, ToolFailure)
+    body = result.body
+    assert isinstance(body, BackgroundProcessWaitBody)
+    assert body.status == "cancelled"
+    assert body.exit_code is None
+    assert result.diagnostics is not None
+    assert result.diagnostics.kind == "tool_cancelled"
+    assert result.diagnostics.details["reason"] == "wait_cancelled"
+    assert result.execution is not None
+    assert isinstance(result.execution, ConfirmedStop)
+    assert result.execution.cancellation_signalled is True
+    assert "cancel_process" not in services.names()
+    assert services.spawn_handle.running is True
 
 
 def test_start_of_a_cancelled_call_launches_nothing(tmp_path: Path) -> None:
@@ -1102,6 +1223,19 @@ def test_stop_of_an_id_this_host_does_not_supervise_is_externally_managed(tmp_pa
     assert services.names() == ["get_state", "list_processes"]
 
 
+
+def test_wait_of_an_id_this_host_does_not_supervise_is_externally_managed(tmp_path: Path) -> None:
+    gone = _handle("proc-wait-gone", pid=42)
+    services = _FakeServices(state=_state(_persisted(gone, description="watcher", command="watch")))
+
+    result = _invoke({"op": "wait", "process_id": gone.process_id, "timeout_seconds": 1}, tmp_path, services)
+
+    assert isinstance(result, ToolFailure)
+    assert "externally managed" in result.error
+    assert isinstance(result.body, BackgroundProcessExternalBody)
+    assert services.names() == ["get_state", "list_processes"]
+
+
 def test_stop_reports_an_unconfirmed_stop_as_a_failure(tmp_path: Path) -> None:
     handle = _handle("proc-stubborn", pid=51)
     services = _FakeServices(handles=[handle], state=_state(_persisted(handle)), cancel_result=False)
@@ -1122,6 +1256,7 @@ def test_stop_reports_an_unconfirmed_stop_as_a_failure(tmp_path: Path) -> None:
         {"op": "logs", "process_id": "proc-missing"},
         {"op": "send", "process_id": "proc-missing", "input": "hi"},
         {"op": "stop", "process_id": "proc-missing"},
+        {"op": "wait", "process_id": "proc-missing", "timeout_seconds": 1},
     ],
 )
 def test_an_unknown_process_id_fails_clearly(tmp_path: Path, arguments: Mapping[str, object]) -> None:
@@ -1136,12 +1271,31 @@ def test_an_unknown_process_id_fails_clearly(tmp_path: Path, arguments: Mapping[
     assert services.names() == ["get_state", "list_processes"]
 
 
+def test_wait_does_not_expose_a_foreign_session_record(tmp_path: Path) -> None:
+    foreign = _handle("proc-foreign-wait", pid=43)
+    services = _FakeServices(state=_state(_persisted(foreign, origin_session_id="other-session")))
+
+    result = _invoke({"op": "wait", "process_id": foreign.process_id, "timeout_seconds": 1}, tmp_path, services)
+
+    assert isinstance(result, ToolFailure)
+    assert result.error == f"unknown background process: {foreign.process_id}"
+    assert result.diagnostics is not None
+    assert result.diagnostics.details["reason"] == "unknown_process_id"
+    assert services.names() == ["get_state"]
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
         {"op": "restart"},
         {"op": "start", "command": "serve", "ready_timeout": True},
         {"op": "start", "command": "serve", "ready_timeout": "5"},
+        {"op": "wait", "process_id": "proc-1", "timeout_seconds": True},
+        {"op": "wait", "process_id": "proc-1", "timeout_seconds": "5"},
+        {"op": "wait", "process_id": "proc-1", "timeout_seconds": 1.0},
+        {"op": "wait", "process_id": "proc-1", "timeout_seconds": 31},
+        {"op": "wait", "process_id": "proc-1"},
+        {"op": "wait", "timeout_seconds": 1},
         {"op": "logs", "process_id": "proc-1", "offset": 1.0},
         {"op": "logs", "process_id": "proc-1", "limit": "5"},
         {"op": "send", "process_id": "proc-1", "input": "quit", "newline": "false"},
@@ -1216,7 +1370,7 @@ def test_readiness_finds_utf8_pattern_after_multiple_byte_pages(tmp_path, monkey
     from voidcode.capabilities.exec import background_process
 
     monkeypatch.setattr(background_process, "_LOG_PAGE_BYTES", 2)
-    monkeypatch.setattr(background_process, "_READY_POLL_SECONDS", 0)
+    monkeypatch.setattr(background_process, "_PROCESS_POLL_SECONDS", 0)
     services = _FakeServices(logs={"stdout": "boot\n就绪\n".encode()}, spawn_running=running, spawn_exit_code=None if running else 0)
     result = _invoke({"op": "start", "command": "serve", "ready_pattern": "就绪", "ready_timeout": 1}, tmp_path, services)
     assert result.body.ready is True

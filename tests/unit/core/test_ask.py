@@ -883,3 +883,31 @@ def test_resume_refuses_ask_parked_session(tmp_path: Path) -> None:
                 if event.event_type == EventType.TOOL_INTENT and event.payload["call"]["tool_name"] == "ask_probe"
             ]
             assert len(intents) == 1
+
+
+def test_bundled_ask_tool_round_trips_structured_answer(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "ask", title="Pick", questions=_questions("bundled"))), _turn(output="done")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            parked = core.run("ask me", session_id="s")
+
+            assert parked.status == "waiting"
+            assert parked.pending_ask is not None
+            request = AskRequest.from_payload(parked.pending_ask["request"])
+            assert request.owner == "ask"
+            assert request.title == "Pick"
+
+            answered = core.answer_ask(
+                "s",
+                request.request_id,
+                {"q1": "hello", "n": 3, "tags": ["a", "b"]},
+                expected_revision=core.revision_id,
+            )
+            assert answered.status == "completed", answered
+            completed = _completions(core, "s")
+            assert len(completed) == 1
+            result = decode_tool_result(completed[0].payload["result"])
+            assert isinstance(result, ToolSuccess)
+            assert result.body is not None
+            assert result.body.as_payload() == {"answers": {"q1": "hello", "n": 3, "tags": ["a", "b"]}, "status": "answered"}
