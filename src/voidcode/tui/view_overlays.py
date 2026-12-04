@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 
 from rich.panel import Panel
 from rich.syntax import Syntax
@@ -277,6 +278,20 @@ class InteractiveChoices:
         if max_rows is not None and len(rows) > max_rows:
             rows = rows[: max_rows - 1] + [rows[-1]]
         return rows
+
+
+class InteractiveModelPicker(InteractiveChoices):
+    """Local model selection, not a plugin command action."""
+
+    def __init__(self, *, revision_id: str) -> None:
+        super().__init__(ChoicesViewData(options=(), action="tui.select_model"), revision_id=revision_id, title="Loading model catalog…")
+
+    def populate(self, models: tuple[str, ...], *, current: str) -> None:
+        self.title = "Choose a model"
+        options = tuple(ChoiceOption(id=model, label=f"{model} [current]" if model == current else model) for model in models)
+        self.update_view(replace(self.view, options=options))
+        if not self.filter and current in models:
+            self.selected_index = models.index(current)
 
 
 class InteractiveConfirmation:

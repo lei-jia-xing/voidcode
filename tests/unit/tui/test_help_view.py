@@ -165,7 +165,7 @@ def test_help_indents_subcommands_under_their_primary_root() -> None:
 def test_help_columns_are_group_local_at_120() -> None:
     """A long command in one group must not push another group's descriptions right."""
     descriptors = (
-        _descriptor("help", "core", "Show available commands and documentation."),
+        _descriptor("show", "core", "Show available state."),
         _descriptor("status", "core", "Show workspace status."),
         _descriptor(
             "shell",
@@ -185,12 +185,12 @@ def test_help_columns_are_group_local_at_120() -> None:
     )
     rows = _rows(120, descriptors)
     assert all(visible_width(row) <= 120 for row in rows)
-    help_row = next(row for row in rows if "/help" in row)
+    show_row = next(row for row in rows if "/show" in row)
     shell_row = next(row for row in rows if "Run a shell command" in row)
-    help_column = help_row.index("Show available")
+    show_column = show_row.index("Show available")
     shell_column = shell_row.index("Run a shell command")
-    assert help_column < 60
-    assert shell_column != help_column
+    assert show_column < 60
+    assert shell_column != show_column
     assert any(row.strip().startswith("/plugin extremely_long") for row in rows)
     assert any(row.strip() == "A long dotted command name." for row in rows)
 
@@ -223,7 +223,7 @@ def test_plugin_text_is_escaped_and_local_controls_are_listed() -> None:
     assert "\x1b" not in text
     assert "\\x1b[31mX" in text
     for control in TUI_CONTROLS:
-        assert f"/tui {control.usage}" in text
+        assert f"/{control.usage}" in text
 
 
 def test_shortcut_conflicts_are_explicit() -> None:

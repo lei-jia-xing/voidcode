@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
-from voidcode.config import CONFIG_FILE_NAME, ModelField, update_model_section
+from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
+from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.client import SessionClient
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
@@ -28,6 +29,7 @@ from .events import (
     LiveInputReadyEvent,
     LiveViewsFailedEvent,
     LiveViewsLoadedEvent,
+    ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
     PathCompletionEvent,
     SessionCreatedEvent,
@@ -37,6 +39,7 @@ from .events import (
     ViewsFailedEvent,
     ViewsLoadedEvent,
 )
+from .views import InteractiveModelPicker
 
 
 class _ClientQueryTransport:
@@ -148,6 +151,18 @@ def withdraw_followup(
     except Exception as exc:
         return FollowupWithdrawFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return FollowupWithdrawnEvent(receipt=receipt, session_id=session_id, generation=generation)
+
+
+def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, session_id: str, generation: int) -> ModelChoicesLoadedEvent:
+    """Read only the packaged catalog for providers that the live config resolves."""
+    try:
+        config = load_config(workspace, allow_missing=True)
+        entry = config.plugins.get("providers")
+        providers = resolve_providers(config) if entry is None or (entry.enabled and entry.path is None) else {}
+        models = tuple(f"{provider}/{model}" for provider in providers for model in static_catalog_model_ids(provider))
+    except (OSError, ValueError) as exc:
+        return ModelChoicesLoadedEvent(picker=picker, error=str(exc), session_id=session_id, generation=generation)
+    return ModelChoicesLoadedEvent(picker=picker, models=models, session_id=session_id, generation=generation)
 
 
 def _rollback_model_config(config_path: Path, previous_bytes: bytes | None, written_bytes: bytes | None) -> str | None:

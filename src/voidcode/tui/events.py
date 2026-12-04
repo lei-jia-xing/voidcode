@@ -28,7 +28,7 @@ from .attachments import PendingImage
 from .formatting import NoticeTone
 from .gates import ApprovalGate
 from .term import TerminalKittyReply
-from .views import InteractiveAsk, InteractiveChoices, InteractiveConfirmation, InteractiveForm, InteractiveMarkdown
+from .views import InteractiveAsk, InteractiveChoices, InteractiveConfirmation, InteractiveForm, InteractiveMarkdown, InteractiveModelPicker
 
 
 class AbortToken:
@@ -328,6 +328,13 @@ class LiveViewsFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ModelChoicesLoadedEvent(TuiEvent):
+    picker: InteractiveModelPicker
+    models: tuple[str, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ModelSwitchDoneEvent(TuiEvent):
     ok: bool
     revision: str = ""
@@ -422,6 +429,7 @@ type TuiFrame = (
     | ViewsFailedEvent
     | LiveViewsLoadedEvent
     | LiveViewsFailedEvent
+    | ModelChoicesLoadedEvent
     | ModelSwitchDoneEvent
     | ArtifactPageEvent
     | ArtifactErrorEvent

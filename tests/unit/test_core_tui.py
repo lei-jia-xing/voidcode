@@ -953,43 +953,8 @@ def test_durable_gates_survive_automatic_view_refresh() -> None:
     assert any("Apply goal?" in row for row in terminal.frames[-1]), terminal.frames[-1]
 
 
-def test_core_help_receipt_renders_multiline_and_clears_dispatching() -> None:
-    """Bare /help is the core command; its direct receipt must become the visible list."""
-    from voidcode.tui.terminal_app import CoreTuiApp
-
-    catalog = [
-        CommandDescriptor(
-            name="help",
-            owner="core",
-            description="Show available commands and documentation",
-            argument_schema={"type": "object", "properties": {}},
-            effects=(ToolEffect.READ,),
-        )
-    ]
-    client = _CommandClient(
-        catalog=catalog,
-        results={
-            "help": CommandResult(
-                status="ok",
-                output="Available commands:\n  /status — Show core and workspace status",
-                data={"commands": [{"name": "status"}]},
-            )
-        },
-    )
-    terminal = _StubTerminal()
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
-
-    app._dispatch_slash_command("/help")
-    assert app.status_line == "Dispatching /help..."
-    _drain_until(app, terminal, "Available commands:")
-    assert any("/status" in row for row in terminal.committed), terminal.committed
-    assert all("\\x0a" not in row for row in terminal.committed), terminal.committed
-    assert app.status_line == ""
-    assert [entry[1] for entry in client.invoked] == ["help"]
-
-
-def test_core_help_receipt_renders_catalog_help_screen() -> None:
-    """A real help receipt carries the catalog; the TUI renders grouped usage, not its text."""
+def test_slash_help_renders_the_displayed_catalog_without_dispatching() -> None:
+    """One local help screen uses the same catalog as completion and dispatch."""
     from voidcode.tui.terminal_app import CoreTuiApp
 
     commands = [
@@ -1026,16 +991,12 @@ def test_core_help_receipt_renders_catalog_help_screen() -> None:
             default_shortcut="alt+a",
         ),
     ]
-    catalog = CommandCatalog(revision_id="rev-12345678", commands=tuple(commands))
-    client = _CommandClient(
-        catalog=commands,
-        results={"help": CommandResult(status="ok", output="legacy text", data=catalog.as_payload())},
-    )
+    client = _CommandClient(catalog=commands, results={})
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)
 
     app._dispatch_slash_command("/help")
-    _drain_until(app, terminal, "VoidCode commands")
+    assert client.invoked == []
     import re
 
     text = "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in terminal.committed)
@@ -1043,15 +1004,9 @@ def test_core_help_receipt_renders_catalog_help_screen() -> None:
     assert "/goal set <objective> [token_budget]" in text
     assert "alt+a" in text
     assert "/monitor" not in text
-    assert "legacy text" not in text
-
-    from voidcode.tui.term import visible_width
-
-    for width in (40, 80, 120):
-        terminal.width = terminal.content_width = width
-        rows = app._help_receipt_rows(CommandResult(status="ok", output="legacy text", data=catalog.as_payload()))
-        assert rows is not None
-        assert all(visible_width(row) <= width for row in rows), (width, [(row, visible_width(row)) for row in rows if visible_width(row) > width])
+    assert text.count("/help") == 1
+    assert "/session [id]" in text
+    assert "/model [provider/model]" in text
 
 
 def test_core_data_receipt_preserves_empty_mapping_and_falsy_values() -> None:
@@ -2056,7 +2011,7 @@ def test_bang_syntax_is_the_only_user_shell_entry_and_help_hides_it() -> None:
     assert any("Unknown command" in row for row in terminal.committed), terminal.committed
 
     terminal.committed.clear()
-    app._dispatch_slash_command("/tui help")
+    app._dispatch_slash_command("/help")
     assert any("/goal set" in row for row in terminal.committed), terminal.committed
     assert not any("/shell" in row for row in terminal.committed), terminal.committed
     assert not any("goal.set" in row for row in terminal.committed), terminal.committed
@@ -2394,6 +2349,10 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
         def list_sessions(self, limit: int = 100) -> list[SessionRow]:
             return list(self._sessions)
 
+        def command_catalog(self) -> CommandCatalog:
+            shadow = CommandDescriptor(name="other", owner="plugin", description="Other", client_syntax="/session")
+            return CommandCatalog(revision_id="rev-1", commands=(shadow,))
+
     s1 = _session_row("s1-abcde", status="idle", turn=1)
     s2 = _session_row("s2-fghij", status="running", turn=2)
     client = _SessionsClient([s1, s2])
@@ -2403,8 +2362,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
     switched: list[str] = []
     monkeypatch.setattr(app, "_switch_session", lambda target: switched.append(target))
 
-    # 1. /tui sessions mounts InteractiveChoices with sessions list
-    app._dispatch_slash_command("/tui sessions")
+    app._dispatch_slash_command("/session")
     _settle_async(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert app.active_overlay.title == "Active Sessions"
@@ -2421,7 +2379,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
     assert switched == []
 
     # 3. Selecting the current session dismisses overlay without switching
-    app._dispatch_slash_command("/tui sessions")
+    app._dispatch_slash_command("/session")
     _settle_async(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert app.active_overlay.selected_index == 0
@@ -2430,7 +2388,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
     assert switched == []
 
     # 4. Selecting a different session calls _switch_session
-    app._dispatch_slash_command("/tui sessions")
+    app._dispatch_slash_command("/session")
     _settle_async(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     app._handle_overlay_key(Key("down"))
@@ -2441,7 +2399,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
 
     # 5. Empty session list commits warning without overlay
     empty_app = CoreTuiApp(_SessionsClient([]), session_id="s1", terminal=_StubTerminal())  # type: ignore[arg-type]
-    empty_app._dispatch_slash_command("/tui sessions")
+    empty_app._dispatch_slash_command("/session")
     _settle_async(empty_app)
     assert empty_app.active_overlay is None
     assert any("No active sessions." in row for row in empty_app.terminal.committed)

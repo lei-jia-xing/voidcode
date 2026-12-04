@@ -115,7 +115,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `web` | `web_search` (multi-backend), `web_fetch` page snapshots, `web://` resource reader |
 | `lsp` | `lsp` tool and `/lsp` command |
 | `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
-| `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/model` and `/providers` panels |
+| `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/providers` and `/providers models` panels |
 | `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `plan` | `/plan`, `/plan off`, `/plan status`; overlay-backed read-only collaboration mode |
 | `skills` | `skill://` reader (loaded through the `read` tool), `/skills`, `/skills show`, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
@@ -186,7 +186,7 @@ declares `read`+`execute` and flows through the existing approval/read-only gate
 ## Client Surfaces
 
 - **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
-- **TUI**: inline scrollback with a commit-once ledger; local controls (`/tui help|sessions|session|new|views|cancel|quit`) that never shadow an admitted command.
+- **TUI**: inline scrollback with a commit-once ledger; direct local controls such as `/model`, `/session`, and `/new`. Admitted commands use their catalog paths; exact conflicts keep the local control.
 - **WebSocket RPC**: the generic `/api` contract — see [`contracts/client-transport.md`](./contracts/client-transport.md).
 
 ## State Directory

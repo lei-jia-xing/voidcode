@@ -49,6 +49,7 @@ from .events import (
     LiveInputReadyEvent,
     LiveViewsFailedEvent,
     LiveViewsLoadedEvent,
+    ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
     NoticeEvent,
     PathCompletionEvent,
@@ -68,7 +69,7 @@ from .events import (
     ViewsLoadedEvent,
     WakeEvent,
 )
-from .formatting import notice_row, prefixed_rows, safe
+from .formatting import command_result_rows, model_segment, notice_row, prefixed_rows, safe
 from .gates import ApprovalRequested, ConfirmationGate, ConfirmationRequested, GateDecided
 from .stream_handlers import handle_stream_event
 from .views import InteractiveChoices, InteractiveConfirmation, InteractiveForm, InteractiveMarkdown, render_plugin_view
@@ -183,6 +184,8 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_live_views_loaded(app, frame, rows_to_commit)
             case LiveViewsFailedEvent():
                 _handle_live_views_failed(app, frame, rows_to_commit)
+            case ModelChoicesLoadedEvent():
+                _handle_model_choices_loaded(app, frame, rows_to_commit)
             case ModelSwitchDoneEvent():
                 _handle_model_switch_done(app, frame, rows_to_commit)
             case ArtifactPageEvent():
@@ -204,10 +207,6 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
     if rows_to_commit:
         app.terminal.commit_rows(rows_to_commit)
     return processed
-
-
-def _handle_wake(_app: CoreTuiApp, _frame: WakeEvent, _rows: list[str]) -> None:
-    return
 
 
 def _handle_input(app: CoreTuiApp, frame: InputEvent, _rows: list[str]) -> None:
@@ -314,7 +313,7 @@ def _handle_command_done(app: CoreTuiApp, frame: CommandDoneEvent, rows: list[st
     if frame.status in ("ok", "error") and not fenced and not gate_open:
         app.status_line = ""
     if frame.result is not None:
-        rows.extend(app._command_receipt_rows(frame.name, frame.result))
+        rows.extend(command_result_rows(frame.name, frame.result, app.styles, app.terminal.width))
 
 
 def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, rows: list[str]) -> None:
@@ -606,6 +605,21 @@ def _handle_live_views_failed(app: CoreTuiApp, frame: LiveViewsFailedEvent, rows
         app._live_views_refresh_at = time.monotonic() + 2.0
     else:
         app._live_views_refresh_at = 0.0
+
+
+def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent, rows: list[str]) -> None:
+    if frame.picker is not app.active_overlay:
+        return
+    if frame.error is None and frame.models:
+        current = model_segment(app.upgrade.model if app.upgrade is not None else None)
+        frame.picker.populate(frame.models, current=current)
+        return
+    if frame.error is not None:
+        rows.extend(prefixed_rows("Cannot load model catalog:", frame.error, app.styles, slot="error"))
+    else:
+        rows.append(app.styles.fg("warning", "No shipped models for configured providers. Use /model <provider/model> for a custom model."))
+    app._overlays.clear_active()
+    app._present_queued_confirmation()
 
 
 def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows: list[str]) -> None:

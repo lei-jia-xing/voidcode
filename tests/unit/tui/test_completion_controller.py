@@ -92,7 +92,7 @@ def test_builtin_tui_controls_complete_even_without_an_available_catalog(monkeyp
         ensured.append("ensure")
         return CompletionCatalog(revision="", commands=())
 
-    composer.set_text("/tui v")
+    composer.set_text("/vi")
     controller.sync(
         catalog=CompletionCatalog(revision="", commands=()),
         ensure_catalog=ensure,
@@ -100,7 +100,7 @@ def test_builtin_tui_controls_complete_even_without_an_available_catalog(monkeyp
         generation=0,
     )
     assert ensured == ["ensure"]
-    assert composer.completion == ("/tui views",)
+    assert composer.completion == ("/views",)
 
 
 def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) -> None:
@@ -118,7 +118,8 @@ def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) ->
     composer.set_text("/")
     controller.sync(catalog=CompletionCatalog(revision="", commands=()), ensure_catalog=ensure, session_id="s1", generation=0)
     assert ensured == ["ensure"]
-    assert composer.completion == ("/tui",)
+    assert {"/model", "/session", "/help"} <= set(composer.completion)
+    assert "/tui" not in composer.completion
 
 
 def test_dismissed_popup_clears_without_touching_the_draft(monkeypatch: Any) -> None:

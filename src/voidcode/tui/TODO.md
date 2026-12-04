@@ -35,8 +35,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **接通模型交互式问答（`ask`）浮层。**
   - `InteractiveAsk` 浮层完整支持表单文本输入与多选项切换（Space/x 切换，Enter 提交，Esc 取消），`stream_handlers.py` 与 `terminal_app.py` 完整接通 `core.ask_requested`、`pending_ask` 以及 `answer_ask` / `cancel_ask` 客户端方法。
 - [x] **支持在 Composer 中附加/粘贴图片（`ImageAttachment`）。**
-  - `Alt+I`/`/tui attach <path> [path...]` 通过输入行或命令行附加本地图片且不触碰草稿/光标；扩展名与魔数必须一致（PNG/JPEG/GIF/WebP），单图 ≤2 MiB、合计 ≤2 MiB、最多 4 张，违规在 transcript 明示。
-  - `Alt+V`/`/tui image` 异步读取系统剪贴板：仅在 `wl-paste`/`xclip` 声明的 image target 或单一 `text/uri-list` 本地图片 URI 上读取，普通文本剪贴板绝不回退为文件路径；不可用时明示 `Clipboard image unavailable`。`Alt+R`/`/tui detach [index|all]` 移除待发图片，输入框上方逐项显示名称、类型、大小与移除入口。
+  - `Alt+I`/`/attach <path> [path...]` 通过输入行或命令行附加本地图片且不触碰草稿/光标；扩展名与魔数必须一致（PNG/JPEG/GIF/WebP），单图 ≤2 MiB、合计 ≤2 MiB、最多 4 张，违规在 transcript 明示。
+  - `Alt+V`/`/image` 异步读取系统剪贴板：仅在 `wl-paste`/`xclip` 声明的 image target 或单一 `text/uri-list` 本地图片 URI 上读取，普通文本剪贴板绝不回退为文件路径；不可用时明示 `Clipboard image unavailable`。`Alt+R`/`/detach [index|all]` 移除待发图片，输入框上方逐项显示名称、类型、大小与移除入口。
   - 待发图片随 `RunSpec.images` 进入空闲运行与排队追问（core 已用 artifact 引用溢出/回填）；发送失败/升级拒绝会在草稿为空时恢复图片。`Alt+Up` 撤回已排队追问只能恢复文本，`image_count > 0` 时明确提示图片不能在 composer 中重新编辑。
 - [x] **修复流式思考输出丢失与落盘思考 trace 折叠。**
   - `_live_stream_rows` 现将 `_stream_reasoning` 内容实时展示为 `Thinking… (N chars)`；落盘后 `render_thinking` 默认以 `💭 Thought (N chars) · <preview>` 紧凑单行折叠展示，避免输出刷屏。
@@ -69,7 +69,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - `views.py` 与 `artifact_viewer.py` 的 `handle_key` 现返回封闭的结果类型（`OverlayCancelled`、`OverlayActionSelected`、`ConfirmationDecided`、`ApprovalDecided`、`AskAnswered`、`AskCancelled`、`ArtifactPageRequested`、`ArtifactOpenRequested`）；`InteractiveForm.values` 为有界 JSON `FormValue` 快照，`InteractiveAsk.values` 为 `AskValue`。
 - [x] **以客户端能力声明替代 `isinstance(CoreLocalClient)`。**
   - `SessionClient` 现暴露冻结的 `ClientCapabilities`（`ClientCapability.EMBEDDED`/`MODEL_SWITCH`/`THINKING_SWITCH`）：本地客户端声明三项，RPC 客户端声明空集。
-  - `footer_context` 的本地 `~` 缩短、`/tui model`·`/tui thinking` 的切换、帮助里的 `(embedded only)` 均按声明分派，不再函数内导入或 `isinstance`；未声明能力沿用原有可见拒绝。
+  - `footer_context` 的本地 `~` 缩短、`/model`·`/thinking` 的切换、帮助里的 `(embedded only)` 均按声明分派，不再函数内导入或 `isinstance`；未声明能力沿用原有可见拒绝。
   - 测试覆盖本地/RPC 声明、未支持动作、页脚与帮助；`ruff check`、`ruff format --check`、`ty check src`。
 - [x] **删除重复与魔法数字。**
   - 删除 `terminal_app.py` 的重复 `_BUILTIN_BANNER`；`QUIT_ARM_SECONDS` 归入 `rendering.py`，页脚提示、退出判定与帮助文本共用该值。
@@ -92,6 +92,9 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - live view 刷新失败清空过期状态并按 outage 去重；畸变 session event 在 UI 边界隔离，记录 sequence/type/exception class 后继续；慢剪贴板回复带 session/generation，切会话后丢弃。
   - TUI 启动前的 config/core/connect 失败仍走明确 stderr 边界：此时没有可用 session transcript，不伪造持久事件。
 - [ ] **精简 Slash Commands，减少命令堆叠。**
-  - 审计内置 `/tui *` 与各插件斜杠命令：合并冗余或低频命令入口，收窄用户需要记忆的命令树，由少量语义明确的主入口替代平铺式命令堆叠。
+  - [x] 本地交互去掉 `/tui` 前缀；`/session` 合并列表和切换，`/model` 专用于选模型，只读目录放在 `/providers models`。
+  - [ ] 审计剩余插件斜杠命令，合并重复或低频入口。
 - [ ] **建设定制交互式 TUI 面板与向导。**
-  - 为高频/多步骤流程提供专属交互式 TUI 体验（替代纯文本参数拼接）：包括首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）、交互式模型/Provider 选择器、会话浏览切换与 插件/权限 状态专属面板。
+  - [x] 会话浏览切换：`/session` 可按会话摘要或 ID 筛选后切换。
+  - [x] 模型选择：`/model` 浏览配置 Provider 的内置模型目录；自定义模型仍可直接输入 ID。
+  - [ ] 首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）、插件与权限状态面板。

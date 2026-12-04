@@ -188,6 +188,7 @@ class ModelCommand(PydanticCommand[_ModelArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="model",
+        client_syntax="/providers models",
         description="Show the session model or list a provider's catalog models.",
         argument_schema=_ModelArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),

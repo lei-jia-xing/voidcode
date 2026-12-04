@@ -394,7 +394,7 @@ def render_tool_result(
         if diff_rows:
             rows.extend(diff_rows)
     if artifact_available:
-        rows.append(resolved.fg("dim", "Artifacts: Ctrl+O / /tui output · original sources and structured result are separate"))
+        rows.append(resolved.fg("dim", "Artifacts: Ctrl+O or /output · original sources and structured result are separate"))
     if suffix:
         rows.append(resolved.fg("dim", suffix))
     return rows

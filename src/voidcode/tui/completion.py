@@ -20,7 +20,7 @@ from voidcode.sdk.commands import CommandDescriptor
 from . import events, operations
 from .composer import Composer
 from .formatting import NoticeTone, notice_row, slash_public_path
-from .help_view import TUI_CONTROLS
+from .help_view import TUI_CONTROLS, shadowed_by_control
 from .styles import Styles
 from .work import WorkGroup
 
@@ -84,7 +84,7 @@ def recursive_path_query(query: str) -> tuple[str, str] | None:
 
 
 class CompletionController:
-    """Popup state for slash names, built-in ``/tui`` controls, and ``@path`` queries."""
+    """Popup state for slash commands, local controls, and ``@path`` queries."""
 
     def __init__(
         self,
@@ -255,8 +255,8 @@ class CompletionController:
     @staticmethod
     def _slash_candidates(commands: tuple[CommandDescriptor, ...], prefix: str) -> list[str]:
         """Slash-command names matching the draft token after ``/``."""
-        names = [slash_public_path(entry) for entry in commands if entry.slash_visible]
-        names.extend(f"tui {control.name}" for control in TUI_CONTROLS)
+        names = [control.name for control in TUI_CONTROLS]
+        names.extend(slash_public_path(entry) for entry in commands if entry.slash_visible and not shadowed_by_control(entry))
         parent, _, partial = prefix.rpartition(" ")
         base = f"{parent} " if parent else ""
         candidates = {base + name[len(base) :].split(" ", 1)[0] for name in names if name.startswith(base) and name[len(base) :].startswith(partial)}
@@ -268,15 +268,16 @@ class CompletionController:
         candidates: list[str],
     ) -> tuple[dict[str, str], set[str]]:
         """Hints for visible commands plus one summary per namespace root."""
-        visible_paths = [f"/{slash_public_path(entry)}" for entry in commands if entry.slash_visible]
-        descriptions: dict[str, str] = {}
+        visible_paths: list[str] = []
+        descriptions = {f"/{control.name}": control.summary for control in TUI_CONTROLS}
         for entry in commands:
-            if not entry.slash_visible:
+            if not entry.slash_visible or shadowed_by_control(entry):
                 continue
             path = f"/{slash_public_path(entry)}"
+            visible_paths.append(path)
             hints = " ".join(command_argument_hints(entry))
             descriptions[path] = f"{hints} — {entry.description}" if hints else entry.description
-        groups = {candidate for candidate in candidates if candidate == "/tui" or any(path.startswith(candidate + " ") for path in visible_paths)}
+        groups = {candidate for candidate in candidates if any(path.startswith(candidate + " ") for path in visible_paths)}
         for candidate in groups:
             if candidate in descriptions:
                 continue

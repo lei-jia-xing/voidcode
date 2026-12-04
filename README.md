@@ -103,7 +103,7 @@ Every client dispatches commands from the admitted catalog. The TUI projects nam
 | `todo` | `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `goal` | `/goal`, `/goal set`, `/goal edit`, `/goal pause`, `/goal resume`, `/goal clear` |
 | `skills` | `/skills`, `/skills show` |
-| `providers` | `/model`, `/providers` |
+| `providers` | `/providers`, `/providers models [provider]` |
 | `subagents` | alt+a (subagent monitor) |
 | `review` | `/review` |
 | `btw` | `/btw` |
@@ -114,9 +114,9 @@ Every client dispatches commands from the admitted catalog. The TUI projects nam
 | `workflows` | `/workflow run`, `/workflow status`, `/workflow pause`, `/workflow resume`, `/workflow cancel` |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
-The TUI also has client-local controls that are not admitted commands: `/tui help`, `/tui sessions`, `/tui session <id>`, `/tui new`, `/tui views`, `/tui cancel`, `/tui quit`.
+In the TUI, `/session` browses and switches sessions, `/session <id>` jumps directly, and `/new` starts a session. In an embedded session, `/model` opens a searchable catalog for configured providers; `/model <provider/model>` selects a custom ID directly. `/thinking` shows or sets the thinking level. Type `/` for suggestions or `/help` for commands and key bindings.
 
-The TUI opens on a quiet composer: no plugin views load until requested. Goal, provider, and model details stay behind their on-demand commands (`/goal`, `/providers`, `/model`), the local `/tui model` and `/tui thinking` controls switch embedded sessions, and `/tui views [name]` (for example `/tui views goal.details`) renders passive views inline while a form, choices, or confirmation opens as a framed dialog. The status line shows meaningful progress, errors, and gates — never full session hashes — and explicit `/status`, `/show`, and `/tui sessions` keep diagnostics.
+The composer opens quietly: no plugin views load until requested. `/views [name]` renders passive views inline and opens forms, choices, and confirmations in a dialog. The status line shows progress, errors, and gates without full session hashes; use `/status` or `/show` for diagnostics.
 
 ## Architecture
 

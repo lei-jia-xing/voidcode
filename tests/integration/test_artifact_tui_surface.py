@@ -262,7 +262,7 @@ def test_real_cli_kitty_valid_png_reflow_reopen_and_corrupt_error(artifact_serve
         assert len(terminal.uploads) == uploaded
         terminal.write(b"\x1b")
         terminal.pump()
-        terminal.write(b"\x15/tui session " + scene["text_session"].encode() + b"\r")
+        terminal.write(b"\x15/session " + scene["text_session"].encode() + b"\r")
         terminal.wait_for(lambda: b"SELECTED_INLINE_SUMMARY" in terminal.output)
         terminal.write(b"\x0f")
         terminal.wait_for(lambda: b"Tool artifacts: artifact_scene" in terminal.output)

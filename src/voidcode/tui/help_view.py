@@ -1,9 +1,7 @@
 """Declarative help layout for the inline terminal client.
 
-Everything here is a pure projection of the command catalog plus the client's
-own controls. There is deliberately no command list in this module: commands
-come from :class:`~voidcode.sdk.commands.CommandDescriptor`; the only local
-table is the client-owned ``/tui`` namespace.
+Admitted commands come from the catalog; this module also describes the
+terminal's own controls for discovery, dispatch, and help.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from voidcode.sdk.client import ClientCapabilities, ClientCapability
-from voidcode.sdk.command_help import CommandHelpEntry, command_usage, grouped_help_entries
+from voidcode.sdk.command_help import CommandHelpEntry, command_usage, grouped_help_entries, public_command_path
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.styles import Styles
 from voidcode.tui.term import escape_terminal_controls, visible_width, wrap_plain
@@ -27,7 +25,7 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class TuiControl:
-    """One client-owned ``/tui`` control, shared by dispatch, completion, and help."""
+    """One client-owned slash control, shared by dispatch, completion, and help."""
 
     name: str
     usage: str
@@ -38,25 +36,28 @@ class TuiControl:
     requires: ClientCapability | None = None
 
 
-#: The client reserves ``/tui``; these are not core commands and never appear in
-#: the command catalog. This table is the single source for their discovery.
+#: Exact local paths take precedence; catalog commands can still own longer paths.
 TUI_CONTROLS: tuple[TuiControl, ...] = (
     TuiControl("help", "help", "Show this help."),
     TuiControl("output", "output", "View the latest truncated tool output.", aliases=("artifact",)),
-    TuiControl("sessions", "sessions", "List available sessions."),
-    TuiControl("session", "session <id>", "Switch the active session."),
+    TuiControl("session", "session [id]", "Browse or switch sessions."),
     TuiControl("new", "new", "Create a new session."),
     TuiControl("views", "views [name]", "Open plugin views or forms."),
     TuiControl("attach", "attach <path> [path...]", "Attach image file(s) to the next prompt."),
     TuiControl("image", "image", "Attach an image from the system clipboard.", aliases=("paste-image",)),
     TuiControl("detach", "detach [index|all]", "Remove pending image attachments."),
-    TuiControl("model", "model [provider/model]", "Show or switch the model.", requires=ClientCapability.MODEL_SWITCH),
+    TuiControl("model", "model [provider/model]", "Browse or switch the model.", requires=ClientCapability.MODEL_SWITCH),
     TuiControl("thinking", "thinking [level|off]", "Show or set the thinking level.", requires=ClientCapability.THINKING_SWITCH),
     TuiControl("cancel", "cancel", "Cancel the active run."),
     TuiControl("quit", "quit", "Exit the TUI.", aliases=("exit",)),
 )
 
 TUI_CONTROLS_BY_NAME: Mapping[str, TuiControl] = {name: control for control in TUI_CONTROLS for name in (control.name, *control.aliases)}
+
+
+def shadowed_by_control(descriptor: CommandDescriptor) -> bool:
+    """Only the exact local path is reserved, not its descendants."""
+    return public_command_path(descriptor) in TUI_CONTROLS_BY_NAME
 
 
 def _clean(value: str) -> str:
@@ -160,7 +161,7 @@ def _key_rows(
     rows: list[tuple[str, str]] = [(chord, summary) for chord, summary in fixed]
     for chord in sorted(bindings):
         descriptor = bindings[chord]
-        if descriptor.slash_visible:
+        if descriptor.slash_visible and not shadowed_by_control(descriptor):
             summary = f"{command_usage(descriptor)} — {descriptor.description}"
         else:
             summary = descriptor.description
@@ -198,7 +199,7 @@ def _control_rows(width: int, styles: Styles, capabilities: ClientCapabilities) 
     #: single source, so help cannot disagree with dispatch.
     items: list[tuple[str, str, tuple[str, ...]]] = [
         (
-            f"/tui {control.usage}",
+            f"/{control.usage}",
             control.summary + (" (embedded only)" if control.requires is not None and not capabilities.supports(control.requires) else ""),
             (),
         )
@@ -225,7 +226,7 @@ def render_help(
     ``catalog_error`` renders a warning and still shows the client controls.
     """
     width = max(1, width)
-    groups = grouped_help_entries(descriptors)
+    groups = grouped_help_entries(tuple(entry for entry in descriptors if not shadowed_by_control(entry)))
     visible = sum(len(entries) for _group, entries in groups)
     meta = [f"{visible} shown"]
     revision_text = _clean(revision)
@@ -251,6 +252,6 @@ def render_help(
             rows.append("  " + styles.fg("warning", line))
     rows.extend(["", _heading("Keys", styles)])
     rows.extend(_key_rows(bindings, conflicts, width=width, styles=styles, quit_arm_seconds=quit_arm_seconds))
-    rows.extend(["", _heading("Local controls", styles), _dim("/tui <control>", styles)])
+    rows.extend(["", _heading("Local controls", styles)])
     rows.extend(_control_rows(width, styles, capabilities))
     return rows

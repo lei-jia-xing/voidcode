@@ -1,4 +1,4 @@
-"""Automatic slash-name suggestions (catalog + /tui controls)."""
+"""Automatic slash-name suggestions for the catalog and local controls."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.events import CommandPresentationEvent
-from voidcode.tui.help_view import TUI_CONTROLS
 from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles, symbol
 from voidcode.tui.terminal_app import CoreTuiApp
@@ -268,7 +267,7 @@ def test_cursor_moving_outside_slash_token_closes_completion() -> None:
     # Move inside token keeps completion open
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 8
-    assert app.composer.completion == ("/shout", "/show")
+    assert app.composer.completion == ("/session", "/shout", "/show")
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 7
     assert app.composer.completion  # "/" still matches commands
@@ -282,18 +281,15 @@ def test_cursor_moving_outside_slash_token_closes_completion() -> None:
     assert app.composer.completion
 
 
-def test_tui_subcommand_filters_and_cjk_plain_text_safe() -> None:
+def test_direct_control_completion_and_cjk_plain_text_safe() -> None:
     app, _ = _app()
-    app._handle_composer_key(Key("paste", text="/tui v"))
-    assert app.composer.completion == ("/tui views",)
+    app._handle_composer_key(Key("paste", text="/vi"))
+    assert app.composer.completion == ("/views",)
     app._handle_composer_key(Key("tab"))
-    assert app.composer.value == "/tui views"
+    assert app.composer.value == "/views"
     assert app.composer.completion == ()
     app.composer.clear()
-    _type(app, "/tui ")
-    assert len(app.composer.completion) == len(TUI_CONTROLS)
-    assert "/tui output" in app.composer.completion
-    _type(app, "views ")
+    _type(app, "/views ")
     assert app.composer.completion == ()
     app.composer.clear()
     _type(app, "\u65e5\u672c\u8a9e")
@@ -338,19 +334,14 @@ def test_composer_popup_keys_use_arrows_and_unicode_mark() -> None:
 def test_root_groups_and_tab_enter_children_without_dispatch() -> None:
     app, _ = _app()
     _type(app, "/")
-    assert "/tui" in app.composer.completion
+    assert {"/model", "/session"} <= set(app.composer.completion)
+    assert "/tui" not in app.composer.completion
     assert "/show more" not in app.composer.completion
     app.composer.set_text("/show")
     app._sync_slash_completion()
     app._handle_composer_key(Key("tab"))
     assert app.composer.value == "/show "
     assert app.composer.completion == ("/show more",)
-    app.composer.set_text("/tui")
-    app._sync_slash_completion()
-    app._handle_composer_key(Key("enter"))
-    assert app.composer.value == "/tui "
-    assert len(app.composer.completion) == len(TUI_CONTROLS)
-    assert "/tui output" in app.composer.completion
 
 
 def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() -> None:
@@ -424,10 +415,13 @@ def test_required_arguments_open_revision_bound_form_without_invocation() -> Non
     )
 
 
-def test_completion_rows_include_catalog_description() -> None:
+def test_completion_rows_distinguish_catalog_and_local_descriptions() -> None:
     app, _ = _app()
+    _type(app, "/shou")
+    assert any("/shout — shout" in row for row in app.composer.completion_rows())
+    app.composer.clear()
     _type(app, "/he")
-    assert any("/help — help" in row for row in app.composer.completion_rows())
+    assert any("/help — Show this help." in row for row in app.composer.completion_rows())
 
 
 def test_live_command_presentation_mounts_under_its_revision_only() -> None:

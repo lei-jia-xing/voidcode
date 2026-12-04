@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.sdk.client import (
     ClientCapabilities,
     ClientCapability,
@@ -23,6 +24,7 @@ from voidcode.sdk.client import (
 from voidcode.tui import rendering
 from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.help_view import TUI_CONTROLS, render_help
+from voidcode.tui.keys import Key
 from voidcode.tui.local_client import CoreLocalClient
 from voidcode.tui.styles import Styles
 from voidcode.tui.terminal_app import CoreTuiApp
@@ -168,6 +170,48 @@ def test_remote_arm_still_shows_the_admitted_model_and_levels() -> None:
     assert "low, high" in text
 
 
+@pytest.mark.parametrize(
+    ("config", "notice"),
+    [
+        ("[providers.endpoint]\nbase_url = 'http://127.0.0.1:1'\napi_key = false\n", "Use /model <provider/model>"),
+        ("[model", "Cannot load model catalog: invalid configuration TOML"),
+    ],
+)
+def test_model_picker_explains_unavailable_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, notice: str) -> None:
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    (tmp_path / "voidcode.toml").write_text(config, encoding="utf-8")
+    terminal = _Terminal()
+    client = _Client(_LOCAL)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
+    app._tui_model("")
+    _settle(app)
+    assert app.active_overlay is None
+    assert notice in _plain(terminal.committed)
+    assert client.invoked == []
+
+
+def test_model_picker_refuses_selection_after_a_revision_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    config_path = tmp_path / "voidcode.toml"
+    original = "[providers.openai]\napi_key = 'test-key'\n"
+    config_path.write_text(original, encoding="utf-8")
+    terminal = _Terminal()
+    client = _Client(_LOCAL)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
+    app._tui_model("")
+    _settle(app)
+    app.catalog_revision = "rev-2"
+    app._handle_overlay_key(Key("enter"))
+    _settle(app)
+    assert "Model catalog is stale; reopen /model" in _plain(terminal.committed)
+    assert config_path.read_text(encoding="utf-8") == original
+    assert client.invoked == []
+
+
 def test_declared_thinking_capability_switches_and_reloads(tmp_path: Path) -> None:
     terminal = _Terminal()
     client = _Client(_LOCAL)
@@ -204,7 +248,7 @@ def test_help_marks_gated_controls_only_when_their_capability_is_missing() -> No
 
     remote = rows(ClientCapabilities())
     assert remote.count("(embedded only)") == 2
-    assert "Show or switch the model. (embedded only)" in remote
+    assert "Browse or switch the model. (embedded only)" in remote
     assert "Show or set the thinking level. (embedded only)" in remote
     assert "(embedded only)" not in rows(_LOCAL)
 

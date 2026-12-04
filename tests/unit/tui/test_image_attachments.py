@@ -122,13 +122,13 @@ def test_path_prompt_attaches_multiple_without_touching_draft_or_caret(tmp_path:
     rendered = _frame_text(terminal)
     assert "one.png" in rendered and "two.png" in rendered
     assert "Alt+R remove last" in rendered
-    assert "/tui detach 2" in rendered
+    assert "/detach 2" in rendered
 
     app._handle_composer_key(Key("alt+r"))
     assert [item.label for item in app._pending_images.items] == ["one.png"]
     assert app.composer.value == draft and app.composer.cursor == caret
 
-    assert app._dispatch_slash_command("/tui detach 1") is True
+    assert app._dispatch_slash_command("/detach 1") is True
     assert app._pending_images.items == ()
     assert app.composer.value == draft and app.composer.cursor == caret
 
@@ -137,9 +137,9 @@ def test_slash_attach_multiple_and_detach_all(tmp_path: Path) -> None:
     app, _, _ = _app()
     one = _image(tmp_path / "one.png")
     two = _image(tmp_path / "two.png", _PNG + b"two")
-    assert app._dispatch_slash_command(f'/tui attach "{one}" "{two}"') is True
+    assert app._dispatch_slash_command(f'/attach "{one}" "{two}"') is True
     assert [item.label for item in app._pending_images.items] == ["one.png", "two.png"]
-    assert app._dispatch_slash_command("/tui detach all") is True
+    assert app._dispatch_slash_command("/detach all") is True
     assert app._pending_images.items == ()
     assert "Removed 2 pending image(s)" in app.status_line
 

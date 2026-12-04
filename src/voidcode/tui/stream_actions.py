@@ -199,7 +199,7 @@ class StreamActions:
         Runs on the first frame of every (re)connected stream — announced restart
         or silent drop. Fetches health + catalog + durable session status in one
         worker round, then hands the UI thread token-tagged envelopes.
-        Optional views are never fetched here: only explicit ``/tui views``
+        Optional views are never fetched here: only explicit ``/views``
         presents them. Only the newest round renders (generation alone cannot
         order overlapping replies). Never resends the prompt, never touches the
         applied cursor.

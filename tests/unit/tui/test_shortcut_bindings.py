@@ -154,7 +154,7 @@ def test_help_catalog_failure_renders_local_controls_without_raising() -> None:
     assert "Catalog unavailable:" in text
     assert "(retry)" in text
     assert "server unavailable" in text
-    assert "/tui help" in text
+    assert "/help" in text
 
 
 def test_bindings_rebuild_and_conflicts_show_in_help() -> None:

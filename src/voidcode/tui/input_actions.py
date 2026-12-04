@@ -41,7 +41,7 @@ from .formatting import (
 from .formatting import (
     slash_public_path as _slash_public_path,
 )
-from .help_view import TUI_CONTROLS
+from .help_view import TUI_CONTROLS_BY_NAME
 from .keys import Key
 from .rendering import QUIT_ARM_SECONDS
 from .term import copy_to_clipboard
@@ -181,10 +181,11 @@ class InputActions:
                 self.composer.accept_completion_with(replacement)
                 self._sync_slash_completion()
                 return
-            paths = [f"/{_slash_public_path(entry)}" for entry in self.catalog_cache if entry.slash_visible]
-            paths.extend(f"/tui {control.name}" for control in TUI_CONTROLS)
-            is_group = selected not in paths
-            if is_group or (name == "tab" and any(path.startswith(selected + " ") for path in paths)):
+            path = selected[1:]
+            is_group = path not in TUI_CONTROLS_BY_NAME and not any(
+                entry.slash_visible and _slash_public_path(entry) == path for entry in self.catalog_cache
+            )
+            if is_group or (name == "tab" and selected in self.composer.completion_groups):
                 self.composer.accept_completion_with(selected + " ")
                 self._sync_slash_completion()
                 return
@@ -413,7 +414,7 @@ class InputActions:
             remaining = len(self._pending_images)
             self.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
             return
-        self.status_line = "Usage: /tui detach [index|all]"
+        self.status_line = "Usage: /detach [index|all]"
 
     def _commit_attachment_failure(self: CoreTuiApp, message: str, *, tone: str = "error") -> None:
         safe_message = _safe(message)

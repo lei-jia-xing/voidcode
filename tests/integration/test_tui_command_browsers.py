@@ -14,8 +14,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.tui_pty import TuiPty
 from voidcode.bootstrap import bundled_sources
-from voidcode.config import dumps_toml
+from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
+from voidcode.capabilities.providers.registry import PROVIDER_TABLE
+from voidcode.config import dumps_toml, load_config
 from voidcode.core.storage.store import SqliteStore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
@@ -126,3 +129,47 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         reopened.quit()
     finally:
         reopened.close()
+
+
+def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    current = f"openai/{static_catalog_model_ids('openai')[0]}"
+    target = f"deepseek/{static_catalog_model_ids('deepseek')[0]}"
+    plugins = {name: {"enabled": name == "providers"} for name in bundled_sources()}
+    original = dumps_toml({"plugins": plugins, "providers": {"openai": {"api_key": "test-key"}}, "model": {"model": current}})
+    path = workspace / "voidcode.toml"
+    path.write_text(original, encoding="utf-8")
+
+    with TuiPty(workspace, tmp_path / "state", width=100) as terminal:
+        terminal.until(current)
+        terminal.send(b"/session\r")
+        terminal.until("Active Sessions")
+        terminal.send(b"\x1b")
+        terminal.until_gone("Active Sessions")
+        terminal.send(b"/model\r")
+        terminal.until(f"{current} [current]")
+        terminal.send(b"no-such-test-model")
+        terminal.until("No matches")
+        terminal.send(b"\x1b")
+        terminal.until_gone("No matches")
+        terminal.send(b"\x1b")
+        terminal.until_gone("Choose a model")
+        assert path.read_text(encoding="utf-8") == original
+
+        terminal.send(b"/model\r")
+        terminal.until("Choose a model")
+        terminal.send(target.encode("utf-8"))
+        terminal.until(f"Filter: {target}")
+        terminal.send(b"\r")
+        terminal.until("Model switched:")
+        terminal.until(target)
+        assert load_config(workspace).model.model == target
+        terminal.send(b"/providers models deepseek\r")
+        terminal.until("shipped catalog model")
+        assert load_config(workspace).model.model == target
+        terminal.quit()

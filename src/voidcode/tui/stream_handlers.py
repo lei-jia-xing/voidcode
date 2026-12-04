@@ -23,7 +23,7 @@ from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
 from . import catalog
 from .artifact_viewer import InteractiveArtifactViewer
-from .formatting import prefixed_rows, safe
+from .formatting import command_result_rows, prefixed_rows, safe
 from .gates import (
     ActivationCommitted,
     ApprovalRequested,
@@ -261,7 +261,7 @@ def _command_completed(app: CoreTuiApp, payload: Mapping[str, object], rows: lis
     raw_result = payload.get("result")
     raw_name = str(payload.get("name") or "command")
     if isinstance(raw_result, Mapping):
-        rows.extend(app._command_receipt_rows(raw_name, CommandResult.from_payload(raw_result)))
+        rows.extend(command_result_rows(raw_name, CommandResult.from_payload(raw_result), app.styles, app.terminal.width))
 
 
 def _activation_committed(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:

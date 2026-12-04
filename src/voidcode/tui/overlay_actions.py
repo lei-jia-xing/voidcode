@@ -53,6 +53,7 @@ from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveMarkdown,
+    InteractiveModelPicker,
     OverlayActionSelected,
     OverlayCancelled,
 )
@@ -240,6 +241,13 @@ class OverlayActions:
         """Dispatch one command action selected in a choices/form/markdown overlay."""
         action = outcome.action
         arguments = outcome.arguments
+        if isinstance(overlay, InteractiveModelPicker):
+            model = overlay.selected_id
+            self._overlays.clear_active()
+            self._present_queued_confirmation()
+            if model is not None:
+                self._tui_switch_model("model", model, expected_revision=overlay.revision_id)
+            return
         if isinstance(overlay, InteractiveChoices) and action == "tui.switch_session":
             self._overlays.clear_active()
             target_id = str(arguments.get("session_id", ""))

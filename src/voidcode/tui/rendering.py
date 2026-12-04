@@ -330,7 +330,7 @@ def pending_attachment_rows(images: Sequence[PendingImage], *, width: int, style
         meta = f"{image.media_type}, {format_bytes(image.bytes)}"
         suffix = f" · {len(images)}/{MAX_PENDING_IMAGES}"
         if index == len(images) - 1:
-            suffix += f" · Alt+R remove last · /tui detach {index + 1}"
+            suffix += f" · Alt+R remove last · /detach {index + 1}"
         prefix = f"[{index + 1}] "
         available = max(1, width - visible_width(prefix) - visible_width(meta) - visible_width(suffix) - 3)
         shown = label if visible_width(label) <= available else clamp_row(label, max(1, available - 1)) + "…"

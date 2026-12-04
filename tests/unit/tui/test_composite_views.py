@@ -84,7 +84,7 @@ def test_cancelled_composite_partial_never_renders_as_success() -> None:
 
 def test_composite_part_references_offer_artifact_paging() -> None:
     rows = render_tool_result(_composite_result(), 120, Styles(None))
-    assert rows[-1].endswith("Artifacts: Ctrl+O / /tui output · original sources and structured result are separate")
+    assert rows[-1].endswith("Artifacts: Ctrl+O or /output · original sources and structured result are separate")
 
 
 def test_audio_and_generic_media_labels_are_explicit() -> None:

@@ -27,6 +27,7 @@ from .view_overlays import (
     InteractiveChoices,
     InteractiveConfirmation,
     InteractiveMarkdown,
+    InteractiveModelPicker,
 )
 from .view_renderers import (
     render_active_tool,
@@ -60,6 +61,7 @@ __all__ = [
     "InteractiveConfirmation",
     "InteractiveForm",
     "InteractiveMarkdown",
+    "InteractiveModelPicker",
     "OverlayActionSelected",
     "OverlayCancelled",
     "UnsupportedViewError",

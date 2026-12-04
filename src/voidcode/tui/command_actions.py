@@ -14,8 +14,6 @@ from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.client import (
     ClientCapability,
-    CommandCatalog,
-    CommandResult,
     CoreClientError,
     RunSpec,
 )
@@ -32,9 +30,6 @@ from .attachments import (
     PendingImage,
 )
 from .formatting import (
-    command_result_rows as _command_result_rows,
-)
-from .formatting import (
     levels_text as _levels_text,
 )
 from .formatting import (
@@ -44,16 +39,14 @@ from .formatting import (
     safe as _safe,
 )
 from .formatting import (
-    shortcut_bindings as _shortcut_bindings,
-)
-from .formatting import (
     slash_public_path as _slash_public_path,
 )
-from .help_view import TUI_CONTROLS_BY_NAME, render_help
+from .help_view import TUI_CONTROLS_BY_NAME, render_help, shadowed_by_control
 from .rendering import QUIT_ARM_SECONDS
 from .views import (
     InteractiveConfirmation,
     InteractiveForm,
+    InteractiveModelPicker,
 )
 
 logger = logging.getLogger(__name__)
@@ -163,27 +156,13 @@ class CommandActions:
             return True
         head, _, arg_str = rest.partition(" ")
 
-        # "/tui <control>" always reaches the client's own controls, so a plugin
-        # that declares e.g. "help" cannot make local navigation unreachable.
-        if head == "tui":
-            local, _, local_args = arg_str.strip().partition(" ")
-            if not local:
-                self._show_help()
-                return True
-            if self._run_local_control(local, local_args.strip()):
-                return True
-            self.terminal.commit_rows([self.styles.fg("error", f"Unknown TUI control: /tui {_safe(local)}")])
-            return True
-
-        descriptors = catalog.get(self, retry=True)
-        if not self.catalog_revision:
-            catalog.unavailable(self)
-            return False
         # A hidden command whose declared entry is a non-slash client syntax has no
         # slash alias: `!` is its only surface. Hidden internal helpers without a
         # client syntax remain exact-callable as before.
         descriptors = tuple(
-            entry for entry in descriptors if entry.slash_visible or entry.client_syntax is None or entry.client_syntax.startswith("/")
+            entry
+            for entry in catalog.get(self, retry=head not in TUI_CONTROLS_BY_NAME)
+            if not shadowed_by_control(entry) and (entry.slash_visible or entry.client_syntax is None or entry.client_syntax.startswith("/"))
         )
         tokens = rest.split()
         ranked = sorted(
@@ -204,10 +183,11 @@ class CommandActions:
             self.terminal.commit_rows([f"{self.styles.fg('error', f'Unknown command: /{_safe(rest)}')} (try /help)"])
             return True
 
-        # Exact and namespace command paths were matched above; only a local
-        # control can own the remaining bare name.
-        if self._run_local_control(head, arg_str):
+        if self._run_local_control(head, arg_str.strip()):
             return True
+        if not self.catalog_revision:
+            catalog.unavailable(self)
+            return False
         self._dispatch_catalog_command(None, rest)
         hint = self._namespace_hint(tokens, descriptors)
         if hint:
@@ -235,11 +215,11 @@ class CommandActions:
             self._show_help()
         elif name == "output":
             self._show_truncated_output()
-        elif name == "sessions":
-            self._show_sessions()
         elif name == "session":
             if arg_str:
-                self._switch_session(arg_str.strip())
+                self._switch_session(arg_str)
+            else:
+                self._show_sessions()
         elif name == "new":
             self._create_session()
         elif name == "cancel":
@@ -248,7 +228,7 @@ class CommandActions:
             self._show_views(arg_str)
         elif name == "attach":
             if not arg_str.strip():
-                self.status_line = "Usage: /tui attach <path> [path...]"
+                self.status_line = "Usage: /attach <path> [path...]"
             else:
                 self._attach_image_paths(self._attachment_paths(arg_str))
         elif name == "image":
@@ -310,39 +290,6 @@ class CommandActions:
             ),
         )
 
-    def _command_receipt_rows(self: CoreTuiApp, name: str, result: CommandResult) -> list[str]:
-        """Render one command receipt; core help uses the declarative help screen."""
-        if name == "help":
-            help_rows = self._help_receipt_rows(result)
-            if help_rows is not None:
-                return help_rows
-        return _command_result_rows(name, result, self.styles, self.terminal.width)
-
-    def _help_receipt_rows(self: CoreTuiApp, result: CommandResult) -> list[str] | None:
-        """Render a core help receipt from its catalog data, or None to fall back.
-
-        The core ``help`` command is the only producer of a full catalog payload
-        in a receipt. The TUI never invents commands from ``output`` text; if an
-        older/foreign server sends only text, the generic receipt renderer wins.
-        """
-        if result.status != "ok" or result.data is None:
-            return None
-        try:
-            catalog = CommandCatalog.from_payload(result.data)
-        except ValueError:
-            return None
-        bindings, conflicts = _shortcut_bindings(catalog.commands)
-        return render_help(
-            catalog.commands,
-            revision=catalog.revision_id,
-            width=self.terminal.content_width,
-            styles=self.styles,
-            bindings=bindings,
-            conflicts=conflicts,
-            quit_arm_seconds=QUIT_ARM_SECONDS,
-            capabilities=self.client.capabilities,
-        )
-
     def _show_help(self: CoreTuiApp) -> None:
         """Commit the client help screen; catalog failure degrades to local controls."""
         catalog.get(self)
@@ -364,9 +311,12 @@ class CommandActions:
         )
 
     def _tui_model(self: CoreTuiApp, arg: str) -> None:
-        """Show the admitted model detail, or switch it (declared capability, idle only)."""
-        model = getattr(self.upgrade, "model", None)
-        if not arg:
+        """Choose from shipped model IDs locally; remote clients show admitted state."""
+        if arg:
+            self._tui_switch_model("model", arg)
+            return
+        if not self.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
+            model = getattr(self.upgrade, "model", None)
             self.terminal.commit_rows(
                 [
                     self.styles.render("accent", "=== Model (admitted) ==="),
@@ -376,7 +326,17 @@ class CommandActions:
                 ]
             )
             return
-        self._tui_switch_model("model", arg)
+        target = self._model_switch_target(ClientCapability.MODEL_SWITCH)
+        if target is None:
+            return
+        workspace, revision = target
+        picker = InteractiveModelPicker(revision_id=revision)
+        self._overlays.show(picker)
+        session_id, generation = self.session_id, self._generation
+        self._work.submit(
+            "ModelCatalog",
+            lambda: self.event_queue.put(operations.load_model_choices(workspace, picker=picker, session_id=session_id, generation=generation)),
+        )
 
     def _tui_thinking(self: CoreTuiApp, arg: str) -> None:
         """Show current + supported levels, or set one (declared capability, idle only)."""
@@ -395,41 +355,53 @@ class CommandActions:
             return
         self._tui_switch_model("reasoning_effort", arg)
 
-    def _tui_switch_model(self: CoreTuiApp, field: Literal["model", "reasoning_effort"], value: str) -> None:
-        """Rewrite the workspace model section and reload once, entirely off the UI thread."""
-        capability = ClientCapability.MODEL_SWITCH if field == "model" else ClientCapability.THINKING_SWITCH
+    def _model_switch_target(self: CoreTuiApp, capability: ClientCapability, *, expected_revision: str | None = None) -> tuple[Path, str] | None:
         if not self.client.capabilities.supports(capability):
             self.terminal.commit_rows([self.styles.fg("error", "Model config lives with the server: switch from the server workspace")])
-            return
-        if self._run_active or self.pending_approval is not None or isinstance(self.active_overlay, InteractiveConfirmation):
+            return None
+        if self.upgrade is not None and self.upgrade.fenced:
+            self.terminal.commit_rows([self.styles.fg("error", "Core is draining for an upgrade; retry after it restarts")])
+            return None
+        if (
+            self._run_active
+            or self.pending_approval is not None
+            or self._gates.confirmations
+            or self._gates.asks
+            or isinstance(self.active_overlay, InteractiveConfirmation)
+        ):
             self.terminal.commit_rows([self.styles.fg("error", "Session is busy: resolve the run or gate first")])
-            return
-        if field == "model":
-            if not value.strip():
-                self.terminal.commit_rows([self.styles.fg("error", "Model must be a non-empty provider/model string")])
-                return
-            new_value: str | int = value
-        else:
-            new_value = value
-            levels = getattr(getattr(self.upgrade, "model", None), "reasoning_levels", None)
-            if isinstance(levels, (list, tuple)) and levels and new_value != "off" and new_value not in levels:
-                supported = _levels_text(getattr(self.upgrade, "model", None))
-                self.terminal.commit_rows([self.styles.fg("error", f"Unsupported level for this model: {_safe(new_value)} ({_safe(supported)})")])
-                return
+            return None
         if self._workspace_dir is None:
             self.terminal.commit_rows([self.styles.fg("error", "No workspace: cannot rewrite configuration")])
-            return
+            return None
         if not self.catalog_revision:
             catalog.get(self, retry=True)
             if not self.catalog_revision:
                 catalog.unavailable(self)
+                return None
+        if expected_revision is not None and expected_revision != self.catalog_revision:
+            self.terminal.commit_rows([self.styles.fg("error", "Model catalog is stale; reopen /model")])
+            return None
+        return Path(self._workspace_dir), self.catalog_revision
+
+    def _tui_switch_model(self: CoreTuiApp, field: Literal["model", "reasoning_effort"], value: str, *, expected_revision: str | None = None) -> None:
+        """Rewrite the workspace model section and reload once, entirely off the UI thread."""
+        capability = ClientCapability.MODEL_SWITCH if field == "model" else ClientCapability.THINKING_SWITCH
+        target = self._model_switch_target(capability, expected_revision=expected_revision)
+        if target is None:
+            return
+        if field == "reasoning_effort":
+            model = getattr(self.upgrade, "model", None)
+            levels = getattr(model, "reasoning_levels", None)
+            if isinstance(levels, (list, tuple)) and levels and value != "off" and value not in levels:
+                self.terminal.commit_rows(
+                    [self.styles.fg("error", f"Unsupported level for this model: {_safe(value)} ({_safe(_levels_text(model))})")]
+                )
                 return
-        workspace = Path(self._workspace_dir)
-        revision = self.catalog_revision
+        workspace, revision = target
         session_id, generation = self.session_id, self._generation
         client = self.client
         self.status_line = f"Switching {field}..."
-        kind = field
 
         self._work.submit(
             "ModelSwitch",
@@ -437,8 +409,8 @@ class CommandActions:
                 operations.switch_model(
                     client,
                     workspace=workspace,
-                    field=kind,
-                    value=new_value,
+                    field=field,
+                    value=value,
                     revision=revision,
                     session_id=session_id,
                     generation=generation,

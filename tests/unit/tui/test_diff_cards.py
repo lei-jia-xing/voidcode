@@ -122,7 +122,7 @@ def test_diff_card_keeps_output_and_artifact_entry_in_order() -> None:
     text = "\n".join(render_tool_result(result, 100, Styles(None)))
     assert "Edit applied successfully." in text
     assert "Diff: src/foo.py (+1 -1)" in text
-    assert "Artifacts: Ctrl+O / /tui output" in text
+    assert "Artifacts: Ctrl+O or /output" in text
     assert text.index("Diff: src/foo.py") < text.index("Artifacts: Ctrl+O")
     sources = artifact_sources(result)
     assert [source.label for source in sources] == ["Complete structured result JSON"]
@@ -191,7 +191,7 @@ def test_large_diff_preserves_every_hunk_and_resource_identity() -> None:
     assert "Diff: big.py (+50 -50)" in text
     assert "-old 1" in text and "+new 50" in text
     assert "@@ -25,1 +25,1 @@" in text
-    assert "Artifacts: Ctrl+O / /tui output" in text
+    assert "Artifacts: Ctrl+O or /output" in text
     sources = artifact_sources(result)
     assert sources and sources[0].sha256 == "d" * 64
 
