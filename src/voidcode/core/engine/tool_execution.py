@@ -17,8 +17,10 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
+
+from jsonschema.protocols import Validator
 
 from ...sdk.ask import AskRequest, AskRequestDraft
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
@@ -120,7 +122,7 @@ class ToolExecutionSnapshot(Protocol):
 
     def definition_of(self, name: str) -> ToolDefinition | None: ...
 
-    def validator_of(self, name: str) -> Any | None: ...
+    def validator_of(self, name: str) -> Validator | None: ...
 
     def owner_of(self, tool_name: str) -> str: ...
 

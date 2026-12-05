@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
 
 import jsonschema
 from jsonschema.protocols import Validator
@@ -146,7 +145,7 @@ class _Snapshot:
     def definition_of(self, name: str) -> ToolDefinition | None:
         return self.native_tools.get(name) or self.plugin_runtime.tool_definitions.get(name)
 
-    def validator_of(self, name: str) -> Any | None:
+    def validator_of(self, name: str) -> Validator | None:
         return self.native_validators.get(name) or self.plugin_runtime.tool_validators.get(name)
 
     def command_of(self, name: str) -> CommandDescriptor | None:

@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import Any, get_args
 
 import jsonschema
+from jsonschema.protocols import Validator
 
 from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
 from voidcode.sdk.hooks import (
@@ -194,7 +195,7 @@ class PluginCatalog(PluginState):
         self._tool_map = {definition.name: definition for definition in self._tool_defs}
         self._provider_names = tuple(self._providers)
         self._tool_owners = {name: plugin_id for name, (_, plugin_id) in self._tools.items()}
-        self._validators = {}
+        self._validators: dict[str, Validator] = {}
         for name, definition in self._tool_map.items():
             if definition.input_schema:
                 schema_json = json_wire_object(definition.input_schema)
@@ -238,8 +239,8 @@ class PluginCatalog(PluginState):
         self._command_descs = tuple(descriptors)
         self._command_map = {desc.name: desc for desc in self._command_descs}
         self._command_map_view: Mapping[str, CommandDescriptor] = MappingProxyType(self._command_map)
-        self._command_validators = {}
-        self._command_prep_validators = {}
+        self._command_validators: dict[str, Validator | None] = {}
+        self._command_prep_validators: dict[str, Validator | None] = {}
         for desc in self._command_descs:
             entry = desc.entry
             if entry is not None and entry.argument is not None:
@@ -265,8 +266,8 @@ class PluginCatalog(PluginState):
         self._view_names = tuple(self._views)
         self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
         self._tool_map_view: Mapping[str, ToolDefinition] = MappingProxyType(self._tool_map)
-        self._validators_view: Mapping[str, Any] = MappingProxyType(self._validators)
-        self._command_validators_view: Mapping[str, Any] = MappingProxyType(self._command_validators)
+        self._validators_view: Mapping[str, Validator] = MappingProxyType(self._validators)
+        self._command_validators_view: Mapping[str, Validator | None] = MappingProxyType(self._command_validators)
         self._context_owners = tuple(self._context_callbacks)
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
             fact_type: tuple(pid for _, obs_facts, pid in self._observers if fact_type in obs_facts) for fact_type in get_args(ObservedFactKind)
@@ -316,7 +317,7 @@ class PluginCatalog(PluginState):
         return None if entry is None else entry[0]
 
     @property
-    def tool_validators(self) -> Mapping[str, Any]:
+    def tool_validators(self) -> Mapping[str, Validator]:
         return self._validators_view
 
     @property
@@ -324,7 +325,7 @@ class PluginCatalog(PluginState):
         return self._command_map_view
 
     @property
-    def command_validators(self) -> Mapping[str, Any]:
+    def command_validators(self) -> Mapping[str, Validator | None]:
         return self._command_validators_view
 
     def command_retries_state_conflict(self, name: str) -> bool:

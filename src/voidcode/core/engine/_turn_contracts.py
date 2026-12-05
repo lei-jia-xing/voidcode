@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
+
+from jsonschema.protocols import Validator
 
 from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
@@ -87,7 +89,7 @@ class TurnExecutionSnapshot(Protocol):
     @property
     def tools(self) -> tuple[ToolDefinition, ...]: ...
     def definition_of(self, name: str) -> ToolDefinition | None: ...
-    def validator_of(self, name: str) -> Any | None: ...
+    def validator_of(self, name: str) -> Validator | None: ...
     def owner_of(self, tool_name: str) -> str: ...
 
 

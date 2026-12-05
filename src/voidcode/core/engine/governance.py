@@ -7,9 +7,10 @@ import json
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 
 import jsonschema
+from jsonschema.protocols import Validator
 from referencing import Registry
 
 from ...sdk.codec import encode_tool_definition
@@ -203,7 +204,7 @@ class GovernanceSnapshot(ToolVisibilitySnapshot, Protocol):
 
     def definition_of(self, name: str) -> ToolDefinition | None: ...
 
-    def validator_of(self, name: str) -> Any | None: ...
+    def validator_of(self, name: str) -> Validator | None: ...
 
 
 class GovernanceHost(Protocol):

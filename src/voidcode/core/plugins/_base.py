@@ -9,7 +9,9 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
+
+from jsonschema.protocols import Validator
 
 if TYPE_CHECKING:
     from voidcode.sdk.commands import Command, CommandDescriptor
@@ -114,17 +116,17 @@ class PluginRuntimeState:
     _tool_map: dict[str, ToolDefinition]
     _provider_names: tuple[str, ...]
     _tool_owners: dict[str, str]
-    _validators: dict[str, Any]
+    _validators: dict[str, Validator]
     _command_descs: tuple[CommandDescriptor, ...]
     _command_map: dict[str, CommandDescriptor]
     _command_map_view: Mapping[str, CommandDescriptor]
-    _command_validators: dict[str, Any]
-    _command_prep_validators: dict[str, Any]
+    _command_validators: dict[str, Validator | None]
+    _command_prep_validators: dict[str, Validator | None]
     _view_names: tuple[str, ...]
     _view_owners: dict[str, str]
     _tool_map_view: Mapping[str, ToolDefinition]
-    _validators_view: Mapping[str, Any]
-    _command_validators_view: Mapping[str, Any]
+    _validators_view: Mapping[str, Validator]
+    _command_validators_view: Mapping[str, Validator | None]
     _context_owners: tuple[str, ...]
     _observer_owners: dict[ObservedFactKind, tuple[str, ...]]
 
