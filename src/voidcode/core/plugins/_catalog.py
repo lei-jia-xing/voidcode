@@ -8,7 +8,7 @@ import inspect
 import sys
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import Any, get_args
+from typing import get_args
 
 import jsonschema
 from jsonschema.protocols import Validator
@@ -165,8 +165,10 @@ class PluginCatalog(PluginState):
         if plugin_instance.post_tool is not None:
             _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
             self._post_tool_hooks.append((plugin_instance.post_tool, plugin_instance.post_tool_match, plugin_instance.post_tool_mutating, plugin_id))
-        for kind, attribute in (("session_start", "session_start"), ("session_end", "session_end")):
-            callback = getattr(plugin_instance, attribute)
+        for kind, callback in (
+            ("session_start", plugin_instance.session_start),
+            ("session_end", plugin_instance.session_end),
+        ):
             if callback is not None:
                 _check_arity(callback, 3, f"Plugin {plugin_id} {kind} callback")
                 self._lifecycle_hooks[f"{plugin_id}\0{kind}"] = (callback, plugin_id)
@@ -383,7 +385,7 @@ class PluginCatalog(PluginState):
         return tuple((plugin_id, match, mutating) for _, match, mutating, plugin_id in self._post_tool_hooks)
 
 
-def _check_arity(fn: Any, expected_arity: int, name: str) -> None:
+def _check_arity(fn: Callable[..., object], expected_arity: int, name: str) -> None:
     try:
         sig = inspect.signature(fn)
         sig.bind(*([None] * expected_arity))

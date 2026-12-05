@@ -60,5 +60,6 @@
   - [x] `_sessions.py` 与 `RunCoordinatorHost` 的 follow-up claim/execution 使用 `ClaimedFollowup` 精确表达存储解码后的值；SQLite claim tuple、持久化格式和运行行为不变。
   - [x] `PluginCatalog.background_driver` returns the existing SDK callback contract `Callable[[BackgroundContext], None] | None`; the plugin declaration and driver behavior are unchanged.
   - [x] `PluginCatalog.foreground_composition_driver` returns the existing SDK callback contract `Callable[[ForegroundContext], None] | None`; the plugin declaration and driver behavior are unchanged.
-  - Remaining `plugins` dynamic `Any`: `_catalog.py` arity callback and `_dispatch.py` query/provider dispatch. Plugin implementation selection and SQLite raw-row decoding remain boundary TODOs.
+  - [x] `_catalog.py::_check_arity` accepts `Callable[..., object]`; each registration source has an existing callable SDK contract, including the explicitly typed lifecycle fields. `inspect.signature`/`bind` admission behavior is unchanged.
+  - Remaining `plugins` dynamic `Any`: `_dispatch.py` query/provider dispatch. Plugin implementation selection and SQLite raw-row decoding remain boundary TODOs.
   - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。
