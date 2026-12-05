@@ -14,7 +14,7 @@ from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
 from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionStatus
 from ._provider_turn import TurnStreamMixin
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult
-from ._turn_policy import TurnPolicyMixin
+from ._turn_policy import ToolApprovalAction, ToolApprovalState, TurnPolicyMixin, decide_tool_approval
 from .governance import request_window, tool_schema_characters
 
 
@@ -436,27 +436,36 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             if denial:
                 self._host.report(execution, call, ToolFailure(call.tool_name, denial))
                 continue
-            if (
-                cursor.intent_sequence is None
-                and self._host.needs_approval(definition)
-                and not self._host.has_approval_policy(
+            approval_required = cursor.intent_sequence is None and self._host.needs_approval(definition)
+            approval_policy_satisfied = (
+                self._host.has_approval_policy(
                     execution.session.session_id,
                     call.tool_name,
                     call.arguments,
                     definition_digest=effective.digest,
                     target_id=effective.target_id,
                 )
-            ):
-                if execution.interaction == "unattended":
-                    # D3: an unattended run refuses the approval park at the
-                    # park-commit site with a typed failure and continues; the
-                    # model sees explicit unsupported, never a hang or a fabricated allow.
-                    self._host.report(
-                        execution,
-                        call,
-                        ToolFailure(call.tool_name, f"approval is unsupported while unattended; {call.tool_name} was not executed"),
-                    )
-                    continue
+                if approval_required
+                else False
+            )
+            approval_action = decide_tool_approval(
+                ToolApprovalState(
+                    approval_required=approval_required,
+                    policy_satisfied=approval_policy_satisfied,
+                    interaction=execution.interaction,
+                )
+            )
+            if approval_action is ToolApprovalAction.REFUSE_UNATTENDED:
+                # D3: an unattended run refuses the approval park at the
+                # park-commit site with a typed failure and continues; the
+                # model sees explicit unsupported, never a hang or a fabricated allow.
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(call.tool_name, f"approval is unsupported while unattended; {call.tool_name} was not executed"),
+                )
+                continue
+            if approval_action is ToolApprovalAction.REQUEST:
                 payload = {
                     "request_id": uuid4().hex,
                     "batch_sequence": batch.sequence,

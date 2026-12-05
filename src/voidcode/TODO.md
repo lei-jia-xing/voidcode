@@ -25,6 +25,7 @@
   - [x] **将 resume 的 batch interruption 判断提取为纯函数。** checkpoint/event validation、`RUN_RESUMED` 提交顺序和后续 drive 仍由协调器负责。
   - [x] ask 的 answered/cancelled/expired 结果与 `ASK_ANSWERED` 事件映射已提取为纯投影；原子提交与冲突转换仍由协调层负责。
   - [x] ask 挂起准入现由类型化挂起状态的纯函数决策；取消检查、拒绝上报与 park 的事务提交/事件顺序仍由协调层负责。
+  - [x] 工具审批准入由类型化状态纯函数选择执行、请求或 unattended 拒绝；拒绝文案与 `APPROVAL_REQUESTED` 事务提交顺序仍由协调层负责。
 - [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
   - `[x] workflows` 的 run/owner-state `schema_version` 解码显式拒绝非整数值（包括 `bool`）；与 `goal` 的严格整数检查一致，不改持久化格式。
   - `[x] subagents.task_batch` 的嵌套 item 由严格 Pydantic `_BatchItem` 模型解码；外部 schema、拒绝语义与持久化形状不变。

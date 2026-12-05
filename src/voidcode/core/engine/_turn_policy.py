@@ -1,8 +1,11 @@
-"""Turn policy: budgets, abort checks, deferred calls, and readonly batch eligibility."""
+"""Turn policy: tool approvals, budgets, abort checks, deferred calls, and readonly batch eligibility."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Literal
 
 from ...sdk.tools import ToolCall, ToolEffect
 from ..cancellation import Cancellation
@@ -12,6 +15,32 @@ from ..storage.store import StoredEvent
 from ..usage import budget_block
 from ._turn_contracts import CoreResult, TurnExecutionSnapshot
 from ._turn_terminal import TurnTerminalMixin
+
+
+class ToolApprovalAction(Enum):
+    """Action selected by the tool approval gate."""
+
+    INVOKE = "invoke"
+    REQUEST = "request"
+    REFUSE_UNATTENDED = "refuse_unattended"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolApprovalState:
+    """Typed facts needed to decide whether a tool may be invoked."""
+
+    approval_required: bool
+    policy_satisfied: bool
+    interaction: Literal["interactive", "unattended"] | None
+
+
+def decide_tool_approval(state: ToolApprovalState) -> ToolApprovalAction:
+    """Select invoke, request, or unattended refusal without performing governance I/O."""
+    if not state.approval_required or state.policy_satisfied:
+        return ToolApprovalAction.INVOKE
+    if state.interaction == "unattended":
+        return ToolApprovalAction.REFUSE_UNATTENDED
+    return ToolApprovalAction.REQUEST
 
 
 class TurnPolicyMixin(TurnTerminalMixin):
