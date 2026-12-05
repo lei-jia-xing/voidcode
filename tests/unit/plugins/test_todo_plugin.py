@@ -518,6 +518,50 @@ def test_mutation_retries_observer_bookkeeping_cas_churn(tmp_path: Path, monkeyp
     assert conflicts["remaining"] == 0
 
 
+def test_mutations_report_stale_revision_and_exhausted_cas_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    services = FakeServices()
+    _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
+    args = todo_plugin.parse_args({"op": "append", "phase": "Tasks", "items": ["two"]})
+
+    stale = todo_plugin.apply_and_store(args, services, expected_revision=0)
+    assert isinstance(stale, todo_plugin.TodoMutationConflict)
+    assert stale.reason is todo_plugin.TodoMutationConflictReason.STALE_REVISION
+    assert stale.message == "Todo list changed while this editor was open; reopen /todo before updating"
+
+    before = services.get_state()
+    events = list(services.staged_events)
+
+    def conflict(self: FakeServices, state, expected_version, scope="session", owner=None):  # type: ignore[no-untyped-def]
+        raise StateConflict("persistent contention")
+
+    monkeypatch.setattr(services, "replace_state", conflict.__get__(services, FakeServices))
+    exhausted = todo_plugin.apply_and_store(args, services)
+    assert isinstance(exhausted, todo_plugin.TodoMutationConflict)
+    assert exhausted.reason is todo_plugin.TodoMutationConflictReason.CAS_EXHAUSTED
+    assert exhausted.message == "Todo state changed concurrently; retry the operation"
+    assert services.get_state() == before
+    assert services.staged_events == events
+
+
+def test_tool_renders_exhausted_cas_conflict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    services = FakeServices()
+    _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
+    before = services.get_state()
+    events = list(services.staged_events)
+
+    def conflict(self: FakeServices, state, expected_version, scope="session", owner=None):  # type: ignore[no-untyped-def]
+        raise StateConflict("persistent contention")
+
+    monkeypatch.setattr(services, "replace_state", conflict.__get__(services, FakeServices))
+    result = _invoke(services, tmp_path, {"op": "append", "phase": "Tasks", "items": ["two"]})
+    message = "Todo state changed concurrently; retry the operation"
+    assert isinstance(result, ToolFailure)
+    assert result.error == message
+    assert result.output.text == message
+    assert services.get_state() == before
+    assert services.staged_events == events
+
+
 # --- Commands ---
 
 
@@ -1114,6 +1158,9 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     created = add.invoke(CommandInvocation(context, "todo.add", args), services)
     assert created.status == "ok"
     assert [task["status"] for task in _stored(services).phases[0]["tasks"]] == ["in_progress", "pending"]
+    stale_add = add.invoke(CommandInvocation(context, "todo.add", args), services)
+    assert stale_add.status == "error"
+    assert stale_add.error == "Todo list changed while this editor was open; reopen /todo before updating"
     list_view = MarkdownViewData.from_payload(created.presentation.data)
     edit_action = next(action for action in list_view.actions if action.label == "Edit: one")
     assert len(edit_action.arguments["task_id"]) == 32
@@ -1126,7 +1173,8 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     assert [task["status"] for task in _stored(services).phases[0]["tasks"]] == ["completed", "in_progress"]
     before = services.get_state()
     stale = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
-    assert stale.status == "error" and "changed" in stale.error
+    assert stale.status == "error"
+    assert stale.error == "Todo list changed while this editor was open; reopen /todo before updating"
     assert services.get_state() == before
 
 
@@ -1151,7 +1199,7 @@ def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: 
     assert _task_ids(services) == ids
 
 
-def test_clear_command_retries_internal_state_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clear_command_retries_and_reports_state_conflicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     original = services.replace_state
@@ -1170,6 +1218,18 @@ def test_clear_command_retries_internal_state_conflicts(tmp_path: Path, monkeypa
 
     assert result.status == "ok"
     assert _stored(services).phases == ()
+    assert conflicts["remaining"] == 0
+    _invoke(services, tmp_path, {"op": "init", "items": ["two"]})
+    before = services.get_state()
+    events = list(services.staged_events)
+    cancellations = list(services.cancelled_continuations)
+    conflicts["remaining"] = todo_limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS
+    failed = TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
+    assert failed.status == "error"
+    assert failed.error == "Todo state changed concurrently; retry the operation"
+    assert services.get_state()[0] == before[0]
+    assert services.staged_events == events
+    assert services.cancelled_continuations == cancellations
     assert conflicts["remaining"] == 0
 
 

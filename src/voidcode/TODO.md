@@ -33,6 +33,7 @@
   - [x] MCP 缓存工具描述符的 safety 子对象由局部解码器投影为 `McpToolSafety`；缓存形状、类型宽容规则和现有拒绝文本不变。
 - [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
   - [x] Background tool waits preserve unknown captured tool/stance authority as `None`; known empty scopes stay `()` and still produce durable nested refusals.
+  - [x] Todo mutation 将过期 revision 与 CAS 重试耗尽建模为冻结冲突结果；工具/命令保留原错误文案，非法操作仍抛 `ValueError`。
 - [ ] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。
 - [x] **按可观察行为验收每批迁移。** 迁移完调用方后删除旧路径并运行 `mise run check`。覆盖 CLI/RPC 契约、参数拒绝与错误分类、只读批次的提交顺序、取消、SQLite v6 旧会话的打开与恢复，以及插件接入。用删掉的重复规则和调用层评价进展，用 `isinstance` 的分布定位下一批候选。
   - 两批调用契约迁移已提交；`mise run check` 通过（Ruff、ty、3386 项测试），新增 CLI/RPC 参数边界、resume 规则、schema/model 一致性、union 解析与 runtime outcome 形状覆盖。

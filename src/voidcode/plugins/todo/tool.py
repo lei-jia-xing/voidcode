@@ -17,7 +17,7 @@ from voidcode.sdk.tools import PydanticTool, TextOutput, ToolDefinition, ToolEff
 
 from . import limits
 from .models import TodoPhase, TodoSummary, todo_summary
-from .mutations import apply_and_store
+from .mutations import TodoMutationConflict, apply_and_store
 from .operations import TARGET_OPS, TodoOp, parse_args
 from .rendering import render_phases
 from .state import phases_payload
@@ -148,6 +148,9 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
             change = apply_and_store(parsed, services)
         except ValueError as exc:
             message = str(exc)
+            return ToolFailure(tool_name=self.definition.name, error=message, output=TextOutput(text=message))
+        if isinstance(change, TodoMutationConflict):
+            message = change.message
             return ToolFailure(tool_name=self.definition.name, error=message, output=TextOutput(text=message))
 
         phases = list(change.state.phases)

@@ -36,7 +36,13 @@ from .models import (
     is_todo_status,
     todo_summary,
 )
-from .mutations import TodoChange, apply_and_store
+from .mutations import (
+    TodoChange,
+    TodoMutationConflict,
+    TodoMutationConflictReason,
+    TodoMutationResult,
+    apply_and_store,
+)
 from .observer import OWN_TOOL_NAMES, OWNER, todo_observer
 from .operations import (
     RESETTING_OPS,
@@ -109,6 +115,9 @@ __all__ = [
     "TODO_STATUSES",
     "TodoAddCommand",
     "TodoChange",
+    "TodoMutationConflict",
+    "TodoMutationConflictReason",
+    "TodoMutationResult",
     "TodoClearCommand",
     "TodoEditCommand",
     "TodoOp",
@@ -147,15 +156,12 @@ __all__ = [
 
 #: Historical private aliases used by focused tests and diagnostics.
 _apply = apply
-_apply_and_store = apply_and_store
 _parse_args = parse_args
 _todo_presentation = todo_presentation
 _task_from_id = task_from_id
 _paged_phase_payload = paged_phase_payload
 _task_operations = task_operations
-_TodoChange = TodoChange
 _TASK_ID_PATTERN = TASK_ID_PATTERN
 _TERMINAL_STATUSES = TERMINAL_STATUSES
 _INCOMPLETE_STATUSES = INCOMPLETE_STATUSES
 _ACTIVE_PROVIDER_STATUSES = ACTIVE_PROVIDER_STATUSES
-

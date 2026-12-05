@@ -13,7 +13,7 @@ from voidcode.sdk.tools import ToolEffect
 
 from . import limits, text
 from .identity import TASK_ID_PATTERN
-from .mutations import apply_and_store, clear_and_store
+from .mutations import TodoMutationConflict, apply_and_store, clear_and_store
 from .operations import TASK_UPDATE_OPS, TodoOp, _target_tasks, _TodoArgs, parse_args
 from .presentation import (
     duplicate_contents,
@@ -173,6 +173,8 @@ class TodoUpdateCommand(PydanticCommand[_TodoUpdateArgs]):
             change = apply_and_store(parsed, services, expected_revision=revision)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
+        if isinstance(change, TodoMutationConflict):
+            return CommandResult(status="error", error=change.message)
         return CommandResult(
             status="ok",
             output=text.bounded_command_output(render_phases(list(change.state.phases), parsed.op, original=change.original, format="tool")),
@@ -215,6 +217,8 @@ class TodoAddCommand(PydanticCommand[_TodoAddArgs]):
             )
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
+        if isinstance(change, TodoMutationConflict):
+            return CommandResult(status="error", error=change.message)
         return CommandResult(
             status="ok",
             output=text.bounded_command_output(
@@ -244,6 +248,8 @@ class TodoClearCommand(PydanticCommand[NoArguments]):
             change = clear_and_store(services)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
+        if isinstance(change, TodoMutationConflict):
+            return CommandResult(status="error", error=change.message)
         if not change.mutated:
             services.cancel_continuations()
             return CommandResult(status="ok", output="No todo list to clear.", data={"cleared": False}, presentation=todo_presentation(change.state))
