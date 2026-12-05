@@ -61,5 +61,6 @@
   - [x] `PluginCatalog.background_driver` returns the existing SDK callback contract `Callable[[BackgroundContext], None] | None`; the plugin declaration and driver behavior are unchanged.
   - [x] `PluginCatalog.foreground_composition_driver` returns the existing SDK callback contract `Callable[[ForegroundContext], None] | None`; the plugin declaration and driver behavior are unchanged.
   - [x] `_catalog.py::_check_arity` accepts `Callable[..., object]`; each registration source has an existing callable SDK contract, including the explicitly typed lifecycle fields. `inspect.signature`/`bind` admission behavior is unchanged.
-  - Remaining `plugins` dynamic `Any`: `_dispatch.py` query/provider dispatch. Plugin implementation selection and SQLite raw-row decoding remain boundary TODOs.
+  - [x] `_dispatch.py::execute_query` preserves open payloads as `Mapping[str, object]` from `PluginQuery` through both Core callers; `_provider_instance` returns the registry's `TurnProvider` contract. `stream_turn` retains its runtime streaming check; no runtime shape or validation changes.
+  - Remaining plugin dynamic `Any`: plugin implementation selection. SQLite raw-row decoding remains a boundary TODO.
   - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。

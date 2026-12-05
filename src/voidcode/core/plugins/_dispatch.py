@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jsonschema
@@ -23,6 +23,7 @@ from voidcode.sdk.provider import (
     ProviderTurnRequest,
     ProviderTurnResult,
     StreamableTurnProvider,
+    TurnProvider,
 )
 from voidcode.sdk.resources import (
     ResourceContractError,
@@ -85,11 +86,11 @@ class PluginDispatch(PluginLeases):
     def execute_query(
         self,
         name: str,
-        arguments: Mapping[str, Any],
+        arguments: Mapping[str, object],
         *,
         session_id: str,
         workspace: Path,
-    ) -> Mapping[str, Any] | None:
+    ) -> Mapping[str, object] | None:
         """Run one named plugin query in this runtime; no core authority is involved."""
         entry = self._queries.get(name)
         if entry is None:
@@ -498,7 +499,7 @@ class PluginDispatch(PluginLeases):
                 message=f"Provider {provider} stream failed: {exc}",
             ) from exc
 
-    def _provider_instance(self, request: ProviderTurnRequest, *, provider: str) -> Any:
+    def _provider_instance(self, request: ProviderTurnRequest, *, provider: str) -> TurnProvider:
         prov_entry = self._providers.get(provider)
         if prov_entry is None:
             raise ProviderExecutionError(
