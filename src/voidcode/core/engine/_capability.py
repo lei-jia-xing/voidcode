@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any
 
 import jsonschema
+from jsonschema.protocols import Validator
 
 from ...sdk.commands import CommandDescriptor, SlashEntry
 from ...sdk.icons import Icon
@@ -104,7 +105,7 @@ class _Snapshot:
     admission: Admission | None
     plugin_runtime: PluginRuntime
     native_tools: Mapping[str, ToolDefinition]
-    native_validators: Mapping[str, Any]
+    native_validators: Mapping[str, Validator]
     native_commands: Mapping[str, CommandDescriptor]
     tools: tuple[ToolDefinition, ...]
     commands: tuple[CommandDescriptor, ...]
@@ -122,7 +123,7 @@ class _Snapshot:
         for name in plugin_runtime.tool_definitions:
             if name in native_tools:
                 raise ValueError(f"plugin tool {name!r} collides with a reserved tool")
-        native_validators_dict = {}
+        native_validators_dict: dict[str, Validator] = {}
         for name, definition in native_tools.items():
             if definition.input_schema:
                 schema_json = json_wire_object(definition.input_schema)
