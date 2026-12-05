@@ -6,7 +6,7 @@ import importlib.machinery
 import importlib.util
 import inspect
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any, get_args
 
@@ -24,6 +24,7 @@ from voidcode.sdk.provider import (
     ModelLimitsProvider,
     StreamableTurnProvider,
 )
+from voidcode.sdk.services import BackgroundContext
 from voidcode.sdk.tools import (
     PydanticTool,
     Tool,
@@ -367,7 +368,7 @@ class PluginCatalog(PluginState):
         """Declared pre-tool gates: (owner, tool match patterns, mutating)."""
         return tuple((plugin_id, match, mutating) for _, match, mutating, plugin_id in self._pre_tool_hooks)
 
-    def background_driver(self, owner: str) -> Any | None:
+    def background_driver(self, owner: str) -> Callable[[BackgroundContext], None] | None:
         """The background driver one owner registered, or None when it declares none."""
         return self._background_actions.get(owner)
 

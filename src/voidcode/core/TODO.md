@@ -58,5 +58,6 @@
   - `_lifecycle.py::visible_tool_names_for_session` 的 snapshot 参数现使用该共享契约；`_persistence.py::lifecycle_events` 与 `_host_adapters.py::gate_denial` 的 snapshot 参数现均与 `governance.py` 实现统一为 `GovernanceSnapshot`；`_sessions.py` 与 `_turn_contracts.py` 的 session budget 返回值现均使用 `PluginBudget`（存储源 `storage.state.session_budgets` 已返回该类型）。
   - [x] Tool input validators and optional command argument/preparation validators are built with `Draft202012Validator`; `_base.py`/`_catalog.py` registries and views use `Validator` or `Validator | None`, and `_Snapshot` plus `TurnExecutionSnapshot`/`GovernanceSnapshot`/`ToolExecutionSnapshot` preserve the type. SDK/plugin declarations and runtime behavior are unchanged.
   - [x] `_sessions.py` 与 `RunCoordinatorHost` 的 follow-up claim/execution 使用 `ClaimedFollowup` 精确表达存储解码后的值；SQLite claim tuple、持久化格式和运行行为不变。
-  - `plugins` 的动态边界 `Any` 位于 `_catalog.py` 的 plugin drivers/arity callback、`_dispatch.py` 的 query/provider dispatch。插件实现选择与 SQLite 原始行解码保留为边界 TODO。
+  - [x] `PluginCatalog.background_driver` returns the existing SDK callback contract `Callable[[BackgroundContext], None] | None`; the plugin declaration and driver behavior are unchanged.
+  - Remaining `plugins` dynamic `Any`: `_catalog.py` foreground-composition driver/arity callback and `_dispatch.py` query/provider dispatch. Plugin implementation selection and SQLite raw-row decoding remain boundary TODOs.
   - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。
