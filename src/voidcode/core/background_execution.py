@@ -647,13 +647,20 @@ class BackgroundExecution:
                     raise StoreConflict(f"driver action {action_id!r} lost its captured finite root authorization")
                 if context._initial_root_budget is None and root_state is not None:
                     raise StoreConflict(f"driver action {action_id!r} captured an uncapped root with a finite budget row")
-                captured_tools = context._origin_visible_tools or ()
-                current_visible = set(host.visible_tool_names_for_session(session_id, snapshot))
-                allowed = set(captured_tools) & current_visible
-                if foreground and context._tool_allowlist is not None:
-                    allowed.intersection_update(context._tool_allowlist)
-                effective_origin_tools = tuple(name for name in captured_tools if name in allowed)
-                effective_origin_readonly = context._origin_readonly is not False or host.session_read_only(session_id)
+                captured_tools = context._origin_visible_tools
+                if captured_tools is None:
+                    effective_origin_tools = None
+                else:
+                    current_visible = set(host.visible_tool_names_for_session(session_id, snapshot))
+                    allowed = set(captured_tools) & current_visible
+                    if foreground and context._tool_allowlist is not None:
+                        allowed.intersection_update(context._tool_allowlist)
+                    effective_origin_tools = tuple(name for name in captured_tools if name in allowed)
+                captured_readonly = context._origin_readonly
+                if captured_readonly is None:
+                    effective_origin_readonly = None
+                else:
+                    effective_origin_readonly = captured_readonly or host.session_read_only(session_id)
                 signal = _EventAbortSignal(abort)
                 tool_context = ToolContext(
                     workspace=host.workspace,
