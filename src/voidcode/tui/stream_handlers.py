@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from voidcode.core.events import EventType
@@ -19,6 +20,7 @@ from voidcode.sdk.codec import decode_tool_call, decode_tool_result
 from voidcode.sdk.commands import ConfirmationRequest
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.provider import ProviderTurnResult
+from voidcode.sdk.tools import ToolCall
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
 from . import catalog
@@ -42,6 +44,21 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 _TERMINAL_RUN_EVENTS = (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED)
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolIntent:
+    invocation_id: str
+    call: ToolCall
+    icon: Icon | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ToolIntent | None:
+        invocation_id = payload.get("invocation_id")
+        raw_call = payload.get("call")
+        if not isinstance(invocation_id, str) or not invocation_id or not isinstance(raw_call, Mapping):
+            return None
+        return _ToolIntent(invocation_id, decode_tool_call(raw_call), _tool_icon(payload.get("icon")))
 
 
 def _decode_event_type(raw: str) -> EventType | None:
@@ -82,7 +99,8 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
         case EventType.MODEL_TURN:
             app._record_model_turn(payload, entry.content if entry else None)
         case EventType.TOOL_INTENT:
-            _tool_intent(app, event, payload)
+            if intent := _ToolIntent.from_payload(payload):
+                _tool_intent(app, event, intent)
         case EventType.TOOL_PROGRESS:
             _tool_progress(app, event, payload)
         case EventType.TOOL_COMPLETED | EventType.TOOL_INTERRUPTED:
@@ -191,23 +209,18 @@ def _transcript_entry(
     rows.extend(content_rows(content, app.terminal.width, app.styles, include_tool_header=True))
 
 
-def _tool_intent(app: CoreTuiApp, event: StreamEvent, payload: Mapping[str, object]) -> None:
-    invocation = payload.get("invocation_id")
-    raw_call = payload.get("call")
-    if isinstance(invocation, str) and invocation and isinstance(raw_call, Mapping):
-        call = decode_tool_call(raw_call)
-        icon = _tool_icon(payload.get("icon"))
-        app._active_tools[invocation] = ActiveToolProgress(
-            invocation_id=invocation,
-            tool_name=safe(call.tool_name or "tool"),
-            icon=icon,
-            start_time=time.monotonic(),
-            session_id=event.session_id,
-            run_id=event.run_id,
-            revision_id=event.revision_id,
-            generation=app._generation,
-        )
-        app._mark_run_active()
+def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> None:
+    app._active_tools[intent.invocation_id] = ActiveToolProgress(
+        invocation_id=intent.invocation_id,
+        tool_name=safe(intent.call.tool_name or "tool"),
+        icon=intent.icon,
+        start_time=time.monotonic(),
+        session_id=event.session_id,
+        run_id=event.run_id,
+        revision_id=event.revision_id,
+        generation=app._generation,
+    )
+    app._mark_run_active()
 
 
 def _tool_progress(app: CoreTuiApp, event: StreamEvent, payload: Mapping[str, object]) -> None:
