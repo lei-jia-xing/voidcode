@@ -89,6 +89,25 @@ def _safety_payload(safety: McpToolSafety) -> dict[str, object]:
     }
 
 
+def _safety_from_payload(raw: object) -> McpToolSafety:
+    """Decode stored advisory metadata without changing its tolerant field rules."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("stored MCP tool descriptor has no safety metadata")
+    source = raw.get("source")
+    if source not in {"default-deny", "server-annotations"}:
+        raise ValueError("stored MCP tool descriptor has an invalid safety source")
+    destructive = raw.get("destructive")
+    idempotent = raw.get("idempotent")
+    open_world = raw.get("open_world")
+    return McpToolSafety(
+        read_only=raw.get("read_only") is True,
+        destructive=destructive if type(destructive) is bool else None,
+        idempotent=idempotent if type(idempotent) is bool else None,
+        open_world=open_world if type(open_world) is bool else None,
+        source=source,
+    )
+
+
 def _descriptor_from_payload(raw: object) -> McpToolDescriptor:
     if not isinstance(raw, Mapping):
         raise ValueError("stored MCP tool descriptor must be an object")
@@ -101,19 +120,7 @@ def _descriptor_from_payload(raw: object) -> McpToolDescriptor:
         raise ValueError("stored MCP tool descriptor has an invalid identity")
     if not isinstance(description, str) or not isinstance(input_schema, Mapping) or type(enabled) is not bool:
         raise ValueError("stored MCP tool descriptor has invalid metadata")
-    raw_safety = raw.get("safety")
-    if not isinstance(raw_safety, Mapping):
-        raise ValueError("stored MCP tool descriptor has no safety metadata")
-    source = raw_safety.get("source")
-    if source not in {"default-deny", "server-annotations"}:
-        raise ValueError("stored MCP tool descriptor has an invalid safety source")
-    safety = McpToolSafety(
-        read_only=raw_safety.get("read_only") is True,
-        destructive=raw_safety.get("destructive") if type(raw_safety.get("destructive")) is bool else None,
-        idempotent=raw_safety.get("idempotent") if type(raw_safety.get("idempotent")) is bool else None,
-        open_world=raw_safety.get("open_world") if type(raw_safety.get("open_world")) is bool else None,
-        source=source,
-    )
+    safety = _safety_from_payload(raw.get("safety"))
     disabled_reason = raw.get("disabled_reason")
     if disabled_reason is not None and not isinstance(disabled_reason, str):
         raise ValueError("stored MCP tool descriptor has an invalid disabled reason")

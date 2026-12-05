@@ -30,6 +30,7 @@
   - `[x] workflows` 的 run/owner-state `schema_version` 解码显式拒绝非整数值（包括 `bool`）；与 `goal` 的严格整数检查一致，不改持久化格式。
   - `[x] subagents.task_batch` 的嵌套 item 由严格 Pydantic `_BatchItem` 模型解码；外部 schema、拒绝语义与持久化形状不变。
   - [x] TUI 在分派前将 `core.tool_intent` payload 解码为类型化 invocation/call/icon 值；保持已提交 cursor 与渲染顺序不变。
+  - [x] MCP 缓存工具描述符的 safety 子对象由局部解码器投影为 `McpToolSafety`；缓存形状、类型宽容规则和现有拒绝文本不变。
 - [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
   - [x] Background tool waits preserve unknown captured tool/stance authority as `None`; known empty scopes stay `()` and still produce durable nested refusals.
 - [ ] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。
