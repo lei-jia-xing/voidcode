@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
@@ -76,14 +75,58 @@ def _validate_result_schema(value: object, *, where: str) -> Mapping[str, object
         raise ValueError(f"{where} {exc}") from exc
 
 
-@dataclass(frozen=True, slots=True)
-class _BatchItem:
+def _batch_item_where(info: ValidationInfo) -> str:
+    if not isinstance(info.context, Mapping):
+        raise ValueError("task_batch item validation context must be an object")
+    where = info.context.get("where")
+    if not isinstance(where, str):
+        raise ValueError("task_batch item validation context must include a string 'where'")
+    return where
+
+
+class _BatchItem(BaseModel):
+    """Typed task_batch item decoded from the caller's JSON object."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
     prompt: str
     label: str = ""
     tool_allowlist: tuple[str, ...] | None = None
     max_steps: int | None = None
     subagent_type: str | None = None
     result_schema: Mapping[str, object] | None = None
+
+    @field_validator("prompt", mode="before")
+    @classmethod
+    def _prompt(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{_batch_item_where(info)} requires a non-empty prompt")
+        return value
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _label(cls, value: object, info: ValidationInfo) -> object:
+        return _validate_label(value, where=_batch_item_where(info))
+
+    @field_validator("tool_allowlist", mode="before")
+    @classmethod
+    def _allowlist(cls, value: object, info: ValidationInfo) -> object:
+        return _validate_allowlist(value, where=_batch_item_where(info))
+
+    @field_validator("max_steps", mode="before")
+    @classmethod
+    def _steps(cls, value: object, info: ValidationInfo) -> object:
+        return _validate_max_steps(value, where=_batch_item_where(info))
+
+    @field_validator("subagent_type", mode="before")
+    @classmethod
+    def _profile(cls, value: object, info: ValidationInfo) -> object:
+        return _validate_subagent_type(value, where=_batch_item_where(info))
+
+    @field_validator("result_schema", mode="before")
+    @classmethod
+    def _schema(cls, value: object, info: ValidationInfo) -> object:
+        return _validate_result_schema(value, where=_batch_item_where(info))
 
 
 class TaskArgsModel(BaseModel):
@@ -251,19 +294,9 @@ def _validate_batch_item(index: int, raw: object) -> _BatchItem:
     unknown = sorted(str(key) for key in raw if key not in _ITEM_KEYS)
     if unknown:
         raise ValueError(f"{where} field '{unknown[0]}' is not supported")
-    prompt = raw.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip():
+    if "prompt" not in raw:
         raise ValueError(f"{where} requires a non-empty prompt")
-    subagent_type = _validate_subagent_type(raw.get("subagent_type"), where=where)
-    tool_allowlist = _validate_allowlist(raw.get("tool_allowlist"), where=where)
-    return _BatchItem(
-        prompt=prompt,
-        label=_validate_label(raw.get("label"), where=where),
-        tool_allowlist=tool_allowlist,
-        max_steps=_validate_max_steps(raw.get("max_steps"), where=where),
-        subagent_type=subagent_type,
-        result_schema=_validate_result_schema(raw.get("result_schema"), where=where),
-    )
+    return _model_args(_BatchItem, raw, context={"where": where})
 
 
 def _merge_batch_prompt(shared_context: str | None, prompt: str) -> str:
@@ -358,10 +391,15 @@ class WaitArgsModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-def _model_args[T: BaseModel](model: type[T], arguments: Mapping[str, object]) -> T:
+def _model_args[T: BaseModel](
+    model: type[T],
+    arguments: Mapping[str, object],
+    *,
+    context: Mapping[str, object] | None = None,
+) -> T:
     """Validate tool arguments; surface the first failure with its stable message."""
     try:
-        return model.model_validate(dict(arguments))
+        return model.model_validate(dict(arguments), context=context)
     except ValidationError as exc:
         [first] = exc.errors(include_url=False)[:1]
         ctx = first.get("ctx")
