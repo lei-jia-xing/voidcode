@@ -14,7 +14,8 @@ import concurrent.futures
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
@@ -74,6 +75,32 @@ def cancels_claimed(cancellation: StagedCancellation, claimed_id: str | None, cl
     if claimed_id is None or claimed_owner is None:
         return False
     return cancellation.owner == claimed_owner and (cancellation.continuation_id is None or cancellation.continuation_id == claimed_id)
+
+
+class AskParkDecision(Enum):
+    """Whether a new ask suspension may park in the current run."""
+
+    PARK = "park"
+    ALREADY_PARKED = "already_parked"
+    UNATTENDED = "unattended"
+
+
+@dataclass(frozen=True, slots=True)
+class AskParkState:
+    """Current ask binding and interaction mode relevant to a suspension."""
+
+    ask_sequence: int | None
+    ask_request_id: str | None
+    interaction: Literal["interactive", "unattended"] | None
+
+
+def decide_ask_park(state: AskParkState) -> AskParkDecision:
+    """Decide whether this ask can park, preserving existing-park precedence."""
+    if state.ask_sequence is not None or state.ask_request_id is not None:
+        return AskParkDecision.ALREADY_PARKED
+    if state.interaction == "unattended":
+        return AskParkDecision.UNATTENDED
+    return AskParkDecision.PARK
 
 
 class ToolExecutionSnapshot(Protocol):
@@ -546,11 +573,19 @@ class ToolExecutionManager:
         rejection: str | None = None
         if park.park_kind != "ask":
             rejection = f"unsupported suspension kind {park.park_kind!r}"
-        elif cursor.ask_sequence is not None or cursor.ask_request_id is not None:
-            live = cursor.ask_request_id if cursor.ask_request_id is not None else "unknown"
-            rejection = f"AskAlreadyParked: session {execution.session.session_id!r} already holds live ask {live!r}; refusing a second suspend"
-        elif execution.interaction == "unattended":
-            rejection = f"ask is unsupported while unattended; {call.tool_name} was not parked"
+        else:
+            decision = decide_ask_park(
+                AskParkState(
+                    ask_sequence=cursor.ask_sequence,
+                    ask_request_id=cursor.ask_request_id,
+                    interaction=execution.interaction,
+                )
+            )
+            if decision is AskParkDecision.ALREADY_PARKED:
+                live = cursor.ask_request_id if cursor.ask_request_id is not None else "unknown"
+                rejection = f"AskAlreadyParked: session {execution.session.session_id!r} already holds live ask {live!r}; refusing a second suspend"
+            elif decision is AskParkDecision.UNATTENDED:
+                rejection = f"ask is unsupported while unattended; {call.tool_name} was not parked"
         if rejection is not None:
             self.report(
                 execution,

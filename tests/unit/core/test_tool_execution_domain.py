@@ -10,10 +10,13 @@ import pytest
 
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine.tool_execution import (
+    AskParkDecision,
+    AskParkState,
     ToolExecutionHost,
     ToolExecutionManager,
     ToolExecutionSnapshot,
     cancels_claimed,
+    decide_ask_park,
 )
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
@@ -97,6 +100,21 @@ def test_cancels_claimed() -> None:
     # Mismatched continuation_id
     mismatch = StagedCancellation(owner="own-1", continuation_id="cont-other")
     assert not cancels_claimed(mismatch, "cont-1", "own-1")
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (AskParkState(None, None, "interactive"), AskParkDecision.PARK),
+        (AskParkState(None, None, None), AskParkDecision.PARK),
+        (AskParkState(None, None, "unattended"), AskParkDecision.UNATTENDED),
+        (AskParkState(4, None, "interactive"), AskParkDecision.ALREADY_PARKED),
+        (AskParkState(None, "ask-1", "interactive"), AskParkDecision.ALREADY_PARKED),
+        (AskParkState(4, "ask-1", "unattended"), AskParkDecision.ALREADY_PARKED),
+    ],
+)
+def test_decide_ask_park(state: AskParkState, expected: AskParkDecision) -> None:
+    assert decide_ask_park(state) is expected
 
 
 def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
@@ -258,7 +276,15 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
         target_id="ask_tool",
         digest="ask-digest",
     )
-    res = manager.park_suspended_tool(execution, call, effective, suspension, Cancellation())
+    res = manager.park_suspended_tool(
+        execution,
+        call,
+        effective,
+        suspension,
+        Cancellation(),
+        origin_visible_tools=(),
+        origin_readonly=False,
+    )
     assert res is None
     # Report should have been called with failure
     assert host.commit.call_count == 1
