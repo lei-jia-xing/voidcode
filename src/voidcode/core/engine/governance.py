@@ -33,9 +33,10 @@ from ...sdk.tools import (
     denied_under_restriction,
     has_external_mutations,
 )
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..events import EventType
 from ..execution import _Execution
-from ..plugins import EffectiveTool, PluginRuntime
+from ..plugins import EffectiveTool
 from ..plugins._dynamic import tool_binding_digest
 from ..storage.store import EventDraft, SqliteStore, canonical_json
 
@@ -194,24 +195,11 @@ def validate_root_action_extension(amount: int | None, grant_id: str | None) -> 
         raise ValueError("root_action_grant_id must be nonempty text within 128 characters")
 
 
-class ToolsSnapshot(Protocol):
-    """The capability snapshot tools query."""
-
-    @property
-    def tools(self) -> tuple[ToolDefinition, ...]: ...
-
-
-class GovernanceSnapshot(ToolsSnapshot, Protocol):
+class GovernanceSnapshot(ToolVisibilitySnapshot, Protocol):
     """The capability snapshot tool governance operations inspect."""
 
     @property
-    def native_tools(self) -> Mapping[str, ToolDefinition]: ...
-
-    @property
     def revision_id(self) -> str: ...
-
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
 
     def definition_of(self, name: str) -> ToolDefinition | None: ...
 
@@ -271,7 +259,7 @@ class ToolGovernance:
         )
 
     @staticmethod
-    def _compose_tools(context: ToolContext, snapshot: GovernanceSnapshot) -> tuple[EffectiveTool, ...]:
+    def _compose_tools(context: ToolContext, snapshot: ToolVisibilitySnapshot) -> tuple[EffectiveTool, ...]:
         composed: list[EffectiveTool] = []
         seen: set[str] = set()
         for definition in snapshot.tools:
@@ -371,7 +359,7 @@ class ToolGovernance:
         """The exact effective catalog advertised for this provider dispatch."""
         return tuple(tool.definition for tool in self.effective_tools(execution, snapshot, refresh=refresh))
 
-    def visible_tool_names_for_session(self, session_id: str, snapshot: GovernanceSnapshot) -> tuple[str, ...]:
+    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
         session = self._host.store.session(session_id)
         context = ToolContext(
             workspace=snapshot.plugin_runtime.workspace,

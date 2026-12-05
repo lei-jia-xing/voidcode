@@ -26,13 +26,13 @@ from ..sdk.invocation import ToolContext
 from ..sdk.json_values import own_json_object
 from ..sdk.services import ArtifactPage, BudgetExhaustion, PluginBudget, PluginServices, ToolAwaitResult, ToolInvocationReceipt
 from ..sdk.tools import ConfirmedStop, ExecutionObservation, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
+from ._snapshot_contracts import ToolVisibilitySnapshot
 from .activation_coordinator import ActivationFenced
 from .background_actions import BackgroundActionRegistry
 from .cancellation import _EventAbortSignal
 from .coverage import read_artifact_content
 from .events import EventType
 from .execution import wire_object
-from .plugins import PluginRuntime
 from .storage.store import (
     ContinuationRecord,
     ContinuationStatus,
@@ -58,14 +58,11 @@ def _is_cancellation_status(value: object) -> TypeGuard[_CancellationStatus]:
     return value in ("cancelled", "interrupted", "core_lost", "budget_exhausted")
 
 
-class BackgroundSnapshot(Protocol):
+class BackgroundSnapshot(ToolVisibilitySnapshot, Protocol):
     """One capability generation the executor may run under."""
 
     @property
     def revision_id(self) -> str: ...
-
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
 
 
 class BackgroundToolContext(Protocol):

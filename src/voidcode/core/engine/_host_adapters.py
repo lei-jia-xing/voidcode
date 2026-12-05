@@ -8,13 +8,14 @@ real work lives in the owning component."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Literal
 
 from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
 from ...sdk.provider import ProviderAbortSignal, ProviderMessage
 from ...sdk.services import PluginBudget, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..execution import _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
@@ -83,7 +84,7 @@ class CoreHostAdapters(CoreLifecycle):
     ) -> ToolResult:
         return self._governance.post_tool_hooks(execution, snapshot, call, result)
 
-    def visible_tool_names_for_session(self, session_id: str, snapshot: Any) -> tuple[str, ...]:
+    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
         return self._governance.visible_tool_names_for_session(session_id, snapshot)
 
     def session_read_only(self, session_id: str) -> bool:

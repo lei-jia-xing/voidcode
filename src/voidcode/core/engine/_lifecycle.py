@@ -35,6 +35,7 @@ from ...sdk.services import (
     StructuredModelResult,
 )
 from ...sdk.tools import ToolCall, ToolFailure
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
 from ..artifacts import ArtifactStore
@@ -791,7 +792,7 @@ class CoreLifecycle(ABC):
     def measured_run_elapsed_fields(execution: _Execution) -> dict[str, int]: ...
 
     @abstractmethod
-    def visible_tool_names_for_session(self, session_id: str, snapshot: _Snapshot) -> tuple[str, ...]: ...
+    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]: ...
 
     @abstractmethod
     def session_read_only(self, session_id: str) -> bool: ...

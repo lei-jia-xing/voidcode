@@ -26,10 +26,11 @@ from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import ContinuationResult, PluginBudget, SessionUsageReport, StateConflict
-from ...sdk.tools import ToolDefinition, ToolEffect, denied_under_restriction
+from ...sdk.tools import ToolEffect, denied_under_restriction
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..coverage import canonical_path
 from ..events import EventType
-from ..plugins import CommandInvocationOutcome, PluginRuntime
+from ..plugins import CommandInvocationOutcome
 from ..storage.store import (
     ActionConfirmationRecord,
     ConfirmationStatus,
@@ -86,17 +87,11 @@ class CommandOutcome:
         return any(event.event_type == EventType.TOOL_DEFERRED for event in self.staged_events)
 
 
-class CommandSnapshot(Protocol):
+class CommandSnapshot(ToolVisibilitySnapshot, Protocol):
     """The one capability generation a command dispatch may use."""
 
     @property
     def revision_id(self) -> str: ...
-
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
-
-    @property
-    def tools(self) -> tuple[ToolDefinition, ...]: ...
 
     def command_of(self, name: str) -> CommandDescriptor | None: ...
 
