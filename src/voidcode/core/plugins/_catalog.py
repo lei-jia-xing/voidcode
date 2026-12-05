@@ -14,6 +14,7 @@ import jsonschema
 from jsonschema.protocols import Validator
 
 from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
+from voidcode.sdk.foreground import ForegroundContext
 from voidcode.sdk.hooks import (
     ObservedFactKind,
 )
@@ -372,7 +373,7 @@ class PluginCatalog(PluginState):
         """The background driver one owner registered, or None when it declares none."""
         return self._background_actions.get(owner)
 
-    def foreground_composition_driver(self, owner: str) -> Any | None:
+    def foreground_composition_driver(self, owner: str) -> Callable[[ForegroundContext], None] | None:
         """The foreground composition driver one owner registered, or None when it declares none."""
         return self._foreground_compositions.get(owner)
 
