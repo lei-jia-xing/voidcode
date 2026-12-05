@@ -15,6 +15,7 @@ import re
 import stat
 import threading
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Final, Protocol
@@ -76,10 +77,8 @@ class Spill:
         self.written += len(data)
 
     def close(self) -> None:
-        try:
+        with suppress(OSError):
             self.handle.close()
-        except OSError:
-            pass
 
 
 class ArtifactStore:
