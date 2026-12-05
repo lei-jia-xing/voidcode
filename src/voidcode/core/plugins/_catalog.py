@@ -89,11 +89,11 @@ class PluginCatalog(PluginState):
                 if name.startswith(f"{mod_name}.") and name not in self._modules:
                     self._modules.append(name)
 
-        factory = getattr(mod, "create_plugin", None)
+        factory: object = getattr(mod, "create_plugin", None)
         if factory is None or not callable(factory):
             raise ValueError(f"Plugin {plugin_id} does not export create_plugin")
         try:
-            plugin_instance = factory(json_wire_object(source.config))
+            plugin_instance: object = factory(json_wire_object(source.config))
         except Exception as exc:
             raise ValueError(f"Plugin {plugin_id} factory failed: {exc}") from exc
         if not isinstance(plugin_instance, Plugin):
