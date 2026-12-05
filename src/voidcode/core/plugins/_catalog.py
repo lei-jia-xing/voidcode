@@ -389,5 +389,5 @@ def _check_arity(fn: Callable[..., object], expected_arity: int, name: str) -> N
     try:
         sig = inspect.signature(fn)
         sig.bind(*([None] * expected_arity))
-    except Exception as exc:
+    except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} must accept {expected_arity} positional arguments: {exc}") from exc
