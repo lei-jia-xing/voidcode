@@ -7,7 +7,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.client import CLIENT_PROMPT_MAX_BYTES, BudgetExhaustion, ResumeSpec
@@ -43,6 +43,7 @@ from ..storage.store import (
     StoredEvent,
 )
 from .commit_pipeline import CheckpointBinding, RootBudgetGrant
+from .followup import ClaimedFollowup
 from .governance import (
     validate_interaction,
     validate_root_action_budget,
@@ -117,8 +118,8 @@ class RunCoordinatorHost(Protocol):
         *,
         images: tuple[ImageAttachment, ...] = (),
     ) -> CoreResult: ...
-    def execute_claimed_followup(self, session_id: str, claim: Any) -> CoreResult: ...
-    def claim_pending_followup(self, session_id: str) -> Any | None: ...
+    def execute_claimed_followup(self, session_id: str, claim: ClaimedFollowup) -> CoreResult: ...
+    def claim_pending_followup(self, session_id: str) -> ClaimedFollowup | None: ...
     def drain_continuations(
         self,
         session_id: str,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Literal
 from uuid import uuid4
 
 from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup, ResumeSpec, validated_session_id
@@ -21,7 +21,7 @@ from ..events import EventType
 from ..execution import _Cursor, _Execution
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
-from .followup import FollowupSubmission
+from .followup import ClaimedFollowup, FollowupSubmission
 from .interactive_ask import AskBinding, AskOutcome, is_ask_binding_expired
 from .turn_execution import CoreResult
 
@@ -434,10 +434,10 @@ class CoreSessions(CoreLifecycle):
             FollowupSubmission(prompt=prompt, max_steps=max_steps, images=images),
         )
 
-    def execute_claimed_followup(self, session_id: str, claim: Any) -> CoreResult:
+    def execute_claimed_followup(self, session_id: str, claim: ClaimedFollowup) -> CoreResult:
         return self._followup.execute_claimed_followup(session_id, claim)
 
-    def claim_pending_followup(self, session_id: str) -> Any | None:
+    def claim_pending_followup(self, session_id: str) -> ClaimedFollowup | None:
         return self._followup.claim_pending_followup(session_id)
 
     def ask_binding(self, execution: _Execution, cursor: _Cursor) -> AskBinding:
