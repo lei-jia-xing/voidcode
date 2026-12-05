@@ -727,7 +727,10 @@ def test_foreground_tool_allowlist_empty_is_enforced_by_core(tmp_path: Path) -> 
                 and isinstance(event.payload.get("call"), Mapping)
                 and event.payload["call"].get("tool_name") == "hidden_probe"
             ]
-            assert nested == []
+            assert len(nested) == 1
+            nested_result = decode_tool_result(nested[0].payload["result"])
+            assert isinstance(nested_result, ToolFailure)
+            assert nested_result.error == "tool is outside the captured origin scope"
 
 
 def test_foreground_tool_allowlist_none_uses_captured_scope(tmp_path: Path) -> None:
