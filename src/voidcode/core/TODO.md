@@ -52,8 +52,8 @@
   - [x] `sdk/foreground.py` is implemented and dispatched through Core: durable owner/revision/idempotency, generation-fenced cancellable leases, governed nested tool scope, pending/settled projections, cancellation, bounded-page recovery, and no source replay.
 - [x] **复核 Core storage 大模块拆分与当前体量。**
   - 已从 `continuations.py` 抽出原子 continuation claim 至 `_continuation_claims.py`（413 行），并将 session projections 与 bounded `sessions_page` 拆到 `session_queries.py`（207 行）。当前较大的 storage 模块：`commits.py` 648 行、`adoption.py` 633 行、`wakeups.py` 615 行、`_rows.py` 562 行、`_values.py` 502 行、`continuations.py` 427 行、`_continuation_claims.py` 413 行、`activation.py` 398 行、`sessions.py` 307 行、`state.py` 307 行。`state.py` 保持 cohesive，不为行数单独拆分。
-- [ ] **继续精确收敛 Core `Any`；旧“64 处 AST `Any`”统计已过期。**
-  - Storage 内剩余 `Any` 集中在 `storage/_rows.py` 的 `Sequence[Any]` decoder 输入：SQLite fetch row 是异构值序列，随后立即解包为按查询定义的 `NamedTuple`，保留为数据库读边界。
+- [x] **完成本轮 Core `Any` 精确收敛；这不表示 Core 全局已无 `Any`。**
+  - Storage 保留 `storage/_rows.py` 的 `Sequence[Any]` 作为 SQLite 读取边界，遵循现有 schema-trust contract：fetch row 是异构值序列，按查询定义解码为 `NamedTuple`，不增加逐行校验。
   - 本轮 `engine` schema-validator `Any` 管线已通过 `jsonschema.protocols.Validator` 贯通 catalog、snapshot 与 consumer protocols；`_host_adapters.py::visible_tool_names_for_session` 的 snapshot 参数已收敛为共享 `ToolVisibilitySnapshot`（定义于 `core/_snapshot_contracts.py`，仅要求 `tools`、`native_tools`、`plugin_runtime`；`GovernanceSnapshot`、`BackgroundSnapshot` 与 `CommandSnapshot` 复用该契约）。
   - `_lifecycle.py::visible_tool_names_for_session` 的 snapshot 参数现使用该共享契约；`_persistence.py::lifecycle_events` 与 `_host_adapters.py::gate_denial` 的 snapshot 参数现均与 `governance.py` 实现统一为 `GovernanceSnapshot`；`_sessions.py` 与 `_turn_contracts.py` 的 session budget 返回值现均使用 `PluginBudget`（存储源 `storage.state.session_budgets` 已返回该类型）。
   - [x] Tool input validators and optional command argument/preparation validators are built with `Draft202012Validator`; `_base.py`/`_catalog.py` registries and views use `Validator` or `Validator | None`, and `_Snapshot` plus `TurnExecutionSnapshot`/`GovernanceSnapshot`/`ToolExecutionSnapshot` preserve the type. SDK/plugin declarations and runtime behavior are unchanged.
@@ -63,5 +63,4 @@
   - [x] `_catalog.py::_check_arity` accepts `Callable[..., object]`; each registration source has an existing callable SDK contract, including the explicitly typed lifecycle fields. `inspect.signature`/`bind` admission behavior is unchanged.
   - [x] `_dispatch.py::execute_query` preserves open payloads as `Mapping[str, object]` from `PluginQuery` through both Core callers; `_provider_instance` returns the registry's `TurnProvider` contract. `stream_turn` retains its runtime streaming check; no runtime shape or validation changes.
   - [x] `_catalog.py::_load_plugin` keeps the dynamic `create_plugin` factory as `object` through its existing callable check and treats its result as `object` until existing `isinstance(..., Plugin)` admission validation narrows it. Dynamic module loading, admission behavior, and SDK contracts are unchanged.
-  - SQLite raw-row decoding remains a database boundary TODO.
   - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。
