@@ -17,6 +17,7 @@ of scope: only the search root's ``.git/info/exclude`` participates.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterable
 from pathlib import Path
 
@@ -57,10 +58,10 @@ def _compile_lines(lines: Iterable[str]) -> list[GitIgnoreSpecPattern]:
             continue
         try:
             spec = GitIgnoreSpec.from_lines([line])
-        except Exception:  # noqa: BLE001 - pathspec reports malformed input as ValueError or re.error
+        except ValueError, re.error:
             try:
                 spec = GitIgnoreSpec.from_lines([_literal_pattern(line)])
-            except Exception:  # noqa: BLE001 - a line that cannot even be escaped is skipped
+            except ValueError, re.error:
                 continue
         patterns.extend(spec.patterns)
     return patterns
