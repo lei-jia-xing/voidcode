@@ -75,6 +75,10 @@ def test_run_round_trip_rejects_unknown_and_missing_fields() -> None:
     del tampered["task"]
     with pytest.raises(ValueError, match="missing field"):
         WorkflowRun.from_payload(tampered)
+    bad_version = run.to_payload()
+    bad_version["schema_version"] = True
+    with pytest.raises(ValueError, match="schema_version"):
+        WorkflowRun.from_payload(bad_version)
 
 
 def test_deactivation_parks_live_runs_and_keeps_terminal_ones() -> None:
@@ -261,6 +265,12 @@ def test_declared_state_schema_matches_payload_and_refuses_a_version_bump() -> N
     assert plugin.state.version == SCHEMA_VERSION
     schema = plugin.state.schema
     assert schema is not None
-    jsonschema.Draft202012Validator(schema).validate(WorkflowState(runs={}).to_payload())
+    state_schema = jsonschema.Draft202012Validator(schema)
+    state_schema.validate(WorkflowState(runs={}).to_payload())
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.Draft202012Validator(schema).validate({"schema_version": SCHEMA_VERSION + 1, "runs": {}})
+        state_schema.validate({"schema_version": SCHEMA_VERSION + 1, "runs": {}})
+    invalid_boolean_version = {"schema_version": True, "runs": {}}
+    with pytest.raises(jsonschema.ValidationError):
+        state_schema.validate(invalid_boolean_version)
+    with pytest.raises(ValueError, match="schema_version"):
+        WorkflowState.from_payload(invalid_boolean_version)

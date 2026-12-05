@@ -277,7 +277,7 @@ class WorkflowRun:
         if missing:
             raise ValueError("workflow run is missing field(s): " + ", ".join(missing))
         schema_version = raw["schema_version"]
-        if schema_version != SCHEMA_VERSION:
+        if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != SCHEMA_VERSION:
             raise ValueError(f"workflow run schema_version must be {SCHEMA_VERSION}, got {schema_version!r}")
         run_id = raw["run_id"]
         if not isinstance(run_id, str) or not run_id:
@@ -399,7 +399,8 @@ class WorkflowState:
 
     @classmethod
     def from_payload(cls, raw: Mapping[str, object]) -> WorkflowState:
-        if raw["schema_version"] != SCHEMA_VERSION:
+        schema_version = raw["schema_version"]
+        if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version != SCHEMA_VERSION:
             raise ValueError(f"workflows state schema_version must be {SCHEMA_VERSION}")
         runs = raw["runs"]
         if not isinstance(runs, Mapping):
