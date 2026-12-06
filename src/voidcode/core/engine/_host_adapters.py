@@ -45,9 +45,6 @@ class CoreHostAdapters(CoreLifecycle):
     def _get_owner_budget(self, session_id: str, owner: str) -> PluginBudget | None:
         return self.store.owner_budget(session_id, owner)
 
-    def definition_of(self, name: str) -> ToolDefinition | None:
-        return self._snapshot.definition_of(name)
-
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
         return self._governance.denial(call, definition, read_only=read_only)
 

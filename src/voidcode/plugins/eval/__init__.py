@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -75,8 +76,62 @@ class _EvalArguments(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class EvalNamespacesState:
+    """Typed boundary projection of persisted per-session eval namespaces."""
+
+    namespaces: dict[str, dict[str, object]]
+
+    @staticmethod
+    def from_state(state: Mapping[str, object] | None) -> EvalNamespacesState:
+        if state is None:
+            return EvalNamespacesState({})
+        namespaces_raw = state.get("namespaces", {})
+        if not isinstance(namespaces_raw, Mapping):
+            raise ValueError("eval plugin state has a malformed namespaces object")
+        namespaces: dict[str, dict[str, object]] = {}
+        for name, value in namespaces_raw.items():
+            if not isinstance(name, str):
+                raise ValueError("eval plugin state contains a non-text namespace key")
+            if not isinstance(value, Mapping):
+                raise ValueError(f"eval namespace {name!r} must be an object")
+            namespaces[name] = json_wire_object(value)
+        return EvalNamespacesState(namespaces)
+
+
+@dataclass(frozen=True, slots=True)
+class EvalReadyFrame:
+    """Worker startup handshake frame."""
+
+
+@dataclass(frozen=True, slots=True)
+class EvalToolCallFrame:
+    """Worker request to execute one nested governed tool."""
+
+    tool_name: str
+    arguments: dict[str, object]
+    namespace: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class EvalResultFrame:
+    """Terminal completion or error frame returned after executing a cell."""
+
+    kind: Literal["done", "error"]
+    namespace: dict[str, object]
+    volatile_names: tuple[str, ...]
+    stdout: str
+    stderr: str
+    stdout_truncated: bool
+    stderr_truncated: bool
+    error: str | None
+
+
+type EvalWorkerFrame = EvalReadyFrame | EvalToolCallFrame | EvalResultFrame
+
+
+@dataclass(frozen=True, slots=True)
 class _WorkerStep:
-    frame: Mapping[str, object]
+    frame: EvalResultFrame | EvalToolCallFrame
     receipt: ToolInvocationReceipt | None
 
 
@@ -120,35 +175,56 @@ def _process_id(session_id: str, namespace_key: str) -> str:
     return f"eval-{digest}"
 
 
-def _namespace_from_state(state: Mapping[str, object] | None, namespace_key: str) -> dict[str, object]:
-    if state is None:
-        return {}
-    namespaces = state.get("namespaces", {})
-    if not isinstance(namespaces, Mapping):
-        raise ValueError("eval plugin state has a malformed namespaces object")
-    saved = namespaces.get(namespace_key, {})
-    if not isinstance(saved, Mapping):
-        raise ValueError(f"eval namespace {namespace_key!r} must be an object")
-    return json_wire_object(saved)
+def _decode_worker_frame(raw: object) -> EvalWorkerFrame:
+    if not isinstance(raw, dict) or raw.get("protocol") != _PROTOCOL:
+        raise ValueError("eval process returned an invalid protocol frame")
+    frame_type = raw.get("type")
+    if frame_type == "ready":
+        return EvalReadyFrame()
+    if frame_type not in ("tool_call", "done", "error"):
+        raise RuntimeError(f"eval process returned unexpected frame type {frame_type!r}")
+    state_error = raw.get("state_error")
+    if state_error is not None:
+        raise ValueError(str(state_error))
+    raw_snapshot = raw.get("namespace")
+    if not isinstance(raw_snapshot, Mapping):
+        raise ValueError("eval process returned a malformed namespace snapshot")
+    snapshot = json_wire_object(raw_snapshot)
+    if frame_type == "tool_call":
+        tool_name = raw.get("tool_name")
+        arguments = raw.get("arguments")
+        if not isinstance(tool_name, str) or not tool_name or not isinstance(arguments, Mapping):
+            raise ValueError("eval process returned a malformed tool request")
+        return EvalToolCallFrame(tool_name=tool_name, arguments=json_wire_object(arguments), namespace=snapshot)
+    stdout = raw.get("stdout", "")
+    stderr = raw.get("stderr", "")
+    if not isinstance(stdout, str) or not isinstance(stderr, str):
+        raise ValueError("eval process returned malformed captured output")
+    raw_volatile = raw.get("volatile_names", [])
+    volatile = tuple(name for name in raw_volatile if isinstance(name, str)) if isinstance(raw_volatile, list) else ()
+    raw_error = raw.get("error")
+    error = raw_error if isinstance(raw_error, str) and raw_error else None
+    kind: Literal["done", "error"] = "done" if frame_type == "done" else "error"
+    return EvalResultFrame(
+        kind=kind,
+        namespace=snapshot,
+        volatile_names=volatile,
+        stdout=stdout,
+        stderr=stderr,
+        stdout_truncated=raw.get("stdout_truncated") is True,
+        stderr_truncated=raw.get("stderr_truncated") is True,
+        error=error,
+    )
 
 
 def _replace_namespace(
     services: PluginServices,
     namespace_key: str,
     snapshot: Mapping[str, object],
-    state: Mapping[str, object] | None,
+    decoded_state: EvalNamespacesState,
     version: int,
 ) -> None:
-    namespaces_raw = {} if state is None else state.get("namespaces", {})
-    if not isinstance(namespaces_raw, Mapping):
-        raise ValueError("eval plugin state has a malformed namespaces object")
-    namespaces: dict[str, object] = {}
-    for name, value in namespaces_raw.items():
-        if not isinstance(name, str):
-            raise ValueError("eval plugin state contains a non-text namespace key")
-        if not isinstance(value, Mapping):
-            raise ValueError(f"eval namespace {name!r} must be an object")
-        namespaces[name] = json_wire_object(value)
+    namespaces: dict[str, object] = dict(decoded_state.namespaces)
     namespaces[namespace_key] = json_wire_object(snapshot)
     replacement = {"namespaces": namespaces}
     encoded = json.dumps(replacement, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -169,7 +245,7 @@ def _write_frame(transport: ServiceProcessTransport, frame: Mapping[str, object]
         offset += accepted
 
 
-def _read_frame(transport: ServiceProcessTransport) -> dict[str, object]:
+def _read_frame(transport: ServiceProcessTransport) -> EvalWorkerFrame:
     data = bytearray()
     while True:
         remaining = _MAX_FRAME_BYTES + 1 - len(data)
@@ -186,10 +262,7 @@ def _read_frame(transport: ServiceProcessTransport) -> dict[str, object]:
             break
         if len(data) > _MAX_FRAME_BYTES:
             raise ValueError("eval process response exceeded the protocol frame limit")
-    value = json.loads(data[:-1].decode("utf-8"))
-    if not isinstance(value, dict) or value.get("protocol") != _PROTOCOL:
-        raise ValueError("eval process returned an invalid protocol frame")
-    return value
+    return _decode_worker_frame(json.loads(data[:-1].decode("utf-8")))
 
 
 def _exchange(
@@ -201,7 +274,8 @@ def _exchange(
     request: Mapping[str, object],
 ) -> _WorkerStep:
     state, state_version = services.get_state()
-    namespace = _namespace_from_state(state, namespace_key)
+    decoded_state = EvalNamespacesState.from_state(state)
+    namespace = decoded_state.namespaces.get(namespace_key, {})
     started = True
     try:
         services.spawn_service_process(
@@ -216,57 +290,38 @@ def _exchange(
     transport = services.open_service_process_transport(process_id)
     if started:
         ready = _read_frame(transport)
-        if ready.get("type") != "ready":
+        if not isinstance(ready, EvalReadyFrame):
             raise RuntimeError("eval process did not complete its startup handshake")
     outgoing = dict(request)
     if outgoing.get("op") == "run":
         outgoing["namespace"] = namespace
     _write_frame(transport, outgoing)
     frame = _read_frame(transport)
-    frame_type = frame.get("type")
-    if frame_type not in ("tool_call", "done", "error"):
-        raise RuntimeError(f"eval process returned unexpected frame type {frame_type!r}")
-    state_error = frame.get("state_error")
-    if state_error is not None:
-        raise ValueError(str(state_error))
-    raw_snapshot = frame.get("namespace")
-    if not isinstance(raw_snapshot, Mapping):
-        raise ValueError("eval process returned a malformed namespace snapshot")
-    snapshot = json_wire_object(raw_snapshot)
-    _replace_namespace(services, namespace_key, snapshot, state, state_version)
-    if frame_type != "tool_call":
-        return _WorkerStep(frame, None)
-    tool_name = frame.get("tool_name")
-    arguments = frame.get("arguments")
-    if not isinstance(tool_name, str) or not tool_name or not isinstance(arguments, Mapping):
-        raise ValueError("eval process returned a malformed tool request")
-    receipt = services.invoke_tool(
-        tool_name,
-        json_wire_object(arguments),
-        expected_revision=context.revision_id,
-    )
-    return _WorkerStep(frame, receipt)
+    match frame:
+        case EvalToolCallFrame(tool_name=tool_name, arguments=arguments, namespace=snapshot):
+            _replace_namespace(services, namespace_key, snapshot, decoded_state, state_version)
+            receipt = services.invoke_tool(tool_name, arguments, expected_revision=context.revision_id)
+            return _WorkerStep(frame, receipt)
+        case EvalResultFrame(namespace=snapshot):
+            _replace_namespace(services, namespace_key, snapshot, decoded_state, state_version)
+            return _WorkerStep(frame, None)
+        case EvalReadyFrame():
+            raise RuntimeError("eval process returned unexpected frame type 'ready'")
 
 
-def _text(frame: Mapping[str, object], *, success: bool) -> str:
-    stdout = frame.get("stdout", "")
-    stderr = frame.get("stderr", "")
-    if not isinstance(stdout, str) or not isinstance(stderr, str):
-        raise ValueError("eval process returned malformed captured output")
+def _text(frame: EvalResultFrame, *, success: bool) -> str:
     parts: list[str] = []
-    if stdout:
-        parts.append(stdout)
-    if stderr:
-        parts.append("stderr:\n" + stderr)
-    if frame.get("stdout_truncated") is True:
+    if frame.stdout:
+        parts.append(frame.stdout)
+    if frame.stderr:
+        parts.append("stderr:\n" + frame.stderr)
+    if frame.stdout_truncated:
         parts.append("[stdout truncated at 16 KiB]")
-    if frame.get("stderr_truncated") is True:
+    if frame.stderr_truncated:
         parts.append("[stderr truncated at 16 KiB]")
-    volatile = frame.get("volatile_names", [])
-    if isinstance(volatile, list) and volatile:
-        names = ", ".join(name for name in volatile if isinstance(name, str))
-        if names:
-            parts.append(f"[Not persisted across Core restart because values are not JSON-serializable: {names}]")
+    if frame.volatile_names:
+        names = ", ".join(frame.volatile_names)
+        parts.append(f"[Not persisted across Core restart because values are not JSON-serializable: {names}]")
     if not parts:
         parts.append("Python cell completed successfully." if success else "Python cell failed.")
     return "\n".join(parts)
@@ -298,21 +353,22 @@ def _foreground_driver(context: ForegroundContext) -> None:
                     request={"op": "tool_result", "payload": tool_result.as_payload()},
                 )
             )
+        if not isinstance(step.frame, EvalResultFrame):
+            raise RuntimeError("eval driver settled without a terminal result frame")
         frame = step.frame
-        success = frame.get("type") == "done"
+        success = frame.kind == "done"
         output = TextOutput(_text(frame, success=success))
         body = OpaqueToolBody(
             {
                 "namespace_key": draft.namespace_key,
                 "tool_calls": calls,
-                "volatile_names": frame.get("volatile_names", []),
+                "volatile_names": list(frame.volatile_names),
             }
         )
         if success:
             result: ToolResult = ToolSuccess(_TOOL_NAME, output, body=body)
         else:
-            error = frame.get("error")
-            result = ToolFailure(_TOOL_NAME, error if isinstance(error, str) and error else "Python cell failed", output=output, body=body)
+            result = ToolFailure(_TOOL_NAME, frame.error or "Python cell failed", output=output, body=body)
         context.stage_terminal(result, for_tool=_TOOL_NAME)
     except InterruptedError:
         context.cancel_service_process(process_id)

@@ -10,8 +10,9 @@ This module owns:
 from __future__ import annotations
 
 import base64
+import sqlite3
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
@@ -249,6 +250,11 @@ class FollowupManager:
             status="queued",
         )
 
+    def _mark_claimed_failed_best_effort(self, continuation_id: str) -> None:
+        with suppress(StoreConflict, sqlite3.Error, ValueError, RuntimeError):
+            if self._host.store.continuation_status(continuation_id) is ContinuationStatus.CLAIMED:
+                self._host.store.complete_continuation(continuation_id, status=ContinuationStatus.FAILED)
+
     def claim_pending_followup(self, session_id: str) -> ClaimedFollowup | None:
         """Claim next pending user follow-up continuation and rehydrate its images."""
         followup = self._host.store.claim_pending_followup(session_id)
@@ -258,11 +264,7 @@ class FollowupManager:
         try:
             images = self.rehydrate_followup_images(raw_images, cid)
         except Exception:
-            try:
-                if self._host.store.continuation_status(cid) is ContinuationStatus.CLAIMED:
-                    self._host.store.complete_continuation(cid, status=ContinuationStatus.FAILED)
-            except Exception:
-                pass
+            self._mark_claimed_failed_best_effort(cid)
             raise
         return ClaimedFollowup(
             continuation_id=cid,
@@ -286,11 +288,7 @@ class FollowupManager:
                 images=claim.images,
             )
         except Exception:
-            try:
-                if self._host.store.continuation_status(claim.continuation_id) is ContinuationStatus.CLAIMED:
-                    self._host.store.complete_continuation(claim.continuation_id, status=ContinuationStatus.FAILED)
-            except Exception:
-                pass
+            self._mark_claimed_failed_best_effort(claim.continuation_id)
             raise
 
     def execute_user_followup(

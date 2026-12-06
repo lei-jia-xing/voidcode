@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import sys
+from dataclasses import dataclass
 
 _PROTOCOL = "voidcode.eval/1"
 _MAX_FRAME_BYTES = 1_048_576
@@ -42,7 +43,21 @@ class _BoundedText(io.TextIOBase):
         return self._data.decode("utf-8", errors="replace")
 
 
-def _read_frame() -> dict[str, object] | None:
+@dataclass(frozen=True, slots=True)
+class _RunRequest:
+    cell_source: object
+    namespace: object
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolResultRequest:
+    payload: object
+
+
+type _HostRequest = _RunRequest | _ToolResultRequest
+
+
+def _read_frame() -> _HostRequest | None:
     line = _PROTOCOL_INPUT.readline(_MAX_FRAME_BYTES + 1)
     if not line:
         return None
@@ -51,7 +66,13 @@ def _read_frame() -> dict[str, object] | None:
     value = json.loads(line[:-1].decode("utf-8"))
     if not isinstance(value, dict):
         raise ValueError("eval protocol frame must be an object")
-    return value
+    match value.get("op"):
+        case "run":
+            return _RunRequest(cell_source=value.get("cell_source"), namespace=value.get("namespace", {}))
+        case "tool_result":
+            return _ToolResultRequest(payload=value.get("payload"))
+        case _:
+            raise ValueError("unknown eval protocol operation")
 
 
 def _send(frame: dict[str, object]) -> None:
@@ -106,9 +127,9 @@ def _tool(name: str, arguments: object) -> object:
         }
     )
     response = _read_frame()
-    if response is None or response.get("op") != "tool_result":
+    if not isinstance(response, _ToolResultRequest):
         raise RuntimeError("eval worker did not receive a governed tool result")
-    return response.get("payload")
+    return response.payload
 
 
 def _restore(value: object) -> None:
@@ -120,15 +141,12 @@ def _restore(value: object) -> None:
         _NAMESPACE[name] = item
 
 
-def _run(frame: dict[str, object]) -> None:
+def _run(request: _RunRequest) -> None:
     global _OUTPUT, _ERROR_OUTPUT, _INITIALIZED
-    if frame.get("op") != "run":
-        _send({"type": "protocol_error", "error": "eval worker expected a run frame"})
-        return
     if not _INITIALIZED:
-        _restore(frame.get("namespace", {}))
+        _restore(request.namespace)
         _INITIALIZED = True
-    source = frame.get("cell_source")
+    source = request.cell_source
     if not isinstance(source, str) or not source:
         _send({"type": "protocol_error", "error": "eval source must be non-empty text"})
         return
@@ -166,16 +184,14 @@ def main() -> None:
     while True:
         try:
             frame = _read_frame()
-            if frame is None:
-                return
-            if frame.get("op") == "run":
-                _run(frame)
-            elif frame.get("op") == "tool_result":
-                _send({"type": "protocol_error", "error": "unexpected tool result outside a cell"})
-                return
-            else:
-                _send({"type": "protocol_error", "error": "unknown eval protocol operation"})
-                return
+            match frame:
+                case None:
+                    return
+                case _RunRequest():
+                    _run(frame)
+                case _ToolResultRequest():
+                    _send({"type": "protocol_error", "error": "unexpected tool result outside a cell"})
+                    return
         except BaseException as exc:
             _send({"type": "protocol_error", "error": f"{type(exc).__name__}: {exc}"})
             return

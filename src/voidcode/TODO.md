@@ -23,7 +23,7 @@
   - [x] 删除 `return_outcome`：`PluginRuntime.invoke` 始终返回 `ToolInvocationOutcome`，schema 拒绝、取消、抛错与正常返回共享同一形状。
   - [x] 新增 `Arguments`/`NoArguments`/`PydanticTool`/`PydanticCommand`，支持模型与 `TypeAdapter` union；admission 强制 schema 与声明一致。全部官方工具与命令及 Core 保留命令/`core_reload` 已迁移，handler 直接接收解析后的参数。
   - [x] 复杂操作 union 与动态 descriptor：todo 工具、workflow_run、subagents task/task_batch 已迁移到 PydanticTool（保留 allOf/union schema 与稳定错误消息）；MCP 继续使用显式 JSON Schema envelope 与 discovered descriptor。
-- [ ] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
+- [x] **将 Core 的决策从执行流程中提取出来。** 优先覆盖审批、挂起、取消和恢复。让纯函数根据类型化状态产出下一步决策，由协调层执行 I/O 和事务提交。删除纯转发的 Host 方法，收敛同一内部值的多种表示，减少调用方对继承链的依赖。
   - [x] 将 pending tool-call 投影移到 `core/execution.py` 纯函数；RunCoordinator、ask、background 与 batch settlement 移除重复 Host 转发和 `TurnDriver` 继承依赖。
   - [x] **将 resume 的 batch interruption 判断提取为纯函数。** checkpoint/event validation、`RUN_RESUMED` 提交顺序和后续 drive 仍由协调器负责。
   - [x] ask 的 answered/cancelled/expired 结果与 `ASK_ANSWERED` 事件映射已提取为纯投影；原子提交与冲突转换仍由协调层负责。
@@ -31,17 +31,20 @@
   - [x] 工具审批准入由类型化状态纯函数选择执行、请求或 unattended 拒绝；拒绝文案与 `APPROVAL_REQUESTED` 事务提交顺序仍由协调层负责。
   - [x] Tool cancellation preserves the report-before-stop transaction for `ToolFailure` results with execution observations; other cancelled results discard staged work, and stop cause remains sourced from the active abort token.
   - [x] `RunCoordinator` 与 `_turn_drive` 改直接通过 `store` 读取持久化会话与预算并删除 `CoreHostAdapters` 的 6 个纯转发 `store_*`/`root_budget*` 方法；`_turn_terminal.stop` 抽出纯决策 `decide_terminal_stop`。
-- [ ] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
+  - [x] `RunCoordinator` 恢复审批分派抽离纯决策 `decide_resumed_approval` 与 `approval_binding_changed`，并移除未使用的 `RunCoordinatorHost.definition_of` / `CoreHostAdapters.definition_of` 纯转发。
+- [x] **在读取边界解码状态和事件。** 先做 `workflows` 和 `goal` 的状态读取、`subagents` 的参数分派、TUI 的工具事件，再扩展到其他插件和适配器。消费者直接读取类型化字段。有限变体集中用 `match` 分派，开放能力沿用 `Protocol` 和能力声明。
   - `[x] workflows` 的 run/owner-state `schema_version` 解码显式拒绝非整数值（包括 `bool`）；与 `goal` 的严格整数检查一致，不改持久化格式。
   - `[x] subagents.task_batch` 的嵌套 item 由严格 Pydantic `_BatchItem` 模型解码；外部 schema、拒绝语义与持久化形状不变。
   - [x] TUI 在分派前将 `core.tool_intent` payload 解码为类型化 invocation/call/icon 值；保持已提交 cursor 与渲染顺序不变。
   - [x] MCP 缓存工具描述符的 safety 子对象由局部解码器投影为 `McpToolSafety`；缓存形状、类型宽容规则和现有拒绝文本不变。
   - [x] Core 延迟工具请求（`core.tool_deferred`）在 `core/execution.py` 边界统一解码为 `DeferredToolRequest`，共享 `find_pending_deferred_request` 与 `deferred_cancellation_draft`；`workflows` 后台入口与 `workflow.run`/`workflow_run` 同步收敛到边界解码，不再丢弃 Pydantic 结果重解析。
-- [ ] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
+  - [x] `core/execution.py` 新增 `ApprovalRequestPayload` 与 `ToolIntentPayload` 边界解码；`plugins/eval` 将持久化 `namespaces` 状态与 worker 协议帧收口为 `EvalNamespacesState` / `EvalReadyFrame` | `EvalToolCallFrame` | `EvalResultFrame` 边界模型并用 `match` 分派（`_worker.py` 同步解码请求）；`plugins/hooks` 在 `HookExecutionEvent` 上直接提供类型化 `action`/`diagnostic`/`guidance` 字段。
+- [x] **收敛异常处理。** 将预期的业务拒绝、等待和冲突表达为显式结果，在能决定如何处理的边界转换库异常。用 `with` 管理资源生命周期，`suppress` 用于已知可以安全继续的单条清理操作。
   - [x] Background tool waits preserve unknown captured tool/stance authority as `None`; known empty scopes stay `()` and still produce durable nested refusals.
   - [x] Todo mutation 将过期 revision 与 CAS 重试耗尽建模为冻结冲突结果；工具/命令保留原错误文案，非法操作仍抛 `ValueError`。
   - [x] `_catalog.py::_check_arity` wraps `inspect.signature`'s documented `TypeError`/`ValueError` and `Signature.bind`'s `TypeError` with the existing `ValueError` message; unrelated inspection failures propagate.
   - [x] `_persistence.py::commit_control_event` 改用 `contextlib.suppress` 简化 best-effort 清理。
+  - [x] 收窄 `session_queries.py` 的事件摘要解析异常为 `(json.JSONDecodeError, TypeError, ValueError)`，抽离 `FollowupManager._mark_claimed_failed_best_effort` 统一恢复，启动恢复循环补充 `warning` 诊断日志，并将核心与 hooks 里的单步清理收敛为 `contextlib.suppress`。
 - [x] **在真实调用链上评估第三方库。** 用 `workflows` 节点规划对比原生类型和 `returns.Result`，检查失败路径是否更易读、能删掉多少异常转换，以及 Python 3.14 下 `ty` 能否保留具体错误类型。原型放在插件内部。若事件入口有整层模型和转换可以合并，再对比 Pydantic v2 和 `msgspec` 对带标签事件的解码。
   - [x] `workflows` 节点规划目前有 2 个 `Query*`→`ValueError` 分支；原生 union 与 `returns.Result` 均由 ty 保留具体错误 union，但脚本边界仍需 `ValueError`，净转换无减少，推荐标准库 union。背景 action 入口无完整模型/转换层可合并，Pydantic/msgspec 比较条件不成立；不引入依赖。
 - [x] **按可观察行为验收每批迁移。** 迁移完调用方后删除旧路径并运行 `mise run check`。覆盖 CLI/RPC 契约、参数拒绝与错误分类、只读批次的提交顺序、取消、SQLite v6 旧会话的打开与恢复，以及插件接入。用删掉的重复规则和调用层评价进展，用 `isinstance` 的分布定位下一批候选。

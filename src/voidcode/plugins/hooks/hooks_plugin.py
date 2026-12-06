@@ -119,13 +119,13 @@ def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfi
     )
 
 
-def _declared_texts(outcome: HookExecutionOutcome, *keys: str) -> list[str]:
-    """Every non-empty ``keys`` string the hook commands declared, in execution order."""
+def _declared_texts(outcome: HookExecutionOutcome, *keys: Literal["diagnostic", "guidance"]) -> list[str]:
+    """Every non-empty declared diagnostic/guidance string, in execution order."""
     texts: list[str] = []
     for event in outcome.events:
         for key in keys:
-            value = event.payload.get(key)
-            if isinstance(value, str) and value.strip():
+            value = event.guidance if key == "guidance" else event.diagnostic
+            if value is not None and value.strip():
                 texts.append(value)
     return texts
 
@@ -142,12 +142,11 @@ def _bounded(text: str) -> str | None:
 def _cancel_reason(outcome: HookExecutionOutcome, *, default: str) -> str:
     """Text declared by the event that actually cancelled: never an earlier command's."""
     for event in reversed(outcome.events):
-        if event.payload.get("action") != "cancel":
+        if event.action != "cancel":
             continue
-        for key in ("diagnostic", "guidance"):
-            value = event.payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
+        for candidate in (event.diagnostic, event.guidance):
+            if candidate is not None and candidate.strip():
+                return candidate
         break
     return default
 

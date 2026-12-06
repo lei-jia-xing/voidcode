@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+from contextlib import suppress
 
 import psutil
 
@@ -30,24 +31,18 @@ def _kill_group(process: subprocess.Popen[bytes], *, force: bool = False) -> Non
         killpg = getattr(os, "killpg", None)
         getpgid = getattr(os, "getpgid", None)
         if killpg is not None and getpgid is not None:
-            try:
+            with suppress(ProcessLookupError, PermissionError, OSError):
                 killpg(getpgid(process.pid), sig)
-            except ProcessLookupError, PermissionError, OSError:
-                pass
-        try:
+        with suppress(ProcessLookupError, PermissionError, OSError):
             process.send_signal(sig)
-        except ProcessLookupError, PermissionError, OSError:
-            pass
         return
     for child_pid in _descendant_pids(process.pid):
         _signal_pid(child_pid, force=force)
-    try:
+    with suppress(ProcessLookupError, PermissionError, OSError):
         if force:
             process.kill()
         else:
             process.terminate()
-    except ProcessLookupError, PermissionError, OSError:
-        pass
 
 
 def _pid_alive(pid: int) -> bool:
@@ -112,16 +107,12 @@ def _signal_pid(pid: int, *, force: bool = False) -> None:
         return
     if os.name == "posix":
         sig = getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM
-        try:
+        with suppress(ProcessLookupError, PermissionError, OSError):
             os.kill(pid, sig)
-        except ProcessLookupError, PermissionError, OSError:
-            pass
         return
-    try:
+    with suppress(psutil.Error, OSError):
         proc = psutil.Process(pid)
         if force:
             proc.kill()
         else:
             proc.terminate()
-    except psutil.Error, OSError:
-        pass

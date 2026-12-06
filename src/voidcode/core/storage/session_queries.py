@@ -43,7 +43,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                         if isinstance(content, str) and content.strip():
                             first_line = content.strip().splitlines()[0].strip()
                             summary = (first_line[:77] + "...") if len(first_line) > 80 else first_line
-                except Exception:
+                except json.JSONDecodeError, TypeError, ValueError:
                     pass
             return summary, created_at, updated_at
 

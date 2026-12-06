@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..sdk.client import BudgetExhaustion
-from ..sdk.codec import decode_provider_result, decode_tool_call
+from ..sdk.codec import decode_provider_result, decode_tool_call, encode_tool_call
 from ..sdk.hooks import StopCause
 from ..sdk.json_values import json_wire_object
 from ..sdk.tools import ToolCall
@@ -139,6 +139,66 @@ def pending_tool_call(execution: _Execution) -> tuple[StoredEvent, ToolCall]:
     if cursor.next_call >= len(turn.tool_calls):
         raise ValueError("checkpoint is outside its native batch")
     return event, turn.tool_calls[cursor.next_call]
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequestPayload:
+    """Typed boundary projection decoded from one committed ``core.approval_requested`` event."""
+
+    request_id: str
+    batch_sequence: int
+    encoded_call: Mapping[str, object]
+    definition_digest: str
+    target_id: str
+
+    def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
+        return self.batch_sequence == batch_sequence and self.encoded_call == encode_tool_call(call)
+
+    @staticmethod
+    def from_event(event: StoredEvent) -> ApprovalRequestPayload:
+        payload = event.payload
+        raw_request_id = payload.get("request_id")
+        raw_batch_sequence = payload.get("batch_sequence")
+        raw_digest = payload.get("definition_digest")
+        raw_target = payload.get("target_id")
+        if not isinstance(raw_request_id, str) or not raw_request_id:
+            raise ValueError("pending approval is missing its request identity")
+        if type(raw_batch_sequence) is not int or raw_batch_sequence < 1:
+            raise ValueError("pending approval has an invalid batch sequence")
+        return ApprovalRequestPayload(
+            request_id=raw_request_id,
+            batch_sequence=raw_batch_sequence,
+            encoded_call=wire_object(payload.get("call"), "pending approval call"),
+            definition_digest=raw_digest if isinstance(raw_digest, str) else "",
+            target_id=raw_target if isinstance(raw_target, str) else "",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ToolIntentPayload:
+    """Typed boundary projection decoded from one committed ``core.tool_intent`` event."""
+
+    batch_sequence: int
+    encoded_call: Mapping[str, object]
+    replay_policy: str
+
+    def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
+        return self.batch_sequence == batch_sequence and self.encoded_call == encode_tool_call(call)
+
+    @staticmethod
+    def from_event(event: StoredEvent) -> ToolIntentPayload:
+        payload = event.payload
+        raw_batch_sequence = payload.get("batch_sequence")
+        if type(raw_batch_sequence) is not int or raw_batch_sequence < 1:
+            raise ValueError("pending intent has an invalid batch sequence")
+        raw_policy = payload.get("replay_policy")
+        if not isinstance(raw_policy, str):
+            raise ValueError("pending intent has an invalid replay policy")
+        return ToolIntentPayload(
+            batch_sequence=raw_batch_sequence,
+            encoded_call=wire_object(payload.get("call"), "pending intent call"),
+            replay_policy=raw_policy,
+        )
 
 
 @dataclass(frozen=True, slots=True)

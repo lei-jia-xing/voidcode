@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.client import CLIENT_PROMPT_MAX_BYTES, BudgetExhaustion, ResumeSpec
-from ...sdk.codec import encode_tool_call
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import Change
@@ -21,7 +23,14 @@ from ..cancellation import Cancellation
 from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event, pending_tool_call
+from ..execution import (
+    ApprovalRequestPayload,
+    ToolIntentPayload,
+    _Cursor,
+    _Execution,
+    committed_event,
+    pending_tool_call,
+)
 from ..log_context import bind_log_context
 from ..plugins import EffectiveTool
 from ..storage.store import (
@@ -57,6 +66,8 @@ from .interactive_ask import (
 )
 from .turn_execution import CoreResult, TurnExecutionSnapshot
 
+logger = logging.getLogger(__name__)
+
 
 def _reserved_cancelled(events: list[StoredEvent]) -> bool:
     """Whether a cancel claimed this child before its first run ever started.
@@ -76,6 +87,52 @@ def _reserved_cancelled(events: list[StoredEvent]) -> bool:
 
 def _resume_interrupts_batch(cursor: _Cursor, replay_policy_never: bool) -> bool:
     return cursor.abandon_batch or (cursor.intent_sequence is not None and replay_policy_never)
+
+
+class ResumedApprovalOutcomeKind(Enum):
+    """Execution action chosen for a resumed approval gate."""
+
+    FAILURE = "failure"
+    INVOKE = "invoke"
+
+
+@dataclass(frozen=True, slots=True)
+class ResumedApprovalDecision:
+    """Pure decision outcome for resuming an approval-parked tool call."""
+
+    kind: ResumedApprovalOutcomeKind
+    failure_message: str | None = None
+
+
+def approval_binding_changed(approval: ApprovalRequestPayload, effective: EffectiveTool) -> bool:
+    """Whether the active tool definition or target differs from what was approved."""
+    return bool(
+        (approval.definition_digest and approval.definition_digest != effective.digest)
+        or (approval.target_id and approval.target_id != effective.target_id)
+    )
+
+
+def decide_resumed_approval(
+    *,
+    decision: Literal["allow", "deny"],
+    reason: str | None,
+    binding_changed: bool,
+    in_visible_scope: bool,
+    static_denial: str | None,
+    gate_denial: str | None,
+) -> ResumedApprovalDecision:
+    """Select the post-approval action without performing I/O or governance side effects."""
+    if decision == "deny":
+        message = f"user denied this invocation: {reason}" if reason else "user denied this invocation"
+        return ResumedApprovalDecision(ResumedApprovalOutcomeKind.FAILURE, message)
+    if binding_changed:
+        return ResumedApprovalDecision(ResumedApprovalOutcomeKind.FAILURE, "approved tool binding changed before dispatch")
+    if not in_visible_scope:
+        return ResumedApprovalDecision(ResumedApprovalOutcomeKind.FAILURE, "tool is outside the current or captured origin scope")
+    denial = static_denial or gate_denial
+    if denial:
+        return ResumedApprovalDecision(ResumedApprovalOutcomeKind.FAILURE, denial)
+    return ResumedApprovalDecision(ResumedApprovalOutcomeKind.INVOKE)
 
 
 class RunCoordinatorHost(Protocol):
@@ -233,7 +290,6 @@ class RunCoordinatorHost(Protocol):
     def ask_binding_expired(self, binding: AskBinding) -> bool: ...
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None: ...
 
-    def definition_of(self, name: str) -> ToolDefinition | None: ...
     def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
     def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
     def session_read_only(self, session_id: str) -> bool: ...
@@ -488,17 +544,18 @@ class RunCoordinator:
                 execution = _Execution(session, cursor, events, run_abort_id, interaction=interaction)
                 self._host.project_messages(execution, allow_pending=True)
                 if cursor.intent_sequence is not None:
-                    intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
+                    intent_ev = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                     batch, call = pending_tool_call(execution)
-                    if intent.payload["batch_sequence"] != batch.sequence or json_wire_object(intent.payload)["call"] != encode_tool_call(call):
+                    if not ToolIntentPayload.from_event(intent_ev).matches_call(batch.sequence, call):
                         raise ValueError("pending intent does not match its native batch member")
-                approval: StoredEvent | None = None
+                approval_payload: ApprovalRequestPayload | None = None
                 if cursor.approval_sequence is not None:
                     approval = committed_event(execution, cursor.approval_sequence, EventType.APPROVAL_REQUESTED)
-                    if decision not in {"allow", "deny"} or approval_request_id != approval.payload["request_id"]:
+                    approval_payload = ApprovalRequestPayload.from_event(approval)
+                    if decision not in {"allow", "deny"} or approval_request_id != approval_payload.request_id:
                         raise ValueError("approval resume requires the exact pending request identity and decision")
                     batch, call = pending_tool_call(execution)
-                    if approval.payload["batch_sequence"] != batch.sequence or json_wire_object(approval.payload)["call"] != encode_tool_call(call):
+                    if not approval_payload.matches_call(batch.sequence, call):
                         raise ValueError("pending approval does not match its native batch member")
                 elif approval_request_id is not None or decision is not None:
                     raise ValueError("session is not waiting for approval")
@@ -533,10 +590,11 @@ class RunCoordinator:
                     EventDraft(EventType.RUN_RESUMED, "core", "user", resume_payload),
                     root_budget_grant=root_budget_grant,
                 )
-                if approval is not None:
+                if approval_payload is not None:
                     cursor.approval_sequence = None
                     policy_rule_id: str | None = None
-                    if decision == "allow" and grant_session_policy:
+                    resumed_decision: Literal["allow", "deny"] = "allow" if decision == "allow" else "deny"
+                    if resumed_decision == "allow" and grant_session_policy:
                         policy_rule_id = uuid4().hex
                         self._host.commit(
                             execution,
@@ -550,14 +608,14 @@ class RunCoordinator:
                                     "rule_id": policy_rule_id,
                                     "tool_name": call.tool_name,
                                     "pattern": None,
-                                    "definition_digest": approval.payload.get("definition_digest", ""),
-                                    "target_id": approval.payload.get("target_id", ""),
+                                    "definition_digest": approval_payload.definition_digest,
+                                    "target_id": approval_payload.target_id,
                                 },
                             ),
                         )
                     decided_payload: dict[str, object] = {
                         "request_id": approval_request_id,
-                        "decision": decision,
+                        "decision": resumed_decision,
                     }
                     if reason:
                         decided_payload["reason"] = reason
@@ -569,51 +627,47 @@ class RunCoordinator:
                         CheckpointKind.READY,
                         EventDraft(EventType.APPROVAL_DECIDED, "client", "user", decided_payload),
                     )
-                    if decision == "deny":
-                        failure_msg = f"user denied this invocation: {reason}" if reason else "user denied this invocation"
-                        self._host.report(execution, call, ToolFailure(call.tool_name, failure_msg))
-                    else:
+                    effective: EffectiveTool | None = None
+                    binding_changed = False
+                    in_visible_scope = False
+                    static_denial: str | None = None
+                    gate_denial: str | None = None
+                    if resumed_decision == "allow":
                         effective = self._host.catalog_tool(execution, self._host.snapshot, call.tool_name)
                         if effective is None:
                             raise ValueError("approved tool is not in the active effective catalog")
-                        expected_digest = approval.payload.get("definition_digest")
-                        expected_target = approval.payload.get("target_id")
-                        binding_changed = (
-                            isinstance(expected_digest, str)
-                            and expected_digest
-                            and expected_digest != effective.digest
-                            or isinstance(expected_target, str)
-                            and expected_target
-                            and expected_target != effective.target_id
-                        )
-                        if binding_changed:
-                            self._host.report(execution, call, ToolFailure(call.tool_name, "approved tool binding changed before dispatch"))
-                            stopped_result = None
-                        else:
-                            definition = effective.definition
+                        binding_changed = approval_binding_changed(approval_payload, effective)
+                        if not binding_changed:
                             resume_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
                             visible = {tool.name for tool in self._host.visible_tools(execution, self._host.snapshot)}
-                            denial = (
-                                "tool is outside the current or captured origin scope"
-                                if call.tool_name not in visible
-                                else self._host.denial(call, definition, read_only=resume_read_only)
-                            )
-                            if denial is None:
-                                # Approval is not authority: the current tool gate is re-asked.
-                                denial = self._host.gate_denial(execution, self._host.snapshot, call, readonly=resume_read_only)
-                            if denial:
-                                self._host.report(execution, call, ToolFailure(call.tool_name, denial))
-                            else:
-                                stopped = self._host.invoke(execution, call, effective)
-                                stopped_result = stopped
+                            in_visible_scope = call.tool_name in visible
+                            if in_visible_scope:
+                                static_denial = self._host.denial(call, effective.definition, read_only=resume_read_only)
+                                if static_denial is None:
+                                    # Approval is not authority: the current tool gate is re-asked.
+                                    gate_denial = self._host.gate_denial(execution, self._host.snapshot, call, readonly=resume_read_only)
+                    outcome_decision = decide_resumed_approval(
+                        decision=resumed_decision,
+                        reason=reason,
+                        binding_changed=binding_changed,
+                        in_visible_scope=in_visible_scope,
+                        static_denial=static_denial,
+                        gate_denial=gate_denial,
+                    )
+                    if outcome_decision.kind is ResumedApprovalOutcomeKind.FAILURE:
+                        self._host.report(execution, call, ToolFailure(call.tool_name, outcome_decision.failure_message or "denied"))
+                    else:
+                        assert effective is not None
+                        stopped_result = self._host.invoke(execution, call, effective)
                 elif _resume_interrupts_batch(cursor, False):
                     self._host.interrupt_batch(execution)
                 elif cursor.intent_sequence is not None:
-                    intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
-                    _, call = pending_tool_call(execution)
-                    if json_wire_object(intent.payload)["call"] != encode_tool_call(call):
+                    intent_ev = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
+                    batch, call = pending_tool_call(execution)
+                    decoded_intent = ToolIntentPayload.from_event(intent_ev)
+                    if not decoded_intent.matches_call(batch.sequence, call):
                         raise ValueError("pending intent does not match its native batch member")
-                    if _resume_interrupts_batch(cursor, intent.payload["replay_policy"] == "never"):
+                    if _resume_interrupts_batch(cursor, decoded_intent.replay_policy == "never"):
                         self._host.interrupt_batch(execution)
                     # A safe read reuses the durable invocation identity below.
                 result = stopped_result if stopped_result is not None else self._host.drive(execution)
@@ -703,8 +757,10 @@ class RunCoordinator:
                     self.consume_resume_intent(session.session_id)
                 except Exception:
                     # The intent stays durable, so the next process retries it; never crash the core.
+                    logger.warning("startup resume intent failed for session %s", session.session_id, exc_info=True)
                     continue
         except Exception:
+            logger.warning("startup pending activation scan failed", exc_info=True)
             return
         if not self._host.auto_drain or self._host.closed:
             return
@@ -713,13 +769,14 @@ class RunCoordinator:
         try:
             notices = self._host.recover_unstarted_child_drivers()
         except Exception:
+            logger.warning("startup unstarted child recovery failed", exc_info=True)
             notices = []
         # A crash can land between a child's terminal run commit and the parent fact that
         # publishes it. Rebuild the outcome from durable events; never rerun child work.
         try:
             notices.extend(self._host.recover_child_publications())
         except Exception:
-            pass
+            logger.warning("startup child publication recovery failed", exc_info=True)
         for parent_id, notice_id in notices:
             if self._host.closed:
                 return
@@ -742,6 +799,7 @@ class RunCoordinator:
                         _automatic=True,
                     )
                 except Exception:
+                    logger.warning("startup child message drain failed for session %s", session.session_id, exc_info=True)
                     break
 
     def consume_resume_intent(self, session_id: str) -> None:

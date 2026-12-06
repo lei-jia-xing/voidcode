@@ -13,7 +13,7 @@ import os
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
 from typing import Literal, Self
@@ -146,10 +146,8 @@ class CoreLifecycle(ABC):
         """Stable runtime-owned spool ancestor for confined logs: state_dir/process-spool (0700)."""
         spool = self._state_dir / "process-spool"
         spool.mkdir(parents=True, exist_ok=True)
-        try:
+        with suppress(OSError):
             os.chmod(spool, 0o700)
-        except OSError:
-            pass
         return spool
 
     def _assert_state_schema_compatible(self) -> None:

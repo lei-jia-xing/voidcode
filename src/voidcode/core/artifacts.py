@@ -119,23 +119,18 @@ class ArtifactStore:
         spill = self.spill(spill_id)
         with self._spills_lock:
             self._spills.pop(spill_id, None)
-        try:
+        with suppress(OSError):
             spill.handle.flush()
             os.fsync(spill.handle.fileno())
-        except OSError:
-            pass
         spill.close()
         digest = spill.digest.hexdigest()
         destination = self.root / digest
-        try:
+        with suppress(FileExistsError):
             # A hard link publishes atomically and refuses an existing path, so a stored artifact
             # is never rewritten and a collision is visible rather than silent.
+            # Identity is the digest: the same bytes are already stored, so FileExistsError is a no-op.
             os.link(spill.path, destination)
-        except FileExistsError:
-            # Identity is the digest: the same bytes are already stored, so this is a no-op.
-            pass
-        finally:
-            spill.path.unlink(missing_ok=True)
+        spill.path.unlink(missing_ok=True)
         if destination.stat().st_size != spill.written:
             raise ArtifactError(f"stored artifact {digest} does not match the spilled bytes")
         self._write_media_type(digest, spill.media_type)
@@ -172,9 +167,8 @@ class ArtifactStore:
         except OSError:
             return
         try:
-            os.fsync(fd)
-        except OSError:
-            pass
+            with suppress(OSError):
+                os.fsync(fd)
         finally:
             os.close(fd)
 

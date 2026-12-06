@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from threading import Event, Lock
 
@@ -117,10 +118,8 @@ class Cancellation:
 
         def _unregister() -> None:
             with self._lock:
-                try:
+                with suppress(ValueError):
                     self._cancel_callbacks.remove(callback)
-                except ValueError:
-                    pass
 
         if already:
             self._fire_cancel_callback(callback)

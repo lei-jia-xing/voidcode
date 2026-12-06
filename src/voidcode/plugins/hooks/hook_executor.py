@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
@@ -78,6 +79,9 @@ def _append_diagnostic(diagnostics: list[str], diagnostic: str) -> None:
 @dataclass(frozen=True, slots=True)
 class HookExecutionEvent:
     payload: dict[str, object]
+    action: Literal["continue", "cancel"] = "continue"
+    diagnostic: str | None = None
+    guidance: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -438,6 +442,9 @@ def _run_hook_commands(
                     **({"diagnostic": diagnostic} if diagnostic is not None else {}),
                     **({"guidance": guidance} if guidance is not None else {}),
                 },
+                action=action,
+                diagnostic=diagnostic,
+                guidance=guidance,
             )
         )
         if action == "cancel":
@@ -471,7 +478,16 @@ def _hook_failure(
     if adapter.fail_closed:
         payload["guidance"] = error_text
     return HookExecutionOutcome(
-        events=tuple((*events, HookExecutionEvent(payload=payload))),
+        events=tuple(
+            (
+                *events,
+                HookExecutionEvent(
+                    payload=payload,
+                    diagnostic=error_text,
+                    guidance=error_text if adapter.fail_closed else None,
+                ),
+            )
+        ),
         failed_error=error_text,
         action="cancel" if adapter.fail_closed else None,
         diagnostics=tuple(diagnostics),
@@ -634,24 +650,18 @@ def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
             except ProcessLookupError:
                 pass
             except OSError:
-                try:
+                with suppress(ProcessLookupError):
                     process.kill()
-                except ProcessLookupError:
-                    pass
     else:
         try:
             children = psutil.Process(process.pid).children(recursive=True)
         except psutil.Error, OSError:
             children = []
         for child in reversed(children):
-            try:
+            with suppress(psutil.Error, OSError):
                 child.kill()
-            except psutil.Error, OSError:
-                pass
-        try:
+        with suppress(ProcessLookupError, OSError):
             process.kill()
-        except ProcessLookupError, OSError:
-            pass
     try:
         process.wait(timeout=_READER_JOIN_SECONDS)
     except subprocess.TimeoutExpired:

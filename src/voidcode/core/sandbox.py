@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -143,15 +144,11 @@ def sandbox_stage_dir(helper_pid: int, helper_env: Mapping[str, str] | None) -> 
 
 
 def _reap_sandbox_stage(stage: Path) -> None:
-    try:
+    with suppress(OSError):
         for child in stage.iterdir():
-            try:
+            with suppress(OSError):
                 child.unlink()
-            except OSError:
-                pass
         stage.rmdir()
-    except OSError:
-        pass
 
 
 def read_sandbox_report(
