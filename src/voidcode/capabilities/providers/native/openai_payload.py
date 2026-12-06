@@ -13,11 +13,12 @@ from collections.abc import Mapping
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderMessage, ProviderTurnRequest
 
+from ._schema import adapt_schema_for_strict, normalize_schema_for_moonshot, strip_dollar_schema
 from ._wire_common import resolve_extra_request_headers, tool_name_maps
 from .model_catalog import static_catalog_metadata
 from .openai_wire import output_cap, requires_reasoning_content_with_tool_calls, session_id
 from .reasoning_effort import clamp_effort_to_supported, normalize_reasoning_effort, reasoning_kwargs
-from .thinking_rules import thinking_rule_for
+from .thinking_rules import is_kimi_family_model, thinking_rule_for
 
 
 def _image_url(image: ImageAttachment) -> str:
@@ -138,18 +139,32 @@ def build_messages(request: ProviderTurnRequest, *, provider_name: str, model_na
     return messages
 
 
-def build_tools(request: ProviderTurnRequest) -> list[dict[str, object]]:
+def build_tools(request: ProviderTurnRequest, *, provider_name: str = "", model_name: str = "") -> list[dict[str, object]]:
     original_to_provider, _ = tool_name_maps(request)
+    is_moonshot = provider_name == "moonshot" or (bool(model_name) and is_kimi_family_model(model_name))
+    metadata = static_catalog_metadata(provider_name, model_name) if provider_name and model_name else None
+    allow_strict = provider_name == "openai" and metadata is not None and not is_moonshot
     tools: list[dict[str, object]] = []
     for tool in request.available_tools:
-        schema = json_wire_object(tool.input_schema)
-        schema.setdefault("type", "object")
-        tools.append(
-            {
-                "type": "function",
-                "function": {"name": original_to_provider.get(tool.name, tool.name), "description": tool.description, "parameters": schema},
-            }
-        )
+        raw_schema = json_wire_object(tool.input_schema)
+        if is_moonshot:
+            schema = normalize_schema_for_moonshot(raw_schema)
+            strict_emitted = False
+        elif allow_strict:
+            schema, strict_emitted = adapt_schema_for_strict(raw_schema, strict=True)
+        else:
+            schema = strip_dollar_schema(raw_schema)
+            strict_emitted = False
+        if "type" not in schema and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "$ref")):
+            schema["type"] = "object"
+        fn_payload: dict[str, object] = {
+            "name": original_to_provider.get(tool.name, tool.name),
+            "description": tool.description,
+            "parameters": schema,
+        }
+        if strict_emitted:
+            fn_payload["strict"] = True
+        tools.append({"type": "function", "function": fn_payload})
     return tools
 
 
@@ -186,7 +201,7 @@ def build_payload(
     # cannot call tools is not handed a tool schema, and one that does not
     # reason is not handed a reasoning knob.
     if request.available_tools and (metadata is None or metadata.supports_tools is not False):
-        payload["tools"] = build_tools(request)
+        payload["tools"] = build_tools(request, provider_name=provider_name, model_name=model_name)
         if not rule.requires_reasoning_content_for_tool_calls:
             payload["tool_choice"] = "auto"
     if rule.sends_output_cap_by_default:

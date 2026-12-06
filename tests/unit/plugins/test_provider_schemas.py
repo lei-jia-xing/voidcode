@@ -1,0 +1,205 @@
+"""Wire-boundary JSON Schema normalization across native providers."""
+
+from __future__ import annotations
+
+from voidcode.capabilities.providers.native._schema import (
+    adapt_schema_for_strict,
+    normalize_schema_for_google,
+    normalize_schema_for_moonshot,
+    try_enforce_strict_schema,
+)
+from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
+from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
+from voidcode.capabilities.providers.native.openai_payload import build_tools
+from voidcode.capabilities.providers.native.openai_responses import build_responses_payload
+from voidcode.sdk.provider import ProviderMessage, ProviderTurnRequest
+from voidcode.sdk.tools import ToolDefinition
+
+
+def test_normalize_schema_for_google_inlines_refs_splits_types_and_spills_constraints() -> None:
+    raw = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "Item": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "pattern": "^[a-z]+$"},
+                    "tag": {"anyOf": [{"const": "a"}, {"const": "b"}]},
+                },
+                "required": ["code"],
+                "additionalProperties": False,
+            },
+            "Recursive": {
+                "type": "object",
+                "properties": {"next": {"$ref": "#/definitions/Recursive"}},
+            },
+        },
+        "type": "object",
+        "properties": {
+            "item": {"$ref": "#/definitions/Item"},
+            "nullable_count": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+            "target": {"type": ["string", "array"], "minLength": 2, "items": {"type": "string"}},
+            "status_code": {"enum": [200, 404]},
+            "node": {"$ref": "#/definitions/Recursive"},
+            "empty_obj": {"type": "object"},
+            "x": {"type": "string", "x-mcp-header": "X-Foo", "deprecated": True},
+        },
+        "required": ["item"],
+        "additionalProperties": False,
+    }
+
+    normalized = normalize_schema_for_google(raw)
+
+    assert "$schema" not in normalized
+    assert "$defs" not in normalized
+    assert "definitions" not in normalized
+    assert "additionalProperties" not in normalized
+    assert normalized["propertyOrdering"] == ["item", "nullable_count", "target", "status_code", "node", "empty_obj", "x"]
+
+    item = normalized["properties"]["item"]
+    assert item["type"] == "object"
+    assert item["propertyOrdering"] == ["code", "tag"]
+    assert "pattern" not in item["properties"]["code"]
+    assert 'pattern: "^[a-z]+$"' in item["properties"]["code"]["description"]
+    assert item["properties"]["tag"] == {"enum": ["a", "b"], "type": "string"}
+
+    nullable_count = normalized["properties"]["nullable_count"]
+    assert nullable_count["type"] == "integer"
+    assert nullable_count["nullable"] is True
+    assert "minimum: 1" in nullable_count["description"]
+
+    target = normalized["properties"]["target"]
+    assert [branch["type"] for branch in target["anyOf"]] == ["string", "array"]
+    assert "items" in target["anyOf"][1]
+    assert "items" not in target["anyOf"][0]
+
+    # Google rejects non-string enums, so enum is omitted while type remains inferred/absent cleanly.
+    assert "enum" not in normalized["properties"]["status_code"]
+    assert normalized["properties"]["empty_obj"] == {"type": "object", "properties": {}}
+    assert normalized["properties"]["x"] == {"type": "string"}
+
+
+def test_normalize_schema_for_moonshot_mfjs_semantics() -> None:
+    raw = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"Mode": {"const": "fast"}},
+        "type": "object",
+        "properties": {
+            "mode": {"$ref": "#/$defs/Mode"},
+            "choice": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+            "optional_name": {"type": ["string", "null"], "minLength": 1, "default": "anon"},
+            "tuple_vals": {"type": "array", "prefixItems": [{"type": "string"}]},
+            "bool_enum": {"enum": [True, False]},
+            "any_schema": False,
+        },
+        "additionalProperties": False,
+    }
+
+    mfjs = normalize_schema_for_moonshot(raw)
+
+    assert mfjs["additionalProperties"] is False
+    props = mfjs["properties"]
+    assert props["mode"] == {"enum": ["fast"], "type": "string"}
+    assert props["choice"] == {"anyOf": [{"type": "string"}, {"type": "integer"}]}
+    assert props["optional_name"]["type"] == "string"
+    assert "nullable" not in props["optional_name"]
+    assert props["optional_name"]["default"] == "anon"
+    assert "minLength: 1" in props["optional_name"]["description"]
+    assert "prefixItems" not in props["tuple_vals"]
+    assert "enum" not in props["bool_enum"]
+    assert props["bool_enum"]["type"] == "boolean"
+    assert props["any_schema"] == {}
+
+
+def test_try_enforce_strict_schema_closes_objects_and_degrades_open_maps() -> None:
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "encoding": {"type": "string", "description": "Text encoding", "default": "utf-8"},
+        },
+        "required": ["path"],
+    }
+
+    strict_schema, ok = try_enforce_strict_schema(schema)
+    assert ok is True
+    assert strict_schema["additionalProperties"] is False
+    assert strict_schema["required"] == ["path", "encoding"]
+    assert "minLength" not in strict_schema["properties"]["path"]
+    encoding = strict_schema["properties"]["encoding"]
+    assert encoding["description"] == "Text encoding (default: utf-8)"
+    assert encoding["anyOf"] == [{"type": "string"}, {"type": "null"}]
+
+    open_map = {
+        "type": "object",
+        "properties": {"env": {"type": "object", "additionalProperties": {"type": "string"}}},
+    }
+    degraded, degraded_ok = try_enforce_strict_schema(open_map)
+    assert degraded_ok is False
+    assert degraded["properties"]["env"]["additionalProperties"] == {"type": "string"}
+
+    passthrough, non_strict = adapt_schema_for_strict(schema, strict=False)
+    assert non_strict is False
+    assert "$schema" not in passthrough
+
+
+def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> None:
+    tool = ToolDefinition(
+        name="read_file",
+        description="Read a file",
+        input_schema={
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"path": {"type": "string", "minLength": 1}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    )
+    req = ProviderTurnRequest(
+        messages=(ProviderMessage("user", "hi"),),
+        available_tools=(tool,),
+        provider_name="openai",
+        model_name="gpt-4o",
+    )
+
+    openai_tools = build_tools(req, provider_name="openai", model_name="gpt-4o")
+    assert openai_tools[0]["function"]["strict"] is True
+    assert "minLength" not in openai_tools[0]["function"]["parameters"]["properties"]["path"]
+
+    moonshot_tools = build_tools(req, provider_name="moonshot", model_name="kimi-k2.5")
+    assert "strict" not in moonshot_tools[0]["function"]
+    assert "minLength: 1" in moonshot_tools[0]["function"]["parameters"]["properties"]["path"]["description"]
+
+    responses_payload = build_responses_payload(
+        req,
+        provider_name="openai",
+        model_name="gpt-4o",
+        extra_request_headers={},
+        stream=False,
+    )
+    assert responses_payload["tools"][0]["strict"] is True
+
+    anthropic_payload = AnthropicMessagesProvider()._payload(
+        ProviderTurnRequest(
+            messages=(ProviderMessage("user", "hi"),),
+            available_tools=(tool,),
+            provider_name="anthropic",
+            model_name="claude-sonnet-4-5",
+        ),
+        stream=False,
+    )
+    assert "$schema" not in anthropic_payload["tools"][0]["input_schema"]
+
+    google_config = GoogleGenAIProvider()._config(
+        ProviderTurnRequest(
+            messages=(ProviderMessage("user", "hi"),),
+            available_tools=(tool,),
+            provider_name="google",
+            model_name="gemini-2.5-flash",
+        ),
+        system=None,
+    )
+    decl_schema = google_config.tools[0].function_declarations[0].parameters_json_schema
+    assert "additionalProperties" not in decl_schema
+    assert "minLength: 1" in decl_schema["properties"]["path"]["description"]

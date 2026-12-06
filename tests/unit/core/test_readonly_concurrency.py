@@ -185,3 +185,61 @@ def test_stream_provider_turn_does_not_retry_after_bytes_flowed(tmp_path: Path) 
     assert "connection dropped" in str(exc_info.value)
     assert exc_info.value.retryable is True
     assert exc_info.value.retry_after == 0.01
+
+
+def test_stream_provider_turn_retries_after_bare_tool_call_start_but_stops_on_tool_call_delta() -> None:
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from voidcode.core.engine.turn_execution import TurnDriver
+    from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
+
+    host = MagicMock()
+    manager = TurnDriver(host)
+    attempts_seen: list[int] = []
+
+    def mock_stream_retryable(req: ProviderTurnRequest, provider: str):
+        attempts_seen.append(req.attempt or 1)
+        if req.attempt == 1:
+            yield ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_id="c1", tool_name="read", tool_call_ordinal=0)
+            yield ProviderStreamEvent(
+                kind="error",
+                error="stream dropped before argument bytes",
+                error_kind="transient_failure",
+                retryable=True,
+                retry_after=0.0,
+            )
+        else:
+            yield ProviderStreamEvent(kind="delta", channel="text", text="ok")
+            yield ProviderStreamEvent(kind="done", done_reason="stop")
+
+    snapshot = MagicMock()
+    snapshot.plugin_runtime.stream_turn = mock_stream_retryable
+    execution = MagicMock()
+    execution.session.session_id = "sess-1"
+    execution.run_id = "run-1"
+    request = ProviderTurnRequest(messages=(), available_tools=(), raw_model="endpoint/model", provider_name="endpoint", model_name="model")
+
+    result = manager.stream_provider_turn(snapshot, execution, request, provider_name="endpoint", dispatch_id="disp-1", dispatch_sequence=10)
+    assert attempts_seen == [1, 2]
+    assert result.output == "ok"
+
+    attempts_seen.clear()
+
+    def mock_stream_delta_flowed(req: ProviderTurnRequest, provider: str):
+        attempts_seen.append(req.attempt or 1)
+        yield ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_id="c1", tool_name="read", tool_call_ordinal=0)
+        yield ProviderStreamEvent(kind="tool_call_delta", channel="tool", tool_call_id="c1", arguments_delta='{"path":', tool_call_ordinal=0)
+        yield ProviderStreamEvent(
+            kind="error",
+            error="stream dropped mid-arguments",
+            error_kind="transient_failure",
+            retryable=True,
+            retry_after=0.0,
+        )
+
+    snapshot.plugin_runtime.stream_turn = mock_stream_delta_flowed
+    with pytest.raises(ProviderExecutionError, match="mid-arguments"):
+        manager.stream_provider_turn(snapshot, execution, request, provider_name="endpoint", dispatch_id="disp-2", dispatch_sequence=11)
+    assert attempts_seen == [1]

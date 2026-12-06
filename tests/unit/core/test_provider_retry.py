@@ -185,3 +185,47 @@ def test_retry_fallback_without_subscription_checks_cancel_around_the_wait(tmp_p
             runtime.propose_turn(_request(abort=_PlainAbort()), provider="flaky")
         assert excinfo.value.kind == "cancelled"
         assert flaky.calls == [1]
+
+
+def test_should_retry_respects_x_should_retry_header_and_blocks_payload_rejected() -> None:
+    from voidcode.core.retry import should_retry
+
+    assert (
+        should_retry(
+            ProviderExecutionError(
+                kind="rate_limit",
+                provider_name="flaky",
+                model_name="m",
+                message="rate limited",
+                retryable=None,
+                details={"headers": {"X-Should-Retry": "false"}},
+            )
+        )
+        is False
+    )
+    assert (
+        should_retry(
+            ProviderExecutionError(
+                kind="provider_error",
+                provider_name="flaky",
+                model_name="m",
+                message="gateway hint",
+                retryable=False,
+                details={"headers": {"x-should-retry": "true"}},
+            )
+        )
+        is True
+    )
+    assert (
+        should_retry(
+            ProviderExecutionError(
+                kind="payload_rejected",
+                provider_name="flaky",
+                model_name="m",
+                message="payload too large",
+                retryable=True,
+                details={"headers": {"x-should-retry": "true"}},
+            )
+        )
+        is False
+    )

@@ -26,6 +26,7 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.tools import ToolCall
 
+from ._schema import normalize_schema_for_google
 from ._wire_common import (
     OwnedResource,
     ProviderErrorSource,
@@ -373,7 +374,7 @@ class GoogleGenAIProvider:
                 types.FunctionDeclaration(
                     name=tool.name,
                     description=tool.description,
-                    parameters_json_schema=json_wire_object(tool.input_schema) or {"type": "object", "properties": {}},
+                    parameters_json_schema=normalize_schema_for_google(tool.input_schema) or {"type": "object", "properties": {}},
                 )
                 for tool in request.available_tools
             ]

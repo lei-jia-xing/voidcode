@@ -18,6 +18,7 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.tools import ToolCall
 
+from ._schema import adapt_schema_for_strict, normalize_schema_for_moonshot, normalize_schema_for_openai_responses
 from ._wire_common import (
     TransportError,
     build_usage,
@@ -30,6 +31,7 @@ from ._wire_common import (
 from .model_catalog import static_catalog_metadata
 from .openai_wire import session_id
 from .reasoning_effort import clamp_effort_to_supported, normalize_reasoning_effort
+from .thinking_rules import is_kimi_family_model
 
 _RESPONSE_STATE_KEY = "openai_responses"
 
@@ -119,8 +121,7 @@ def _tool_image_feedback(message: ProviderMessage, *, emitted: set[tuple[str, st
     if not images:
         return None
     label = (
-        f"[Tool output images for tool call {message.tool_call_id or 'unknown'} "
-        f"({message.tool_name or 'unknown'}); these images are tool results]"
+        f"[Tool output images for tool call {message.tool_call_id or 'unknown'} ({message.tool_name or 'unknown'}); these images are tool results]"
     )
     content: list[dict[str, object]] = [{"type": "input_text", "text": label}]
     content.extend({"type": "input_image", "image_url": _image_url(image)} for image in images)
@@ -217,8 +218,10 @@ def build_responses_payload(
     stream: bool,
 ) -> dict[str, object]:
     metadata = static_catalog_metadata(provider_name, model_name)
-    if any(message.images for message in request.messages) and metadata is not None and (
-        metadata.supports_vision is False or (metadata.modalities_input is not None and "image" not in metadata.modalities_input)
+    if (
+        any(message.images for message in request.messages)
+        and metadata is not None
+        and (metadata.supports_vision is False or (metadata.modalities_input is not None and "image" not in metadata.modalities_input))
     ):
         raise ProviderExecutionError(
             kind="unsupported_feature",
@@ -245,18 +248,30 @@ def build_responses_payload(
         payload["previous_response_id"] = previous_response_id
     if request.available_tools and (metadata is None or metadata.supports_tools is not False):
         original_to_provider, _ = tool_name_maps(request)
+        is_moonshot = provider_name == "moonshot" or (bool(model_name) and is_kimi_family_model(model_name))
+        allow_strict = provider_name == "openai" and metadata is not None and not is_moonshot
         tools: list[dict[str, object]] = []
         for tool in request.available_tools:
-            schema = json_wire_object(tool.input_schema)
-            schema.setdefault("type", "object")
-            tools.append(
-                {
-                    "type": "function",
-                    "name": original_to_provider.get(tool.name, tool.name),
-                    "description": tool.description,
-                    "parameters": schema,
-                }
-            )
+            sanitized = normalize_schema_for_openai_responses(tool.input_schema)
+            if is_moonshot:
+                schema = normalize_schema_for_moonshot(sanitized)
+                strict_emitted = False
+            elif allow_strict:
+                schema, strict_emitted = adapt_schema_for_strict(sanitized, strict=True)
+            else:
+                schema = sanitized
+                strict_emitted = False
+            if "type" not in schema and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "$ref")):
+                schema["type"] = "object"
+            entry: dict[str, object] = {
+                "type": "function",
+                "name": original_to_provider.get(tool.name, tool.name),
+                "description": tool.description,
+                "parameters": schema,
+            }
+            if strict_emitted:
+                entry["strict"] = True
+            tools.append(entry)
         payload["tools"] = tools
     reasoning, preserve_reasoning = _reasoning_parameters(request, model_name=model_name)
     if reasoning is not None:

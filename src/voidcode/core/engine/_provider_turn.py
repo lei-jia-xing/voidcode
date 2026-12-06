@@ -149,13 +149,17 @@ class TurnStreamMixin(TurnDriverState):
                                 text_delta=event.text,
                             )
                     elif event.kind == "tool_call_start":
-                        bytes_flowed = True
+                        # Do not set bytes_flowed on bare tool_call_start: if the stream
+                        # drops before any delta or content arrives, pre-first-byte retry is safe.
                         ordinal = event.tool_call_ordinal if event.tool_call_ordinal is not None else len(calls)
                         calls[ordinal] = {
                             "tool_call_id": event.tool_call_id,
                             "tool_name": event.tool_name,
                             "arguments": {},
                         }
+                    elif event.kind == "tool_call_delta":
+                        if event.arguments_delta:
+                            bytes_flowed = True
                     elif event.kind == "tool_call_end":
                         bytes_flowed = True
                         ordinal = event.tool_call_ordinal if event.tool_call_ordinal is not None else len(calls)

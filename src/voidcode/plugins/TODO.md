@@ -22,8 +22,9 @@
   - [ ] `shell_exec` 长耗时超时或收到转向时平滑转入后台并返回 `proc://<id>` 与已有前缀；收敛进程与 subagent 的统一 `wait` 等待、LRU 淘汰后的 `EvictedJob` 墓碑摘要、`notify_pattern` 持续行触发通知及 `VOIDCODE_SESSION_EXEC` 重启孤儿标记（保留进程组归 `Core.close()` 管理，不引入脱离 Core 的 detached 守护进程）。
 - [x] **增加模型可调用的结构化问答，而不滥用确认门。**
   - The bundled `ask` tool exposes the existing `AskRequestDraft` / `suspend_for_ask` contract, checks supplied artifact references before parking, and resumes with the typed answer body instead of creating a confirmation gate.
-- [ ] **扩展统一读取入口，覆盖常见工作材料而不是一律退回 shell。**
-  - [ ] `capabilities/files/read_tool.py` 支持目录树列出、`ReadArgs.tail` 尾读、`.ipynb` cell 投影（stdlib `json`）、`.zip`/`.tar.*`/`.whl` 归档清单与防炸弹成员读取（stdlib `zipfile`/`tarfile`）、只读 SQLite 表与查询检查（stdlib `sqlite3` `mode=ro` + authorizer）、PDF/Office → Markdown（溢写 `artifact://` 分页）及复用 `review` 安全封装的 `git://` 只读 `ResourceReader`（参数均用 Pydantic 字段，不引入字符串后缀 DSL）。
+- [ ] **保持默认 `read` 简洁，扩展 URI 作为可选插件 `ResourceReader`。**
+  - [ ] `capabilities/files/read_tool.py` 保持简洁（工作区文件读写、目录树列出、`ReadArgs.tail` 尾读、`.ipynb` 文本可读投影与现有 `scheme://` 委托），不向默认 `ReadArgs` 塞入归档/SQLite/文档专用参数。
+  - [ ] 其余专门资源访问按独立可选 `ResourceReader` 插件提供（`review` 插件可提供 `git://` 只读读取；归档 `archive://`、只读 SQLite `sqlite://` 等按插件按需接纳，未启用即 `ResourceUnavailable`）。
 - [ ] **把 LSP 语义重构、安全编辑和诊断连成一次可靠操作（部分完成）。**
   - [x] `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
   - [ ] 完善闭环：`lsp_manager.py` 处理 `publishDiagnostics` 通知并支持多文档对账；`LspTool`（`rename`/`codeAction`/`willRenameFiles`）返回含全量 `expectedHash`/`document_state` 的机器可执行 `WorkspaceEdit`；新增 `WRITE` 治理 `lsp_apply` 实现 `planDocumentChanges`、`applyEditsThenRename` 原子回滚与漏改词法复核；经 `plugins/lsp` 的只读 `post_tool` hook 在 `edit`/`write`/`ast_grep_replace`/`lsp_apply` 后同步并经 `DiagnosticsLedger` 去重附注新增诊断（不做静默 `formatOnWrite`）。
@@ -56,6 +57,6 @@
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。
 - [x] 补齐 `openai_native.py` 的 OpenAI Responses API（推理摘要与状态化推理）：通过显式 `providers.openai.api = "responses"` 路由，保留 Chat Completions 默认行为。
 - [ ] **Provider 工具 Schema 适配、Compaction 零 LLM 预裁剪与静态 Prompt 契约（借鉴 OMP）。**
-  - [ ] 新增 `capabilities/providers/native/_schema.py`，按 Google / Moonshot / OpenAI Strict 模式做导出层 Schema 规范化（`$defs` 内联、`nullable`、`additionalProperties: false`、校验提示溢写 `description`），保留 SDK 层 Draft 2020-12 严校验不变。
+  - [x] 新增 `capabilities/providers/native/_schema.py`，按 Google / Moonshot / OpenAI Strict 模式做导出层 Schema 规范化（`$defs` 内联、`nullable`、`additionalProperties: false`、校验提示溢写 `description`），保留 SDK 层 Draft 2020-12 严校验不变。
   - [ ] `compaction` 在调用 `model_query` 前增加缓存尾缀保护的过期 `read` 裁剪与机械大输出 `shake`（保护 `artifact` 恢复读取防死循环），并以 `max(wire_tokens, stored_estimate)` 防实时按需缩水延迟触发。
   - [ ] 为长提示插件抽离静态 `.md` 模板并在 `capabilities/` 封装结构化 `judgment`（`choice`/`noul`/`score`）查询助手。

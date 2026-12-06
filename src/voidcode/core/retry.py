@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
 
@@ -18,21 +18,49 @@ _BACKOFF_CAP_SECONDS: float = 30.0
 MAX_RETRY_AFTER_SECONDS: float = 300.0
 
 
+def _should_retry_header_verdict(details: Mapping[str, object] | None) -> bool | None:
+    """Return an explicit ``x-should-retry`` verdict from error details if present."""
+    if not isinstance(details, Mapping):
+        return None
+    explicit = details.get("x_should_retry")
+    if isinstance(explicit, bool):
+        return explicit
+    headers = details.get("headers")
+    if not isinstance(headers, Mapping):
+        return None
+    for key, raw in headers.items():
+        if str(key).lower() == "x-should-retry" and isinstance(raw, str):
+            verdict = raw.strip().lower()
+            if verdict == "true":
+                return True
+            if verdict == "false":
+                return False
+    return None
+
+
 def should_retry(exc: BaseException) -> bool:
-    """Retry an explicit adapter opt-in, or a rate limit the adapter left undecided.
+    """Retry an explicit adapter opt-in, header verdict, or undecided rate limit.
 
     ``retryable is None`` is undecided, never consent — except ``rate_limit``, whose
     lane the runtime owns: the adapter classifies it ``None`` precisely so this policy
-    decides. An over-long structured wait refuses the retry instead of stalling the run.
+    decides. An explicit ``x-should-retry`` header overrides status/kind heuristics
+    except for cancelled turns, rejected payloads, or waits above the cap.
     """
     if not isinstance(exc, ProviderExecutionError):
         return False
+    if exc.kind in {"cancelled", "payload_rejected"}:
+        return False
+    hint = exc.retry_after
+    if hint is not None and hint > MAX_RETRY_AFTER_SECONDS:
+        return False
+    verdict = _should_retry_header_verdict(exc.details)
+    if verdict is not None:
+        return verdict
     if exc.retryable is False:
         return False
     if exc.retryable is None and exc.kind != "rate_limit":
         return False
-    hint = exc.retry_after
-    return hint is None or hint <= MAX_RETRY_AFTER_SECONDS
+    return True
 
 
 def _retry_delay_seconds(exc: ProviderExecutionError, attempt: int) -> float:

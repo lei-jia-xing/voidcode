@@ -242,3 +242,47 @@ def test_openai_rejects_anthropic_cache_control_at_request_boundary():
         OpenAIChatCompletionsProvider()._payload(ProviderTurnRequest(messages=(), model_name="model", cache_retention="long"), stream=False)
     assert caught.value.kind == "unsupported_feature"
     assert caught.value.details["reason"] == "unsupported_cache_retention"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_kind", "expected_retryable"),
+    [
+        ({"status_code": 400, "message": "prompt is too long: 210000 tokens > 200000"}, "context_limit", False),
+        ({"status_code": 413, "message": "413 Request Entity Too Large"}, "payload_rejected", False),
+        ({"status_code": 413, "message": "request_too_large: too many tokens"}, "context_limit", False),
+        (
+            {"status_code": 400, "message": "Extra inputs are not permitted for cache_control"},
+            "cache_control_unsupported",
+            False,
+        ),
+        (
+            {"status_code": 400, "message": "cache_control cannot be set on an empty text block"},
+            "provider_error",
+            False,
+        ),
+        ({"message": "detected thinking loop in model output"}, "thinking_loop", True),
+        ({"message": "thought-only response without final output"}, "empty_output", True),
+    ],
+)
+def test_provider_error_taxonomy_distinguishes_overflow_payload_cache_and_stream_faults(payload, expected_kind, expected_retryable):
+    parsed = parse_provider_error(payload)
+    assert parsed.kind == expected_kind
+    assert parsed.retryable is expected_retryable
+    assert parsed.guidance
+
+
+def test_x_should_retry_header_overrides_status_heuristics_except_payload_rejected():
+    vetoed_503 = parse_provider_error({"status_code": 503, "headers": {"X-Should-Retry": "false"}, "message": "upstream busy"})
+    assert vetoed_503.retryable is False
+    assert vetoed_503.details["x_should_retry"] is False
+
+    vetoed_429 = parse_provider_error({"status_code": 429, "headers": {"x-should-retry": "false"}, "message": "rate limit"})
+    assert vetoed_429.kind == "rate_limit"
+    assert vetoed_429.retryable is False
+
+    approved_400 = parse_provider_error({"status_code": 400, "headers": {"x-should-retry": "true"}, "message": "transient gateway"})
+    assert approved_400.retryable is True
+
+    rejected_413 = parse_provider_error({"status_code": 413, "headers": {"x-should-retry": "true"}, "message": "payload too large"})
+    assert rejected_413.kind == "payload_rejected"
+    assert rejected_413.retryable is False

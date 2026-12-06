@@ -53,7 +53,7 @@
   - [ ] 为 `sdk/hooks.py` 的 `ToolOutcome` 补充只读 `changes: tuple[Change, ...] = ()`，供 `post_tool` hook 无猜测感知变更路径（用于 LSP 写通诊断等场景）。
   - [ ] 增加类型化子成果发布契约（`accepted-yield` + 正常结束信号）与受血缘/作用域约束的 `send_parent` 通道，以及 `wait_children` 阻塞环快失败检查。
 - [ ] **Provider 流式护栏、混合只读前缀并发与重放投影净化（借鉴 OMP）。**
-  - [ ] 扩展 `sdk/provider.py` `ProviderErrorKind`（区分可压缩上下文溢出、HTTP 413 `payload_rejected`、`cache_control_unsupported`、`thinking_loop`、`empty_output`），`_provider_turn.py` 延迟 `bytes_flowed` 至实质 delta 到来（裸 `tool_call_start` 不禁首包重试），`retry.py` 尊重 `x-should-retry` 请求头。
+  - [x] 扩展 `sdk/provider.py` `ProviderErrorKind`（区分可压缩上下文溢出、HTTP 413 `payload_rejected`、`cache_control_unsupported`、`thinking_loop`、`empty_output`），`_provider_turn.py` 延迟 `bytes_flowed` 至实质 delta 到来（裸 `tool_call_start` 不禁首包重试），`retry.py` 尊重 `x-should-retry` 请求头。
   - [ ] `_turn_drive.py` 增加单轮内存态重复失败工具调用守卫（`ToolCallLoopGuard`）、`fitOutputTokensToContextWindow` 动态输出上限及 `pause_turn` 非终态续跑支持。
   - [ ] `_turn_policy.py` / `tool_execution.py` 对混合批次内的连续免审批 `READ` 前缀并发执行（保留变更屏障与 SQLite 顺序提交）；`ContextProjector.messages` 在重放投影时过滤厂商拒绝模板文本防回声放大。
 - [x] **复核 Core storage 大模块拆分与当前体量。**

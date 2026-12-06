@@ -76,6 +76,67 @@ class ParsedProviderError:
     guidance: str
 
 
+_CONTEXT_OVERFLOW_CODES = frozenset(
+    {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "model_context_window_exceeded",
+        "context_overflow",
+    }
+)
+
+_CONTEXT_OVERFLOW_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"prompt is too long", re.IGNORECASE),
+    re.compile(r"input is too long for requested model", re.IGNORECASE),
+    re.compile(r"exceeds the context window", re.IGNORECASE),
+    re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),
+    re.compile(r"maximum prompt length is \d+", re.IGNORECASE),
+    re.compile(r"reduce the length of the messages", re.IGNORECASE),
+    re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),
+    re.compile(r"exceeds the available context size", re.IGNORECASE),
+    re.compile(r"requested tokens?.*exceed.*context (?:window|length|size)", re.IGNORECASE),
+    re.compile(r"context (?:window|length|size).*(?:exceeded|overflow|too small)", re.IGNORECASE),
+    re.compile(r"(?:prompt|input).*(?:too long|too large).*(?:context|n_ctx)", re.IGNORECASE),
+    re.compile(r"requested tokens?.*(?:exceeds?|greater than).*(?:n_ctx|context)", re.IGNORECASE),
+    re.compile(r"greater than the context length", re.IGNORECASE),
+    re.compile(r"context window exceeds limit", re.IGNORECASE),
+    re.compile(r"exceeded model token limit", re.IGNORECASE),
+    re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),
+    re.compile(r"too many tokens", re.IGNORECASE),
+    re.compile(r"token limit exceeded", re.IGNORECASE),
+    re.compile(r"request_too_large[^\n]*\btokens?\b|\btokens?\b[^\n]*request_too_large", re.IGNORECASE),
+    re.compile(r"model_context_window_exceeded", re.IGNORECASE),
+    re.compile(r"prompt filled the context window", re.IGNORECASE),
+    re.compile(r"exceeds the limit of \d+ tokens?\b", re.IGNORECASE),
+    re.compile(r"chat history exceeds the \d+-message limit", re.IGNORECASE),
+)
+
+_PAYLOAD_REJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b413\s*(?:status code\s*)?\(no body\)", re.IGNORECASE),
+    re.compile(r"\b413\b[^.\n]{0,120}\b(?:request|payload|entity|body)\b[^.\n]{0,60}\b(?:exceed|too large|limit)", re.IGNORECASE),
+    re.compile(r"request_too_large", re.IGNORECASE),
+    re.compile(r"(?:payload|entity) too large", re.IGNORECASE),
+    re.compile(r"request exceeds the maximum (?:size|number of bytes)", re.IGNORECASE),
+    re.compile(r"\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*MB limit", re.IGNORECASE),
+)
+
+_CACHE_CONTROL_FIELD = re.compile(r"\bcache_control\b", re.IGNORECASE)
+_CACHE_CONTROL_EMPTY_TEXT = re.compile(
+    r"empty text block|text content block.*non-(?:empty|whitespace)|text.{0,40}must (?:be non-empty|not be empty)",
+    re.IGNORECASE,
+)
+_CACHE_CONTROL_REJECTION = re.compile(
+    r"\bunexpected\b|\bunrecognized\b|\bnot permitted\b|\bnot allowed\b|\bnot recognized\b"
+    r"|\bnot supported\b|\bunsupported\b|\binvalid[_ ]field\b|\bextra (?:inputs?|fields?)\b"
+    r"|\b(?:un(?:known|permitted|supported|recognized|expected)|invalid|bad|"
+    r"not (?:an? )?(?:known|valid|accepted|supported|permitted|allowed|recognized))[_ -]"
+    r"(?:field|name|param(?:eter)?|argument|key|propert(?:y|ies)|attribute|member|option|input)s?\b",
+    re.IGNORECASE,
+)
+_EMPTY_OUTPUT_PATTERN = re.compile(r"\bthought-only response without final output\b", re.IGNORECASE)
+_THINKING_LOOP_PATTERN = re.compile(r"\bthinking[-_ ]loop\b", re.IGNORECASE)
+
+
 def _retryable_for_kind(kind: ProviderErrorKind) -> bool | None:
     if kind == "context_limit":
         # Classification alone does not decide context recovery.
@@ -87,13 +148,14 @@ def _retryable_for_kind(kind: ProviderErrorKind) -> bool | None:
         "provider_error",
         "unsupported_feature",
         "stream_tool_feedback_shape",
+        "payload_rejected",
+        "cache_control_unsupported",
+        "cancelled",
     }:
         return False
     if kind == "rate_limit":
         # Rate-limit classification alone does not authorize an immediate retry.
         return None
-    if kind == "cancelled":
-        return False
     return True
 
 
@@ -109,6 +171,14 @@ def guidance_for_provider_error_kind(kind: ProviderErrorKind) -> str:
         return "Retry later or reduce request volume."
     if kind == "context_limit":
         return "Reduce prompt/tool-result context or switch to a model with a larger context window."
+    if kind == "payload_rejected":
+        return "Reduce raw attachment/media byte size; token compaction alone cannot shrink byte-capped payloads."
+    if kind == "cache_control_unsupported":
+        return "Disable prompt caching (`cache_retention = 'none'`) for endpoints that reject `cache_control`."
+    if kind == "thinking_loop":
+        return "Retry the turn or reduce reasoning effort to avoid repetitive reasoning output."
+    if kind == "empty_output":
+        return "Retry the turn or raise output token budget so the model can finish after reasoning."
     if kind == "provider_error":
         return "Inspect the structured provider error details or adjust the configured provider/model."
     if kind == "unsupported_feature":
@@ -120,10 +190,23 @@ def guidance_for_provider_error_kind(kind: ProviderErrorKind) -> str:
     return "Inspect the provider error details."
 
 
-def _classify_api_error_kind(*, status_code: int | None, code: str | None) -> ProviderErrorKind:
+def _classify_api_error_kind(*, status_code: int | None, code: str | None, message: str = "") -> ProviderErrorKind:
     normalized_code = None if code is None else code.lower()
-    if normalized_code in {"context_length_exceeded", "model_context_window_exceeded"}:
+    if normalized_code in _CONTEXT_OVERFLOW_CODES or any(p.search(message) for p in _CONTEXT_OVERFLOW_PATTERNS):
         return "context_limit"
+    if status_code == 413 or any(p.search(message) for p in _PAYLOAD_REJECTION_PATTERNS):
+        return "payload_rejected"
+    if (
+        (status_code in {None, 400})
+        and _CACHE_CONTROL_FIELD.search(message)
+        and not _CACHE_CONTROL_EMPTY_TEXT.search(message)
+        and _CACHE_CONTROL_REJECTION.search(message)
+    ):
+        return "cache_control_unsupported"
+    if normalized_code == "thinking_loop" or _THINKING_LOOP_PATTERN.search(message):
+        return "thinking_loop"
+    if normalized_code == "empty_output" or _EMPTY_OUTPUT_PATTERN.search(message):
+        return "empty_output"
     if normalized_code in {"rate_limit", "rate_limit_exceeded"} or status_code == 429:
         return "rate_limit"
     if normalized_code == "missing_api_key":
@@ -131,6 +214,19 @@ def _classify_api_error_kind(*, status_code: int | None, code: str | None) -> Pr
     if normalized_code in {"invalid_model", "model_not_found"}:
         return "invalid_model"
     return "provider_error"
+
+
+def _extract_should_retry(payload: dict[str, Any]) -> bool | None:
+    headers = payload.get("headers")
+    if isinstance(headers, dict):
+        for key, raw in headers.items():
+            if str(key).lower() == "x-should-retry" and isinstance(raw, str):
+                verdict = raw.strip().lower()
+                if verdict == "true":
+                    return True
+                if verdict == "false":
+                    return False
+    return None
 
 
 def _is_terminal_client_status(status_code: int | None) -> bool:
@@ -142,7 +238,7 @@ def parse_provider_error(payload: dict[str, Any], *, source: ProviderErrorSource
     message = _extract_error_message(payload) or f"provider {source} error"
     status_code = _extract_status_code(payload)
     code = _extract_error_code(payload)
-    kind = _classify_api_error_kind(status_code=status_code, code=code)
+    kind = _classify_api_error_kind(status_code=status_code, code=code, message=message)
     retryable = _retryable_for_kind(kind)
     if payload.get("network_failure") is True:
         # SDK-recognized connection/time-out classes opt into retry without
@@ -153,6 +249,9 @@ def parse_provider_error(payload: dict[str, Any], *, source: ProviderErrorSource
         retryable = True
     elif _is_terminal_client_status(status_code):
         retryable = False
+    should_retry_verdict = _extract_should_retry(payload)
+    if should_retry_verdict is not None and kind not in {"cancelled", "payload_rejected"}:
+        retryable = should_retry_verdict
     details = dict(payload)
     guidance = guidance_for_provider_error_kind(kind)
     retry_after = _extract_retry_after(payload)
@@ -164,6 +263,8 @@ def parse_provider_error(payload: dict[str, Any], *, source: ProviderErrorSource
             "guidance": guidance,
         }
     )
+    if should_retry_verdict is not None:
+        details["x_should_retry"] = should_retry_verdict
     return ParsedProviderError(
         kind=kind,
         message=_strip_provider_error_wrapper(message),
