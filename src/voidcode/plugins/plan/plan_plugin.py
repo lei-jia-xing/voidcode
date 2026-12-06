@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from voidcode.capabilities.prompts import load_prompt
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import ContextContribution
@@ -11,13 +12,7 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
-PLAN_MODE_INSTRUCTION = (
-    "Plan mode is active. You are in a persistent conversational planning state. "
-    "External mutation is forbidden: tools declaring WRITE or EXECUTE effects are unavailable and calls are denied. "
-    "Read-only exploration, session-scoped bookkeeping, network reads, and read-only subagent delegation remain available. "
-    "Deliver a structured, actionable implementation plan in your response. "
-    "The user can exit plan mode at any time using /plan off."
-)
+PLAN_MODE_INSTRUCTION = load_prompt(__package__, "prompts/plan_mode.md")
 
 ENABLED_OUTPUT = (
     "Plan mode enabled. External mutation (WRITE/EXECUTE) is forbidden; reads, session bookkeeping, "

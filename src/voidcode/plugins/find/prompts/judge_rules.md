@@ -1,0 +1,1 @@
+Rules: judge ONLY these candidates. Copy candidate_id and path exactly from the card. For a match, line must be one of that candidate's shown_match_lines and end_line (when given) must be at or after line. For no_match copy the candidate's first shown_match_line. One verdict per candidate, with a one-sentence rationale.

@@ -56,7 +56,7 @@
   - [x] 消除 `openai_native.py` 与 `anthropic_native.py` 重复的 `_tool_maps` 及重复 `_MAX_TOOL_NAME_LENGTH` 常量（已收敛至 `_wire_common.py` 的 `tool_name_maps` 与 `_MAX_TOOL_NAME_LENGTH`）。
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。
 - [x] 补齐 `openai_native.py` 的 OpenAI Responses API（推理摘要与状态化推理）：通过显式 `providers.openai.api = "responses"` 路由，保留 Chat Completions 默认行为。
-- [ ] **Provider 工具 Schema 适配、Compaction 零 LLM 预裁剪与静态 Prompt 契约（借鉴 OMP）。**
+- [x] **Provider 工具 Schema 适配、Compaction 零 LLM 预裁剪与静态 Prompt 契约（借鉴 OMP）。**
   - [x] 新增 `capabilities/providers/native/_schema.py`，按 Google / Moonshot / OpenAI Strict 模式做导出层 Schema 规范化（`$defs` 内联、`nullable`、`additionalProperties: false`、校验提示溢写 `description`），保留 SDK 层 Draft 2020-12 严校验不变。
   - [x] `compaction` 在调用 `model_query` 前增加缓存尾缀保护的过期 `read` 裁剪与机械大输出 `shake`（保护 `artifact` 恢复读取防死循环），并以 `max(wire_tokens, stored_estimate)` 防实时按需缩水延迟触发。
-  - [ ] 为长提示插件抽离静态 `.md` 模板并在 `capabilities/` 封装结构化 `judgment`（`choice`/`noul`/`score`）查询助手。
+  - [x] 为长提示插件抽离静态 `.md` 模板并在 `capabilities/` 封装结构化 `judgment`（`choice`/`noul`/`score`）查询助手。
