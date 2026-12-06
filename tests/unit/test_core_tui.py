@@ -1210,7 +1210,16 @@ def test_approval_gate_shows_full_args_with_diff_and_scrolls() -> None:
             1,
             "core.approval_requested",
             request_id="appr-9",
-            call={"tool_name": "edit", "arguments": {"path": "a.py", "oldString": "old", "newString": "new", "note": long_value}},
+            call={
+                "tool_name": "edit",
+                "arguments": {
+                    "path": "a.py",
+                    "oldString": "old",
+                    "newString": "new",
+                    "note": long_value,
+                    "tail": [f"row-{i}" for i in range(12)],
+                },
+            },
         ),
         rows,
     )

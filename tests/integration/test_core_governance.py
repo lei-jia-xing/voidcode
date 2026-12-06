@@ -1224,8 +1224,8 @@ def test_root_read_only_denies_internal_staging_without_side_effects(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def test_core_run_command_validates_arguments_before_spending(tmp_path: Path) -> None:
-    """Prove core commands share one typed arg contract: an invalid prompt is
+def test_core_resume_command_validates_arguments_before_spending(tmp_path: Path) -> None:
+    """Prove core commands share one typed arg contract: invalid arguments are
     refused before any provider spend, and a waiting run is reported truthfully
     instead of as an error with a null message.
     """
@@ -1235,29 +1235,43 @@ def test_core_run_command_validates_arguments_before_spending(tmp_path: Path) ->
     _governance_plugin_source(source)
     state = tmp_path / "state"
 
-    with _provider([_turn(_call("w1", "gov_mutate", marker="core_cmd.txt"))]) as server:
+    with _provider([_turn(_call("w1", "gov_mutate", marker="core_cmd_1.txt")), _turn(_call("w2", "gov_mutate", marker="core_cmd_2.txt"))]) as server:
         _configure(workspace, server, source, approval_mode="ask")
         token = "core-cmd-token"
         with _listening_http(workspace, state, token) as base:
             _request(base, "session.create", {"session_id": "core-cmd-session"}, token=token)
 
-            # A non-string prompt must be refused without dispatching the provider.
+            # Invalid typed arguments on both core command (`resume`) and `session.run`
+            # must be refused before dispatching the provider.
             status, body = _request(
-                base, "command.invoke", {"session_id": "core-cmd-session", "name": "run", "arguments": {"prompt": 123}}, token=token
+                base, "command.invoke", {"session_id": "core-cmd-session", "name": "resume", "arguments": {"decision": "maybe"}}, token=token
             )
             assert status in (400, 409) or (status == 200 and json.loads(body)["status"] == "error"), body.decode()
+            status, body = _request(base, "session.run", {"session_id": "core-cmd-session", "prompt": 123}, token=token)
+            assert status in (400, 409), body.decode()
             assert len(server.requests) == 0, server.requests
 
-            # A real run that parks for approval is reported as a waiting outcome.
+            # Start a real run that parks on w1, then advance it via core command `resume`
+            # into a second parked turn and confirm `waiting` is reported cleanly.
+            status, body = _request(base, "session.run", {"session_id": "core-cmd-session", "prompt": "write something"}, token=token)
+            assert status == 200, body.decode()
+            first = json.loads(body)
+            assert first["status"] == "waiting" and first["pending_approval"] is not None
+            appr_id = first["pending_approval"]["request_id"]
+            assert len(server.requests) == 1, server.requests
+
             status, body = _request(
-                base, "command.invoke", {"session_id": "core-cmd-session", "name": "run", "arguments": {"prompt": "write something"}}, token=token
+                base,
+                "command.invoke",
+                {"session_id": "core-cmd-session", "name": "resume", "arguments": {"approval_request_id": appr_id, "decision": "allow"}},
+                token=token,
             )
             assert status == 200, body.decode()
             result = json.loads(body)
             assert result["status"] == "ok", result
             assert result["data"]["status"] == "waiting", result
             assert result["data"]["pending_approval"] is not None, result
-            assert len(server.requests) == 1, server.requests
+            assert len(server.requests) == 2, server.requests
 
 
 # ---------------------------------------------------------------------------
