@@ -489,23 +489,25 @@ class InteractiveApproval:
             return extract_diff_preview(self.arguments)
         return None
 
-    def render_rows(self, width: int, styles: Styles | None = None) -> list[str]:
+    def render_rows(self, width: int, styles: Styles | None = None, *, max_rows: int | None = None) -> list[str]:
         resolved = _styles_arg(styles)
         glyph = render_icon(self.icon)
         header = Text.assemble(
             ((f"{glyph} " if glyph else ""), resolved.style("warning")),
             ("Tool approval required", resolved.style("warning", bold=True)),
         )
-        rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
-        rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
-        rows.append(resolved.fg("dim", f"  request: {escape_terminal_controls(self.request_id)}"))
+        header_rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+        header_rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
+        header_rows.append(resolved.fg("dim", f"  request: {escape_terminal_controls(self.request_id)}"))
+
+        body_rows: list[str] = []
         preview = self._structured_preview()
         if preview is not None:
-            rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))
+            body_rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))
         pretty = json.dumps(json_wire_value(self.arguments), indent=2, ensure_ascii=False, default=str)
         if pretty and pretty != "{}":
-            rows.append(resolved.fg("dim", "  arguments:"))
-            rows.extend(
+            body_rows.append(resolved.fg("dim", "  arguments:"))
+            body_rows.extend(
                 render_lines(
                     Syntax(
                         escape_terminal_controls(pretty, preserve_newlines=True, preserve_tabs=True),
@@ -518,10 +520,20 @@ class InteractiveApproval:
                     color_system=resolved.color_system,
                 )
             )
-        visible = rows[self.scroll :] if self.scroll < len(rows) else []
         if self.reason_mode:
-            visible.append(resolved.fg("warning", f"  Denial reason: {escape_terminal_controls(self.reason_input)}█"))
-            visible.append(resolved.fg("dim", "  [Enter] submit denial with reason    [Esc] cancel"))
+            action_rows = [
+                resolved.fg("warning", f"  Denial reason: {escape_terminal_controls(self.reason_input)}█"),
+                resolved.fg("dim", "  [Enter] submit denial with reason    [Esc] cancel"),
+            ]
         else:
-            visible.append(resolved.fg("text", "  [a] allow once    [s] allow for session    [d] deny    [r] deny with reason    [up/down] scroll"))
-        return visible
+            action_rows = [resolved.fg("text", "  [a] allow once    [s] allow for session    [d] deny    [r] deny with reason    [up/down] scroll")]
+
+        if max_rows is None:
+            visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []
+            return [*header_rows, *visible_body, *action_rows]
+
+        body_budget = max(1, max_rows - len(header_rows) - len(action_rows))
+        max_scroll = max(0, len(body_rows) - body_budget)
+        self.scroll = min(max(0, self.scroll), max_scroll)
+        visible_body = body_rows[self.scroll : self.scroll + body_budget]
+        return [*header_rows, *visible_body, *action_rows]
