@@ -467,21 +467,6 @@ def apply_workspace_edit(
     )
 
 
-def apply_edits_then_rename(
-    references: Sequence[tuple[Path, Sequence[Mapping[str, object]]]],
-    *,
-    source: Path,
-    dest: Path,
-    workspace_root: Path,
-) -> WorkspaceEditApplication:
-    """Apply reference text edits then move ``source`` -> ``dest``, rolling back everything on failure."""
-    changes: list[dict[str, object]] = [
-        {"textDocument": {"uri": path.resolve().as_uri()}, "edits": list(edits)} for path, edits in references if edits
-    ]
-    changes.append({"kind": "rename", "oldUri": source.resolve().as_uri(), "newUri": dest.resolve().as_uri()})
-    return apply_workspace_edit({"documentChanges": changes}, workspace_root=workspace_root)
-
-
 def missing_occurrences_note(
     symbol_name: str,
     *,

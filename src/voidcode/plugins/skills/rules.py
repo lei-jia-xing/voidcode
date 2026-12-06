@@ -167,21 +167,6 @@ def _project_hierarchy_rule_paths(*, workspace_root: Path) -> tuple[Path, ...]:
     return tuple(rule_paths)
 
 
-def runtime_file_rule_contexts(
-    *,
-    workspace: Path | None,
-    touched_paths: tuple[str, ...] = (),
-    limits: RuleLimits = DEFAULT_RULE_LIMITS,
-    include_workspace_root: bool = True,
-) -> tuple[RuntimeFileRuleContext, ...]:
-    return runtime_file_rule_result(
-        workspace=workspace,
-        touched_paths=touched_paths,
-        limits=limits,
-        include_workspace_root=include_workspace_root,
-    ).contexts
-
-
 def runtime_file_rule_result(
     *,
     workspace: Path | None,

@@ -6,7 +6,6 @@ import logging
 import os
 import socket
 import time
-import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, final
@@ -37,6 +36,16 @@ from voidcode.sdk.tools import (
     ToolSuccess,
 )
 
+from ._bounded_decode import (
+    BodyCancelledError,
+    BodyTimeoutError,
+    BodyTooLargeError,
+    CorruptedCompressedBodyError,
+    TruncatedCompressedBodyError,
+    UnsupportedEncodingError,
+    read_bounded_http_bytes,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -64,7 +73,6 @@ MAX_REDIRECTS = 5
 #: Hard limit on both compressed wire stream and decoded response body; Content-Length
 #: alone is never trusted.
 FETCH_MAX_BYTES = 5 * 1024 * 1024
-_STREAM_CHUNK_BYTES = 16 * 1024
 WEB_URI_PREFIX = "web://"
 _MAX_URL_CHARS = 8192
 _MAX_LOCATION_CHARS = 2048
@@ -182,122 +190,6 @@ def _open_fetch_client() -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False)
 
 
-class _DeflateStreamDecoder:
-    """Incremental RFC 1950 zlib / RFC 1951 raw deflate decoder with bounded output."""
-
-    def __init__(self) -> None:
-        self._zlib = zlib.decompressobj(wbits=zlib.MAX_WBITS)
-        self._raw_fallback = True
-        self._emitted = False
-
-    @property
-    def unconsumed_tail(self) -> bytes:
-        return self._zlib.unconsumed_tail
-
-    @property
-    def eof(self) -> bool:
-        return self._zlib.eof
-
-    def decompress(self, data: bytes, *, max_length: int) -> bytes:
-        try:
-            out = self._zlib.decompress(data, max_length=max_length)
-        except zlib.error:
-            if not self._raw_fallback or self._emitted:
-                raise
-            self._raw_fallback = False
-            self._zlib = zlib.decompressobj(wbits=-zlib.MAX_WBITS)
-            out = self._zlib.decompress(data, max_length=max_length)
-        else:
-            self._raw_fallback = False
-        if out:
-            self._emitted = True
-        return out
-
-    def flush(self, length: int) -> bytes:
-        return self._zlib.flush(length)
-
-
-class _GzipStreamDecoder:
-    """Thin wrapper unifying gzip decompressor calls with bounded max_length."""
-
-    def __init__(self) -> None:
-        self._zlib = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-
-    @property
-    def unconsumed_tail(self) -> bytes:
-        return self._zlib.unconsumed_tail
-
-    @property
-    def eof(self) -> bool:
-        return self._zlib.eof
-
-    def decompress(self, data: bytes, *, max_length: int) -> bytes:
-        return self._zlib.decompress(data, max_length=max_length)
-
-    def flush(self, length: int) -> bytes:
-        return self._zlib.flush(length)
-
-
-def _content_decoders(raw_encoding: str) -> list[_GzipStreamDecoder | _DeflateStreamDecoder] | None:
-    codings = [item.strip().lower() for item in raw_encoding.split(",") if item.strip()]
-    decoders: list[_GzipStreamDecoder | _DeflateStreamDecoder] = []
-    for coding in codings:
-        if coding == "identity":
-            continue
-        if coding in {"gzip", "x-gzip"}:
-            decoders.append(_GzipStreamDecoder())
-        elif coding == "deflate":
-            decoders.append(_DeflateStreamDecoder())
-        else:
-            return None
-    # Multiple Content-Encoding headers/codings are listed in encode order, so decode outer-last.
-    return list(reversed(decoders))
-
-
-def _pump_decoders(
-    stage_idx: int,
-    chunk: bytes | None,
-    decoders: list[_GzipStreamDecoder | _DeflateStreamDecoder],
-    raw: bytearray,
-    *,
-    cap: int,
-) -> bool:
-    """Incrementally decompress *chunk* (or flush on ``None``) without exceeding *cap* bytes."""
-    if stage_idx == len(decoders):
-        if chunk is None:
-            return True
-        if len(raw) + len(chunk) > cap:
-            return False
-        raw.extend(chunk)
-        return True
-    stage = decoders[stage_idx]
-    if chunk is None:
-        while True:
-            rem = cap - len(raw)
-            step = 1 if rem <= 0 else min(_STREAM_CHUNK_BYTES, rem + 1)
-            out = stage.flush(step)
-            if not out:
-                break
-            if not _pump_decoders(stage_idx + 1, out, decoders, raw, cap=cap):
-                return False
-            if len(out) < step:
-                break
-        return _pump_decoders(stage_idx + 1, None, decoders, raw, cap=cap)
-    pending = chunk
-    while pending:
-        rem = cap - len(raw)
-        step = 1 if rem <= 0 else min(_STREAM_CHUNK_BYTES, rem + 1)
-        out = stage.decompress(pending, max_length=step)
-        if rem <= 0 and (out or stage.unconsumed_tail):
-            return False
-        if out and not _pump_decoders(stage_idx + 1, out, decoders, raw, cap=cap):
-            return False
-        pending = stage.unconsumed_tail
-        if not pending:
-            break
-    return True
-
-
 def _read_bounded_body(
     response: httpx.Response,
     *,
@@ -309,47 +201,26 @@ def _read_bounded_body(
     """Read raw wire bytes and decompress incrementally under hard memory caps."""
     timeout_msg = f"web_fetch exceeded {TOTAL_FETCH_SECONDS}s total fetch time."
     limit_msg = f"web_fetch response exceeds {FETCH_MAX_BYTES}-byte limit."
-
-    raw = bytearray()
-    if response.is_stream_consumed:
-        # In-memory test responses created via ``httpx.Response(content=...)`` have already decoded
-        # their payload into ``_content`` before ``stream`` is iterated.
-        for chunk in response.iter_bytes(chunk_size=_STREAM_CHUNK_BYTES):
-            if _is_cancelled(context):
-                return b"", _cancelled(tool_name, source)
-            if time.monotonic() > deadline:
-                return b"", _fail(tool_name, timeout_msg, source=source, timeout=TOTAL_FETCH_SECONDS)
-            if len(raw) + len(chunk) > FETCH_MAX_BYTES:
-                return b"", _fail(tool_name, limit_msg, source=source)
-            raw.extend(chunk)
-        return bytes(raw), None
-
-    raw_encoding = response.headers.get("content-encoding", "").strip()
-    decoders = _content_decoders(raw_encoding) if raw_encoding else []
-    if decoders is None:
-        return b"", _fail(tool_name, f"web_fetch does not support Content-Encoding {raw_encoding[:64]}.", source=source)
-
-    wire_bytes = 0
     try:
-        for wire_chunk in response.iter_raw():
-            if _is_cancelled(context):
-                return b"", _cancelled(tool_name, source)
-            if time.monotonic() > deadline:
-                return b"", _fail(tool_name, timeout_msg, source=source, timeout=TOTAL_FETCH_SECONDS)
-            wire_bytes += len(wire_chunk)
-            if wire_bytes > FETCH_MAX_BYTES:
-                return b"", _fail(tool_name, limit_msg, source=source)
-            if not _pump_decoders(0, wire_chunk, decoders, raw, cap=FETCH_MAX_BYTES):
-                return b"", _fail(tool_name, limit_msg, source=source)
-        if _is_cancelled(context):
-            return b"", _cancelled(tool_name, source)
-        if not _pump_decoders(0, None, decoders, raw, cap=FETCH_MAX_BYTES):
-            return b"", _fail(tool_name, limit_msg, source=source)
-        if any(not decoder.eof for decoder in decoders):
-            return b"", _fail(tool_name, "web_fetch received a truncated compressed response.", source=source)
-    except zlib.error:
+        raw = read_bounded_http_bytes(
+            response,
+            max_bytes=FETCH_MAX_BYTES,
+            is_cancelled=lambda: _is_cancelled(context),
+            deadline=deadline,
+        )
+    except BodyCancelledError:
+        return b"", _cancelled(tool_name, source)
+    except BodyTimeoutError:
+        return b"", _fail(tool_name, timeout_msg, source=source, timeout=TOTAL_FETCH_SECONDS)
+    except BodyTooLargeError:
+        return b"", _fail(tool_name, limit_msg, source=source)
+    except UnsupportedEncodingError as exc:
+        return b"", _fail(tool_name, f"web_fetch does not support Content-Encoding {exc.encoding[:64]}.", source=source)
+    except TruncatedCompressedBodyError:
+        return b"", _fail(tool_name, "web_fetch received a truncated compressed response.", source=source)
+    except CorruptedCompressedBodyError:
         return b"", _fail(tool_name, "web_fetch received a corrupted compressed response.", source=source)
-    return bytes(raw), None
+    return raw, None
 
 
 def _validated_url(value: str) -> str:

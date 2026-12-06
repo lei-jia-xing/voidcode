@@ -34,7 +34,7 @@ from .core.engine import Core
 from .core.events import EventType
 from .core.plugins import PluginRuntime, PluginSource
 from .core.processes import ProcessHost
-from .core.sandbox import SandboxBackend, check_helper
+from .core.sandbox import ENV_BASELINE_KEYS, SandboxBackend, check_helper
 from .core.storage.store import (
     DATABASE_FILENAME,
     CheckpointKind,
@@ -76,17 +76,24 @@ BUNDLED_PLUGIN_IDS = (
     "workflows",
 )
 
+#: Shipped resource/optional plugins left disabled unless explicitly enabled in voidcode.toml.
+OPTIONAL_BUNDLED_PLUGIN_IDS = (
+    "archive",
+    "sqlite",
+)
+
 
 def bundled_sources(package_root: Path | None = None) -> dict[str, Path]:
     """The plugin sources shipped with one installation: id -> source directory."""
     root = Path(__file__).resolve().parent if package_root is None else Path(package_root)
     bundled = root / "plugins"
-    return {plugin_id: bundled / plugin_id.replace("-", "_") for plugin_id in BUNDLED_PLUGIN_IDS}
+    return {plugin_id: bundled / plugin_id.replace("-", "_") for plugin_id in (*BUNDLED_PLUGIN_IDS, *OPTIONAL_BUNDLED_PLUGIN_IDS)}
 
 
 def merged_entries(config: Config, bundled_sources_: Mapping[str, Path]) -> dict[str, PluginEntry]:
     """Every configured entry: the shipped bundled defaults first, the user's entries on top."""
-    entries = {plugin_id: config.plugins.get(plugin_id, PluginEntry()) for plugin_id in bundled_sources_}
+    optional = frozenset(OPTIONAL_BUNDLED_PLUGIN_IDS)
+    entries = {plugin_id: config.plugins.get(plugin_id, PluginEntry(enabled=plugin_id not in optional)) for plugin_id in bundled_sources_}
     entries.update(config.plugins)
     return entries
 
@@ -343,7 +350,7 @@ def validate_providers(config: Config, registered: Sequence[str], *, providers: 
 def _sandbox_env_baseline() -> dict[str, str]:
     """Minimal deliberate env baseline for confined children: login/shell basics only."""
     baseline: dict[str, str] = {}
-    for key in ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "TZ", "LANG", "LC_ALL"):
+    for key in ENV_BASELINE_KEYS:
         value = os.environ.get(key)
         if value:
             baseline[key] = value

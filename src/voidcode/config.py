@@ -7,7 +7,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -326,6 +326,16 @@ class PolicyConfig(BaseModel):
     max_root_children: int = Field(default=4, ge=1, le=64)
 
 
+def _is_absolute_sandbox_root(root: str) -> bool:
+    """Validate POSIX ``/abs`` or Windows drive ``C:\\abs`` paths without relative/UNC quirks."""
+    if not root or "\0" in root or root.startswith("//") or root.startswith("\\\\"):
+        return False
+    if PurePosixPath(root).is_absolute():
+        return True
+    win = PureWindowsPath(root)
+    return len(win.drive) == 2 and win.drive[0].isascii() and win.drive[0].isalpha() and win.drive[1] == ":" and win.root in ("\\", "/")
+
+
 class SandboxConfig(BaseModel):
     """Optional transparent exec backend: absent section means unconfined, today's behavior."""
 
@@ -341,7 +351,7 @@ class SandboxConfig(BaseModel):
         if not isinstance(v, (list, tuple)):
             raise ValueError("sandbox writable_roots must be a list of absolute paths")
         for root in v:
-            if not isinstance(root, str) or not root or not root.startswith("/"):
+            if not isinstance(root, str) or not root or "\0" in root or not _is_absolute_sandbox_root(root):
                 raise ValueError(f"sandbox writable_roots must be absolute paths: {root!r}")
         return tuple(v)
 

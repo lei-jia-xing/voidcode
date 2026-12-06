@@ -10,7 +10,7 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 ## Key Features
 
 - **Local-first**: sessions, events, and checkpoints are stored in per-workspace SQLite under your XDG state directory. Configured model providers receive conversation context (prompts, tool results, and attachments); trusted plugins and tools may make network requests.
-- **Plugin architecture**: every product mechanism — tools, commands, providers, hooks, views, and session state — is a plugin using the same public SDK a third-party plugin gets, and the core imports no concrete plugin. The core keeps only its own reserved control surface (`run`, `resume`, `show`, `status`, `help`, `core.reload`, and the `core_reload` tool), which a plugin can neither declare nor shadow.
+- **Plugin architecture**: every product mechanism — tools, commands, providers, hooks, views, and session state — is a plugin using the same public SDK a third-party plugin gets, and the core imports no concrete plugin. The core keeps only its own reserved control surface (`resume`, `help`, `reload` commands and the `reload` tool), which a plugin can neither declare nor shadow.
 - **Trusted plugins, no ceremony**: a plugin is a Python package whose `create_plugin` returns its registration — tools, commands, hooks, views, and state schema in one place. Plugins are trusted code equal to the application; revisions identify configuration and composition, never code bytes.
 - **Append-only durability**: one immutable event stream per session. Views, transcripts, usage, and UI are projections; clients commit each fact exactly once and never rewind.
 - **Two client surfaces, one contract**: the product CLI executes commands directly, and the inline terminal UI implements one typed client contract — direct locally via `CoreLocalClient`, or over WebSocket/JSON-RPC remotely via `CoreRpcClient` — with one command catalog, one set of declarative views, and one event stream.
@@ -84,6 +84,7 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode create-session` | Create an empty session (`--session-id` to choose the id). |
 | `voidcode sessions` | List this workspace's sessions (`--limit`). |
 | `voidcode show <session_id>` | Inspect durable state; `--events` adds the raw event history. Works even when configuration is broken. |
+| `voidcode adopt` | Adopt the current build as the workspace's new generation (`--session-id` optionally checks/recovers a session). |
 | `voidcode catalog` | Print the admitted command catalog and its revision. |
 | `voidcode invoke <session_id> <name>` | Invoke an admitted command (`--arguments JSON`, `--expected-revision`). |
 | `voidcode confirm <session_id> <request_id>` | Resolve a plugin confirmation (`--decision allow\|deny`, `--expected-revision`). |
@@ -95,11 +96,11 @@ In a source checkout without the console script installed, use `uv run python -m
 
 ### In-session commands
 
-Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route; empty slash paths derive tokens by splitting dots, so `core.reload` appears as `/core reload`. RPC invocation keeps the canonical command ID. CLI `invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path such as `voidcode invoke <session_id> "core reload" --expected-revision <revision>`; ambiguous aliases are refused.
+Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route; empty slash paths derive tokens by splitting dots, so `goal.set` appears as `/goal set`. RPC invocation keeps the canonical command ID. CLI `invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path such as `voidcode invoke <session_id> "goal set" --expected-revision <revision>`; ambiguous aliases are refused.
 
 | Plugin | Commands |
 |---|---|
-| `plan` | `/plan`, `/plan off`, `/plan status` |
+| `plan` | `/plan [focus]`, `/plan approve [note]`, `/plan off` |
 | `todo` | `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `goal` | `/goal` (Enter opens the panel; Tab shows actions and their usage) |
 | `skills` | `/skills`, `/skills show` |
@@ -111,7 +112,7 @@ Every client dispatches commands from the admitted catalog. `entry` declares a s
 | `compaction` | `/compact` |
 | `lsp` | `/lsp` |
 | `mcp` | `/mcp` |
-| `workflows` | `/workflow run`, `/workflow status`, `/workflow pause`, `/workflow resume`, `/workflow cancel` |
+| `workflows` | `/workflow run`, `/workflow status` (`workflow.pause`, `workflow.resume`, `workflow.cancel` via canonical IDs / panel actions) |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
 In the TUI, the local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches sessions; `/model` opens the configured-model catalog and `/model <provider/model>` selects a custom ID; `/effort` shows or sets reasoning effort; `/quit` exits. `/thinking` is not an alias. Type `/` for suggestions, or type a plugin command such as `/goal` and press Tab to see its subcommands and usage.

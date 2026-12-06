@@ -90,12 +90,12 @@
 
 ### 优先级 P1：契约清债、Windows Sandbox 修复与文档对齐
 
-- [ ] **半接线能力收尾与插件契约对齐。**
-  - `subagents` 接入 `[model.roles]`（放开 `profiles/registry.py` 仅 `inherit` 限制）；`eval` 与 `mcp` 补齐 `prepare_deactivate`；`archive` / `sqlite` 以默认禁用的可选内置插件接入 `bootstrap.py`；向 tool/lifecycle hooks 传递 `abort_signal`；`web_search` 补齐增量解压内存上限；处理未在生产启用的死代码（`judgment.py`、`apply_edits_then_rename`、`runtime_file_rule_contexts` 等）。
-- [ ] **补齐 Windows `sandbox` 配置/环境变量兼容性与 `adopt` CLI 入口。**
-  - 修复 `config.py` `SandboxConfig._validate_roots` 写死 `/` 校验以支持跨平台绝对路径；同步扩展 `bootstrap.py` / `core/sandbox.py` Windows 基础环境变量列表；为 `cli.py` 补齐 `adopt` 子命令以暴露 `adopt_generation`。
-- [ ] **全仓文档同步校对。**
-  - 清理根目录 `README.md` 与 `docs/architecture.md`、`docs/command-ux.md`、`docs/configuration.md`、`docs/contracts/client-transport.md`、`docs/contracts/hot-activation.md` 中残留的已删旧命令（`run`/`show`/`status`/`core.reload`/`/plan status`/`/workflow pause`）与过时插件/安全边界描述。
+- [x] **半接线能力收尾与插件契约对齐。**
+  - `[x]` `subagents` 接入 `[model.roles]`（放开 `profiles/registry.py` 仅 `inherit` 限制）；`eval` 与 `mcp` 补齐 `prepare_deactivate`；`archive` / `sqlite` 以默认禁用的可选内置插件接入 `bootstrap.py`；向 tool/lifecycle hooks 传递 `abort_signal`；`web_search` 通过 `_bounded_decode.read_bounded_http_bytes` 补齐增量解压内存上限；清理死代码（移除 `capabilities/judgment.py`、`apply_edits_then_rename`、`runtime_file_rule_contexts`）。
+- [x] **补齐 Windows `sandbox` 配置/环境变量兼容性与 `adopt` CLI 入口。**
+  - `[x]` 修复 `config.py` `_is_absolute_sandbox_root` 以支持跨平台绝对路径；同步扩展 `core/sandbox.py` `ENV_BASELINE_KEYS`（复用至 `bootstrap.py`）与 Windows `TMP`/`TEMP` 透传；为 `cli.py` 补齐 `adopt` 子命令以暴露 `adopt_generation`。
+- [x] **全仓文档同步校对。**
+  - `[x]` 清理 `AGENTS.md`、根目录 `README.md`、`docs/architecture.md`、`docs/command-ux.md`、`docs/configuration.md`、`docs/contracts/hot-activation.md` 及 `plugins/{plan,web,workflows}/README.md` 中残留的旧命令与过时插件/Schema/安全边界描述。
 
 ### 优先级 P2：长会话性能、TUI 观测面板与外部工作流扩展
 

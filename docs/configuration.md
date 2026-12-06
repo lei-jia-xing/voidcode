@@ -371,7 +371,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v6; any other version is refused read-only);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v7; any other version is refused read-only);
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
 - `logs/voidcode.log` — rotating standard-library process log (`0600`), configured via `VOIDCODE_LOG_LEVEL`, `VOIDCODE_LOG_FORMAT` (`text` or `json`), and `VOIDCODE_LOG_FILE`.
@@ -382,13 +382,13 @@ Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report 
 
 ## Legacy State
 
-Legacy session/state databases from the pre-core architecture are neither imported nor auto-deleted. The core never reads them. Removing that historical data is a manual user action with `rm`; there is no cleanup command. A database at any schema other than v6 (including legacy v5) is refused read-only: nothing is migrated, nothing is deleted automatically.
+Legacy session/state databases from the pre-core architecture are neither imported nor auto-deleted. The core never reads them. Removing that historical data is a manual user action with `rm`; there is no cleanup command. A database at any schema other than v7 (including legacy v5/v6) is refused read-only: nothing is migrated, nothing is deleted automatically.
 
 ## Plugin-only architecture
 
 The core has no built-in tools or fallback providers: files, execution, and model providers are ordinary plugins. Disabling `files`, `exec`, or `providers` genuinely disables those model-facing capabilities without fallback. `user_shell` is an independent human shell surface: disabling `exec` removes the model-facing shell/background tools but not the `!` escape; disable both to remove shell execution.
 
-`plugins: {}` keeps the bundled default set; it does not request zero plugins. To admit none, set `enabled: false` for each bundled id listed in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`). A zero-plugin core manages sessions and SQLite persistence only, with no assumption of file, shell, or model execution.
+`plugins: {}` keeps the default-enabled bundled set (`BUNDLED_PLUGIN_IDS`); optional bundled resource plugins (`OPTIONAL_BUNDLED_PLUGIN_IDS`: `archive`, `sqlite`) stay disabled until explicitly enabled with `[plugins.<id>] enabled = true`. To admit none at all, set `enabled: false` for each bundled id listed in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`). A zero-plugin core manages sessions and SQLite persistence only, with no assumption of file, shell, or model execution.
 
 ## Model catalog updates
 

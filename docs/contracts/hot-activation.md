@@ -93,7 +93,7 @@ before the runtime loads it.
   cleanup still happens in the same switch). An enabled owner whose source is missing refuses
   instead — it never runs a deactivation transform. Session-scope rows receive that row's own
   session event tip; workspace-scope rows receive `None`; any other combination is refused. To
-  remove a state-owning plugin, disable it via `core.reload` on the old running core first so its
+  remove a state-owning plugin, disable it via `reload` on the old running core first so its
   real transform runs.
 - Every `(scope, scope_key, owner)` row is transformed at most once per activation, with its own
   optimistic-concurrency version; an owner admitted unchanged with the same schema version is only
@@ -104,10 +104,11 @@ before the runtime loads it.
   workspace's rows. Claimed wakeups already own their run and settle through that run's terminal
   path, never through the switch. Its durable state is kept, parked by its own
   `prepare_deactivate`: cron schedules park disabled with no armed wakeup, todo keeps its list
-  with reminder counters zeroed, and compaction/skills/delegation/exec keep their history
-  untouched (delegation child mappings and exec process identities resume control on
-  re-enable). Plan owns no state: its mode truth is the session-keyed overlay, which the same
-  switch deletes for the dropped owner. Re-enabling restores state and constraints but never
+  with reminder counters zeroed, eval validates/keeps serializable namespaces, plan and mcp clear
+  transient draft/handoff or cached server surface rows, and compaction/skills/delegation/exec
+  keep their history untouched (delegation child mappings and exec process identities resume
+  control on re-enable). Disabling plan also deletes its session-keyed `session_overlays` row in
+  the same transaction. Re-enabling restores state and constraints but never
   resumes cancelled work, so re-arming is an explicit owner action. A cancelled continuation or
   wakeup is terminal.
   Delegated children are core-owned sessions, not owner resources: the switch never cancels them,

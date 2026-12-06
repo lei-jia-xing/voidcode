@@ -1,54 +1,26 @@
 # plan
 
-Plan mode: an owner-scoped read-only overlay plus the plan instruction. The core
-`session_overlays` row is the only mode truth; this plugin keeps no state.
+Role-routed read-only planning overlay, structured draft persistence, live status views, and one-shot approval handoff.
 
 ## Surface
 
-- Command `/plan` (no arguments): add this owner's `read-only` overlay. Idempotent: when
-  the overlay is already active, it reports `changed: false` and stages no event.
-- Command `/plan off` (no arguments): revoke this plugin's overlay only. Reports
-  `changed` from the overlay row; stages `plan_mode_disabled` only when a row was cleared.
-- Command `/plan status` (no arguments): reports `Plan mode: active` or
-  `Plan mode: inactive` plus `{"active", "read_only"}`. `read_only` is the session's
-  effective stance; when plan is inactive but another restriction applies, the output
-  names that reason instead of claiming plan mode is on.
-- Context contribution: while this owner's overlay is present, contributes the plan-mode
-  instruction to the model context. All three commands run with `busy_gate=False`.
-- `plan_mode_enabled`/`plan_mode_disabled` are bounded audit events staged with the
-  command when the overlay actually changes. The overlay itself is the durable truth.
+- Command `/plan [focus]` (`plan`, `SESSION`): activates this plugin's `read-only` overlay routed to `[model.roles].plan` (falling back to `slow`, or inheriting the active session model when neither role is configured). When already active (without changing focus), presents the current draft as Markdown with direct **Approve Plan** and **Exit Plan Mode** actions.
+- Tool `plan_draft` (`SESSION`): records or updates the structured draft (`goal`, ordered `steps`, `files`, `checks`, and `open_questions`) while plan mode is active.
+- Command `/plan approve [note]` (`plan.approve`, `SESSION`): clears this owner's `read-only` overlay (restoring the normal implementation model) and transitions the draft into the `approved` handoff phase so the next implementation turn receives the approved plan cleanly.
+- Command `/plan off` (`plan.off`, `SESSION`): revokes this plugin's `read-only` overlay and resets pending planning/handoff state to `idle`.
+- Views:
+  - `status`: live statusline badge displaying `PLAN` and the active planning model while the overlay is active.
+  - `draft`: live summary strip / overlay Markdown preview of the active draft or pending handoff.
+- Context contribution (`plan_context`, `cache_scope="dynamic"`): injects planning instructions and current draft summary during planning, and injects the finalized approved plan handoff after `/plan approve` (never hoisted ahead of the static system prompt prefix).
+- Fact observer (`observed_facts=("run_finished",)`): consumes an active `approved` handoff into `completed` once a `completed` run finishes.
+- State (`StateSchema(version=1)`): persists structured draft and handoff metadata in session plugin state and implements `prepare_deactivate` (`prepare_plan_deactivation`) to clear the `plan` overlay when deactivated on reload.
 
 ## Configuration
 
-Takes no plugin options; the factory accepts only the injected `providers` map and rejects
-unknown fields. See [configuration](../../../../docs/configuration.md) for global config.
+Takes no plugin config; `create_plugin` ignores it (`providers` reserved for product injection). Uses `[model.roles].plan` or `[model.roles].slow` via the shared `model_roles` capability when configured. See [configuration](../../../../docs/configuration.md) for global config.
 
 ## Behavior and limits
 
-- Effective read-only is the frozen core policy OR any owner overlay. `/plan off` cannot
-  lift the frozen policy or another owner's overlay; a delegated child born read-only has
-  a core-owned overlay that no plugin can clear.
-- Plan denies external mutation: tools declaring `WRITE` or `EXECUTE` are hidden from the
-  provider and denied if called anyway. `READ`, `SESSION`, `NETWORK`, and `SPAWN` remain
-  available. In `ask` mode `SPAWN` is still approval-gated. A child spawned under plan is
-  forced durably read-only.
-- Network reads remain available: `web_search`/`web_fetch` run in the core process, are not
-  covered by `sandbox.network`, and are not approval-gated. Disable the `web` plugin (or
-  add a pre-tool gate) when that egress is unwanted.
-- Hooks are trusted host-side commands, not sandboxed by plan. Mutating pre-tool gates are
-  skipped under read-only and recorded best-effort as `core.hook_skipped` (the call still
-  proceeds); mutating post-tool hooks are skipped with a visible note. Non-mutating hooks
-  and lifecycle hooks still run.
-- Work started before plan mode (background processes, jobs, child runs) keeps running;
-  plan only governs calls admitted under the overlay. LSP stays denied because its tool
-  declares `READ + EXECUTE` for server processes.
-- The overlay is session-keyed and survives a capability reload that keeps this owner
-  admitted; it also survives restart through the recorded configuration. Disabling the
-  plugin deletes its overlay rows in the activation transaction. Re-enabling starts with
-  plan off; the user enters explicitly.
-- There is no plugin state and no deactivation state transform. Legacy `plan` state rows
-  from earlier builds are ignored and cannot block status, entry, context, `/plan off`, or
-  dropping the owner.
-- `/reload` is a client configuration command. Its only read-only refusal is the
-  frozen core policy, not this session overlay; a reload that disables `plan` deletes the
-  overlay as part of the owner switch. A reload that keeps `plan` enabled preserves it.
+- Effective read-only is the frozen core policy OR any owner overlay. `/plan off` and `/plan approve` cannot lift a frozen policy or another owner's overlay (for example, a read-only delegated child's core-owned overlay); if read-only remains enforced by another source, `plan` reports `READ_ONLY_AFTER_PLAN`.
+- Under the `read-only` overlay, `Core` still executes admitted `READ` and `SESSION` tools/commands (`plan_draft` stays allowed), while `WRITE`/`EXECUTE` mutations are denied.
+- Reload behavior: disabling `plan` on hot reload runs `prepare_plan_deactivation`, removing `plan`'s overlay before admitting the new generation. Keeping `plan` enabled preserves the session overlay and structured draft across reloads and restarts.

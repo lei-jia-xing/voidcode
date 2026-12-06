@@ -22,7 +22,6 @@ from voidcode.plugins.skills.rules import (
     render_file_rules,
     render_rule_diagnostics,
     rulebook_prompt_context,
-    runtime_file_rule_contexts,
     runtime_file_rule_result,
 )
 from voidcode.plugins.skills.skills_plugin import (
@@ -101,10 +100,10 @@ def _invocation_fact(*, event_sequence: int) -> InvocationFinishedFact:
 
 def test_override_file_wins_over_agents_md(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "standard")
-    assert [context.path for context in runtime_file_rule_contexts(workspace=tmp_path)] == [RULE_FILE_NAME]
+    assert [context.path for context in runtime_file_rule_result(workspace=tmp_path).contexts] == [RULE_FILE_NAME]
 
     _write(tmp_path / LOCAL_RULE_FILE_NAME, "override")
-    contexts = runtime_file_rule_contexts(workspace=tmp_path)
+    contexts = runtime_file_rule_result(workspace=tmp_path).contexts
     assert [context.path for context in contexts] == [LOCAL_RULE_FILE_NAME]
     assert contexts[0].content == "override"
 
@@ -118,7 +117,7 @@ def test_hierarchy_is_ordered_project_root_then_workspace(tmp_path: Path) -> Non
     workspace.mkdir(parents=True)
     _write(workspace / RULE_FILE_NAME, "app rules")
 
-    contexts = runtime_file_rule_contexts(workspace=workspace)
+    contexts = runtime_file_rule_result(workspace=workspace).contexts
     assert [context.path for context in contexts] == ["../../AGENTS.md", "../AGENTS.md", "AGENTS.md"]
     assert [context.content for context in contexts] == ["root rules", "src rules", "app rules"]
 
@@ -127,10 +126,10 @@ def test_touched_paths_add_dynamic_rules_after_the_baseline(tmp_path: Path) -> N
     _write(tmp_path / RULE_FILE_NAME, "root rules")
     _write(tmp_path / "sub" / RULE_FILE_NAME, "sub rules")
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=("sub/file.txt",))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=("sub/file.txt",)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md", "sub/AGENTS.md"]
 
-    assert [context.path for context in runtime_file_rule_contexts(workspace=tmp_path)] == ["AGENTS.md"]
+    assert [context.path for context in runtime_file_rule_result(workspace=tmp_path).contexts] == ["AGENTS.md"]
 
 
 def test_dynamic_rules_keep_the_most_recent_and_respect_the_file_cap(tmp_path: Path) -> None:
@@ -139,10 +138,10 @@ def test_dynamic_rules_keep_the_most_recent_and_respect_the_file_cap(tmp_path: P
         _write(tmp_path / name / RULE_FILE_NAME, f"{name} rules")
     touched = ("alpha/file.txt", "beta/file.txt", "gamma/file.txt")
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=touched, limits=RuleLimits(max_rule_files=3))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=touched, limits=RuleLimits(max_rule_files=3)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md", "beta/AGENTS.md", "gamma/AGENTS.md"]
 
-    assert len(runtime_file_rule_contexts(workspace=tmp_path, touched_paths=touched)) == 4
+    assert len(runtime_file_rule_result(workspace=tmp_path, touched_paths=touched).contexts) == 4
 
 
 def test_default_file_cap_keeps_the_baseline_plus_the_last_seven_dynamic_rules(tmp_path: Path) -> None:
@@ -151,7 +150,7 @@ def test_default_file_cap_keeps_the_baseline_plus_the_last_seven_dynamic_rules(t
     for name in names:
         _write(tmp_path / name / RULE_FILE_NAME, f"{name} rules")
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=tuple(f"{name}/file.txt" for name in names))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=tuple(f"{name}/file.txt" for name in names)).contexts
     assert len(contexts) == DEFAULT_RULE_LIMITS.max_rule_files == 8
     expected = ["AGENTS.md"] + [f"{name}/AGENTS.md" for name in names[-(DEFAULT_RULE_LIMITS.max_rule_files - 1) :]]
     assert [context.path for context in contexts] == expected
@@ -163,7 +162,7 @@ def test_default_total_budget_stops_at_thirty_six_kilobytes(tmp_path: Path) -> N
     for name in names:
         _write(tmp_path / name / RULE_FILE_NAME, "y" * 12_000)
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=tuple(f"{name}/file.txt" for name in names))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=tuple(f"{name}/file.txt" for name in names)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md", "one/AGENTS.md", "two/AGENTS.md"]
     assert sum(len(context.content.encode("utf-8")) for context in contexts) == 36_000
 
@@ -173,7 +172,7 @@ def test_baseline_alone_saturates_the_file_cap(tmp_path: Path) -> None:
     for name in ("one", "two", "three"):
         _write(tmp_path / name / RULE_FILE_NAME, name)
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=("one/file.txt",), limits=RuleLimits(max_rule_files=1))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=("one/file.txt",), limits=RuleLimits(max_rule_files=1)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md"]
 
 
@@ -186,7 +185,7 @@ def test_touched_path_outside_the_workspace_is_ignored(tmp_path: Path) -> None:
     _write(workspace / RULE_FILE_NAME, "app rules")
     _write(tmp_path / "outside" / RULE_FILE_NAME, "outside rules")
 
-    contexts = runtime_file_rule_contexts(workspace=workspace, touched_paths=("../../outside/file.txt",))
+    contexts = runtime_file_rule_result(workspace=workspace, touched_paths=("../../outside/file.txt",)).contexts
     assert [context.path for context in contexts] == ["../AGENTS.md", "AGENTS.md"]
 
 
@@ -196,7 +195,7 @@ def test_touched_path_outside_the_workspace_is_ignored(tmp_path: Path) -> None:
 def test_per_file_truncation_appends_the_exact_marker(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "a" * (DEFAULT_RULE_LIMITS.max_rule_file_chars + 50))
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path)
+    contexts = runtime_file_rule_result(workspace=tmp_path).contexts
     assert len(contexts) == 1
     context = contexts[0]
     assert context.path == RULE_FILE_NAME
@@ -207,7 +206,7 @@ def test_total_budget_truncates_the_file_that_overruns_it(tmp_path: Path) -> Non
     _write(tmp_path / RULE_FILE_NAME, "a" * 120)
     _write(tmp_path / "sub" / RULE_FILE_NAME, "b" * 120)
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=("sub/file.txt",), limits=RuleLimits(max_total_rule_bytes=200))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=("sub/file.txt",), limits=RuleLimits(max_total_rule_bytes=200)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md", "sub/AGENTS.md"]
     assert contexts[0].content == "a" * 120
     assert contexts[1].content == "b" * (200 - 120 - len(TRUNCATION_MARKER)) + TRUNCATION_MARKER
@@ -218,7 +217,7 @@ def test_budget_exhausted_by_an_exact_file_stops_there(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "a" * 100)
     _write(tmp_path / "sub" / RULE_FILE_NAME, "b" * 100)
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, touched_paths=("sub/file.txt",), limits=RuleLimits(max_total_rule_bytes=100))
+    contexts = runtime_file_rule_result(workspace=tmp_path, touched_paths=("sub/file.txt",), limits=RuleLimits(max_total_rule_bytes=100)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md"]
     assert contexts[0].content == "a" * 100
 
@@ -226,14 +225,14 @@ def test_budget_exhausted_by_an_exact_file_stops_there(tmp_path: Path) -> None:
 def test_zero_budget_reports_the_first_rule_path_with_empty_content(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "root rules")
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=0))
+    contexts = runtime_file_rule_result(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=0)).contexts
     assert [context.path for context in contexts] == ["AGENTS.md"]
     assert contexts[0].content == ""
 
-    assert runtime_file_rule_contexts(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=0), include_workspace_root=False) == ()
-    assert runtime_file_rule_contexts(workspace=None) == ()
-    assert runtime_file_rule_contexts(workspace=tmp_path, limits=RuleLimits(max_rule_files=0)) == ()
-    assert runtime_file_rule_contexts(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=-1)) == ()
+    assert runtime_file_rule_result(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=0), include_workspace_root=False).contexts == ()
+    assert runtime_file_rule_result(workspace=None).contexts == ()
+    assert runtime_file_rule_result(workspace=tmp_path, limits=RuleLimits(max_rule_files=0)).contexts == ()
+    assert runtime_file_rule_result(workspace=tmp_path, limits=RuleLimits(max_total_rule_bytes=-1)).contexts == ()
 
 
 def test_unreadable_rule_file_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,7 +255,7 @@ def test_unreadable_rule_file_is_skipped(tmp_path: Path, monkeypatch: pytest.Mon
 def test_render_file_rules_uses_the_legacy_framing(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "root rules")
 
-    contexts = runtime_file_rule_contexts(workspace=tmp_path)
+    contexts = runtime_file_rule_result(workspace=tmp_path).contexts
     assert render_file_rule_context(contexts[0]) == f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules"
     assert render_file_rules(contexts) == f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules"
     assert render_file_rules(()) == ""
@@ -526,7 +525,7 @@ def test_deep_hierarchy_keeps_workspace_local_rules_under_the_cap(tmp_path: Path
         _write(current / RULE_FILE_NAME, f"{name} rules")
     workspace = current
 
-    contexts = runtime_file_rule_contexts(workspace=workspace)
+    contexts = runtime_file_rule_result(workspace=workspace).contexts
     assert len(contexts) == DEFAULT_RULE_LIMITS.max_rule_files == 8
     assert contexts[-1].path == "AGENTS.md"
     assert contexts[-1].content == "h rules"
@@ -544,7 +543,7 @@ def test_deep_hierarchy_reserves_a_touched_path_slot(tmp_path: Path) -> None:
     workspace = current
     sub_rule = _write(workspace / "sub" / RULE_FILE_NAME, "dynamic rules")
 
-    contexts = runtime_file_rule_contexts(workspace=workspace, touched_paths=("sub/file.txt",))
+    contexts = runtime_file_rule_result(workspace=workspace, touched_paths=("sub/file.txt",)).contexts
     assert len(contexts) == DEFAULT_RULE_LIMITS.max_rule_files
     assert contexts[-1].path == "sub/AGENTS.md"
     assert contexts[-1].content == "dynamic rules"

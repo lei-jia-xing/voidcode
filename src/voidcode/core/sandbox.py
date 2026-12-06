@@ -18,7 +18,28 @@ if TYPE_CHECKING:
     from .activation import SandboxPolicy
 
 #: Variables the child inherits from the deliberate baseline only — never the parent env.
-_ENV_BASELINE_KEYS: tuple[str, ...] = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "TZ", "LANG", "LC_ALL")
+ENV_BASELINE_KEYS: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+    "WINDIR",
+)
+_ENV_BASELINE_KEYS: tuple[str, ...] = ENV_BASELINE_KEYS
 #: Loader/injection variables dropped even from explicit overrides.
 _DROPPED_ENV_KEYS: frozenset[str] = frozenset(
     {"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_CONFIG_FILE", "PYTHONPATH", "PYTHONHOME", "PYTHONSAFEPATH"}
@@ -194,6 +215,9 @@ def _child_env(baseline: dict[str, str], overrides: dict[str, str], *, scratch: 
     env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     env.setdefault("TERM", "xterm-256color")
     env["TMPDIR"] = scratch
+    if os.name == "nt":
+        env["TMP"] = scratch
+        env["TEMP"] = scratch
     env["HOME"] = cwd
     for key, value in overrides.items():
         if key in _DROPPED_ENV_KEYS or key == "PYTHONSTARTUP" or (key.startswith("PYTHON") and key != "PYTHONIOENCODING"):

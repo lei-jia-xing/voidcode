@@ -399,6 +399,20 @@ def _foreground_driver(context: ForegroundContext) -> None:
         context.stage_terminal(ToolFailure(_TOOL_NAME, f"{type(exc).__name__}: {exc}"[:2048]), for_tool=_TOOL_NAME)
 
 
+def prepare_eval_deactivation(
+    state: Mapping[str, object],
+    scope: str,
+    scope_key: str,
+    tip_sequence: int | None,
+) -> Mapping[str, object]:
+    """Validate persisted namespaces and clear volatile worker runtime expectations on disable."""
+    _ = (scope, scope_key, tip_sequence)
+    if not state:
+        return {"namespaces": {}}
+    decoded = EvalNamespacesState.from_state(state)
+    return {"namespaces": decoded.namespaces}
+
+
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     if config is not None and any(key != "providers" for key in config):
         raise ValueError("eval plugin accepts no configuration options")
@@ -406,6 +420,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         tools=(_EvalTool(),),
         foreground_composition=_foreground_driver,
         state=StateSchema(schema=_STATE_SCHEMA),
+        prepare_deactivate=prepare_eval_deactivation,
     )
 
 

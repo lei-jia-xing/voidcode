@@ -11,10 +11,10 @@ VoidCode is a local-first coding agent built as a small trusted **core**, a **pl
    `src/voidcode/sdk/` is the single shared surface for the core and every plugin, and it depends on nothing from the implementation layers (standard library, `pydantic`, and `jsonschema` only). It holds no configuration schema, no workspace query contracts, and no state migration hook; history paging uses the `HistoryEvent`/`HistoryPage` bounds in `sdk/history.py` and the `read_child_history`/`read_session_history` services.
 
 3. **Revisions, Never Implicit Change**:
-   A restart imports the current plugin source with the recorded configuration; changed configuration is never admitted implicitly. `core.reload` re-admits the live file as a new revision in-session; pointing `--state-dir` at a fresh directory adopts the current file as a first revision. A hot reload never crosses an SDK or image change.
+   A restart imports the current plugin source with the recorded configuration; changed configuration is never admitted implicitly. `reload` re-admits the live file as a new revision in-session; pointing `--state-dir` at a fresh directory adopts the current file as a first revision. A hot reload never crosses an SDK or image change.
 
 4. **Append-Only Durability**:
-   Session history is an immutable, monotonic event stream in SQLite (schema v6). Views, transcripts, usage reports, and plugin-provided UI are projections of that stream. There is no fork, undo, revert, or checkout. A database at any other schema version (including legacy v5) is refused read-only; nothing is migrated or deleted automatically.
+   Session history is an immutable, monotonic event stream in SQLite (schema v7). Views, transcripts, usage reports, and plugin-provided UI are projections of that stream. There is no fork, undo, revert, or checkout. A database at any other schema version (including legacy v5/v6) is refused read-only; nothing is migrated or deleted automatically.
 
 5. **Declarative Clients**:
    Clients (CLI, TUI) never hard-code product commands. They read the admitted command catalog and render bounded, typed plugin views, binding every action to the revision it was displayed under.
@@ -49,9 +49,9 @@ graph TD
     end
 
     subgraph Plugins["Bundled plugins (src/voidcode/plugins/)"]
-        Files["files · ast_grep · exec"]
+        Files["files · ast_grep · find · eval · exec"]
         Model["providers"]
-        Product["goal · plan · todo · skills · review · subagents · btw · cron · compaction · hooks · user_shell · mcp · lsp · web"]
+        Product["ask · goal · plan · todo · skills · review · subagents · workflows · btw · cron · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite"]
     end
 
     SDK["SDK contracts (src/voidcode/sdk/): plugin · tools · commands · services · provider · hooks · views · invocation · history · queries"]
@@ -87,15 +87,15 @@ graph TD
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
 - **`processes/` (`ProcessRegistry`, `ProcessHost`)** — core-owned child processes. `ProcessHost` is the Core-lifetime supervisor for detached background jobs and their stable `state_dir/process-spool` logs: every runtime generation shares it, so reloads keep jobs listable/readable/writable/stoppable and only `Core.close()` stops them; exited entries are retained up to a small per-owner/session cap. `ProcessRegistry` owns one-shot runs (killed by process group on timeout or cancellation) and generation-owned service processes (stopped on reload), delegating background operations to the shared host. Private modules own capture/streams, procfs signaling, supervised entries, one-shot exec, and cleanup. When a `SandboxBackend` is present, every spawn runs under OS-enforced confinement; the backend is transparent — plugins make zero sandbox changes.
 - **`sandbox.py` (`SandboxBackend`)** — the transparent exec backend: helper argv + explicit env + protected paths built from the neutral policy, availability probe, and supervisor report decoding. Enforcement lives in the native helper (`native/sandbox-adapter/`); observation (snapshot-diff changes) stages onto the lease for the engine to merge.
-- **`storage/` (`store.py`, `schema.sql`)** — the append-only SQLite store: sessions, events, checkpoints, revisions, confirmations, claims, and session facts. Schema v6.
+- **`storage/` (`store.py`, `schema.sql`)** — the append-only SQLite store: sessions, events, checkpoints, revisions, confirmations, claims, and session facts. Schema v7.
 - **`artifacts.py` / `coverage.py`** — content-addressed artifacts the core owns under its state directory, and bounded tool result projections and canonical resource paths.
 - **`history_renderer.py`** — the readable Markdown projection of committed events (`core.*` shapes), shared by the core's immutable child-history snapshot and the bounded history services. It depends on the SDK only.
 
 ### Outer product layer (`src/voidcode/`)
 
-- **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command (in-process local TUI server, or `--server`/`--token` for a remote one). `show` is a config-free SQLite rescue reader.
+- **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`): `run`, `resume`, `show`, `adopt`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `trace`, `answer-ask`, `cancel-ask`, `approval-policies`, `serve`, and the bare command (in-process local TUI server, or `--server`/`--token` for a remote one). `show` is a config-free SQLite rescue reader and `adopt` runs `adopt_generation`.
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
-- **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the bundled plugin id list (`BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
+- **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the default and optional bundled plugin id lists (`BUNDLED_PLUGIN_IDS`, `OPTIONAL_BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
 - **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, and `server.py` binds loopback with a bearer token printed at launch.
 - **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. Local and RPC implementations satisfy `sdk.client.SessionClient`; the embedded arm calls the core directly, while the remote arm uses WebSocket JSON-RPC. The UI thread owns a worker loop with task cancellation and generation isolation.
 
@@ -117,7 +117,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
 | `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/providers` and `/providers models` panels |
 | `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
-| `plan` | `/plan`, `/plan off`, `/plan status`; overlay-backed read-only collaboration mode |
+| `plan` | `/plan [focus]`, `/plan approve [note]`, `/plan off`, `plan_draft` tool; role-routed overlay & handoff |
 | `skills` | `skill://` reader (loaded through the `read` tool), `/skills`, `/skills show`, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
 | `review` | `/review` |
 | `subagents` | `task`, `task_batch` (agent-facing delegation) plus `alt+a` subagent monitor |
@@ -127,9 +127,11 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `hooks` | lifecycle hook execution |
 | `user_shell` | `!` user shell escape (command id `shell`, not a slash command) |
 | `goal` | thread goal tools and `/goal*` commands |
-| `workflows` | `workflow_run` tool, `/workflow <run\|status\|pause\|resume\|cancel>` commands, scripted child-session graphs |
+| `workflows` | `workflow_run` tool, `/workflow run` / `/workflow status` commands (`workflow.pause\|resume\|cancel` canonical), scripted child-session graphs |
+| `archive` | *(optional bundled, disabled by default)* read-only `archive://` zip/tar reader |
+| `sqlite` | *(optional bundled, disabled by default)* read-only `sqlite://` DB inspector |
 
-Which ids are admitted by default is decided in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`); any additional id needs an explicit `plugins.<id>.path`.
+Which ids are admitted by default is decided in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`, plus opt-in `OPTIONAL_BUNDLED_PLUGIN_IDS`); any additional id needs an explicit `plugins.<id>.path`.
 
 ### Tool boundary
 
@@ -147,7 +149,7 @@ bytes use the file's one uniform ending, mixed-ending files are refused, and
 every successful edit reports the changed files' new SHA-256 hashes.
 
 `read` reads regular files and bounded resource URIs. It does not list directories
-or parse notebook, PDF, SQLite or archive formats; use shell tools for those
+or parse notebook, PDF, SQLite or archive formats (use `files` directory tools, opt-in `sqlite`/`archive` plugins when enabled, or shell tools for those
 operations and read their text output when needed. The only read arguments are
 `path`, `offset`, `limit`, `byte_offset`, `byte_limit` (byte cursors apply only
 to artifacts), and `hash_only` (regular file paths). Only an untruncated page
@@ -179,13 +181,13 @@ declares `read`+`execute` and flows through the existing approval/read-only gate
 ## Execution & Durability Model
 
 1. **One authority, append-only facts.** A run appends `core.*` events; the session view, transcript, usage report, pending confirmations, and plugin views are all derived from those rows. A client that reconnects replays the stream and commits each row at most once.
-2. **Capability revisions.** The admitted plugin generation is a revision. Commands and views are read with the revision they were captured under, and actions are submitted with the revision the client displayed; a stale revision is refused rather than executed against a different generation. `core.reload` commits a new revision and emits `core.activation_committed`.
+2. **Capability revisions.** The admitted plugin generation is a revision. Commands and views are read with the revision they were captured under, and actions are submitted with the revision the client displayed; a stale revision is refused rather than executed against a different generation. `reload` commits a new revision and emits `core.activation_committed`.
 3. **Two distinct gates.** A *native tool approval* (`core.approval_requested`) is resolved by resuming the session with the exact approval request id. A *plugin action confirmation* (`core.confirmation_requested`) is resolved against the stored confirmation record through the confirm endpoint with the displayed revision. Clients never conflate them.
 4. **Recovery is restore, not replay.** A restart restores the persisted revision and its private snapshot; interrupted mutations are never replayed, and a provider dispatch that never completed settles as unknown usage rather than a fabricated zero.
 
 ## Client Surfaces
 
-- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
+- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `show`, `adopt`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `trace`, `answer-ask`, `cancel-ask`, `approval-policies`, `serve`, and the bare command. The operational commands execute directly; `show` is a config-free SQLite rescue reader; `adopt` invokes generation adoption offline; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
 - **TUI**: inline scrollback with a commit-once ledger; local slash controls `/session`, `/new`, `/model`, `/effort`, and `/quit`. Admitted plugin/core commands use their catalog paths; exact conflicts keep the local control.
 - **WebSocket RPC**: the generic `/api` contract — see [`contracts/client-transport.md`](./contracts/client-transport.md).
 

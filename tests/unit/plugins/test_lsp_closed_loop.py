@@ -11,7 +11,6 @@ import pytest
 from voidcode.plugins.lsp import create_plugin
 from voidcode.plugins.lsp.diagnostics_ledger import DiagnosticsLedger, diagnostic_identity
 from voidcode.plugins.lsp.edits import (
-    apply_edits_then_rename,
     apply_text_edits_to_string,
     apply_workspace_edit,
     missing_occurrences_note,
@@ -200,8 +199,15 @@ def test_apply_workspace_edit_plans_flushes_before_rename_and_rolls_back_on_erro
     )
     assert warning is not None and "caller.py:2" in warning
 
-    # Direct apply_edits_then_rename + separate stale hash refusal before any write
-    apply_edits_then_rename([], source=tmp_path / "new_mod.py", dest=tmp_path / "dest.py", workspace_root=tmp_path)
+    # Direct rename documentChange + separate stale hash refusal before any write
+    apply_workspace_edit(
+        {
+            "documentChanges": [
+                {"kind": "rename", "oldUri": (tmp_path / "new_mod.py").resolve().as_uri(), "newUri": (tmp_path / "dest.py").resolve().as_uri()}
+            ]
+        },
+        workspace_root=tmp_path,
+    )
     assert (tmp_path / "dest.py").read_bytes() == b"value = '\xf0\x9f\x99\x82new_sym'\r\n"
     with pytest.raises(ValueError, match="stale_edit"):
         apply_workspace_edit(

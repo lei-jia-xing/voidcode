@@ -28,6 +28,15 @@ from voidcode.sdk.tools import (
     ToolSuccess,
 )
 
+from ._bounded_decode import (
+    BodyCancelledError,
+    BodyTooLargeError,
+    CorruptedCompressedBodyError,
+    TruncatedCompressedBodyError,
+    UnsupportedEncodingError,
+    read_bounded_http_bytes,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -168,16 +177,23 @@ def _get_json(
 
 
 def _decode_json(response: httpx.Response, label: str, is_cancelled: Callable[[], bool]) -> tuple[object, str | None]:
-    """Parse one bounded JSON body; the cap counts decompressed bytes."""
-    raw = bytearray()
-    for chunk in response.iter_bytes():
-        if is_cancelled():
-            raise _SearchCancelled
-        if len(raw) + len(chunk) > MAX_SEARCH_RESPONSE_BYTES:
-            return None, f"{label} search response exceeds {MAX_SEARCH_RESPONSE_BYTES}-byte limit."
-        raw.extend(chunk)
-    if is_cancelled():
-        raise _SearchCancelled
+    """Parse one bounded JSON body using incremental wire/decompression memory caps."""
+    try:
+        raw = read_bounded_http_bytes(
+            response,
+            max_bytes=MAX_SEARCH_RESPONSE_BYTES,
+            is_cancelled=is_cancelled,
+        )
+    except BodyCancelledError:
+        raise _SearchCancelled from None
+    except BodyTooLargeError:
+        return None, f"{label} search response exceeds {MAX_SEARCH_RESPONSE_BYTES}-byte limit."
+    except UnsupportedEncodingError as exc:
+        return None, f"{label} search does not support Content-Encoding {exc.encoding[:64]}."
+    except TruncatedCompressedBodyError:
+        return None, f"{label} search received a truncated compressed response."
+    except CorruptedCompressedBodyError:
+        return None, f"{label} search received a corrupted compressed response."
     try:
         return json.loads(raw), None
     except ValueError, RecursionError:

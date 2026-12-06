@@ -30,4 +30,5 @@
 - [x] **向工具 Hook 合约透传取消信号。**
   - 在 `ToolHooks` / 生命周期回调及运行边界补充 `abort_signal` 传递约定，确保用户或所有者取消运行不被长达数百秒的外部 hook 命令卡死。
 - [ ] **收紧持状态插件校验与 `compaction` 统计暴露契约。**
-  - 梳理 `StateSchema` 插件对 `prepare_deactivate` 的必需契约；补齐 `compaction` 预裁剪/机械压缩节省与分片占用结构的类型化视图/查询结果形状，供 `/context` 等前端直接消费。
+  - `[x]` 梳理持状态内置插件（`eval`、`mcp`、`plan`）对 `prepare_deactivate` 的必需契约并对齐实现。
+  - `[ ]` 补齐 `compaction` 预裁剪/机械压缩节省与分片占用结构的类型化视图/查询结果形状，供 `/context` 等前端直接消费。

@@ -21,7 +21,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from . import __version__
-from .bootstrap import open_core, state_directory
+from .bootstrap import adopt_generation, open_core, state_directory
 from .config import CONFIG_FILE_NAME, BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from .core.storage.store import DATABASE_FILENAME, open_read_only
 from .log_config import configure_logging, reset_logging
@@ -193,6 +193,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     show.add_argument("session_id", metavar="SESSION", help="Session to read")
     show.add_argument("--events", action="store_true", help="Include the persisted event history")
+    adopt = commands.add_parser(
+        "adopt",
+        help="Adopt the current installation build as the workspace generation",
+        description="Adopt this installation build and recover any orphaned run without opening a live core.",
+    )
+    adopt.add_argument("--session-id", metavar="SESSION", default=None, help="Optional session to check/recover alongside adoption")
     usage = commands.add_parser(
         "usage", help="Print the session usage report as JSON", description="Print the truthful session token usage report as JSON."
     )
@@ -339,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
             _check_wait_timeout(args.wait_timeout)
         configure_logging(
-            state_dir=None if args.command == "show" else bare_directory,
+            state_dir=None if args.command in ("show", "adopt") else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -376,6 +382,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
+        if args.command == "adopt":
+            report = adopt_generation(workspace=workspace, state_dir=bare_directory, session_id=args.session_id)
+            print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+            return 0
 
         if args.command == "serve":
             from .transport.server import serve_core
