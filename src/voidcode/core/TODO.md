@@ -70,3 +70,19 @@
   - [x] `_dispatch.py::execute_query` preserves open payloads as `Mapping[str, object]` from `PluginQuery` through both Core callers; `_provider_instance` returns the registry's `TurnProvider` contract. `stream_turn` retains its runtime streaming check; no runtime shape or validation changes.
   - [x] `_catalog.py::_load_plugin` keeps the dynamic `create_plugin` factory as `object` through its existing callable check and treats its result as `object` until existing `isinstance(..., Plugin)` admission validation narrows it. Dynamic module loading, admission behavior, and SDK contracts are unchanged.
   - `plugins/_lifecycle.py::__exit__` 现使用标准 context-manager 异常三元组类型，不属于插件动态边界。
+
+## vNext：Schema v7、Prompt Cache 保序与长会话扩展性
+
+- [ ] **推进 Storage Schema v7（无历史版本兼容负担，统一收口主对话 `/plan` 底座与索引）。**
+  - 扩展 `session_overlays` 支持可选 `model_override` 与 `reasoning_effort_override`；`TurnDriver` 按 `子会话 birth.model > 活跃 owner overlay 覆写 > 当前生效配置` 确定性解析模型与推理强度，并在写入及分派前严格校验目标 `provider/model` 存在于已接纳配置与注册表（失效即显式报错，不静默降级）。
+  - 为 `sessions` 表增加 `(workspace, updated_at)` 索引，并用单次/批量 SQL 投影取代 `session_meta` 的 `1 + 2N` N+1 查询。
+- [ ] **修复 Prompt Cache 前缀失效链路，补齐 OpenAI / Google 适配器缺口。**
+  - 重构 `ContextProjector.messages` 与 `anthropic_native.py` / `openai_responses.py` / `openai_native.py` 的系统块拼接逻辑：保持基础系统指令前缀字节稳定，禁止将每轮可变插件上下文（如规则 `touched_paths`、`goal`/`todo`/`mcp` 状态、`Tool Guidance` 与 `/plan` 动态引导）提升至顶层 `system`/`instructions` 前缀之前。
+  - 在 `openai_native.py` 接入 `prompt_cache_key`；在 `google_native.py` 接入 `write_provider_trace`。
+- [ ] **消除长会话投影热点，建立 $0 成本离线性能压测基准。**
+  - 让 `UsageProjector` 改为轻量字段提取或增量统计，避免每轮 `budget_admission` 从 seq 0 全量解码历史 `MODEL_TURN` 文本与工具参数；让 `TraceProjector` 将 `since_sequence` / `until_sequence` 过滤下推至 SQLite 查询层。
+- [ ] **向 Hook 执行链路传递 `abort_signal` 并修复 Windows Sandbox 遗留约束。**
+  - 将当前 run 的 `Cancellation` / `abort_signal` 贯通到 `ToolGovernance` 与 `PluginRuntime` 的 `pre_tool` / `post_tool` / `lifecycle` 调用。
+  - 补全 `core/sandbox.py` 与 `bootstrap.py` `_ENV_BASELINE_KEYS` 对 Windows 运行必需环境变量（如 `SYSTEMROOT`/`COMSPEC`/`USERPROFILE`/`LOCALAPPDATA`/`TEMP`/`TMP`/`PATHEXT`）的支持。
+- [ ] **拆薄超千行引擎核心模块与统一会话列表元信息。**
+  - 视演进节奏梳理拆分 `tool_execution.py`（约 1100 行）与 `background_execution.py`（约 1122 行）；统一 `cli.py sessions` 与 RPC/Local `session.list` 的摘要与时间戳语义。

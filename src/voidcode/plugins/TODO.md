@@ -60,3 +60,20 @@
   - [x] 新增 `capabilities/providers/native/_schema.py`，按 Google / Moonshot / OpenAI Strict 模式做导出层 Schema 规范化（`$defs` 内联、`nullable`、`additionalProperties: false`、校验提示溢写 `description`），保留 SDK 层 Draft 2020-12 严校验不变。
   - [x] `compaction` 在调用 `model_query` 前增加缓存尾缀保护的过期 `read` 裁剪与机械大输出 `shake`（保护 `artifact` 恢复读取防死循环），并以 `max(wire_tokens, stored_estimate)` 防实时按需缩水延迟触发。
   - [x] 为长提示插件抽离静态 `.md` 模板并在 `capabilities/` 封装结构化 `judgment`（`choice`/`noul`/`score`）查询助手。
+
+## vNext：新一代主对话 `/plan`、子代理角色路由与插件收口
+
+- [ ] **重新设计并实现主对话 `/plan`（不考虑旧版兼容，打造完整只读规划与确认闭环）。**
+  - **角色模型切换**：进入 `/plan [focus]` 时通过 `resolve_role_model(services, "plan", "slow")` 解析 `[model.roles].plan`，调用 `services.set_overlay(tier="read-only", model=..., reasoning_effort=...)` 切换至只读探索及规划专用模型；`/plan off` 原子退出并恢复默认实现模型；移除旧 `plan.status` 冗余命令。
+  - **结构化计划工作流与缓存友好注入**：在 `plan` 插件状态与可滚动/Live 视图中维护当前规划草案（目标、实施步骤、涉及文件、验证清单、未决问题）并暴露 `PLAN` 状态行徽标及当前规划模型名；`plan_context` 以非顶层前缀的动态提醒方式注入上下文，不击穿已有对话 Prompt Cache；补齐确认交接动作（用户批准方案后自动退出只读 overlay、切回默认模型并将定稿计划与步骤交接到下一轮执行上下文，避免手工 `/plan off` + 复制粘贴）。
+- [ ] **接通 `subagents` 按配置角色路由模型并扩展工具进度上报。**
+  - 放开 `profiles/registry.py` 仅允许 `model == "inherit"` 的限制，在 `child.py` 调用 `spawn_child(..., model=...)` 支持各子代理角色路由至 `[model.roles]`（如侦察 `smol`、规划 `plan`、评审 `judge`/`slow`）。
+  - 将 `emit_tool_progress` 从 `shell_exec` 扩展到 `eval`、`workflows`、`subagents` 等长耗时工具。
+- [ ] **补齐内置插件契约与遗留死代码/边界缺口。**
+  - 为持状态的 `eval` 与 `mcp` 补齐 `prepare_deactivate`（满足 `AGENTS.md` 规范）。
+  - 将 `archive`（`archive://`）与 `sqlite`（`sqlite://`）通过默认禁用的可选官方插件列表接入 `bootstrap.py`（支持在 `voidcode.toml` 直接开启，不影响 `zero-plugins`）。
+  - 为 `compaction` 持久化并公开 `PrePruneSummary` 与分片占用明细（供 TUI `/context`、`/cost` 消费）。
+  - 为 `web_search` 补齐流式响应增量解压内存上限；处理未实际接入生产的死代码（决定将 `capabilities/judgment.py` 接入 `find`/`review`/评估路径或移除，并清理 `apply_edits_then_rename`、`runtime_file_rule_contexts`、只写字段等）；规划拆分超千行插件文件（如 `_schema.py`、`subagents/tools.py`、`read_tool.py`、`lsp_tool.py`）。
+- [ ] **外部集成增强（按产品主轴优先级安排）。**
+  - `mcp`：为 `remote-http` 增加引用环境变量的 Header/Bearer 鉴权（密钥不进持久化事件），将 MCP `elicitation` 映射到 Core `ask` 挂起契约。
+  - `hooks`：支持按工具与路径/模式规则组配置精细 matcher。

@@ -120,3 +120,17 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - [x] 已在 `sdk/tools.py` 新增 `ApprovalPreviewSpec` / `ApprovalDiffPreview` / `extract_diff_preview`，在 `EditTool` / `WriteTool` 声明预览契约，由 `Core` 随 `APPROVAL_REQUESTED` 下发并在 `InteractiveApproval._structured_preview` 与 `gates.py` 消费，消除对 `"edit"` 工具名的硬编码猜测。
 - [x] **统一快捷键修饰键序规范化。** `keys.py:_esc_pair`、`composer.py`、`formatting.py:normalize_chord` / `RESERVED_SHORTCUTS` 与 `config.py:_NON_REMAPPABLE_EDITOR_KEYS` 统一采用 `shift+ctrl+alt+super+<key>` 规范序，消除 Kitty 与 ESC+Shift 终端协议及 `[tui.keys]` 保留校验不一致。
 - [x] **事件负载未边界解码与通道/轮询重复。** `stream_handlers.py` 全量事件负载已在读取边界解码为类型化冻结数据类，`stream_actions.py:_record_model_turn` / `_settle_stream` 不再接收原始 dict；`operations.py` 已抽出共享 `_fetch_input_view` 合并 `command_input`/`live_input` 主体；`runtime.py` 使用 `_live_input_gate` 与 `_scheduled_deadlines` 收敛 deadline 轮询；`local_client.py` 与 `overlay_actions.py` 同步抽出 `_call` / `_submit_gate_resolution` 收敛重复调用包装。
+
+## vNext：可观测浮层、主对话 `/plan` 联动与终端日用打磨
+
+- [ ] **接入新版主对话 `/plan` 视觉指示与确认交接交互。**
+  - 在 `statusline` / Live 视图清晰呈现 `PLAN` 标识及当前活跃规划模型名（通过通用 `PluginViewDescriptor` 消费，不硬编码插件名）；流畅呈现 `/plan` 草案预览与“确认方案并切回实施”一键表单动作。
+- [ ] **新增零成本只读观测面板：`/context`、`/cost` 与 `/trace`。**
+  - `/context`：消费 `compaction` 持久化/查询暴露的分片占用、`PrePruneSummary` 与 `shake` 裁剪节省统计。
+  - `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。
+  - `/trace`：基于现有 `session.trace` 渲染 Turn/Tool Span 树、TTFT 与截断重读率。
+- [ ] **输出复用与多工具实时进度。**
+  - 增加历史消息/代码块/Diff 快捷复制（复用已有 OSC 52 能力）以及会话导出（Markdown / JSONL）。
+  - 统一呈现从 `eval`/`workflows`/`subagents` 扩充来的 `ActiveToolProgress` 实时进度，并补齐历史区长工具结果的折叠/展开切换。
+- [ ] **补齐跨平台剪贴板图片兜底。**
+  - 为 `clipboard_image.py` 补充 Windows PowerShell 剪贴板图像读取与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。

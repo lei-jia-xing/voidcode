@@ -74,3 +74,34 @@
 - [x] **测试提速与低价值用例去重。**
   - 默认启用 8 个 xdist worker；普通 CLI 测试进程内化，真实崩溃/隔离子进程测试保留；缓存 catalog revision 并缩短 loopback server teardown 轮询。
   - 删除重复 provider wire、TUI 渲染、历史别名与冗余 integration 场景；核心 durability、governance、security、SDK 契约和真实进程生命周期测试保留。
+
+## vNext：零真实 LLM 测评成本下的演进路线图
+
+> 约束前提：**暂不引入付费真实 Agent 测评**，**CI 改动暂缓**，优先依赖确定性协议回放、离线 SQLite 压测与契约收敛推进。
+
+### 优先级 P0：新一代主对话 `/plan` 与 Prompt Cache 保序（高收益收口）
+
+- [ ] **主对话 `/plan` 最佳架构重构（零历史兼容负担，详情见 [Core](core/TODO.md)、[SDK](sdk/TODO.md)、[插件](plugins/TODO.md) 与 [TUI](tui/TODO.md) TODO）。**
+  - Core/SDK 通过 Schema v7 泛化 `session_overlays` 支持会话级只读叠加附带经校验的 `model_override` / `reasoning_effort_override`（子会话 `birth.model` > 活跃 overlay > 默认配置模型，模型失效显式报错）。
+  - `plan` 插件实现 `/plan [focus]` 自动切入 `[model.roles].plan`（回落 `slow`）、结构化计划草案 + `PLAN` 状态栏标识、缓存友好动态提示以及确认交接回默认实现模型的闭环，并移除冗余 `plan.status`。
+- [ ] **修复动态插件上下文击穿 Prompt Cache 前缀，并扩展 $0 成本多协议回放测试台。**
+  - 重构 `ContextProjector.messages` 与 Provider 系统消息序列化（区分静态系统前缀与每轮动态上下文），补齐 OpenAI `prompt_cache_key` 与 Google trace 接线。
+  - 扩展 `tests/provider_loopback.py` 支持 OpenAI Chat / Responses、Anthropic Messages 与 Google 协议回放，离线校验多轮工具与规则变化下的**系统前缀稳定性**、`LoopGuard`、动态输出上限与 `Compaction` 触发准确度（替代付费真人测评）。
+
+### 优先级 P1：契约清债、Windows Sandbox 修复与文档对齐
+
+- [ ] **半接线能力收尾与插件契约对齐。**
+  - `subagents` 接入 `[model.roles]`（放开 `profiles/registry.py` 仅 `inherit` 限制）；`eval` 与 `mcp` 补齐 `prepare_deactivate`；`archive` / `sqlite` 以默认禁用的可选内置插件接入 `bootstrap.py`；向 tool/lifecycle hooks 传递 `abort_signal`；`web_search` 补齐增量解压内存上限；处理未在生产启用的死代码（`judgment.py`、`apply_edits_then_rename`、`runtime_file_rule_contexts` 等）。
+- [ ] **补齐 Windows `sandbox` 配置/环境变量兼容性与 `adopt` CLI 入口。**
+  - 修复 `config.py` `SandboxConfig._validate_roots` 写死 `/` 校验以支持跨平台绝对路径；同步扩展 `bootstrap.py` / `core/sandbox.py` Windows 基础环境变量列表；为 `cli.py` 补齐 `adopt` 子命令以暴露 `adopt_generation`。
+- [ ] **全仓文档同步校对。**
+  - 清理根目录 `README.md` 与 `docs/architecture.md`、`docs/command-ux.md`、`docs/configuration.md`、`docs/contracts/client-transport.md`、`docs/contracts/hot-activation.md` 中残留的已删旧命令（`run`/`show`/`status`/`core.reload`/`/plan status`/`/workflow pause`）与过时插件/安全边界描述。
+
+### 优先级 P2：长会话性能、TUI 观测面板与外部工作流扩展
+
+- [ ] **万级事件 SQLite 性能治理与离线基准。**
+  - 借 Schema v7 补充 `sessions(workspace, updated_at)` 索引，消除 `session_meta` 的 N+1 查询，并将 `UsageProjector` / `TraceProjector` 优化为增量统计与区间 SQL 查询，建立 10k+ 事件压测基线。
+- [ ] **TUI 日常体验与观测能力升级。**
+  - 后端持久化 `compaction` 构成明细后在 TUI 推出 `/context`、`/cost` 与 `/trace` 面板；补齐历史/代码块/Diff 复制与导出、多工具实时进度、跨平台剪贴板图片兜底。
+- [ ] **外部自动化与 Remote MCP 接入。**
+  - `voidcode run` 增加 `--stream-jsonl` 与 stdin (`-`)；Remote MCP 支持 Env-Ref 鉴权与 `elicitation` → `ask` 映射；`hooks` 支持按规则 matcher 分组。
