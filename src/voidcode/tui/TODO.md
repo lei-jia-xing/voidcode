@@ -98,7 +98,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - [x] 会话浏览切换：`/session` 可按会话摘要或 ID 筛选后切换。
   - [x] 模型选择：`/model` 浏览配置 Provider 的内置模型目录；自定义模型仍可直接输入 ID。
   - [x] 插件与权限状态面板：`/permissions` 通过声明式 UI（`InteractiveUiOverlay`）按 owner 汇总展示已接纳能力与效应，并提供会话审批策略规则（`ApprovalPolicyRule`）列表与 `Revoke` 一键撤销交互。
-  - [ ] 首次运行配置向导 `/setup`（仅在 `EMBEDDED` 且无配置模型时启用，写 `voidcode.toml` + `core.reload`）、环境与接入诊断 `/doctor`（只读汇总 Core/沙箱/Provider/MCP/LSP/剪贴板状态）及快捷键速查 `/hotkeys`。
+  - [ ] 快捷键速查 `/hotkeys` 交互面板。
 
 ## 主题、多样式与声明式 UI SDK
 
