@@ -12,11 +12,13 @@ from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine.tool_execution import (
     AskParkDecision,
     AskParkState,
+    CancelledToolDecision,
     ToolExecutionHost,
     ToolExecutionManager,
     ToolExecutionSnapshot,
     cancels_claimed,
     decide_ask_park,
+    decide_cancelled_tool_result,
 )
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
@@ -115,6 +117,19 @@ def test_cancels_claimed() -> None:
 )
 def test_decide_ask_park(state: AskParkState, expected: AskParkDecision) -> None:
     assert decide_ask_park(state) is expected
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (ToolFailure("read", "stopped", execution=UnconfirmedStop(cancellation_signalled=True)), CancelledToolDecision.REPORT_FAILURE_BEFORE_STOP),
+        (ToolFailure("read", "stopped", execution=ConfirmedStop(cancellation_signalled=True)), CancelledToolDecision.REPORT_FAILURE_BEFORE_STOP),
+        (ToolFailure("read", "plain error"), CancelledToolDecision.STOP_WITHOUT_REPORT),
+        (ToolSuccess("read", TextOutput("ok")), CancelledToolDecision.STOP_WITHOUT_REPORT),
+    ],
+)
+def test_decide_cancelled_tool_result(result: ToolFailure | ToolSuccess, expected: CancelledToolDecision) -> None:
+    assert decide_cancelled_tool_result(result) is expected
 
 
 def test_tool_execution_manager_invoke_cancelled_aborts() -> None:

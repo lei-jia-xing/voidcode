@@ -105,6 +105,20 @@ def decide_ask_park(state: AskParkState) -> AskParkDecision:
     return AskParkDecision.PARK
 
 
+class CancelledToolDecision(Enum):
+    """Whether a cancelled tool result is reported before the run stops."""
+
+    REPORT_FAILURE_BEFORE_STOP = "report_failure_before_stop"
+    STOP_WITHOUT_REPORT = "stop_without_report"
+
+
+def decide_cancelled_tool_result(result: ToolResult) -> CancelledToolDecision:
+    """Preserve only a tool failure carrying its own execution-stop observation."""
+    if isinstance(result, ToolFailure) and result.execution is not None:
+        return CancelledToolDecision.REPORT_FAILURE_BEFORE_STOP
+    return CancelledToolDecision.STOP_WITHOUT_REPORT
+
+
 class ToolExecutionSnapshot(Protocol):
     """Snapshot capability surface needed during tool dispatch and invocation."""
 
@@ -362,7 +376,7 @@ class ToolExecutionManager:
 
             if effective_abort.cancelled:
                 stop_cause = effective_abort.stop_cause or "user_stop"
-                if isinstance(result, ToolFailure) and result.execution is not None:
+                if decide_cancelled_tool_result(result) is CancelledToolDecision.REPORT_FAILURE_BEFORE_STOP:
                     # The tool observed its own stop (for example after the request may have
                     # reached an external system): preserve that verdict and its staged work
                     # instead of discarding both and fabricating a generic cancellation.
