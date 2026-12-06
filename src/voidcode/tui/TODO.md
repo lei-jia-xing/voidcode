@@ -123,8 +123,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 
 ## vNext：可观测浮层、主对话 `/plan` 联动与终端日用打磨
 
-- [ ] **接入新版主对话 `/plan` 视觉指示与确认交接交互。**
-  - 在 `statusline` / Live 视图清晰呈现 `PLAN` 标识及当前活跃规划模型名（通过通用 `PluginViewDescriptor` 消费，不硬编码插件名）；流畅呈现 `/plan` 草案预览与“确认方案并切回实施”一键表单动作。
+- [x] **接入新版主对话 `/plan` 视觉指示与确认交接交互。**
+  - 在 `statusline` / Live 视图清晰呈现 `PLAN` 标识及当前活跃规划模型名（通过通用 `PluginViewDescriptor` 消费，不硬编码插件名）；命令完成后自动刷新 Live 视图并流畅呈现 `/plan` Markdown 草案预览与“Approve & Execute / Exit Plan Mode”一键动作。
 - [ ] **新增零成本只读观测面板：`/context`、`/cost` 与 `/trace`。**
   - `/context`：消费 `compaction` 持久化/查询暴露的分片占用、`PrePruneSummary` 与 `shake` 裁剪节省统计。
   - `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。

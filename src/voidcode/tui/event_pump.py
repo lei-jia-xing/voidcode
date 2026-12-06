@@ -327,6 +327,8 @@ def _handle_command_done(app: CoreTuiApp, frame: CommandDoneEvent, rows: list[st
         app.status_line = ""
     if frame.result is not None:
         rows.extend(command_result_rows(frame.name, frame.result, app.styles, app.terminal.width))
+    if frame.status == "ok":
+        app._refresh_live_views()
 
 
 def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, rows: list[str]) -> None:

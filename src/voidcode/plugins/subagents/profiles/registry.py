@@ -8,6 +8,7 @@ from types import MappingProxyType
 
 from voidcode.capabilities.agent_queries import AgentDefinition, AgentSourceScope
 from voidcode.capabilities.frontmatter import load_frontmatter_mapping, split_frontmatter
+from voidcode.capabilities.model_roles import VALID_MODEL_ROLE_MAP, VALID_MODEL_ROLES
 
 from .builtin import list_builtin_agents
 
@@ -64,8 +65,7 @@ def agent_from_markdown(contents: str, *, scope: AgentSourceScope, source_path: 
     if len(name) > 256 or ":" in name:
         raise ValueError("agent name must be at most 256 characters and contain no ':'")
     description = _text(payload, "description")
-    if "model" in payload and payload["model"] != "inherit":
-        raise ValueError("agent model currently supports only 'inherit'; per-agent model selection is not implemented")
+    model = _parse_model(payload.get("model")) if "model" in payload else None
     turns = payload.get("maxTurns")
     if "maxTurns" in payload and (type(turns) is not int or turns < 1):
         raise ValueError("agent maxTurns must be a positive integer")
@@ -76,7 +76,22 @@ def agent_from_markdown(contents: str, *, scope: AgentSourceScope, source_path: 
         source_scope=scope,
         source_path=source_path,
         max_turns=turns if isinstance(turns, int) and not isinstance(turns, bool) else None,
+        model=model,
     )
+
+
+def _parse_model(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip() or raw != raw.strip() or "\0" in raw:
+        raise ValueError("unsupported agent model: must be a non-empty string")
+    if raw == "inherit":
+        return None
+    if raw in VALID_MODEL_ROLE_MAP:
+        return raw
+    provider, separator, model_id = raw.partition("/")
+    if separator and provider and model_id and not any(ch.isspace() for ch in raw):
+        return raw
+    roles = ", ".join(VALID_MODEL_ROLES)
+    raise ValueError(f"unsupported agent model {raw!r}; expected 'inherit', a role ({roles}), or '<provider>/<model>'")
 
 
 def _text(payload: Mapping[str, object], field: str) -> str:

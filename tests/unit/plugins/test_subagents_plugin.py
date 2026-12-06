@@ -472,12 +472,20 @@ def test_no_profile_keeps_the_calling_allowlist_and_writable_stance(tmp_path: Pa
 
 
 def test_unsupported_profile_model_is_refused_before_spawning(tmp_path: Path) -> None:
-    workspace = _custom_workspace(tmp_path, "picky.md", "---\nname: picky\ndescription: Choosy helper\nmodel: endpoint/gpt-x\n---\nPick well.")
+    workspace = _custom_workspace(tmp_path, "picky.md", "---\nname: picky\ndescription: Choosy helper\nmodel: sonnet\n---\nPick well.")
     services = FakeServices()
     result = _task_at(services, workspace, {"prompt": "work", "subagent_type": "picky"})
     assert isinstance(result, ToolFailure)
-    assert "per-agent model selection" in result.error
+    assert "unsupported agent model" in result.error
     assert services.spawn_calls == []
+
+
+def test_supported_profile_model_is_forwarded_to_spawn_child(tmp_path: Path) -> None:
+    workspace = _custom_workspace(tmp_path, "picky.md", "---\nname: picky\ndescription: Choosy helper\nmodel: endpoint/gpt-x\n---\nPick well.")
+    services = FakeServices()
+    result = _task_at(services, workspace, {"prompt": "work", "subagent_type": "picky", "run_in_background": True})
+    assert isinstance(result, ToolSuccess)
+    assert services.spawn_calls[-1].get("model") == "endpoint/gpt-x"
 
 
 @pytest.mark.parametrize("subagent_type", [None, "execute"])
@@ -1306,7 +1314,7 @@ def test_profiled_batch_still_reports_a_malformed_agent_registry(tmp_path: Path)
     workspace = _custom_workspace(
         tmp_path,
         "broken.md",
-        "---\nname: broken\ndescription: Broken helper\nmodel: endpoint/other\n---\nBroken.\n",
+        "---\nname: broken\ndescription: Broken helper\nmodel: invalid-bare-model\n---\nBroken.\n",
     )
     services = FakeServices()
     res = _batch_at(services, workspace, {"tasks": [{"prompt": "one", "subagent_type": "execute"}]})

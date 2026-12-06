@@ -235,6 +235,11 @@ class _Snapshot:
 class _Host:
     policy_read_only = False
     store = SimpleNamespace(session_overlays=lambda session_id: ())
+    default_abort = None
+
+    def active_abort(self, session_id: str) -> None:
+        _ = session_id
+        return None
 
 
 def test_governance_preserves_every_success_field_and_reference(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, overload
 
-from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS, AgentDefinitionRequest, apply_agent_profile
+from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS, AgentDefinitionRequest, apply_agent_profile, resolve_agent_model
 from voidcode.sdk.child_schema import canonical_result_schema, validate_child_text
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import (
@@ -436,6 +436,7 @@ class _EffectivePlan:
     budget: int | None
     effective_input: str
     result_schema: Mapping[str, object] | None = None
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,6 +467,7 @@ def _resolve_effective_plan(
     if profile is None:
         raise ValueError(f"unknown agent: {agent_name!r}")
     body, readonly, scope, budget = apply_agent_profile(profile, prompt, tool_allowlist, max_steps)
+    model = resolve_agent_model(profile, services)
     _state, run, _version = _require_run(services, run_id)
     digest_input: dict[str, object] = {
         "body": body,
@@ -475,13 +477,22 @@ def _resolve_effective_plan(
         "depends_on": list(depends_on),
         "input_sha256": run.input_sha256,
     }
-    # An undeclared schema is omitted (not hashed as null) so pre-change resumes
-    # keep matching; a declared schema alters the fingerprint.
+    # An undeclared schema or resolved model is omitted (not hashed as null) so pre-change resumes
+    # keep matching; a declared value alters the fingerprint.
     if result_schema is not None:
         digest_input["result_schema"] = result_schema
+    if model is not None:
+        digest_input["model"] = model
     effective_input = _digest(digest_input)
     return _EffectivePlan(
-        agent_name=agent_name, body=body, readonly=readonly, scope=scope, budget=budget, effective_input=effective_input, result_schema=result_schema
+        agent_name=agent_name,
+        body=body,
+        readonly=readonly,
+        scope=scope,
+        budget=budget,
+        effective_input=effective_input,
+        result_schema=result_schema,
+        model=model,
     )
 
 
@@ -611,7 +622,18 @@ def _attach_node_child(_context: ToolContext, services: PluginServices, run_id: 
         notify_on_completion=False,
         idempotency_key=idempotency_key,
         result_schema=plan.result_schema,
+        model=plan.model,
     )
+    if _context.emit_tool_progress is not None:
+        _context.emit_tool_progress(
+            {
+                "stream": "stdout",
+                "text": f"workflow {run.workflow}: node '{key}' spawned {child_id[:8]}\n",
+                "run_id": run_id,
+                "node_key": key,
+                "child_session_id": child_id,
+            }
+        )
     node = replace(node, status="running", child_session_id=child_id)
     try:
         _store(services).save(state.with_run(run.with_node(node)), version)

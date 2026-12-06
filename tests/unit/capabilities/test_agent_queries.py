@@ -51,9 +51,15 @@ def test_answer_for_another_agent_is_malformed() -> None:
 
 
 def test_extra_answer_key_is_malformed() -> None:
-    answer = {**_FIXTURE.as_payload(), "model": "inherit"}
+    answer = {**_FIXTURE.as_payload(), "unsupported": "inherit"}
     with pytest.raises(QueryContractError):
         AGENT_DEFINITIONS.ask(cast(Any, Transport(answer)), AgentDefinitionRequest(name=_FIXTURE.name))
+
+
+def test_agent_definition_roundtrips_model_role_and_explicit_target() -> None:
+    role_profile = AgentDefinition(name="explore", description="Explore.", prompt="Go.", readonly=True, model="smol")
+    parsed = AGENT_DEFINITIONS.ask(cast(Any, Transport(role_profile.as_payload())), AgentDefinitionRequest(name="explore"))
+    assert parsed == role_profile
 
 
 def test_bound_query_rejects_bad_request_before_handler() -> None:

@@ -160,8 +160,11 @@ def _cancel_children(context: BackgroundContext, session_id: str, run_id: str, r
 def _invoke_mark(context: BackgroundContext, run_id: str, status: RunStatus, error: str | None) -> bool:
     """Mark the run; True when this call landed the mark, False when already terminal."""
 
-    def mark(_context: ToolContext, services: PluginServices) -> bool:
-        return _mark_run(services, run_id, status, error)
+    def mark(tool_context: ToolContext, services: PluginServices) -> bool:
+        landed = _mark_run(services, run_id, status, error)
+        if landed and tool_context.emit_tool_progress is not None:
+            tool_context.emit_tool_progress({"stream": "stdout", "text": f"workflow run {run_id}: {status}\n", "run_id": run_id, "status": status})
+        return landed
 
     try:
         return _invoke_state(context, context.session_id, mark)
@@ -263,6 +266,10 @@ class _CompleteRun:
         finished = run.with_status("completed", None)
         _store(services).save(state.with_run(finished), version)
         _notify_terminal(services, finished)
+        if context.emit_tool_progress is not None:
+            context.emit_tool_progress(
+                {"stream": "stdout", "text": f"workflow '{finished.workflow}': completed\n", "run_id": self.run_id, "status": "completed"}
+            )
         return ("completed", None)
 
 

@@ -287,6 +287,7 @@ class ToolHooks:
                 environment=os.environ,
                 payload=payload,
                 policy=HookExecutionPolicy(),
+                abort_signal=context.abort_signal,
             )
         )
 

@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from voidcode.capabilities.model_roles import VALID_MODEL_ROLE_MAP, resolve_role_model
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import QueryContractError, ToolServices
 
@@ -19,7 +20,7 @@ AGENT_DEFINITION_QUERY = "workspace.agent_definition"
 
 type AgentSourceScope = Literal["builtin", "project", "user"]
 
-_AGENT_KEYS = frozenset({"name", "description", "prompt", "source_scope", "source_path", "readonly", "max_turns"})
+_AGENT_KEYS = frozenset({"name", "description", "prompt", "source_scope", "source_path", "readonly", "max_turns", "model"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,10 +34,15 @@ class AgentDefinition:
     source_path: str | None = None
     readonly: bool = False
     max_turns: int | None = None
+    model: str | None = None
 
     @classmethod
     def from_query(cls, value: Mapping[str, object], *, name: str) -> AgentDefinition | None:
-        if set(value) != _AGENT_KEYS or value.get("name") != name:
+        if (
+            not set(value).issubset(_AGENT_KEYS)
+            or not {"name", "description", "prompt", "source_scope", "source_path", "readonly", "max_turns"}.issubset(value)
+            or value.get("name") != name
+        ):
             return None
         description = value.get("description")
         prompt = value.get("prompt")
@@ -44,6 +50,7 @@ class AgentDefinition:
         source_path = value.get("source_path")
         readonly = value.get("readonly")
         max_turns = value.get("max_turns")
+        raw_model = value.get("model")
         if not isinstance(description, str) or not description.strip():
             return None
         if not isinstance(prompt, str) or not prompt.strip():
@@ -67,6 +74,12 @@ class AgentDefinition:
         if max_turns is not None:
             if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 1:
                 return None
+        if raw_model is None:
+            resolved_model: str | None = None
+        elif isinstance(raw_model, str) and raw_model.strip() and raw_model == raw_model.strip() and "\0" not in raw_model:
+            resolved_model = None if raw_model == "inherit" else raw_model
+        else:
+            return None
         return cls(
             name=name,
             description=description,
@@ -75,6 +88,7 @@ class AgentDefinition:
             source_path=resolved_path,
             readonly=readonly,
             max_turns=max_turns,
+            model=resolved_model,
         )
 
     def as_payload(self) -> dict[str, object]:
@@ -86,6 +100,7 @@ class AgentDefinition:
             "source_path": self.source_path,
             "readonly": self.readonly,
             "max_turns": self.max_turns,
+            "model": self.model,
         }
 
 
@@ -134,3 +149,17 @@ def apply_agent_profile(
     if max_steps is not None and profile.max_turns is not None:
         max_steps = min(max_steps, profile.max_turns)
     return body, profile.readonly, tool_allowlist, max_steps
+
+
+def resolve_agent_model(profile: AgentDefinition | None, services: ToolServices) -> str | None:
+    """Resolve an agent profile's configured model reference or role to a concrete target."""
+    if profile is None or profile.model is None or profile.model == "inherit":
+        return None
+    if profile.model == "plan":
+        return resolve_role_model(services, "plan", "slow")
+    if profile.model == "judge":
+        return resolve_role_model(services, "judge", "slow")
+    role = VALID_MODEL_ROLE_MAP.get(profile.model)
+    if role is not None:
+        return resolve_role_model(services, role)
+    return profile.model

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -367,3 +369,77 @@ def test_read_only_read_with_no_hooks_configured_is_exact(tmp_path: Path) -> Non
         # Empty hooks config registers nothing: the read result is byte-exact, no skip-note.
         texts = [json.loads(text)["text"] for text in _model_messages(server) if "note contents" in text]
         assert texts == ["note contents"], _model_messages(server)
+
+
+def _sleep_after_marker_command(started_marker: Path, *, seconds: float = 30.0) -> list[str]:
+    script = f"import pathlib, time; pathlib.Path({str(started_marker)!r}).write_text('started', encoding='utf-8'); time.sleep({seconds!r})"
+    return [sys.executable, "-c", script]
+
+
+def test_run_cancellation_aborts_long_pre_tool_and_session_start_hooks_immediately(tmp_path: Path) -> None:
+    # 1) Long session_start hook aborts quickly when run is cancelled while session_end still records.
+    start_marker = tmp_path / "start-hook-started.txt"
+    end_marker = tmp_path / "end-hook-ran.txt"
+    with loopback_server(_read_replies()) as server:
+        core = _core(
+            tmp_path,
+            server,
+            {
+                "timeout_seconds": 30,
+                "session_start": [_sleep_after_marker_command(start_marker)],
+                "session_end": [_marker_command(end_marker)],
+            },
+        )
+        session_id = core.create_session("sess-cancel-start").session_id
+        outcome: dict[str, object] = {}
+
+        def _worker() -> None:
+            outcome["result"] = core.run("start", session_id=session_id)
+
+        t0 = time.monotonic()
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not start_marker.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert start_marker.is_file()
+        assert core.cancel_session(session_id, reason="stop during start hook") is True
+        thread.join(timeout=5)
+        elapsed = time.monotonic() - t0
+        assert not thread.is_alive() and elapsed < 10.0
+        assert getattr(outcome["result"], "status", None) == "interrupted"
+        assert end_marker.read_text(encoding="utf-8") == "ran"
+
+    # 2) Long pre_tool gate aborts quickly without hanging or touching the target file.
+    ws2 = tmp_path / "case2"
+    ws2.mkdir()
+    pre_marker = ws2 / "pre-hook-started.txt"
+    with loopback_server(_write_replies()) as server:
+        core2 = _core(
+            ws2,
+            server,
+            {
+                "timeout_seconds": 30,
+                "pre_tool": [_sleep_after_marker_command(pre_marker)],
+                "pre_tool_match": ["write"],
+            },
+        )
+        session_id2 = core2.create_session("sess-cancel-pre").session_id
+        outcome2: dict[str, object] = {}
+
+        def _worker2() -> None:
+            outcome2["result"] = core2.run("write", session_id=session_id2)
+
+        t0 = time.monotonic()
+        thread2 = threading.Thread(target=_worker2, daemon=True)
+        thread2.start()
+        deadline = time.monotonic() + 10
+        while not pre_marker.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert pre_marker.is_file()
+        assert core2.cancel_session(session_id2, reason="stop during pre hook") is True
+        thread2.join(timeout=5)
+        elapsed2 = time.monotonic() - t0
+        assert not thread2.is_alive() and elapsed2 < 10.0
+        assert getattr(outcome2["result"], "status", None) == "interrupted"
+        assert not (ws2 / "workspace" / "note.txt").exists()

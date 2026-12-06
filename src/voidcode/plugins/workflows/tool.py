@@ -108,6 +108,15 @@ class WorkflowRunTool(PydanticTool[_WorkflowRunToolArgs]):
             )
         except (ValueError, RuntimeError, PermissionError) as exc:
             return ToolFailure(tool_name=self.definition.name, error=f"workflow run failed to start: {exc}")
+        if context.emit_tool_progress is not None:
+            context.emit_tool_progress(
+                {
+                    "stream": "stdout",
+                    "text": f"workflow '{started.workflow}': started run {started.run_id}\n",
+                    "run_id": started.run_id,
+                    **({"invocation_id": context.invocation_id} if context.invocation_id else {}),
+                }
+            )
         text = f"workflow '{started.workflow}' started as run {started.run_id}"
         if args.notify_on_completion:
             text += "; its terminal result will arrive as a follow-up turn"

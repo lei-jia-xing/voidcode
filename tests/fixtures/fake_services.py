@@ -128,6 +128,7 @@ class FakeServices(PluginServices):
     tool_definitions: dict[str, ToolDefinition] = field(default_factory=dict)
     artifacts: dict[str, bytes] = field(default_factory=dict)
     queries_dict: dict[str, Mapping[str, object] | None] = field(default_factory=dict)
+    model_roles: dict[str, str] = field(default_factory=dict)
     resources_dict: dict[str, ResourcePage | None] = field(default_factory=dict)
     processes: dict[str, ProcessHandle] = field(default_factory=dict)
     process_result: ProcessResult | None = None
@@ -614,7 +615,11 @@ class FakeServices(PluginServices):
     # --- Queries ---
 
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
-        _ = arguments
+        if name == "workspace.model_role" and name not in self.queries_dict and isinstance(arguments, Mapping):
+            role = arguments.get("role")
+            if isinstance(role, str):
+                target = self.model_roles.get(role)
+                return None if target is None else {"role": role, "model": target}
         return self.queries_dict.get(name)
 
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:

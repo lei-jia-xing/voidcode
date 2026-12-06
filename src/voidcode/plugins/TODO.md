@@ -63,12 +63,12 @@
 
 ## vNext：新一代主对话 `/plan`、子代理角色路由与插件收口
 
-- [ ] **重新设计并实现主对话 `/plan`（不考虑旧版兼容，打造完整只读规划与确认闭环）。**
+- [x] **重新设计并实现主对话 `/plan`（不考虑旧版兼容，打造完整只读规划与确认闭环）。**
   - **角色模型切换**：进入 `/plan [focus]` 时通过 `resolve_role_model(services, "plan", "slow")` 解析 `[model.roles].plan`，调用 `services.set_overlay(tier="read-only", model=..., reasoning_effort=...)` 切换至只读探索及规划专用模型；`/plan off` 原子退出并恢复默认实现模型；移除旧 `plan.status` 冗余命令。
-  - **结构化计划工作流与缓存友好注入**：在 `plan` 插件状态与可滚动/Live 视图中维护当前规划草案（目标、实施步骤、涉及文件、验证清单、未决问题）并暴露 `PLAN` 状态行徽标及当前规划模型名；`plan_context` 以非顶层前缀的动态提醒方式注入上下文，不击穿已有对话 Prompt Cache；补齐确认交接动作（用户批准方案后自动退出只读 overlay、切回默认模型并将定稿计划与步骤交接到下一轮执行上下文，避免手工 `/plan off` + 复制粘贴）。
-- [ ] **接通 `subagents` 按配置角色路由模型并扩展工具进度上报。**
-  - 放开 `profiles/registry.py` 仅允许 `model == "inherit"` 的限制，在 `child.py` 调用 `spawn_child(..., model=...)` 支持各子代理角色路由至 `[model.roles]`（如侦察 `smol`、规划 `plan`、评审 `judge`/`slow`）。
-  - 将 `emit_tool_progress` 从 `shell_exec` 扩展到 `eval`、`workflows`、`subagents` 等长耗时工具。
+  - **结构化计划工作流与缓存友好注入**：提供 `plan_draft` 工具（`SESSION` 效果）与状态 schema 在 `plan` 插件状态及 Live 视图中维护当前规划草案（目标、实施步骤、涉及文件、验证清单、未决问题），经 `PLAN` statusline 视图展示当前规划模型名；`plan_context` 以 `cache_scope="dynamic"` 动态尾部提示注入上下文；补齐 `/plan approve`（与 Markdown 审核按钮）一键退出只读 overlay、切回默认模型并将定稿计划交接到下一轮执行上下文（完成后由 `RUN_FINISHED` 自动消费）。
+- [x] **接通 `subagents` 按配置角色路由模型并扩展工具进度上报。**
+  - 放开 `profiles/registry.py` 仅允许 `model == "inherit"` 的限制，在 `child.py` 调用 `spawn_child(..., model=...)`（并在 `workflows/nodes.py` 复用）支持各子代理角色路由至 `[model.roles]`（侦察 `smol`、规划 `plan`/`slow`、评审 `judge`/`slow`）或显式 `<provider>/<model>`。
+  - 将 `emit_tool_progress` 从 `shell_exec` 扩展到 `eval`、`workflows`、`subagents`（`Core` 后台/前台执行同步透传 `progress_callback`）。
 - [ ] **补齐内置插件契约与遗留死代码/边界缺口。**
   - 为持状态的 `eval` 与 `mcp` 补齐 `prepare_deactivate`（满足 `AGENTS.md` 规范）。
   - 将 `archive`（`archive://`）与 `sqlite`（`sqlite://`）通过默认禁用的可选官方插件列表接入 `bootstrap.py`（支持在 `voidcode.toml` 直接开启，不影响 `zero-plugins`）。

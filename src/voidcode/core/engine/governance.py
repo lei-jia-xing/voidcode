@@ -17,7 +17,7 @@ from ...sdk.codec import encode_tool_definition
 from ...sdk.hooks import RequestWindow, WindowSegment
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
-from ...sdk.provider import ProviderMessage
+from ...sdk.provider import ProviderAbortSignal, ProviderMessage
 from ...sdk.tools import (
     AttachmentOutput,
     CompositeOutput,
@@ -221,6 +221,11 @@ class GovernanceHost(Protocol):
 
     @property
     def snapshot(self) -> GovernanceSnapshot | None: ...
+
+    @property
+    def default_abort(self) -> ProviderAbortSignal | None: ...
+
+    def active_abort(self, session_id: str) -> ProviderAbortSignal | None: ...
 
     def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
         """Commit hook bookkeeping events without advancing the checkpoint.
@@ -440,6 +445,21 @@ class ToolGovernance:
             return False
         return not (mode == "write" and effects and effects <= {ToolEffect.READ, ToolEffect.WRITE})
 
+    def _hook_abort_signal(
+        self,
+        session_id: str,
+        *,
+        include_session_abort: bool = True,
+        explicit: ProviderAbortSignal | None = None,
+    ) -> ProviderAbortSignal | None:
+        if explicit is not None:
+            return explicit
+        if include_session_abort:
+            session_abort = self._host.active_abort(session_id)
+            if session_abort is not None:
+                return session_abort
+        return self._host.default_abort
+
     def gate_denial(
         self,
         execution: _Execution,
@@ -447,6 +467,7 @@ class ToolGovernance:
         call: ToolCall,
         *,
         readonly: bool,
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         """Ask every declared pre-tool gate; failure or a stated reason denies the call.
 
@@ -454,6 +475,7 @@ class ToolGovernance:
         a gate exists to refuse work and a broken gate must never be read as permission.
         """
         gates = [hook for hook in snapshot.plugin_runtime.pre_tool_hooks if call.tool_name in hook[1] or "*" in hook[1]]
+        effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
         for owner, _match, mutating in gates:
             if mutating and readonly:
                 # A mutating gate is not asked under a restrictive stance. Record the skip
@@ -492,6 +514,7 @@ class ToolGovernance:
                     arguments=call.arguments,
                     readonly=readonly,
                     logical_turn=execution.cursor.logical_turn,
+                    abort_signal=effective_abort,
                 )
             except Exception as exc:
                 return f"pre-tool gate {owner} failed: {type(exc).__name__}: {exc}"
@@ -505,6 +528,8 @@ class ToolGovernance:
         snapshot: GovernanceSnapshot,
         call: ToolCall,
         result: ToolResult,
+        *,
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> ToolResult:
         """Run declared post-tool hooks inside this invocation, before its result is durable.
 
@@ -520,6 +545,7 @@ class ToolGovernance:
         if not candidates:
             return result
         restricted = self.session_read_only(execution.session.session_id)
+        effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
         notes: list[str] = []
         for owner, _match, mutating in candidates:
             if mutating and restricted:
@@ -539,6 +565,7 @@ class ToolGovernance:
                     readonly=restricted,
                     logical_turn=execution.cursor.logical_turn,
                     changes=result.changes,
+                    abort_signal=effective_abort,
                 )
             except Exception as exc:
                 notes.append(f"[hook {owner} failed: {type(exc).__name__}: {exc}]")
@@ -560,6 +587,7 @@ class ToolGovernance:
         *,
         status: Literal["completed", "failed", "interrupted", ""] = "",
         error: str | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> tuple[EventDraft, ...]:
         """Notify declared lifecycle hooks and make each outcome durable.
 
@@ -571,6 +599,11 @@ class ToolGovernance:
         commit so the end record and the run's terminal fact are one atomic append.
         """
         hooks = [owner for owner, hook_kind in snapshot.plugin_runtime.lifecycle_hooks if hook_kind == kind]
+        effective_abort = self._hook_abort_signal(
+            execution.session.session_id,
+            include_session_abort=(kind == "session_start"),
+            explicit=abort_signal,
+        )
         drafts: list[EventDraft] = []
         for owner in hooks:
             if _lifecycle_hook_recorded(execution, kind, owner):
@@ -584,6 +617,7 @@ class ToolGovernance:
                     logical_turn=execution.cursor.logical_turn,
                     status=status,
                     error=error,
+                    abort_signal=effective_abort,
                 )
             except Exception as exc:
                 drafts.append(

@@ -81,9 +81,9 @@
 
 ### 优先级 P0：新一代主对话 `/plan` 与 Prompt Cache 保序（高收益收口）
 
-- [ ] **主对话 `/plan` 最佳架构重构（零历史兼容负担，详情见 [Core](core/TODO.md)、[SDK](sdk/TODO.md)、[插件](plugins/TODO.md) 与 [TUI](tui/TODO.md) TODO）。**
+- [x] **主对话 `/plan` 最佳架构重构（零历史兼容负担，详情见 [Core](core/TODO.md)、[SDK](sdk/TODO.md)、[插件](plugins/TODO.md) 与 [TUI](tui/TODO.md) TODO）。**
   - `[x]` Core/SDK 通过 Schema v7 泛化 `session_overlays` 支持会话级只读叠加附带经校验的 `model_override` / `reasoning_effort_override`（子会话 `birth.model` > 活跃 overlay > 默认配置模型，模型失效显式报错）。
-  - `[ ]` `plan` 插件实现 `/plan [focus]` 自动切入 `[model.roles].plan`（回落 `slow`）、结构化计划草案 + `PLAN` 状态栏标识、缓存友好动态提示以及确认交接回默认实现模型的闭环，并移除冗余 `plan.status`。
+  - `[x]` `plan` 插件实现 `/plan [focus]` 自动切入 `[model.roles].plan`（回落 `slow`）、`plan_draft` 草案工具 + 结构化草案 + `PLAN` 状态栏标识、缓存友好动态提示以及 `/plan approve` 确认交接回默认实现模型的闭环，并移除冗余 `plan.status`。
 - [x] **修复动态插件上下文击穿 Prompt Cache 前缀，并扩展 $0 成本多协议回放测试台。**
   - 重构 `ContextProjector.messages` 与 Provider 系统消息序列化（区分静态系统前缀与每轮动态上下文），补齐 OpenAI `prompt_cache_key` 与 Google trace 接线。
   - 扩展 `tests/provider_loopback.py` 支持 OpenAI Chat / Responses、Anthropic Messages 与 Google 协议回放，离线校验多轮工具与规则变化下的**系统前缀稳定性**、`LoopGuard`、动态输出上限与 `Compaction` 触发准确度（替代付费真人测评）。

@@ -23,4 +23,4 @@ def test_bundled_catalog_admits_model_schema_parity(tmp_path: Path) -> None:
         "web_fetch",
     } <= tool_names
     command_names = {descriptor.name for descriptor in core.command_catalog().commands}
-    assert {"plan", "plan.off", "plan.status", "providers", "todo", "loop.list"} <= command_names
+    assert {"plan", "plan.approve", "plan.off", "providers", "todo", "loop.list"} <= command_names

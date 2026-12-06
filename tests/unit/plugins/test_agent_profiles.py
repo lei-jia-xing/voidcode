@@ -26,15 +26,19 @@ def test_minimal_standard_definition_uses_name_and_body_without_extra_manifest_f
     assert agent.max_turns is None and not agent.readonly
 
 
-def test_standard_turn_cap_is_parsed():
+def test_standard_turn_cap_and_model_routing_are_parsed():
     agent = agent_from_markdown(_document(extra="model: inherit\nmaxTurns: 4\n"), scope="user")
-    assert agent.max_turns == 4
+    assert agent.max_turns == 4 and agent.model is None
+    for model_value in ("smol", "slow", "plan", "compaction", "judge", "openai/gpt-4o", "openrouter/anthropic/claude-sonnet-4"):
+        parsed = agent_from_markdown(_document(extra=f"model: {model_value}\n"), scope="project")
+        assert parsed.model == model_value
 
 
 @pytest.mark.parametrize(
     "extra,match",
     [
-        ("model: sonnet\n", "per-agent model selection"),
+        ("model: sonnet\n", "unsupported agent model"),
+        ('model: ""\n', "unsupported agent model"),
         ("permissionMode: bypassPermissions\n", "unsupported agent field"),
         ("tools: [read, grep]\n", "unsupported agent field"),
         ("tools: read, grep\n", "unsupported agent field"),
@@ -101,12 +105,90 @@ def test_builtin_prompts_and_stances_are_preserved():
     resources = files("voidcode.plugins.subagents.profiles").joinpath("texts")
     agents = list_builtin_agents()
     assert {agent.name for agent in agents} == {"execute", "review", "explore", "research", "plan"}
+    expected_models = {"execute": None, "review": "judge", "explore": "smol", "research": "smol", "plan": "plan"}
     for agent in agents:
         assert agent.prompt == resources.joinpath(f"{agent.name}.txt").read_text().strip()
         assert agent.readonly == (agent.name in {"review", "explore", "research", "plan"})
+        assert agent.model == expected_models[agent.name]
 
 
 def test_subagents_plugin_surface():
     plugin = create_plugin({})
     assert [tool.definition.name for tool in plugin.tools] == ["task", "task_batch", "wait"]
     assert [cmd.definition.name for cmd in plugin.commands] == ["subagents.monitor", "subagents.monitor.cancel"]
+
+
+def test_spawn_child_routes_agent_roles_and_falls_back_cleanly(tmp_path):
+    from tests.fixtures.fake_services import FakeServices
+    from voidcode.plugins.subagents.child import _spawn_child
+
+    agents = {agent.name: agent for agent in list_builtin_agents()}
+    services = FakeServices(
+        owner="subagents",
+        workspace_root=tmp_path,
+        model_roles={"smol": "openai/gpt-4o-mini", "slow": "openai/gpt-5.4"},
+    )
+    # explore -> smol; review -> judge (falls back to slow); plan -> plan (falls back to slow); execute -> None (inherit)
+    for name, expected in (
+        ("explore", "openai/gpt-4o-mini"),
+        ("review", "openai/gpt-5.4"),
+        ("plan", "openai/gpt-5.4"),
+        ("execute", None),
+    ):
+        _spawn_child(
+            services,
+            prompt="check",
+            label=name,
+            max_steps=None,
+            profile=agents[name],
+            tool_allowlist=None,
+            notify_on_completion=False,
+            origin_readonly=False,
+        )
+        assert services.spawn_calls[-1].get("model") == expected
+
+    explicit = agent_from_markdown(_document("custom", extra="model: endpoint/custom-fast\n"), scope="project")
+    _spawn_child(
+        services,
+        prompt="custom run",
+        label="custom",
+        max_steps=None,
+        profile=explicit,
+        tool_allowlist=None,
+        notify_on_completion=False,
+        origin_readonly=False,
+    )
+    assert services.spawn_calls[-1].get("model") == "endpoint/custom-fast"
+
+
+def test_subagents_and_eval_emit_tool_progress(tmp_path):
+    from tests.fixtures.fake_services import FakeServices
+    from voidcode.plugins.eval import _emit_eval_progress
+    from voidcode.plugins.subagents.child import _join_child_abortable
+    from voidcode.sdk.invocation import ToolContext
+    from voidcode.sdk.services import ChildOutcome
+
+    emitted: list[dict[str, object]] = []
+    ctx = ToolContext(
+        tmp_path,
+        "sess-1",
+        "run-1",
+        "inv-1",
+        "rev-1",
+        "model",
+        emit_tool_progress=lambda payload: emitted.append(dict(payload)),
+    )
+    services = FakeServices(owner="subagents", workspace_root=tmp_path)
+    services.roster["child-1"] = ChildOutcome(
+        child_session_id="child-1",
+        run_id="r-child",
+        status="completed",
+        output="done",
+    )
+    outcome = _join_child_abortable(services, "child-1", 5.0, ctx)
+    assert outcome is not None and outcome.status == "completed"
+    assert any("child child-1: completed" in str(item.get("text")) for item in emitted)
+
+    _emit_eval_progress(ctx, "default", "hello from eval\n", stream="stdout")
+    assert emitted[-1]["text"] == "hello from eval\n"
+    assert emitted[-1]["namespace_key"] == "default"

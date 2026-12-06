@@ -545,6 +545,9 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             denial = self._host.denial(call, definition, read_only=effective_read_only)
             if denial is None:
                 denial = self._host.gate_denial(execution, snapshot, call, readonly=effective_read_only)
+                late_abort = self.abort_stop(execution, session_abort)
+                if late_abort is not None:
+                    return late_abort
             if denial:
                 self._host.report(execution, call, ToolFailure(call.tool_name, denial))
                 continue

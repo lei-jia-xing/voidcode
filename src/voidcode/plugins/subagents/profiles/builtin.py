@@ -20,6 +20,7 @@ REVIEW_AGENT = AgentDefinition(
     readonly=True,
     description="Delegated review of evidence, risks, and options.",
     prompt=_prompt("review"),
+    model="judge",
 )
 
 EXPLORE_AGENT = AgentDefinition(
@@ -27,6 +28,7 @@ EXPLORE_AGENT = AgentDefinition(
     readonly=True,
     description="Delegated read-only discovery of relevant workspace evidence.",
     prompt=_prompt("explore"),
+    model="smol",
 )
 
 RESEARCH_AGENT = AgentDefinition(
@@ -34,6 +36,7 @@ RESEARCH_AGENT = AgentDefinition(
     readonly=True,
     description="Delegated research using public sources and external evidence.",
     prompt=_prompt("research"),
+    model="smol",
 )
 
 PLAN_AGENT = AgentDefinition(
@@ -41,6 +44,7 @@ PLAN_AGENT = AgentDefinition(
     readonly=True,
     description="Delegated read-only planning grounded in the request and relevant evidence.",
     prompt=_prompt("plan"),
+    model="plan",
 )
 
 

@@ -694,6 +694,18 @@ class BackgroundExecution:
                     foreground_composition_id=action_id if foreground else None,
                     abort_signal=signal,
                 )
+                progress = runtime.progress_callback
+                if progress is not None:
+                    tool_context = replace(
+                        tool_context,
+                        emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(_lease, own_json_object(payload)),
+                    )
+                progress = runtime.progress_callback
+                if progress is not None:
+                    tool_context = replace(
+                        tool_context,
+                        emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(_lease, own_json_object(payload)),
+                    )
                 services = RuntimeServices(runtime, lease)
                 try:
                     result = callback(tool_context, services)

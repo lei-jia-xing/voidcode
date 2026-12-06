@@ -2,13 +2,39 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 
-from voidcode.capabilities.agent_queries import AgentDefinition, apply_agent_profile
+from voidcode.capabilities.agent_queries import AgentDefinition, apply_agent_profile, resolve_agent_model
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ChildOutcome, ChildServices
+from voidcode.sdk.services import ChildOutcome, ChildServices, PluginServices
 
 from .constants import JOIN_SLICE_SECONDS
+
+_PROGRESS_HEARTBEAT_SECONDS = 1.0
+
+
+def emit_progress_note(
+    context: ToolContext,
+    text: str,
+    *,
+    child_session_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    """Emit one bounded progress chunk if the core invocation attached a progress sink."""
+    emit = context.emit_tool_progress
+    if emit is None or not text:
+        return
+    payload: dict[str, object] = {"stream": "stdout", "text": text}
+    if context.run_id:
+        payload["run_id"] = context.run_id
+    if context.invocation_id:
+        payload["invocation_id"] = context.invocation_id
+    if child_session_id is not None:
+        payload["child_session_id"] = child_session_id
+    if status is not None:
+        payload["status"] = status
+    emit(payload)
 
 
 def _parent_stopped(context: ToolContext) -> bool:
@@ -18,7 +44,7 @@ def _parent_stopped(context: ToolContext) -> bool:
 
 
 def _spawn_child(
-    services: ChildServices,
+    services: PluginServices,
     *,
     prompt: str,
     label: str,
@@ -30,8 +56,9 @@ def _spawn_child(
     result_schema: Mapping[str, object] | None = None,
     workspace_override: str | None = None,
 ) -> str:
-    """Apply profile text and stance; a read-only parent keeps the child read-only."""
+    """Apply profile text, model role, and stance; a read-only parent keeps the child read-only."""
     body, readonly, tool_allowlist, max_steps = apply_agent_profile(profile, prompt, tool_allowlist, max_steps)
+    model = resolve_agent_model(profile, services)
     child_id = services.spawn_child(
         body,
         label=label,
@@ -40,6 +67,7 @@ def _spawn_child(
         readonly=readonly or origin_readonly is True,
         notify_on_completion=notify_on_completion,
         result_schema=result_schema,
+        model=model,
         workspace_override=workspace_override,
     )
     return child_id
@@ -57,15 +85,35 @@ def _join_child_abortable(
     slice and never held for the whole default 300-second wait.
     """
     remaining = timeout_seconds
+    started_at = time.monotonic()
+    last_progress = started_at
+    slices = 0
     while True:
         if _parent_stopped(context):
             return None
         slice_seconds = min(JOIN_SLICE_SECONDS, remaining)
         outcome = services.join_child(child_id, timeout_seconds=slice_seconds)
+        slices += 1
         if _parent_stopped(context):
             return None
         if outcome.status != "running" or remaining <= slice_seconds:
+            if slices > 1 or outcome.status != "running":
+                emit_progress_note(
+                    context,
+                    f"child {child_id[:8]}: {outcome.status}\n",
+                    child_session_id=child_id,
+                    status=outcome.status,
+                )
             return outcome
+        now = time.monotonic()
+        if now - last_progress >= _PROGRESS_HEARTBEAT_SECONDS:
+            last_progress = now
+            emit_progress_note(
+                context,
+                f"waiting on child {child_id[:8]} ({now - started_at:.1f}s)\n",
+                child_session_id=child_id,
+                status=outcome.status,
+            )
         remaining -= slice_seconds
 
 

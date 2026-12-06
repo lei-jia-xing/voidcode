@@ -27,7 +27,7 @@
   - `PluginServices.set_overlay` / `OverlayState` 从纯布尔 `read-only` 扩展为支持声明可选 `model` 与 `reasoning_effort` 的只读叠加契约（保持 `tier="read-only"` 只收紧不提权，owner 隔离不变，不把配置结构漏进 SDK/Core）。
 - [x] **区隔上下文贡献的缓存位置语义。**
   - 为 `ContextContribution`（`sdk/hooks.py`）区分稳定的静态系统前缀与每轮可变动态上下文，避免插件动态内容被归类为对话顶层 `system` 前缀。
-- [ ] **向工具 Hook 合约透传取消信号。**
+- [x] **向工具 Hook 合约透传取消信号。**
   - 在 `ToolHooks` / 生命周期回调及运行边界补充 `abort_signal` 传递约定，确保用户或所有者取消运行不被长达数百秒的外部 hook 命令卡死。
 - [ ] **收紧持状态插件校验与 `compaction` 统计暴露契约。**
   - 梳理 `StateSchema` 插件对 `prepare_deactivate` 的必需契约；补齐 `compaction` 预裁剪/机械压缩节省与分片占用结构的类型化视图/查询结果形状，供 `/context` 等前端直接消费。

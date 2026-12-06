@@ -16,6 +16,7 @@ from voidcode.sdk.hooks import (
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import (
     BackgroundActionStatus,
     ContextContributionFailed,
@@ -80,6 +81,7 @@ class PluginLifecycle(PluginFacts):
         status: Literal["completed", "failed", "interrupted", ""] = "",
         error: str | None = None,
         readonly: bool = True,
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         """Notify one owner's lifecycle hook; returns its note (never a decision)."""
         entry = self._lifecycle_hooks.get(f"{owner}\0{kind}")
@@ -95,7 +97,14 @@ class PluginLifecycle(PluginFacts):
             error=error if isinstance(error, str) and error else None,
         )
         lease = self._open_lease(
-            owner=owner, session_id=session_id, run_id=run_id, invocation_id=uuid4().hex, readonly=readonly, actor="plugin", hook=True
+            owner=owner,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=uuid4().hex,
+            readonly=readonly,
+            actor="plugin",
+            hook=True,
+            abort_signal=abort_signal,
         )
         context = ToolContext(
             workspace=self.workspace,
@@ -105,6 +114,7 @@ class PluginLifecycle(PluginFacts):
             revision_id=self.revision_id,
             actor="plugin",
             logical_turn=logical_turn,
+            abort_signal=abort_signal,
         )
         services = RuntimeServices(self, lease)
         try:
@@ -128,6 +138,7 @@ class PluginLifecycle(PluginFacts):
         arguments: Mapping[str, object],
         readonly: bool,
         logical_turn: str = "",
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         """Ask one owner's pre-tool gate whether this call may run.
 
@@ -135,7 +146,14 @@ class PluginLifecycle(PluginFacts):
         rewrite the call, and a failure on this path is the caller's to treat as a refusal.
         """
         lease = self._open_lease(
-            owner=owner, session_id=session_id, run_id=run_id, invocation_id=uuid4().hex, readonly=readonly, actor="plugin", hook=True
+            owner=owner,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=uuid4().hex,
+            readonly=readonly,
+            actor="plugin",
+            hook=True,
+            abort_signal=abort_signal,
         )
         intent = ToolIntent(tool_name=tool_name, tool_call_id=tool_call_id, arguments=json_wire_object(arguments))
         context = ToolContext(
@@ -146,6 +164,7 @@ class PluginLifecycle(PluginFacts):
             revision_id=self.revision_id,
             actor="plugin",
             logical_turn=logical_turn,
+            abort_signal=abort_signal,
         )
         services = RuntimeServices(self, lease)
         try:
@@ -178,6 +197,7 @@ class PluginLifecycle(PluginFacts):
         readonly: bool,
         logical_turn: str = "",
         changes: tuple[Change, ...] = (),
+        abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         """Run one owner's post-tool hook inside the governed invocation.
 
@@ -186,7 +206,14 @@ class PluginLifecycle(PluginFacts):
         tool verdict this invocation already decided.
         """
         lease = self._open_lease(
-            owner=owner, session_id=session_id, run_id=run_id, invocation_id=uuid4().hex, readonly=readonly, actor="plugin", hook=True
+            owner=owner,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=uuid4().hex,
+            readonly=readonly,
+            actor="plugin",
+            hook=True,
+            abort_signal=abort_signal,
         )
         outcome = ToolOutcome(
             tool_name=tool_name,
@@ -204,6 +231,7 @@ class PluginLifecycle(PluginFacts):
             revision_id=self.revision_id,
             actor="plugin",
             logical_turn=logical_turn,
+            abort_signal=abort_signal,
         )
         services = RuntimeServices(self, lease)
         try:

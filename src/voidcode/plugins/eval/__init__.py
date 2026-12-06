@@ -265,6 +265,21 @@ def _read_frame(transport: ServiceProcessTransport) -> EvalWorkerFrame:
     return _decode_worker_frame(json.loads(data[:-1].decode("utf-8")))
 
 
+def _emit_eval_progress(context: ToolContext, namespace_key: str, text: str, *, stream: Literal["stdout", "stderr"] = "stdout") -> None:
+    emit = context.emit_tool_progress
+    if emit is None or not text:
+        return
+    emit(
+        {
+            "stream": stream,
+            "text": text[:4096],
+            "namespace_key": namespace_key,
+            **({"run_id": context.run_id} if context.run_id else {}),
+            **({"invocation_id": context.invocation_id} if context.invocation_id else {}),
+        }
+    )
+
+
 def _exchange(
     context: ToolContext,
     services: PluginServices,
@@ -295,14 +310,20 @@ def _exchange(
     outgoing = dict(request)
     if outgoing.get("op") == "run":
         outgoing["namespace"] = namespace
+        _emit_eval_progress(context, namespace_key, f"eval[{namespace_key}]: running cell\n")
     _write_frame(transport, outgoing)
     frame = _read_frame(transport)
     match frame:
         case EvalToolCallFrame(tool_name=tool_name, arguments=arguments, namespace=snapshot):
+            _emit_eval_progress(context, namespace_key, f"eval[{namespace_key}]: invoking {tool_name}\n")
             _replace_namespace(services, namespace_key, snapshot, decoded_state, state_version)
             receipt = services.invoke_tool(tool_name, arguments, expected_revision=context.revision_id)
             return _WorkerStep(frame, receipt)
         case EvalResultFrame(namespace=snapshot):
+            if frame.stdout:
+                _emit_eval_progress(context, namespace_key, frame.stdout, stream="stdout")
+            if frame.stderr:
+                _emit_eval_progress(context, namespace_key, frame.stderr, stream="stderr")
             _replace_namespace(services, namespace_key, snapshot, decoded_state, state_version)
             return _WorkerStep(frame, None)
         case EvalReadyFrame():

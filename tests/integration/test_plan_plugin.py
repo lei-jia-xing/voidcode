@@ -1,9 +1,4 @@
-"""End-to-end integration tests for the Plan plugin's restrictive overlay.
-
-Proves on the real core stack that entering plan mode hides and denies write-tier tools,
-contributes the verbatim plan instruction, survives a restart, and that leaving plan mode
-restores writes while a user-frozen read-only policy stays in force.
-"""
+"""End-to-end integration tests for the redesigned zero-compat /plan workflow."""
 
 from __future__ import annotations
 
@@ -13,19 +8,26 @@ import threading
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.storage.store import SequenceConflict
+from voidcode.core.storage.store import SequenceConflict, StateVersionConflict
 from voidcode.plugins.plan.plan_plugin import PLAN_MODE_INSTRUCTION
+from voidcode.sdk.client import ClientCapabilities, ClientCapability
+from voidcode.tui.chrome import resolve_chrome
+from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
+from voidcode.tui.styles import Styles
 
 _PLAN_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "plan"
-_WRITE_TOOL_PLUGIN_SOURCE = '''"""Test-only plugin exposing one write-tier tool."""
+_WRITE_TOOL_PLUGIN_SOURCE = '''"""Test-only plugin exposing one write-tier tool and one static system prefix."""
 
 from __future__ import annotations
 
+from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
 
@@ -40,11 +42,17 @@ class NotesWriteTool:
     )
 
     def invoke(self, call, *, context, services):
+        _ = (call, context, services)
         return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text="notes written"))
 
 
+def _static_context(_context, _services):
+    return ContextContribution(content="STATIC_WORKSPACE_PREFIX", role="system", cache_scope="static")
+
+
 def create_plugin(config):
-    return Plugin(tools=(NotesWriteTool(),))
+    _ = config
+    return Plugin(tools=(NotesWriteTool(),), context=_static_context)
 '''
 
 
@@ -62,27 +70,35 @@ def _core(
     read_only: bool = False,
     state_dir: Path | None = None,
     plan_enabled: bool = True,
+    roles: dict[str, str] | None = None,
+    providers_enabled: bool = True,
 ) -> Core:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     resolved_state = state_dir if state_dir is not None else tmp_path / "state"
     resolved_state.mkdir(parents=True, exist_ok=True)
     notes_root = _write_tool_plugin(workspace)
+    model_cfg: dict[str, object] = {"model": "openai/gpt-4o"}
+    if roles:
+        model_cfg["roles"] = dict(roles)
+    plugins_cfg: dict[str, object] = {
+        "files": {"enabled": False},
+        "plan": {"path": str(_PLAN_PLUGIN_ROOT), "enabled": plan_enabled},
+        "notes": {"path": str(notes_root)},
+    }
+    if not providers_enabled:
+        plugins_cfg["providers"] = {"enabled": False}
     config = {
         "schema_version": 1,
-        "model": {"model": "endpoint/test-model"},
+        "model": model_cfg,
         "policy": {"approval_mode": "ask", "read_only": read_only},
         "providers": {
-            "endpoint": {
+            "openai": {
                 "api_key": "loopback-test-key",
                 "base_url": f"http://127.0.0.1:{server.server_port}/v1",
             }
         },
-        "plugins": {
-            "files": {"enabled": False},
-            "plan": {"path": str(_PLAN_PLUGIN_ROOT), "enabled": plan_enabled},
-            "notes": {"path": str(notes_root)},
-        },
+        "plugins": plugins_cfg,
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
     core = register_core(open_core(workspace, state_dir=resolved_state))
@@ -105,154 +121,182 @@ def _tool_names(request: dict[str, object]) -> list[str]:
 
 
 def _text(request: dict[str, object]) -> str:
-    return json.dumps(request.get("messages"), ensure_ascii=False)
+    messages = request.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    return "\n".join(str(msg.get("content", "")) for msg in messages if isinstance(msg, dict))
 
 
-def _seed_legacy_plan_state(state_dir: Path, session_id: str, revision_id: str) -> None:
-    with sqlite3.connect(state_dir / "voidcode.db") as connection:
-        connection.execute(
-            """
-            INSERT OR REPLACE INTO plugin_state
-                (scope, scope_key, owner, version, schema_version, revision_id, payload_json, updated_at)
-            VALUES ('session', ?, 'plan', 1, 1, ?, ?, 0)
-            """,
-            (session_id, revision_id, json.dumps({"schema_version": 99, "active": "not-a-boolean"})),
-        )
-
-
-def test_plan_mode_hides_and_denies_write_tools_until_plan_off(tmp_path: Path) -> None:
+def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for env_key in ("OPENAI_API_KEY", "ENDPOINT_API_KEY", "ENDPOINT_BASE_URL"):
+        monkeypatch.delenv(env_key, raising=False)
     replies: list[dict[str, object]] = [
+        # Turn 1: baseline default model
+        openai_response(message={"role": "assistant", "content": "baseline"}, finish="stop"),
+        # Turn 2: inside /plan (uses plan role model) -> invokes plan_draft tool (SESSION effect, allowed!)
         openai_response(
-            message={"role": "assistant", "content": "planned"},
-            finish="stop",
-            usage={"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-draft-1",
+                        "type": "function",
+                        "function": {
+                            "name": "plan_draft",
+                            "arguments": json.dumps(
+                                {
+                                    "goal": "Ship zero-compat plan workflow",
+                                    "steps": ["Wire role model overlay", "Hand off approved steps"],
+                                    "files": ["src/plan.py"],
+                                    "checks": ["uv run pytest tests/integration/test_plan_plugin.py"],
+                                }
+                            ),
+                        },
+                    }
+                ],
+            },
+            finish="tool_calls",
         ),
-        openai_response(
-            message={"role": "assistant", "content": "wrote nothing"},
-            finish="stop",
-            usage={"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
-        ),
-        openai_response(
-            message={"role": "assistant", "content": "plain turn"},
-            finish="stop",
-            usage={"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
-        ),
+        # Turn 2b: assistant summarizes draft after plan_draft tool completes
+        openai_response(message={"role": "assistant", "content": "Drafted plan for your approval."}, finish="stop"),
+        # Turn 3: after /plan approve -> restored to default implementation model, executes notes_write -> completes
+        openai_response(message={"role": "assistant", "content": "Implemented plan cleanly."}, finish="stop"),
+        # Turn 4: after execution run completed -> approved handoff consumed cleanly!
+        openai_response(message={"role": "assistant", "content": "Follow-up turn."}, finish="stop"),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server)
+        core = _core(tmp_path, server, roles={"plan": "openai/gpt-5.4", "slow": "openai/gpt-5"})
         session_id = core.create_session().session_id
 
-        # Baseline: the write-tier tool is advertised and the plan instruction is absent.
+        # Baseline turn uses default model, sees notes_write, static prefix only.
         assert core.run("hi", session_id=session_id).status == "completed"
-        assert "notes_write" in _tool_names(server.requests[0])
-        assert PLAN_MODE_INSTRUCTION not in _text(server.requests[0])
+        req0 = server.requests[0]
+        assert req0["model"] == "gpt-4o"
+        assert "notes_write" in _tool_names(req0)
+        assert req0["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert PLAN_MODE_INSTRUCTION not in _text(req0)
 
-        # Enter plan mode: the overlay hides the write tool and contributes the instruction.
-        assert core.overlay_active(session_id, "plan") is False
-        entered = _invoke(core, session_id, "plan", {})
-        assert entered.status == "ok"
-        assert entered.data == {"active": True, "changed": True}
+        # Enter /plan with focus: routes to [model.roles].plan & sets PLAN statusline view.
+        entered = _invoke(core, session_id, "plan", {"focus": "Clean plan UX"})
+        assert entered.status == "ok" and entered.data is not None
+        assert entered.data["model"] == "openai/gpt-5.4"
         assert core.overlay_active(session_id, "plan") is True
         assert core.session_read_only(session_id) is True
-        assert _invoke(core, session_id, "plan.status", {}).output == "Plan mode: active"
 
+        views = core.plugin_views(session_id).views
+        status_view = next(v for v in views if v.owner == "plan" and v.name == "status")
+        assert status_view.live is True and status_view.placement == "statusline"
+        assert status_view.data["label"] == "PLAN" and status_view.data["value"] == "openai/gpt-5.4"
+
+        # Statusline renders "PLAN: openai/gpt-5.4" even on classic style without hardcoding plan plugin.
+        class _StubClient:
+            capabilities = ClientCapabilities(frozenset({ClientCapability.EMBEDDED}))
+
+        row = render_statusline_row(
+            StatuslineSnapshot(
+                chrome=resolve_chrome(),
+                upgrade=None,
+                client=_StubClient(),  # type: ignore[arg-type]
+                session_id=session_id,
+                show_session=False,
+                catalog_revision="rev-1",
+                latest_input_tokens=None,
+                cumulative_input_tokens=0,
+                cumulative_output_tokens=0,
+                run_active=False,
+                gate_open=False,
+                shell_input=False,
+                live_views=views,
+            ),
+            width=120,
+            styles=Styles(),
+        )
+        assert "PLAN: openai/gpt-5.4" in row
+
+        # Run turn in plan mode: uses gpt-5.4, hides notes_write, allows plan_draft, preserves static prefix!
         assert core.run("plan it", session_id=session_id).status == "completed"
-        assert "notes_write" not in _tool_names(server.requests[1])
-        assert PLAN_MODE_INSTRUCTION in _text(server.requests[1])
+        req1 = server.requests[1]
+        assert req1["model"] == "gpt-5.4"
+        assert "notes_write" not in _tool_names(req1)
+        assert "plan_draft" in _tool_names(req1)
+        assert req1["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert PLAN_MODE_INSTRUCTION in _text(req1)
+        assert "Clean plan UX" in _text(req1)
 
-        # The overlay survives a restart: still hidden, still instructed.
+        # Restart Core cleanly: overlay + structured plan draft survive restart!
         core.close()
         discard_core(core)
-        reopened = _core(tmp_path, server, state_dir=tmp_path / "state")
-        assert _invoke(reopened, session_id, "plan.status", {}).output == "Plan mode: active"
-        assert reopened.run("still planning", session_id=session_id).status == "completed"
-        assert "notes_write" not in _tool_names(server.requests[2])
-        assert PLAN_MODE_INSTRUCTION in _text(server.requests[2])
+        reopened = _core(
+            tmp_path,
+            server,
+            state_dir=tmp_path / "state",
+            roles={"plan": "openai/gpt-5.4", "slow": "openai/gpt-5"},
+        )
+        review = _invoke(reopened, session_id, "plan", {})
+        assert review.status == "ok" and review.presentation is not None
+        assert "Ship zero-compat plan workflow" in str(review.output)
 
-        # Leaving plan mode revokes only this owner's overlay.
-        left = _invoke(reopened, session_id, "plan.off", {})
-        assert left.status == "ok"
-        assert left.data == {"active": False, "changed": True}
+        # Approve plan: clears overlay (restores default model gpt-4o) and injects [Approved Implementation Plan].
+        approved = _invoke(reopened, session_id, "plan.approve", {"note": "Ship it"})
+        assert approved.status == "ok" and approved.data is not None
+        assert approved.data["approved"] is True
         assert reopened.overlay_active(session_id, "plan") is False
         assert reopened.session_read_only(session_id) is False
-        assert _invoke(reopened, session_id, "plan.status", {}).output == "Plan mode: inactive"
 
-        replies.append(
-            openai_response(
-                message={"role": "assistant", "content": "back to normal"},
-                finish="stop",
-                usage={"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
-            )
-        )
-        assert reopened.run("normal again", session_id=session_id).status == "completed"
-        assert "notes_write" in _tool_names(server.requests[3])
-        assert PLAN_MODE_INSTRUCTION not in _text(server.requests[3])
+        assert reopened.run("execute plan", session_id=session_id).status == "completed"
+        req_exec = server.requests[-1]
+        assert req_exec["model"] == "gpt-4o"
+        assert "notes_write" in _tool_names(req_exec)
+        assert req_exec["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert "[Approved Implementation Plan" in _text(req_exec)
+        assert "Wire role model overlay" in _text(req_exec)
+        assert "Ship it" in _text(req_exec)
 
-        offline = _invoke(reopened, session_id, "plan.off", {})
-        assert offline.data == {"active": False, "changed": False}
+        # Next run after completed execution no longer injects the consumed handoff.
+        assert reopened.run("next task", session_id=session_id).status == "completed"
+        req_next = server.requests[-1]
+        assert "[Approved Implementation Plan" not in _text(req_next)
 
 
-def test_plan_off_never_lifts_a_user_frozen_read_only(tmp_path: Path) -> None:
+def test_plan_off_never_lifts_frozen_read_only_and_clears_handoff(tmp_path: Path) -> None:
     replies = [
-        openai_response(
-            message={"role": "assistant", "content": "read-only turn"},
-            finish="stop",
-            usage={"prompt_tokens": 15, "completion_tokens": 4, "total_tokens": 19},
-        )
+        openai_response(message={"role": "assistant", "content": "read-only turn"}, finish="stop"),
     ]
     with loopback_server(replies) as server:
         core = _core(tmp_path, server, read_only=True)
         session_id = core.create_session().session_id
-        assert _invoke(core, session_id, "plan", {}).status == "ok"
+        assert _invoke(core, session_id, "plan", {"focus": "investigate"}).status == "ok"
         off = _invoke(core, session_id, "plan.off", {})
         assert off.status == "ok"
-        assert "still read-only for another reason" in off.output
-        status = _invoke(core, session_id, "plan.status", {})
-        assert status.output == "Plan mode: inactive\nThe session is still read-only for another reason (frozen policy or another owner's overlay)."
-        assert status.data == {"active": False, "read_only": True}
+        assert off.data == {"active": False, "changed": True, "read_only": True}
+        assert "still read-only for another reason" in str(off.output)
         assert core.overlay_active(session_id, "plan") is False
         assert core.session_read_only(session_id) is True
         assert core.run("still frozen", session_id=session_id).status == "completed"
-        assert "notes_write" not in _tool_names(server.requests[0]), "the frozen policy outlives the plan overlay"
+        assert "notes_write" not in _tool_names(server.requests[0])
 
 
-def test_plan_ignores_absent_and_malformed_legacy_state(tmp_path: Path) -> None:
+def test_plan_malformed_persisted_state_is_refused_on_open_or_reload(tmp_path: Path) -> None:
     with loopback_server([]) as server:
         core = _core(tmp_path, server)
         session_id = core.create_session().session_id
-
-        # Absent state is the normal first-run case: plan mode is simply inactive.
-        status = _invoke(core, session_id, "plan.status", {})
-        assert status.output == "Plan mode: inactive"
-        assert status.data == {"active": False, "read_only": False}
-
-        # A row from the old stateful plan plugin is deliberately unreadable by the new
-        # implementation. It must not block status, entry, context, or revocation.
-        _seed_legacy_plan_state(tmp_path / "state", session_id, core.revision_id)
-        assert _invoke(core, session_id, "plan.status", {}).output == "Plan mode: inactive"
-        assert _invoke(core, session_id, "plan", {}).data["changed"] is True
-        assert core.overlay_active(session_id, "plan") is True
-        contributions = core.plugin_runtime.contribute_context(session_id)
-        assert any(PLAN_MODE_INSTRUCTION in str(item.get("content", "")) for item in contributions)
-        assert _invoke(core, session_id, "plan.off", {}).data["changed"] is True
-        assert core.overlay_active(session_id, "plan") is False
-
+        revision_id = core.revision_id
         core.close()
         discard_core(core)
-        reopened = _core(tmp_path, server, state_dir=tmp_path / "state")
-        assert _invoke(reopened, session_id, "plan.status", {}).output == "Plan mode: inactive"
-        assert _invoke(reopened, session_id, "plan", {}).status == "ok"
-        assert reopened.overlay_active(session_id, "plan") is True
 
-        # The legacy row also must not block dropping the owner and deleting its overlay.
-        config_path = tmp_path / "workspace" / "voidcode.toml"
-        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        config["plugins"]["plan"]["enabled"] = False
-        config_path.write_text(dumps_toml(config), encoding="utf-8")
-        switched = _invoke(reopened, session_id, "reload", {})
-        assert switched.status == "ok", switched.error
-        assert reopened.overlay_active(session_id, "plan") is False
-        assert reopened.session_read_only(session_id) is False
+        with sqlite3.connect(tmp_path / "state" / "voidcode.db") as connection:
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO plugin_state
+                    (scope, scope_key, owner, version, schema_version, revision_id, payload_json, updated_at)
+                VALUES ('session', ?, 'plan', 1, 1, ?, ?, 0)
+                """,
+                (session_id, revision_id, json.dumps({"schema_version": 99, "active": "not-a-boolean"})),
+            )
+
+        with pytest.raises(ValueError, match="declared state schema"):
+            _core(tmp_path, server, state_dir=tmp_path / "state")
 
 
 def test_concurrent_plan_enter_and_off_keep_overlay_status_and_enforcement_in_sync(tmp_path: Path) -> None:
@@ -268,13 +312,12 @@ def test_concurrent_plan_enter_and_off_keep_overlay_status_and_enforcement_in_sy
                 for _ in range(20):
                     try:
                         result = _invoke(core, session_id, name, {})
-                    except SequenceConflict:
-                        # Concurrent client commands can lose the generic event-sequence CAS;
-                        # the overlay mutation itself is still last-writer and is the truth.
+                    except SequenceConflict, StateVersionConflict:
                         continue
-                    if result.status != "ok" and "SequenceConflict" not in str(result.error):
+                    err = str(result.error or "")
+                    if result.status != "ok" and not any(tok in err for tok in ("SequenceConflict", "StateVersionConflict", "state CAS conflict")):
                         failures.append(f"{name}: {result.error}")
-            except Exception as exc:  # pragma: no cover - surfaced through failures
+            except Exception as exc:  # pragma: no cover
                 failures.append(f"{name}: {type(exc).__name__}: {exc}")
 
         threads = [threading.Thread(target=worker, args=(name,)) for name in ("plan", "plan.off")]
@@ -286,19 +329,19 @@ def test_concurrent_plan_enter_and_off_keep_overlay_status_and_enforcement_in_sy
         assert failures == []
 
         active = core.overlay_active(session_id, "plan")
-        status = _invoke(core, session_id, "plan.status", {})
-        assert status.data == {"active": active, "read_only": active}
         assert core.session_read_only(session_id) is active
         assert (core.store.session_overlays(session_id) == ("read-only",)) is active
+        status_view = next(v for v in core.plugin_views(session_id).views if v.owner == "plan" and v.name == "status")
+        assert status_view.live is active
         contributions = core.plugin_runtime.contribute_context(session_id)
         assert (any(PLAN_MODE_INSTRUCTION in str(item.get("content", "")) for item in contributions)) is active
 
 
-def test_disabling_plan_revokes_only_its_overlay(tmp_path: Path) -> None:
+def test_disabling_plan_revokes_only_its_overlay_and_runs_prepare_deactivate(tmp_path: Path) -> None:
     with loopback_server([]) as server:
         core = _core(tmp_path, server)
         session_id = core.create_session().session_id
-        assert _invoke(core, session_id, "plan", {}).status == "ok"
+        assert _invoke(core, session_id, "plan", {"focus": "clean me"}).status == "ok"
         assert core.overlay_active(session_id, "plan") is True
         core.store.set_session_overlay(session_id, "other-owner")
 
@@ -313,5 +356,7 @@ def test_disabling_plan_revokes_only_its_overlay(tmp_path: Path) -> None:
         assert core.overlay_active(session_id, "other-owner") is True
         assert core.session_read_only(session_id) is True
         assert "plan" not in {command.name.split(".")[0] for command in core.command_catalog().commands}
+        state_row = core.store.plugin_state("session", session_id, "plan")
+        assert state_row is None or state_row[0] in (None, {})
         core.store.clear_session_overlay(session_id, "other-owner")
         assert core.session_read_only(session_id) is False

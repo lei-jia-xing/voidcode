@@ -29,7 +29,7 @@ from voidcode.sdk.tools import (
 
 from .args import BatchArgsModel, TaskArgsModel, WaitArgsModel, _BatchItem, _merge_batch_prompt, _model_args
 from .bodies import BatchBody, TaskBody, WaitBody, _batch_body, _BatchChild, _failure, _spawn_body, _stopped_failure
-from .child import _is_reportable_current, _join_child_abortable, _parent_stopped, _spawn_child
+from .child import _is_reportable_current, _join_child_abortable, _parent_stopped, _spawn_child, emit_progress_note
 from .constants import (
     _BATCH_OPERATIONS,
     _TASK_OPERATIONS,
@@ -1015,6 +1015,7 @@ def _poll_wait_processes(
             snap, still_running = _read_process_snapshot(pid, services=services, fetch_preview=timed_out_now)
             if not still_running or timed_out_now:
                 settled[pid] = snap
+                emit_progress_note(context, f"proc://{pid}: {snap.get('status')}\n", status=str(snap.get("status") or ""))
             else:
                 remaining_ids.append(pid)
 

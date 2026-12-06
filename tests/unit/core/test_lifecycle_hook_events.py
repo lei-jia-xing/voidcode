@@ -33,6 +33,11 @@ class _Snapshot:
 class _Host:
     policy_read_only = False
     approval_mode = "yolo"
+    default_abort = None
+
+    def active_abort(self, session_id: str) -> None:
+        _ = session_id
+        return None
 
     def __init__(self) -> None:
         self.committed: list[StoredEvent] = []
