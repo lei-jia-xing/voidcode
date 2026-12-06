@@ -15,6 +15,7 @@ from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithd
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
+from ...sdk.trace import SessionTraceReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
@@ -322,6 +323,24 @@ class CoreSessions(CoreLifecycle):
     ) -> SessionUsageReport:
         seq = 0 if since_sequence is None else since_sequence
         return self._get_session_usage(session_id, since_sequence=seq, session=session)
+
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport:
+        """Project immutable session events into a hierarchical Span tree and truncation metrics."""
+        self.ensure_open()
+        session = self.session(session_id)
+        return self._trace.report(
+            session,
+            since_sequence=since_sequence,
+            until_sequence=until_sequence,
+            include_children=include_children,
+        )
 
     def list_followups(self, session_id: str) -> FollowupListReceipt:
         """List pending user follow-ups for one session in FIFO order."""

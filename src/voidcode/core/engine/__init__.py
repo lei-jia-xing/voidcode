@@ -32,6 +32,7 @@ from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..storage.store import DATABASE_FILENAME, SqliteStore
+from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ._activation import CoreActivation
 from ._background import CoreBackground
@@ -151,6 +152,7 @@ class Core(
             self.store = SqliteStore(state_dir / DATABASE_FILENAME)
             self._delegation.attach_store(self.store)
             self._activation = ActivationCoordinator(self)
+            self._trace = TraceProjector(self.store)
             self._usage = UsageProjector(self.store)
             self._projection = ResultProjector(self._artifacts)
             self._context_projection = ContextProjector(self)

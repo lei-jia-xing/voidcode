@@ -43,6 +43,7 @@ from voidcode.sdk.client import (
     SessionClient,
     SessionFrame,
     SessionRow,
+    SessionTraceReport,
     SessionUsageReport,
     StreamCancellation,
     ViewsSnapshot,
@@ -384,6 +385,26 @@ class CoreRpcClient(SessionClient):
                     "session_id": session_id,
                     "since_sequence": since_sequence,
                     "until_sequence": until_sequence,
+                },
+            )
+        )
+
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport:
+        return SessionTraceReport.from_payload(
+            self._call(
+                "session.trace",
+                {
+                    "session_id": session_id,
+                    "since_sequence": since_sequence,
+                    "until_sequence": until_sequence,
+                    "include_children": include_children,
                 },
             )
         )

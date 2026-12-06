@@ -42,6 +42,7 @@ from voidcode.sdk.client import (
     SessionClient,
     SessionFrame,
     SessionRow,
+    SessionTraceReport,
     SessionUsageReport,
     StreamCancellation,
     StreamEvent,
@@ -334,6 +335,24 @@ class CoreLocalClient(SessionClient):
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
         self._validated(session_id)
         return self._call(lambda: self._core.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence))
+
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport:
+        self._validated(session_id)
+        return self._call(
+            lambda: self._core.trace(
+                session_id,
+                since_sequence=since_sequence,
+                until_sequence=until_sequence,
+                include_children=include_children,
+            )
+        )
 
     def cancel(self, session_id: str) -> CancelReceipt:
         self._validated(session_id)

@@ -277,6 +277,7 @@ from .tools import (
     is_read_tier,
     tool_input_validation_failure,
 )
+from .trace import SessionTraceReport, TraceSpan, TraceSpanKind, TraceSpanStatus, TruncationMetrics
 from .transcript import (
     ContextHistory,
     ContextRecord,
@@ -539,6 +540,7 @@ __all__ = [
     "SessionClient",
     "SessionInfo",
     "SessionRow",
+    "SessionTraceReport",
     "SessionUsageReport",
     "SessionFrame",
     "StateSchema",
@@ -585,7 +587,11 @@ __all__ = [
     "ToolReplayPolicy",
     "ToolResult",
     "ToolSuccess",
+    "TraceSpan",
+    "TraceSpanKind",
+    "TraceSpanStatus",
     "TranscriptChild",
+    "TruncationMetrics",
     "TranscriptContent",
     "TranscriptDispatch",
     "TranscriptEntry",

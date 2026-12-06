@@ -266,6 +266,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     intent_seq = next(ev.sequence for ev in intent_events if ev.event_type == EventType.PROVIDER_INTENT)
 
                     t0 = time.monotonic()
+                    first_token_ms: list[int] = []
                     try:
                         if dispatch_snapshot.plugin_runtime.provider_supports_streaming(provider_name):
                             turn = self.stream_provider_turn(
@@ -275,6 +276,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                                 provider_name=provider_name,
                                 dispatch_id=dispatch_id,
                                 dispatch_sequence=intent_seq,
+                                first_token_ms=first_token_ms,
                             )
                         else:
                             turn = dispatch_snapshot.plugin_runtime.propose_turn(request, provider=provider_name)
@@ -347,6 +349,8 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         "model": model_name,
                         "tool_catalog_digest": execution.effective_tools_digest,
                     }
+                    if first_token_ms:
+                        model_turn_payload["ttft_ms"] = first_token_ms[0]
                     if effective_abort.cancelled and turn.done_reason == "cancelled":
                         # A provider may acknowledge cancellation with a typed result
                         # instead of raising. Preserve its measured result/usage, then

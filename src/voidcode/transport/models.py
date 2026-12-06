@@ -160,6 +160,12 @@ class UsageParams(SessionParams):
     until_sequence: int | None = Field(default=None, ge=0)
 
 
+class TraceParams(SessionParams):
+    since_sequence: int = Field(default=0, ge=0)
+    until_sequence: int | None = Field(default=None, ge=0)
+    include_children: bool = True
+
+
 class TranscriptParams(SessionParams):
     after_sequence: int = Field(default=0, ge=0)
     limit: int = Field(default=100, ge=1, le=1000)

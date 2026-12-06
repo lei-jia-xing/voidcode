@@ -35,6 +35,7 @@ from ...sdk.services import (
     StructuredModelResult,
 )
 from ...sdk.tools import ToolCall, ToolFailure
+from ...sdk.trace import SessionTraceReport
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
@@ -73,6 +74,7 @@ from ..storage.store import (
     StoreConflict,
     StoredEvent,
 )
+from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ._capability import _Snapshot
 from .command_runtime import CommandRuntime
@@ -116,6 +118,7 @@ class CoreLifecycle(ABC):
     _artifacts: ArtifactStore
     _lease_fd: int
     _activation: ActivationCoordinator
+    _trace: TraceProjector
     _usage: UsageProjector
     _projection: ResultProjector
     _context_projection: ContextProjector
@@ -837,6 +840,16 @@ class CoreLifecycle(ABC):
 
     @abstractmethod
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
+
+    @abstractmethod
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport: ...
 
     @abstractmethod
     def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]: ...

@@ -10,8 +10,8 @@
   - [x] bare CLI 交互式启动异常已改为向 stderr 打印明文错误，不再输出裸 JSON（已确认 TUI 亦不添加 `/setup` 与 `/doctor`）。
 - [x] **支持声明式模型角色路由（`[model.roles]`：`smol`/`slow`/`plan`/`compaction`/`judge`）。**
   - 在 `config.py` 严格解析可选 `[model.roles]` 映射并 Fail-closed 校验；经只读查询向 `compaction`/`btw`/`find`/`review` 暴露目标模型，不将产品配置漏入 `core/`。
-- [ ] **仅追加事件的纯投影观测（`session.trace` Span 树与截断重读率）。**
-  - 直接从现有 `session_events` 投影父子 Span/TTFT 与截断恢复频率并暴露只读 RPC 查询，不新增二级数据库。
+- [x] **仅追加事件的纯投影观测（`session.trace` Span 树与截断重读率）。**
+  - 直接从现有 `session_events` 投影父子 Span/TTFT 与截断恢复频率并暴露只读 RPC 查询（`session.trace` / `CoreLocalClient.trace` / `CoreRpcClient.trace` / `voidcode trace`），不新增二级数据库。
 
 ## P1：整仓可维护性重构
 

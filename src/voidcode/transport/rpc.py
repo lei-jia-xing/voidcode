@@ -29,6 +29,7 @@ from voidcode.sdk.commands import CommandCatalog, CommandInputSnapshot, CommandR
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import SessionUsageReport
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.transcript import ContextHistoryWire, TranscriptPageWire, encode_context_history, encode_transcript_page
 from voidcode.sdk.views import ViewsSnapshot
 
@@ -147,6 +148,16 @@ METHODS: dict[str, RpcMethod] = {
         m.UsageParams,
         SessionUsageReport,
         lambda c, p: c.usage(p.session_id, since_sequence=p.since_sequence, until_sequence=p.until_sequence).as_payload(),
+    ),
+    "session.trace": RpcMethod(
+        m.TraceParams,
+        SessionTraceReport,
+        lambda c, p: c.trace(
+            p.session_id,
+            since_sequence=p.since_sequence,
+            until_sequence=p.until_sequence,
+            include_children=p.include_children,
+        ).as_payload(),
     ),
     "session.transcript": RpcMethod(
         m.TranscriptParams,

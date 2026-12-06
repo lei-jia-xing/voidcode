@@ -198,6 +198,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     usage.add_argument("session_id", metavar="SESSION", help="Session to report on")
     usage.add_argument("--since-sequence", type=int, default=0, metavar="SEQ", help="First event sequence to include (default: 0)")
     usage.add_argument("--until-sequence", type=int, default=None, metavar="SEQ", help="Last event sequence to include")
+    trace_cmd = commands.add_parser(
+        "trace",
+        help="Print the session span/TTFT and truncation trace report as JSON",
+        description="Project session_events into a hierarchical Span tree with TTFT and truncation re-read metrics.",
+    )
+    trace_cmd.add_argument("session_id", metavar="SESSION", help="Session to trace")
+    trace_cmd.add_argument("--since-sequence", type=int, default=0, metavar="SEQ", help="First event sequence to include (default: 0)")
+    trace_cmd.add_argument("--until-sequence", type=int, default=None, metavar="SEQ", help="Last event sequence to include")
+    trace_cmd.add_argument("--no-children", action="store_true", help="Exclude delegated child session spans")
     commands.add_parser(
         "catalog", help="Print the admitted command catalog as JSON", description="Print the admitted command catalog and its revision as JSON."
     )
@@ -634,6 +643,15 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         return 0
     if args.command == "usage":
         report = core.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
+        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
+        return 0
+    if args.command == "trace":
+        report = core.trace(
+            args.session_id,
+            since_sequence=args.since_sequence,
+            until_sequence=args.until_sequence,
+            include_children=not args.no_children,
+        )
         print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
     raise AssertionError(f"unhandled command: {args.command}")

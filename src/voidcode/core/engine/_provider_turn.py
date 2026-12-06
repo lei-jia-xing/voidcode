@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -105,6 +106,7 @@ class TurnStreamMixin(TurnDriverState):
         provider_name: str,
         dispatch_id: str,
         dispatch_sequence: int,
+        first_token_ms: list[int] | None = None,
     ) -> ProviderTurnResult:
         """Aggregate one provider stream into propose_turn's turn shape, with progress.
 
@@ -124,10 +126,19 @@ class TurnStreamMixin(TurnDriverState):
             finish_reason_reported = False
             saw_done = False
             bytes_flowed = False
+            stream_t0 = time.monotonic()
+
+            def _mark_first_byte(started: float = stream_t0) -> None:
+                nonlocal bytes_flowed
+                if not bytes_flowed:
+                    bytes_flowed = True
+                    if first_token_ms is not None and not first_token_ms:
+                        first_token_ms.append(max(0, int((time.monotonic() - started) * 1000)))
+
             try:
                 for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
                     if event.kind == "delta" and event.text:
-                        bytes_flowed = True
+                        _mark_first_byte()
                         if event.channel == "reasoning":
                             reasoning_parts.append(event.text)
                             self._host.report_provider_progress(
@@ -159,9 +170,9 @@ class TurnStreamMixin(TurnDriverState):
                         }
                     elif event.kind == "tool_call_delta":
                         if event.arguments_delta:
-                            bytes_flowed = True
+                            _mark_first_byte()
                     elif event.kind == "tool_call_end":
-                        bytes_flowed = True
+                        _mark_first_byte()
                         ordinal = event.tool_call_ordinal if event.tool_call_ordinal is not None else len(calls)
                         entry = calls.setdefault(ordinal, {})
                         if event.tool_call_id is not None:
@@ -170,7 +181,7 @@ class TurnStreamMixin(TurnDriverState):
                             entry["tool_name"] = event.tool_name
                         entry["arguments"] = dict(event.parsed_arguments or {})
                     elif event.kind == "content" and event.channel == "tool" and event.text:
-                        bytes_flowed = True
+                        _mark_first_byte()
                         contents.append(event.text)
                     elif event.kind == "error":
                         raise ProviderExecutionError(

@@ -22,6 +22,7 @@ from .hooks import StopCause
 from .json_values import json_wire_object, own_json_object
 from .provider import ImageAttachment
 from .services import ArtifactPage, ArtifactReference, BudgetExhaustion, ContinuationResult, SessionUsageReport
+from .trace import SessionTraceReport, TraceSpan, TraceSpanKind, TraceSpanStatus, TruncationMetrics
 from .transcript import ContextHistory, TranscriptEntry, TranscriptEntryWire, TranscriptPage
 from .views import ViewsSnapshot
 
@@ -948,6 +949,15 @@ class SessionClient(Protocol):
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
 
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport: ...
+
     def cancel(self, session_id: str) -> CancelReceipt: ...
 
     def list_followups(self, session_id: str) -> FollowupListReceipt: ...
@@ -996,10 +1006,15 @@ __all__ = [
     "RunSpec",
     "SessionClient",
     "SessionRow",
+    "SessionTraceReport",
     "SessionFrame",
     "SessionFrameWire",
     "StreamCancellation",
     "StreamEvent",
     "StreamEventWire",
+    "TraceSpan",
+    "TraceSpanKind",
+    "TraceSpanStatus",
+    "TruncationMetrics",
     "parse_session_frame",
 ]

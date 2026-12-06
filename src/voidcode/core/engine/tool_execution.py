@@ -354,6 +354,7 @@ class ToolExecutionManager:
                 origin_readonly=origin_readonly,
                 background_action_id=cursor.deferred_action_id,
             )
+            t0 = time.monotonic()
             try:
                 if effective.tool is None:
                     raise ValueError("effective tool has no plugin runtime binding")
@@ -366,6 +367,7 @@ class ToolExecutionManager:
                     readonly=origin_readonly,
                     workspace_override=workspace_override,
                 )
+                elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = outcome.result
                 staged_state = outcome.staged_state
                 staged_events = outcome.staged_events
@@ -392,6 +394,7 @@ class ToolExecutionManager:
                     return self._host.stop(execution, str(exc), stop_cause=effective_abort.stop_cause or "user_stop")
                 return self._host.stop(execution, str(exc), stop_cause="error")
             except Exception as exc:
+                elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = ToolFailure(call.tool_name, f"tool failed: {type(exc).__name__}: {exc}")
                 staged_state = ()
                 staged_events = ()
@@ -428,6 +431,7 @@ class ToolExecutionManager:
                         staged_receipts=staged_receipts,
                         staged_wakeups=staged_wakeups,
                         staged_wakeup_cancels=staged_wakeup_cancels,
+                        elapsed_ms=elapsed_ms,
                     )
                 return self._host.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
@@ -455,6 +459,7 @@ class ToolExecutionManager:
                 staged_receipts=staged_receipts,
                 staged_wakeups=staged_wakeups,
                 staged_wakeup_cancels=staged_wakeup_cancels,
+                elapsed_ms=elapsed_ms,
             )
             if child_pub is not None and child_pub.finish_run and not isinstance(result, ToolFailure):
                 execution.cursor.abandon_batch = True
@@ -522,11 +527,12 @@ class ToolExecutionManager:
                 c: ToolCall,
                 binding: EffectiveTool,
                 ctx: ToolContext,
-            ) -> ToolInvocationOutcome | ToolSuspension | Exception:
+            ) -> tuple[ToolInvocationOutcome | ToolSuspension | Exception, int]:
+                started = time.monotonic()
                 try:
                     if binding.tool is None:
                         raise ValueError("effective tool has no plugin runtime binding")
-                    return snapshot.plugin_runtime.invoke_resolved(
+                    result_val = snapshot.plugin_runtime.invoke_resolved(
                         c,
                         tool=binding.tool,
                         owner=binding.owner,
@@ -535,15 +541,16 @@ class ToolExecutionManager:
                         readonly=True,
                         workspace_override=workspace_override,
                     )
+                    return result_val, max(0, int((time.monotonic() - started) * 1000))
                 except (ToolSuspension, Exception) as exc:
-                    return exc
+                    return exc, max(0, int((time.monotonic() - started) * 1000))
 
             max_workers = min(len(prepared), 8)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [executor.submit(_run_worker, c, binding, ctx) for c, binding, _, ctx in prepared]
                 outcomes = [f.result() for f in futures]
 
-            for (call, effective, invocation_id, _context), outcome in zip(prepared, outcomes, strict=True):
+            for (call, effective, invocation_id, _context), (outcome, worker_elapsed_ms) in zip(prepared, outcomes, strict=True):
                 if effective_abort.cancelled:
                     return self._host.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
 
@@ -608,6 +615,7 @@ class ToolExecutionManager:
                     staged_receipts=staged_receipts,
                     staged_wakeups=staged_wakeups,
                     staged_wakeup_cancels=staged_wakeup_cancels,
+                    elapsed_ms=worker_elapsed_ms,
                 )
 
                 claim_id = execution.cursor.continuation_id
@@ -874,6 +882,7 @@ class ToolExecutionManager:
         enforce_pin: bool = False,
         prefix_events: tuple[EventDraft, ...] = (),
         ask_answer_guard: str | None = None,
+        elapsed_ms: int | None = None,
     ) -> None:
         """Report tool completion, observation merges, projection, and commit."""
         result = _merge_result_changes(result, staged_observations)
@@ -986,6 +995,8 @@ class ToolExecutionManager:
                     payload["budget_exhaustion"] = asdict(budget_exhaustion)
         if invocation_id is not None:
             payload["invocation_id"] = invocation_id
+        if elapsed_ms is not None:
+            payload["elapsed_ms"] = elapsed_ms
         report_event = EventDraft(
             EventType.TOOL_INTERRUPTED if interrupted else EventType.TOOL_COMPLETED,
             "core" if interrupted else "tool",
