@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ class ClipboardImageUnavailable(RuntimeError):
 class _Backend:
     tool: str
     wayland: bool
+    pngpaste: bool = False
 
     def targets_argv(self) -> tuple[str, ...]:
         if self.wayland:
@@ -40,6 +42,8 @@ class _Backend:
         return (self.tool, "-selection", "clipboard", "-t", "TARGETS", "-o")
 
     def read_argv(self, target: str) -> tuple[str, ...]:
+        if self.pngpaste:
+            return (self.tool, "-")
         if self.wayland:
             return (self.tool, "--no-newline", "--type", target)
         return (self.tool, "-selection", "clipboard", "-t", target, "-o")
@@ -62,6 +66,8 @@ def _backends() -> tuple[_Backend, ...]:
         backends.append(_Backend("wl-paste", wayland=True))
     if os.environ.get("DISPLAY") and shutil.which("xclip"):
         backends.append(_Backend("xclip", wayland=False))
+    if sys.platform == "darwin" and shutil.which("pngpaste"):
+        backends.append(_Backend("pngpaste", wayland=False, pngpaste=True))
     return tuple(backends)
 
 
@@ -98,9 +104,15 @@ def read_clipboard_image() -> PendingImage:
     """Read one image from the desktop clipboard or fail with a typed reason."""
     backends = _backends()
     if not backends:
-        raise ClipboardImageUnavailable("no supported clipboard reader found (wl-paste or xclip); text is never read as an image path")
+        raise ClipboardImageUnavailable("no supported clipboard reader found (wl-paste, xclip, or pngpaste); text is never read as an image path")
     failures: list[str] = []
     for backend in backends:
+        if backend.pngpaste:
+            try:
+                return pending_image_from_bytes(_read_target(backend, "image/png"), "image/png", "clipboard image")
+            except ClipboardImageUnavailable as exc:
+                failures.append(str(exc))
+                continue
         try:
             targets = _targets(backend)
         except ClipboardImageUnavailable as exc:

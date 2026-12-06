@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import sys
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError
@@ -148,8 +149,8 @@ class ShellExecArgs(Arguments):
 
 def shell_argv(command: str) -> list[str]:
     """The shell wrapper the lease spawns directly; the lease never interprets a command string."""
-    if os.name == "nt":
-        return ["cmd.exe", "/c", command]
+    if sys.platform == "win32" or os.name == "nt":
+        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", command]
     return ["/bin/sh", "-c", command]
 
 

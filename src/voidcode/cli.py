@@ -389,7 +389,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         with open_core(workspace, state_dir=bare_directory) as core:
-            previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in (signal.SIGINT, signal.SIGTERM)}
+            signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
+            previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in signals}
             try:
                 return _dispatch(core, args)
             finally:

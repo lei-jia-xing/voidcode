@@ -23,18 +23,29 @@ def process_start_identity(pid: int) -> str:
         return ""
 
 
-def _kill_group(process: subprocess.Popen[bytes], sig: int) -> None:
+def _kill_group(process: subprocess.Popen[bytes], *, force: bool = False) -> None:
     """Signal the whole group the child opened for itself, then the child itself."""
     if os.name == "posix":
+        sig = getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM
+        killpg = getattr(os, "killpg", None)
+        getpgid = getattr(os, "getpgid", None)
+        if killpg is not None and getpgid is not None:
+            try:
+                killpg(getpgid(process.pid), sig)
+            except ProcessLookupError, PermissionError, OSError:
+                pass
         try:
-            os.killpg(os.getpgid(process.pid), sig)
+            process.send_signal(sig)
         except ProcessLookupError, PermissionError, OSError:
             pass
-    else:
-        for child_pid in _descendant_pids(process.pid):
-            _signal_pid(child_pid, sig)
+        return
+    for child_pid in _descendant_pids(process.pid):
+        _signal_pid(child_pid, force=force)
     try:
-        process.send_signal(sig)
+        if force:
+            process.kill()
+        else:
+            process.terminate()
     except ProcessLookupError, PermissionError, OSError:
         pass
 
@@ -60,15 +71,19 @@ def _group_pids(leader_pid: int) -> tuple[int, ...]:
     if os.name != "posix":
         root = (leader_pid,) if _pid_alive(leader_pid) else ()
         return (*root, *_descendant_pids(leader_pid))
+    getpgrp = getattr(os, "getpgrp", None)
+    getpgid = getattr(os, "getpgid", None)
+    if getpgid is None:
+        return ()
     try:
-        own_pgid = os.getpgrp()
+        own_pgid = getpgrp() if getpgrp is not None else -1
     except OSError:
         own_pgid = -1
     members: list[int] = []
     for proc in psutil.process_iter(attrs=("pid",)):
         pid = proc.pid
         try:
-            pgrp = os.getpgid(pid)
+            pgrp = getpgid(pid)
         except ProcessLookupError, PermissionError, OSError:
             continue
         if pgrp != leader_pid:
@@ -92,10 +107,11 @@ def _descendant_pids(pid: int) -> tuple[int, ...]:
     return tuple(child.pid for child in reversed(children))
 
 
-def _signal_pid(pid: int, sig: int) -> None:
+def _signal_pid(pid: int, *, force: bool = False) -> None:
     if pid <= 0:
         return
     if os.name == "posix":
+        sig = getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM
         try:
             os.kill(pid, sig)
         except ProcessLookupError, PermissionError, OSError:
@@ -103,8 +119,7 @@ def _signal_pid(pid: int, sig: int) -> None:
         return
     try:
         proc = psutil.Process(pid)
-        kill_sig = getattr(signal, "SIGKILL", None)
-        if kill_sig is not None and sig == kill_sig:
+        if force:
             proc.kill()
         else:
             proc.terminate()

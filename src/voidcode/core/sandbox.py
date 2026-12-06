@@ -113,7 +113,8 @@ def build_plan(
 def scratch_dir(workspace: str) -> str:
     """Stable runtime-owned scratch, derived from the anchor (never the user cwd)."""
     digest = hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:16]
-    return str(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"voidcode-sandbox-{digest}")
+    runtime_root = os.environ.get("XDG_RUNTIME_DIR", "").strip() or tempfile.gettempdir()
+    return str(Path(runtime_root) / f"voidcode-sandbox-{digest}")
 
 
 def read_effects_file(path: Path, *, backend: str) -> ObservedEffects | None:

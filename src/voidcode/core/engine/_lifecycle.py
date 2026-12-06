@@ -76,6 +76,7 @@ from ..storage.store import (
 )
 from ..trace import TraceProjector
 from ..usage import UsageProjector
+from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
@@ -116,7 +117,7 @@ class CoreLifecycle(ABC):
     _process_host: ProcessHost
     _delegation: DelegationManager
     _artifacts: ArtifactStore
-    _lease_fd: int
+    _workspace_lease: WorkspaceLease
     _activation: ActivationCoordinator
     _trace: TraceProjector
     _usage: UsageProjector

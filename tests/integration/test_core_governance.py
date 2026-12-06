@@ -26,9 +26,7 @@ Run only against a frozen tree; targeted postfix proofs:
 
 from __future__ import annotations
 
-import fcntl
 import json
-import os
 import signal
 import socket
 import sqlite3
@@ -843,19 +841,17 @@ def _await_marker(path: Path, timeout: float = _STARTUP_DEADLINE_SECONDS) -> Non
 
 
 def _await_lease_release(workspace: Path, timeout: float = _STARTUP_DEADLINE_SECONDS) -> None:
-    desc = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(desc, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    from voidcode.core.workspace_lock import workspace_lease
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with workspace_lease(workspace):
                 return
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Plugin host retained workspace lock") from None
-                time.sleep(0.02)
-    finally:
-        os.close(desc)
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Plugin host retained workspace lock") from None
+            time.sleep(0.02)
 
 
 # ---------------------------------------------------------------------------

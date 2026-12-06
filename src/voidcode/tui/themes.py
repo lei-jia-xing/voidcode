@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -445,9 +446,9 @@ BUILTIN_THEME_NAMES: Final[tuple[str, ...]] = tuple(BUILTIN_THEMES)
 
 
 def default_themes_dir() -> Path:
-    """User-global theme directory under XDG config home."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
+    """User-global theme directory under XDG config home (or APPDATA on Windows)."""
+    raw = (os.environ.get("XDG_CONFIG_HOME") or (os.environ.get("APPDATA") if sys.platform == "win32" else None) or "").strip()
+    base = Path(raw) if raw else Path.home() / ".config"
     return base / "voidcode" / "themes"
 
 

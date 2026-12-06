@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import fcntl
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -15,6 +13,7 @@ from tests.fixtures.core_factory import loopback_server as _server
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
+from voidcode.core.workspace_lock import workspace_lease
 
 
 def _call(identity: str, name: str, **arguments: object) -> dict[str, object]:
@@ -228,19 +227,15 @@ def _await_marker(path: Path, process: subprocess.Popen[str]) -> None:
 
 
 def _await_lease_release(workspace: Path) -> None:
-    descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        deadline = time.monotonic() + _STARTUP_DEADLINE_SECONDS
-        while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    deadline = time.monotonic() + _STARTUP_DEADLINE_SECONDS
+    while True:
+        try:
+            with workspace_lease(workspace):
                 return
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    pytest.fail("orphan core process retained the workspace lease")
-                time.sleep(0.02)
-    finally:
-        os.close(descriptor)
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                pytest.fail("orphan core process retained the workspace lease")
+            time.sleep(0.02)
 
 
 @pytest.mark.parametrize("stop", ["kill", "signal"])

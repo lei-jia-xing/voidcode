@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 _MAX_BYTES = 32_000
@@ -45,11 +47,20 @@ def write_provider_trace(*, request: dict[str, object], response: object, metada
                 "response": response,
             }
         )
-        path = Path(os.environ.get("VOIDCODE_PROVIDER_TRACE_LOG", "/tmp/voidcode-provider-trace.jsonl"))
+        default_path = Path(tempfile.gettempdir()) / "voidcode-provider-trace.jsonl"
+        path = Path(os.environ.get("VOIDCODE_PROVIDER_TRACE_LOG") or default_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        if path.is_symlink():
+            raise OSError(f"refusing symlink provider trace path: {path}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-            os.fchmod(handle.fileno(), 0o600)
+            fchmod = getattr(os, "fchmod", None)
+            if callable(fchmod):
+                fchmod(handle.fileno(), 0o600)
+            else:
+                with suppress(OSError):
+                    os.chmod(path, 0o600)
             handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n")
     except (OSError, TypeError, ValueError, RecursionError) as exc:
         # Exception messages may contain request data; report only their class.

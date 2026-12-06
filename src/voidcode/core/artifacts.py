@@ -164,8 +164,11 @@ class ArtifactStore:
 
     def _sync_directory(self) -> None:
         """Make the new name durable before any fact that references it may commit."""
+        o_directory = getattr(os, "O_DIRECTORY", None)
+        if o_directory is None:
+            return
         try:
-            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            fd = os.open(self.root, os.O_RDONLY | o_directory)
         except OSError:
             return
         try:

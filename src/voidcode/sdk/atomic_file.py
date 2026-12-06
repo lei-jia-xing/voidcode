@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -14,11 +15,16 @@ def replace_file(path: Path, content: bytes, *, expected_content: bytes | None) 
     descriptor, temporary_name = tempfile.mkstemp(prefix=".voidcode_edit_", dir=path.parent)
     temporary = Path(temporary_name)
     try:
+        fchmod = getattr(os, "fchmod", None)
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-            os.fchmod(stream.fileno(), mode)
+            if callable(fchmod):
+                fchmod(stream.fileno(), mode)
+        if not callable(fchmod):
+            with suppress(OSError):
+                os.chmod(temporary, mode)
         # Detect changes since validation. Like write's replace boundary, this
         # is a best-effort check, not a cross-process compare-and-swap.
         if expected_content is None:
@@ -27,7 +33,8 @@ def replace_file(path: Path, content: bytes, *, expected_content: bytes | None) 
             os.link(temporary, path)
         else:
             if path.is_symlink() or path.read_bytes() != expected_content:
-                raise OSError(errno.ESTALE, "File changed since edit validation", str(path))
+                stale_errno = getattr(errno, "ESTALE", errno.EINVAL)
+                raise OSError(stale_errno, "File changed since edit validation", str(path))
             os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

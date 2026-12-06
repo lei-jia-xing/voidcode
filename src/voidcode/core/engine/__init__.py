@@ -8,9 +8,7 @@ depend on are exported.
 
 from __future__ import annotations
 
-import fcntl
 import logging
-import os
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -34,6 +32,7 @@ from ..sandbox import SandboxBackend
 from ..storage.store import DATABASE_FILENAME, SqliteStore
 from ..trace import TraceProjector
 from ..usage import UsageProjector
+from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._background import CoreBackground
 from ._capability import _Snapshot
@@ -139,15 +138,10 @@ class Core(
         self._delegation = DelegationManager(self)
         self._artifacts = ArtifactStore(state_dir / "artifacts")
         with ExitStack() as resources:
-            # Lock the directory inode, independent of the selected database path.
-            # Opening/locking it does not create or rewrite workspace files.
-            lease = os.open(self.workspace, os.O_RDONLY | os.O_DIRECTORY)
-            resources.callback(os.close, lease)
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise RuntimeError("another process owns this workspace") from exc
-            self._lease_fd = lease
+            # Lock the workspace exclusively without writing or mutating files inside it.
+            workspace_lease = acquire_workspace_lock(self.workspace)
+            resources.callback(workspace_lease.release)
+            self._workspace_lease = workspace_lease
             state_dir.mkdir(parents=True, exist_ok=True)
             self.store = SqliteStore(state_dir / DATABASE_FILENAME)
             self._delegation.attach_store(self.store)

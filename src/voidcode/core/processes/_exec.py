@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -412,11 +411,11 @@ def _read_exec_report(helper_pid: int, helper_env: dict[str, str], scratch: str,
 
 
 def stop_process(process: subprocess.Popen[bytes], *, drain_until: float) -> None:
-    """Signal the group, escalating to SIGKILL, without ever blocking past the drain budget."""
-    _kill_group(process, signal.SIGTERM)
+    """Signal the group, escalating to hard kill, without ever blocking past the drain budget."""
+    _kill_group(process, force=False)
     if _wait_exit(process, drain_until):
         return
-    _kill_group(process, signal.SIGKILL)
+    _kill_group(process, force=True)
     _wait_exit(process, drain_until)
 
 

@@ -730,7 +730,8 @@ def run_embedded_tui(
                 except Exception:
                     pass
 
-        previous = {number: signal.signal(number, lambda *_: _cancel()) for number in (signal.SIGINT, signal.SIGTERM)}
+        signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
+        previous = {number: signal.signal(number, lambda *_: _cancel()) for number in signals}
         try:
             return app.run()
         finally:

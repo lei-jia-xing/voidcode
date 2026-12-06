@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import sys
@@ -45,6 +44,7 @@ from .core.storage.store import (
     canonical_json,
     inspect_existing_workspace,
 )
+from .core.workspace_lock import workspace_lease as _workspace_lease
 from .sdk.json_values import json_wire_object
 from .sdk.plugin import StateScope
 
@@ -306,21 +306,9 @@ def restore_admission(
 
 def state_directory(workspace: Path) -> Path:
     identity = hashlib.sha256(os.fsencode(workspace.resolve(strict=True))).hexdigest()
-    root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    raw_root = (os.environ.get("XDG_STATE_HOME") or (os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None) or "").strip()
+    root = Path(raw_root) if raw_root else Path.home() / ".local" / "state"
     return root / "voidcode" / identity
-
-
-@contextmanager
-def _workspace_lease(workspace: Path) -> Generator[None]:
-    descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("another process owns this workspace") from exc
-        yield
-    finally:
-        os.close(descriptor)
 
 
 def _deactivation_unavailable(

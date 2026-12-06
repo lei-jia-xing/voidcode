@@ -7,10 +7,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
+
+import psutil
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,18 +106,13 @@ class WorktreeMergeResult:
 
 
 def _process_start_token(pid: int) -> str | None:
-    """Return kernel process start-time token to prevent PID reuse spoofing on Linux."""
-    stat_path = Path(f"/proc/{pid}/stat")
+    """Return cross-platform process start-time token to prevent PID reuse spoofing."""
+    if pid <= 0:
+        return None
     try:
-        raw = stat_path.read_text(encoding="utf-8")
-    except OSError:
+        return f"{psutil.Process(pid).create_time():.6f}"
+    except psutil.Error, OSError:
         return None
-    rparen = raw.rfind(")")
-    if rparen < 0:
-        return None
-    fields = raw[rparen + 2 :].split()
-    # /proc/<pid>/stat field 22 (1-based) is starttime; after comm + space it is index 19.
-    return fields[19] if len(fields) > 19 else None
 
 
 def is_owner_alive(owner_pid: int, owner_started_at: str | None) -> bool:
@@ -122,11 +120,11 @@ def is_owner_alive(owner_pid: int, owner_started_at: str | None) -> bool:
     if owner_pid <= 0:
         return False
     try:
-        os.kill(owner_pid, 0)
-    except ProcessLookupError:
+        proc = psutil.Process(owner_pid)
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+    except psutil.Error, OSError:
         return False
-    except PermissionError:
-        pass
     if owner_started_at is not None:
         current_token = _process_start_token(owner_pid)
         if current_token is not None and current_token != owner_started_at:
@@ -136,7 +134,7 @@ def is_owner_alive(owner_pid: int, owner_started_at: str | None) -> bool:
 
 def default_worktree_base(repo_root: Path) -> Path:
     """Return the host state path outside ``repo_root`` where worktree checkouts live."""
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    xdg_state = (os.environ.get("XDG_STATE_HOME") or (os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None) or "").strip()
     state_root = Path(xdg_state) if xdg_state else Path.home() / ".local" / "state"
     digest = hashlib.sha256(str(repo_root.resolve()).encode("utf-8")).hexdigest()[:16]
     return state_root / "voidcode" / "worktrees" / digest

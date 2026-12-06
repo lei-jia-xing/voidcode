@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import IO, TYPE_CHECKING, Final
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.services import ProcessHandle
@@ -118,20 +117,12 @@ def _wait_owned_exit(entry: _Background, descendants: tuple[int, ...], drain_unt
         time.sleep(_POLL_SECONDS)
 
 
-def _signal_entry(entry: _Background, descendants: tuple[int, ...], sig: int) -> None:
-    """Signal exactly what this entry owns: its own session group plus its recorded tree."""
-    if os.name == "posix":
-        try:
-            os.killpg(entry.pid, sig)
-        except ProcessLookupError, PermissionError:
-            pass
-    try:
-        entry.process.send_signal(sig)
-    except ProcessLookupError, PermissionError, OSError:
-        pass
+def _signal_entry(entry: _Background, descendants: tuple[int, ...], *, force: bool = False) -> None:
+    """Signal or terminate what this entry owns: its group plus its recorded tree."""
+    _kill_group(entry.process, force=force)
     for child_pid in descendants:
-        _signal_pid(child_pid, sig)
-    _signal_pid(entry.pid, sig)
+        _signal_pid(child_pid, force=force)
+    _signal_pid(entry.pid, force=force)
 
 
 def _feed_frame(process: subprocess.Popen[bytes], frame: bytes) -> None:
@@ -155,6 +146,58 @@ def _entry_effects(entry: _Background) -> ObservedEffects | None:
     return read_effects_file(entry.effects_path, backend=native_backend())
 
 
+def _write_blocking_bounded(
+    process_id: str,
+    pipe: IO[bytes],
+    data: bytes,
+    *,
+    deadline: float,
+    cancel_event: threading.Event | None,
+) -> int:
+    """Chunked pipe writer for platforms lacking non-blocking pipe descriptors."""
+    payload = memoryview(data)
+    written = 0
+    write_lock = threading.Lock()
+    done = threading.Event()
+    failure: BaseException | None = None
+
+    def _writer() -> None:
+        nonlocal written, failure
+        offset = 0
+        try:
+            while offset < len(payload):
+                if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:
+                    break
+                chunk = payload[offset : offset + 4096]
+                count = pipe.write(chunk)
+                pipe.flush()
+                step = len(chunk) if count is None else count
+                if step <= 0:
+                    break
+                with write_lock:
+                    written += step
+                offset += step
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            failure = exc
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_writer, name=f"core-stdin-{process_id[:16]}", daemon=True)
+    worker.start()
+    while not done.is_set():
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        done.wait(timeout=min(remaining, _WRITE_POLL_SECONDS))
+    with write_lock:
+        accepted = written
+    if failure is not None and accepted == 0:
+        raise ValueError(f"background process {process_id} is not reading its stdin: {failure}") from failure
+    return accepted
+
+
 def _write_entry(
     process_id: str,
     entry: _Background,
@@ -170,13 +213,15 @@ def _write_entry(
         raise ValueError(f"background process {process_id} was started without a stdin pipe")
     if entry.process.poll() is not None:
         raise ValueError(f"background process {process_id} has exited")
+    if deadline is None:
+        deadline = time.monotonic() + _WRITE_DEADLINE_SECONDS
+    if os.name != "posix" or not hasattr(os, "set_blocking"):
+        return _write_blocking_bounded(process_id, pipe, data, deadline=deadline, cancel_event=cancel_event)
     try:
         fd = pipe.fileno()
         os.set_blocking(fd, False)
     except (OSError, ValueError) as exc:
         raise ValueError(f"background process {process_id} stdin is unavailable: {exc}") from exc
-    if deadline is None:
-        deadline = time.monotonic() + _WRITE_DEADLINE_SECONDS
     payload = memoryview(data)
     written = 0
     try:
@@ -250,15 +295,15 @@ def _cancel_entry(entry: _Background) -> bool:
     descendants = _refresh_tree(entry)
     leader_alive = entry.process.poll() is None or _pid_alive(entry.pid)
     if leader_alive:
-        _signal_entry(entry, descendants, signal.SIGTERM)
+        _signal_entry(entry, descendants, force=False)
         drain_until = time.monotonic() + _STOP_GRACE_SECONDS
         if not _wait_owned_exit(entry, descendants, drain_until):
-            _signal_entry(entry, descendants, signal.SIGKILL)
+            _signal_entry(entry, descendants, force=True)
             return _wait_owned_exit(entry, descendants, time.monotonic() + _STOP_GRACE_SECONDS)
     elif descendants:
         # The leader already exited: TERM-ignoring descendants are still owned, so sweep the
         # recorded tree instead of declaring victory on dead pids.
-        _signal_entry(entry, descendants, signal.SIGKILL)
+        _signal_entry(entry, descendants, force=True)
         return _wait_owned_exit(entry, descendants, time.monotonic() + _STOP_GRACE_SECONDS)
     return True
 
@@ -269,12 +314,12 @@ def _stop_owned_group(entry: _Background, drain_until: float) -> None:
     Waiting on the leader alone would declare victory while a TERM-ignoring child still
     runs in the same group, so the escalation enumerates live group members instead.
     """
-    _kill_group(entry.process, signal.SIGTERM)
+    _kill_group(entry.process, force=False)
     if _wait_group_gone(entry.pid, drain_until):
         entry.process.poll()
         return
     for member in _group_pids(entry.pid):
-        _signal_pid(member, signal.SIGKILL)
+        _signal_pid(member, force=True)
     _wait_group_gone(entry.pid, drain_until)
     entry.process.poll()
 
@@ -310,10 +355,10 @@ def stop_service_entries(entries: list[_Background], drain_until: float) -> None
             entry.live.close()
         descendants = _refresh_tree(entry)
         if entry.process.poll() is None or _pid_alive(entry.pid):
-            _signal_entry(entry, descendants, signal.SIGTERM)
+            _signal_entry(entry, descendants, force=False)
             if not _wait_owned_exit(entry, descendants, drain_until):
-                _signal_entry(entry, descendants, signal.SIGKILL)
+                _signal_entry(entry, descendants, force=True)
                 _wait_owned_exit(entry, descendants, drain_until)
         elif descendants:
-            _signal_entry(entry, descendants, signal.SIGKILL)
+            _signal_entry(entry, descendants, force=True)
             _wait_owned_exit(entry, descendants, drain_until)

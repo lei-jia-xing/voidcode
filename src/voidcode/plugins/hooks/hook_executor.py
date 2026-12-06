@@ -24,6 +24,8 @@ from math import isfinite
 from pathlib import Path
 from typing import IO, Literal, Protocol
 
+import psutil
+
 from .hook_config import MAX_TIMEOUT_SECONDS, RuntimeHooksConfig, hook_tool_matches
 
 logger = logging.getLogger(__name__)
@@ -579,6 +581,7 @@ def _run_hook_command(
         stderr=subprocess.PIPE,
         env={**os.environ, **environment},
         start_new_session=True,
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
     )
     assert process.stdout is not None and process.stderr is not None
     captured: dict[str, tuple[str, bool]] = {}
@@ -622,14 +625,32 @@ def _wait_for_process(process: subprocess.Popen[bytes], timeout_seconds: float, 
 
 
 def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError:
+    if os.name == "posix":
+        killpg = getattr(os, "killpg", None)
+        if killpg is not None:
+            kill_sig = getattr(signal, "SIGKILL", getattr(signal, "SIGTERM", 15))
+            try:
+                killpg(process.pid, kill_sig)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+    else:
+        try:
+            children = psutil.Process(process.pid).children(recursive=True)
+        except psutil.Error, OSError:
+            children = []
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.Error, OSError:
+                pass
         try:
             process.kill()
-        except ProcessLookupError:
+        except ProcessLookupError, OSError:
             pass
     try:
         process.wait(timeout=_READER_JOIN_SECONDS)
