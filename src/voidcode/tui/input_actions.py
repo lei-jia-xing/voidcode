@@ -6,7 +6,6 @@ terminal_app.py and owns composition, not these responsibilities.
 
 from __future__ import annotations
 
-import logging
 import shlex
 import time
 from collections.abc import Sequence
@@ -42,7 +41,6 @@ from .keys import Key
 from .rendering import QUIT_ARM_SECONDS
 from .term import copy_to_clipboard
 
-logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 

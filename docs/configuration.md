@@ -373,7 +373,8 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 - `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v6; any other version is refused read-only);
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
-- `artifacts/` — content-addressed tool-output artifacts owned by the core.
+- `artifacts/` — content-addressed tool-output artifacts owned by the core;
+- `logs/voidcode.log` — rotating standard-library process log (`0600`), configured via `VOIDCODE_LOG_LEVEL`, `VOIDCODE_LOG_FORMAT` (`text` or `json`), and `VOIDCODE_LOG_FILE`.
 
 `--state-dir PATH` overrides the derived directory. The state directory must not be inside the workspace: the core refuses a state directory that the workspace's file tools could write to.
 

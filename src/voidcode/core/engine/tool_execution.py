@@ -14,6 +14,7 @@ import concurrent.futures
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
+from contextvars import Context, copy_context
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -46,6 +47,7 @@ from ..cancellation import Cancellation
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
 from ..execution import _Execution, committed_event, pending_tool_call, wire_object
+from ..log_context import bind_log_context
 from ..plugins import EffectiveTool, PluginRuntime, ToolInvocationOutcome, ToolSuspension
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
@@ -358,15 +360,21 @@ class ToolExecutionManager:
             try:
                 if effective.tool is None:
                     raise ValueError("effective tool has no plugin runtime binding")
-                outcome = snapshot.plugin_runtime.invoke_resolved(
-                    call,
-                    tool=effective.tool,
-                    owner=effective.owner,
-                    definition=effective.definition,
-                    context=context,
-                    readonly=origin_readonly,
-                    workspace_override=workspace_override,
-                )
+                with bind_log_context(
+                    session_id=execution.session.session_id,
+                    run_id=execution.run_id,
+                    revision_id=snapshot.revision_id,
+                    invocation_id=invocation_id,
+                ):
+                    outcome = snapshot.plugin_runtime.invoke_resolved(
+                        call,
+                        tool=effective.tool,
+                        owner=effective.owner,
+                        definition=effective.definition,
+                        context=context,
+                        readonly=origin_readonly,
+                        workspace_override=workspace_override,
+                    )
                 elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = outcome.result
                 staged_state = outcome.staged_state
@@ -532,22 +540,43 @@ class ToolExecutionManager:
                 try:
                     if binding.tool is None:
                         raise ValueError("effective tool has no plugin runtime binding")
-                    result_val = snapshot.plugin_runtime.invoke_resolved(
-                        c,
-                        tool=binding.tool,
-                        owner=binding.owner,
-                        definition=binding.definition,
-                        context=ctx,
-                        readonly=True,
-                        workspace_override=workspace_override,
-                    )
+                    with bind_log_context(
+                        session_id=ctx.session_id,
+                        run_id=ctx.run_id,
+                        revision_id=ctx.revision_id,
+                        invocation_id=ctx.invocation_id,
+                    ):
+                        result_val = snapshot.plugin_runtime.invoke_resolved(
+                            c,
+                            tool=binding.tool,
+                            owner=binding.owner,
+                            definition=binding.definition,
+                            context=ctx,
+                            readonly=True,
+                            workspace_override=workspace_override,
+                        )
                     return result_val, max(0, int((time.monotonic() - started) * 1000))
                 except (ToolSuspension, Exception) as exc:
                     return exc, max(0, int((time.monotonic() - started) * 1000))
 
+            def _run_in_context(
+                context_copy: Context,
+                c: ToolCall,
+                binding: EffectiveTool,
+                ctx: ToolContext,
+            ) -> tuple[ToolInvocationOutcome | ToolSuspension | Exception, int]:
+                return context_copy.run(_run_worker, c, binding, ctx)
+
             max_workers = min(len(prepared), 8)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(_run_worker, c, binding, ctx) for c, binding, _, ctx in prepared]
+            with (
+                bind_log_context(
+                    session_id=execution.session.session_id,
+                    run_id=execution.run_id,
+                    revision_id=snapshot.revision_id,
+                ),
+                concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor,
+            ):
+                futures = [executor.submit(_run_in_context, copy_context(), c, binding, ctx) for c, binding, _, ctx in prepared]
                 outcomes = [f.result() for f in futures]
 
             for (call, effective, invocation_id, _context), (outcome, worker_elapsed_ms) in zip(prepared, outcomes, strict=True):

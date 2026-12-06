@@ -6,7 +6,6 @@ terminal_app.py and owns composition, not these responsibilities.
 
 from __future__ import annotations
 
-import logging
 import mimetypes
 import os
 import tempfile
@@ -23,7 +22,6 @@ from .artifact_viewer import (
 )
 from .term import TerminalCapabilityError
 
-logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 

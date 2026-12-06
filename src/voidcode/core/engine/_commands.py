@@ -22,6 +22,7 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.services import ContinuationResult
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from ..cancellation import Cancellation
+from ..log_context import bind_log_context
 from ..storage.store import SessionStatus, StagedCancellation, StaleRevision
 from ._capability import RELOAD_COMMAND_NAME
 from ._lifecycle import CoreLifecycle
@@ -112,45 +113,46 @@ class CoreCommands(CoreLifecycle):
         self._check_expected_revision(expected_revision)
         session = self.session(session_id)
 
-        # Core reserved commands dispatch through the advertised typed contract.
-        if name == RELOAD_COMMAND_NAME:
-            return self._invoke_reload_command(session_id, arguments)
+        with bind_log_context(session_id=session_id, revision_id=expected_revision, run_id=session.run_id):
+            # Core reserved commands dispatch through the advertised typed contract.
+            if name == RELOAD_COMMAND_NAME:
+                return self._invoke_reload_command(session_id, arguments)
 
-        descriptor = self._snapshot.command_of(name)
-        if descriptor is None:
-            raise ValueError(f"Unknown command: {name}")
-        read_only = self.session_read_only(session_id)
-        core_command = descriptor.owner == "core"
-        root_action_id: str | None = None
-        initial_root_budget: int | None = None
-        origin_visible_tools: tuple[str, ...] | None = None
-        if not core_command:
-            root_action_id, initial_root_budget = self.capture_root_authorization(session)
-            origin_visible_tools = self.visible_tool_names_for_session(session_id, self._snapshot)
-        plan = CommandPlan(
-            descriptor=descriptor,
-            arguments=arguments,
-            expected_revision=expected_revision,
-            effects=frozenset(descriptor.effects),
-            read_only=read_only,
-            session=session,
-            root_action_id=root_action_id,
-            initial_root_budget=initial_root_budget,
-            context=ToolContext(
-                workspace=self.workspace,
-                session_id=session_id,
-                run_id=session.run_id or uuid4().hex,
-                invocation_id=uuid4().hex,
-                revision_id=self.revision_id,
-                actor="client",
-                logical_turn=uuid4().hex,
+            descriptor = self._snapshot.command_of(name)
+            if descriptor is None:
+                raise ValueError(f"Unknown command: {name}")
+            read_only = self.session_read_only(session_id)
+            core_command = descriptor.owner == "core"
+            root_action_id: str | None = None
+            initial_root_budget: int | None = None
+            origin_visible_tools: tuple[str, ...] | None = None
+            if not core_command:
+                root_action_id, initial_root_budget = self.capture_root_authorization(session)
+                origin_visible_tools = self.visible_tool_names_for_session(session_id, self._snapshot)
+            plan = CommandPlan(
+                descriptor=descriptor,
+                arguments=arguments,
+                expected_revision=expected_revision,
+                effects=frozenset(descriptor.effects),
+                read_only=read_only,
+                session=session,
                 root_action_id=root_action_id,
                 initial_root_budget=initial_root_budget,
-                origin_visible_tools=origin_visible_tools,
-                origin_readonly=None if core_command else read_only,
-            ),
-        )
-        return self._command_runtime.invoke(plan)
+                context=ToolContext(
+                    workspace=self.workspace,
+                    session_id=session_id,
+                    run_id=session.run_id or uuid4().hex,
+                    invocation_id=uuid4().hex,
+                    revision_id=self.revision_id,
+                    actor="client",
+                    logical_turn=uuid4().hex,
+                    root_action_id=root_action_id,
+                    initial_root_budget=initial_root_budget,
+                    origin_visible_tools=origin_visible_tools,
+                    origin_readonly=None if core_command else read_only,
+                ),
+            )
+            return self._command_runtime.invoke(plan)
 
     def confirm_action(
         self,

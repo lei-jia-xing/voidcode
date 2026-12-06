@@ -61,7 +61,7 @@ class _ShutdownMixin(_ManagerState):
         for key, result in zip(keys, results, strict=True):
             if isinstance(result, BaseException):
                 message = f"MCP[{key[1]}]: teardown failed: {type(result).__name__}: {result}"
-                logger.warning(message)
+                logger.warning("%s", message)
                 self._set_server_state_owned(key=key, status="failed", error=message)
         return self._snapshot_owned(surfaces)
 

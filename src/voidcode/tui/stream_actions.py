@@ -6,7 +6,6 @@ terminal_app.py and owns composition, not these responsibilities.
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING
 
 from voidcode.sdk.tools import (
@@ -24,7 +23,6 @@ from .formatting import NoticeTone
 from .rendering import run_notice_rows
 from .term import TerminalKittyReply
 
-logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 

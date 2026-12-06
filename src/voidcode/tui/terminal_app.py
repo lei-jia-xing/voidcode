@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import queue
 import tempfile
 import threading
@@ -68,8 +67,6 @@ from .views import (
     InteractiveConfirmation,
 )
 from .work import WorkGroup
-
-logger = logging.getLogger(__name__)
 
 #: Immutable ctor/entry default: None at the boundary always means disabled.
 _DEFAULT_BANNER = BannerConfig()

@@ -7,7 +7,6 @@ terminal_app.py and owns composition, not these responsibilities.
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -51,9 +50,6 @@ from .views import (
     InteractiveThemePicker,
     ThemeEntry,
 )
-
-logger = logging.getLogger(__name__)
-
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp

@@ -6,7 +6,6 @@ terminal_app.py and owns composition, not these responsibilities.
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,7 +21,6 @@ from .views import (
     InteractiveUiOverlay,
 )
 
-logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 

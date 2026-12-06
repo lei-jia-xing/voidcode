@@ -14,6 +14,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.engine import Core
+from voidcode.core.log_context import bind_log_context
 from voidcode.core.storage.store import SessionRecord
 from voidcode.sdk.client import (
     ApprovalPolicyListReceipt,
@@ -362,7 +363,9 @@ class RpcConnection:
                 if method is None:
                     return None if notification else failure(identity, -32601, "Method not found")
                 params = method.params.model_validate(request.params)
-                result = await asyncio.to_thread(method.invoke, self.core, params)
+                sid = getattr(params, "session_id", None)
+                with bind_log_context(session_id=sid if isinstance(sid, str) and sid else None):
+                    result = await asyncio.to_thread(method.invoke, self.core, params)
             return None if notification else {"jsonrpc": "2.0", "id": identity, "result": result}
         except ValidationError as exc:
             first = exc.errors(include_input=False, include_context=False)[0]

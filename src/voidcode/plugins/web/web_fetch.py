@@ -10,7 +10,7 @@ import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, final
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpcore
 import httpx
@@ -38,6 +38,20 @@ from voidcode.sdk.tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_log_url(url: str) -> str:
+    """Strip userinfo, query string, and fragment from a URL before writing logs."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return f"{parts.scheme}://{netloc}{parts.path}" if parts.scheme and netloc else (parts.path or "<url>")
+
 
 #: Fallback httpx per-operation timeout (connect/read/write/pool idle). Each request is
 #: additionally bounded by the remaining share of TOTAL_FETCH_SECONDS; the monotonic
@@ -571,7 +585,7 @@ class WebFetchTool(PydanticTool[WebFetchArgs]):
                             try:
                                 rendered_text = _render_html(text, current_url)
                             except Exception:
-                                logger.warning("web_fetch HTML conversion failed for %s", current_url, exc_info=True)
+                                logger.warning("web_fetch HTML conversion failed for %s", _safe_log_url(current_url), exc_info=True)
                                 message = "web_fetch could not convert HTML response."
                                 return _fail(tool_name, message, source=current_url)
                             rendered_mime = "text/markdown; charset=utf-8"
@@ -583,7 +597,7 @@ class WebFetchTool(PydanticTool[WebFetchArgs]):
                             artifact = services.spill_artifact(rendered_bytes, media_type=rendered_mime)
                         except ValueError:
                             # Lone surrogates and a store-refused media type are response data, not crashes.
-                            logger.warning("web_fetch could not store the response for %s", current_url, exc_info=True)
+                            logger.warning("web_fetch could not store the response for %s", _safe_log_url(current_url), exc_info=True)
                             return _fail(tool_name, "web_fetch could not store the response.", source=current_url)
                         web_uri = f"{WEB_URI_PREFIX}{artifact.sha256}"
                         return ToolSuccess(
@@ -609,18 +623,18 @@ class WebFetchTool(PydanticTool[WebFetchArgs]):
                 except httpx.InvalidURL:
                     # Defense in depth: _validated_url parses before dispatch, but a
                     # later httpx normalization must still fail as a bounded result.
-                    logger.warning("web_fetch could not parse the request URL for %s", current_url, exc_info=True)
+                    logger.warning("web_fetch could not parse the request URL for %s", _safe_log_url(current_url), exc_info=True)
                     return _fail(tool_name, "web_fetch could not parse the request URL.", source=current_url)
                 except httpx.RemoteProtocolError:
-                    logger.warning("web_fetch received a malformed response or redirect for %s", current_url, exc_info=True)
+                    logger.warning("web_fetch received a malformed response or redirect for %s", _safe_log_url(current_url), exc_info=True)
                     return _fail(tool_name, "web_fetch received a malformed response or redirect.", source=current_url)
                 except httpx.HTTPError as exc:
                     if isinstance(exc, httpx.TimeoutException):
-                        logger.warning("web_fetch timed out for %s", current_url, exc_info=True)
+                        logger.warning("web_fetch timed out for %s", _safe_log_url(current_url), exc_info=True)
                         return _fail(tool_name, "web_fetch timed out.", source=current_url, timeout=TIMEOUT_SECONDS)
                     if isinstance(exc, httpx.ConnectError):
-                        logger.warning("web_fetch connection failed for %s", current_url, exc_info=True)
+                        logger.warning("web_fetch connection failed for %s", _safe_log_url(current_url), exc_info=True)
                         return _fail(tool_name, "web_fetch could not reach the server.", source=current_url)
-                    logger.warning("web_fetch request failed for %s", current_url, exc_info=True)
+                    logger.warning("web_fetch request failed for %s", _safe_log_url(current_url), exc_info=True)
                     return _fail(tool_name, "web_fetch request failed.", source=current_url)
         return _fail(tool_name, f"web_fetch exceeded {MAX_REDIRECTS} redirects.", source=current_url)

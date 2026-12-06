@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import threading
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -23,6 +22,7 @@ from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
 from ..execution import _Cursor, _Execution, committed_event, pending_tool_call
+from ..log_context import bind_log_context
 from ..plugins import EffectiveTool
 from ..storage.store import (
     CheckpointKind,
@@ -56,8 +56,6 @@ from .interactive_ask import (
     is_parked_intervening,
 )
 from .turn_execution import CoreResult, TurnExecutionSnapshot
-
-logger = logging.getLogger(__name__)
 
 
 def _reserved_cancelled(events: list[StoredEvent]) -> bool:
@@ -311,7 +309,9 @@ class RunCoordinator:
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.register_run(effective_session_id, run_abort_id, abort)
+            log_scope = ExitStack()
             try:
+                log_scope.enter_context(bind_log_context(session_id=effective_session_id, revision_id=self._host.revision_id))
                 try:
                     session = self._host.store.session(effective_session_id)
                 except KeyError:
@@ -409,9 +409,13 @@ class RunCoordinator:
                     ),
                     start_turn=True,
                 )
+                log_scope.enter_context(bind_log_context(run_id=execution.session.run_id, revision_id=execution.session.active_revision_id))
                 result = self._host.drive(execution)
             finally:
-                self._host.unregister_run(effective_session_id)
+                try:
+                    self._host.unregister_run(effective_session_id)
+                finally:
+                    log_scope.close()
         self._host.drain_deferred_requests(effective_session_id)
         self._host.background_drain_pending(effective_session_id)
         self.drive_pending(effective_session_id)
@@ -434,8 +438,11 @@ class RunCoordinator:
             self._host.register_run(session_id, run_abort_id, abort)
             resumed_notice: tuple[str, str] | None = None
             stopped_result: CoreResult | None = None
+            log_scope = ExitStack()
             try:
+                log_scope.enter_context(bind_log_context(session_id=session_id, revision_id=self._host.revision_id))
                 session = self._host.store.session(session_id)
+                log_scope.enter_context(bind_log_context(run_id=session.run_id, revision_id=session.active_revision_id))
                 self._host.check_session(session)
                 checkpoint = self._host.store.checkpoint(session_id)
                 if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL:
@@ -632,7 +639,10 @@ class RunCoordinator:
                             child_completion_notice_id(session.parent_session_id, session_id, result.run_id),
                         )
             finally:
-                self._host.unregister_run(session_id)
+                try:
+                    self._host.unregister_run(session_id)
+                finally:
+                    log_scope.close()
         if resumed_notice is not None:
             self._host.deliver_child_notice(*resumed_notice)
         self._host.drain_deferred_requests(session_id)
@@ -769,6 +779,11 @@ class RunCoordinator:
             abort = Cancellation()
             self._host.register_run(session_id, execution.run_id, abort)
             try:
-                self._host.drive(execution)
+                with bind_log_context(
+                    session_id=session_id,
+                    run_id=execution.session.run_id,
+                    revision_id=execution.session.active_revision_id,
+                ):
+                    self._host.drive(execution)
             finally:
                 self._host.unregister_run(session_id)

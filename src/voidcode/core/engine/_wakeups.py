@@ -15,6 +15,7 @@ from uuid import uuid4
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events, committed_event
+from ..log_context import bind_log_context
 from ..storage.store import SessionRecord, SessionStatus, StoreConflict, WakeupRecord, WakeupSkip
 from ._lifecycle import CoreLifecycle
 from .turn_execution import CoreResult
@@ -162,7 +163,10 @@ class CoreWakeups(CoreLifecycle):
         abort = Cancellation()
         self.register_run(session.session_id, run_id, abort)
         try:
-            with self._session_lock(session.session_id):
+            with (
+                bind_log_context(session_id=session.session_id, run_id=run_id, revision_id=session.active_revision_id),
+                self._session_lock(session.session_id),
+            ):
                 self.ensure_open()
                 # Commands may commit beside this run without a session run lock. Re-read
                 # the tip under the lock so the driver's in-memory prefix matches durable

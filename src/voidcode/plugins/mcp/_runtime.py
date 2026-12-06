@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
     from ._shutdown import _ShutdownSnapshot
 
-logger = logging.getLogger("voidcode.plugins.mcp.mcp_manager")
+logger = logging.getLogger(__name__)
 _MCP_REQUEST_TIMEOUT_CODES = frozenset({-32001, 408})
 #: The SDK's CONNECTION_CLOSED JSON-RPC error code (mcp_types.CONNECTION_CLOSED).
 #: The streamable-http transport resolves an in-flight request with this error
@@ -457,7 +457,7 @@ class _ServerRuntimeMixin(_ManagerState):
                 errors = (*errors, f"process stop failed: {type(exc).__name__}: {exc}")
         if errors:
             message = f"MCP[{key[1]}]: {'; '.join(errors)}"
-            logger.warning(message)
+            logger.warning("%s", message)
             if key not in self._running_servers:
                 self._set_server_state_owned(key=key, status="failed", error=message)
         elif key not in self._running_servers:

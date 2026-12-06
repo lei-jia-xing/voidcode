@@ -19,6 +19,7 @@ from ..activation import Admission
 from ..activation_coordinator import ActivationFenced, ActivationSnapshot, PreparedActivation
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
+from ..log_context import bind_log_context
 from ..plugins import PluginRuntime, PluginSource
 from ..sandbox import SandboxBackend
 from ..storage.store import CheckpointKind, EventDraft, StoreConflict
@@ -147,20 +148,21 @@ class CoreActivation(CoreLifecycle):
             self._calls_lock.notify_all()
         # The revision is durable and published: nothing below may escape, and no
         # failure may leave `_snapshot` pointing at a runtime this method closes.
-        try:
-            self._wire_background_runtime(prepared.plugin_runtime)
-            self._background.notify()
-        except Exception:
-            logger.exception("activation %s: background runtime wiring failed after publication", admission.revision_id)
-        # Deliver facts deferred to owners the candidate now registers, under the new runtime.
-        try:
-            self._fact_delivery.replay_pending()
-        except Exception:
-            logger.exception("activation %s: deferred fact replay failed after publication", admission.revision_id)
-        try:
-            snapshot.plugin_runtime.close()
-        except Exception:
-            logger.exception("activation %s: old runtime close failed after publication", admission.revision_id)
+        with bind_log_context(revision_id=admission.revision_id):
+            try:
+                self._wire_background_runtime(prepared.plugin_runtime)
+                self._background.notify()
+            except Exception:
+                logger.exception("activation %s: background runtime wiring failed after publication", admission.revision_id)
+            # Deliver facts deferred to owners the candidate now registers, under the new runtime.
+            try:
+                self._fact_delivery.replay_pending()
+            except Exception:
+                logger.exception("activation %s: deferred fact replay failed after publication", admission.revision_id)
+            try:
+                snapshot.plugin_runtime.close()
+            except Exception:
+                logger.exception("activation %s: old runtime close failed after publication", admission.revision_id)
 
     def activation_checkpoint(self, payload: Mapping[str, object] | None, /, *, source: str, request_id: str) -> Mapping[str, object]:
         """Carry the session's own cursor across the switch, plus a real resume intent where owed."""

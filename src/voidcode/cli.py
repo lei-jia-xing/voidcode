@@ -24,6 +24,7 @@ from . import __version__
 from .bootstrap import open_core, state_directory
 from .config import CONFIG_FILE_NAME, BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from .core.storage.store import DATABASE_FILENAME, open_read_only
+from .log_config import configure_logging, reset_logging
 from .sdk.arguments import validation_error_message
 from .sdk.client import ResumeRequest
 from .sdk.command_help import public_command_parts
@@ -216,7 +217,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Invoke one admitted command and print the result\nas JSON.",
         epilog=(
             "Examples:\n"
-            "  voidcode invoke SESSION status \\\n"
+            "  voidcode invoke SESSION help \\\n"
             "      --expected-revision ID\n"
             '  voidcode invoke SESSION "goal set" \\\n'
             '      --arguments \'{"objective": "Ship it"}\' \\\n'
@@ -318,10 +319,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         state_dir_option = root_args.state_dir if root_args.state_dir is not None else getattr(args, "state_dir", None)
         workspace = (workspace_option or Path.cwd()).resolve(strict=True)
         bare_directory = state_dir_option if state_dir_option is not None else state_directory(workspace)
+        prefs = _tui_prefs(args, workspace=workspace) if args.command is None else None
+        if args.command == "invoke":
+            args.parsed_arguments = _parse_arguments(args.arguments)
+        elif args.command == "answer-ask":
+            args.parsed_values = _parse_arguments(args.values, field_name="values")
+        elif args.command == "resume":
+            args.resume_request = ResumeRequest(
+                session_id=args.session_id,
+                approval_request_id=args.approval_request_id,
+                decision=args.decision,
+                max_steps=args.max_steps,
+                extend_root_actions=args.extend_root_actions,
+                root_action_grant_id=uuid4().hex if args.extend_root_actions is not None else None,
+                reason=args.reason,
+                grant_session_policy=args.grant_policy,
+                interaction=args.interaction,
+            )
+        if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
+            _check_wait_timeout(args.wait_timeout)
+        configure_logging(
+            state_dir=None if args.command == "show" else bare_directory,
+            workspace=workspace,
+            console_stderr=args.command is not None,
+        )
         if args.command is None:
             from .tui import run_tui
 
-            prefs = _tui_prefs(args, workspace=workspace)
+            assert prefs is not None
             if args.server is not None:
                 return run_tui(
                     args.server,
@@ -351,24 +376,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
-        if args.command == "invoke":
-            args.parsed_arguments = _parse_arguments(args.arguments)
-        elif args.command == "answer-ask":
-            args.parsed_values = _parse_arguments(args.values, field_name="values")
-        elif args.command == "resume":
-            args.resume_request = ResumeRequest(
-                session_id=args.session_id,
-                approval_request_id=args.approval_request_id,
-                decision=args.decision,
-                max_steps=args.max_steps,
-                extend_root_actions=args.extend_root_actions,
-                root_action_grant_id=uuid4().hex if args.extend_root_actions is not None else None,
-                reason=args.reason,
-                grant_session_policy=args.grant_policy,
-                interaction=args.interaction,
-            )
-        if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
-            _check_wait_timeout(args.wait_timeout)
 
         if args.command == "serve":
             from .transport.server import serve_core
@@ -399,6 +406,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
         return 1
+    finally:
+        reset_logging()
 
 
 def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) -> int:

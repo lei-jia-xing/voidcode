@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 _MAX_BYTES = 32_000
-_LOG = logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 
 def _bounded_record(record: dict[str, object]) -> dict[str, object]:
@@ -53,4 +53,4 @@ def write_provider_trace(*, request: dict[str, object], response: object, metada
             handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n")
     except (OSError, TypeError, ValueError, RecursionError) as exc:
         # Exception messages may contain request data; report only their class.
-        _LOG.warning("Provider trace could not be written (%s)", type(exc).__name__)
+        logger.warning("Provider trace could not be written (%s)", type(exc).__name__)
