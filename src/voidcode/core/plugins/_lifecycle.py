@@ -20,6 +20,7 @@ from voidcode.sdk.services import (
     BackgroundActionStatus,
     ContextContributionFailed,
 )
+from voidcode.sdk.tools import Change
 
 from ..services import RuntimeServices
 from ..storage.store import (
@@ -176,6 +177,7 @@ class PluginLifecycle(PluginFacts):
         arguments: Mapping[str, object],
         readonly: bool,
         logical_turn: str = "",
+        changes: tuple[Change, ...] = (),
     ) -> str | None:
         """Run one owner's post-tool hook inside the governed invocation.
 
@@ -192,6 +194,7 @@ class PluginLifecycle(PluginFacts):
             status=status,
             text=text,
             arguments=json_wire_object(arguments),
+            changes=changes,
         )
         context = ToolContext(
             workspace=self.workspace,

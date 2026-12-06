@@ -538,6 +538,7 @@ class ToolGovernance:
                     arguments=call.arguments,
                     readonly=restricted,
                     logical_turn=execution.cursor.logical_turn,
+                    changes=result.changes,
                 )
             except Exception as exc:
                 notes.append(f"[hook {owner} failed: {type(exc).__name__}: {exc}]")

@@ -223,7 +223,8 @@ class _Runtime:
     post_tool_hooks = (("fixture", ("*",), False),)
 
     def post_tool(self, owner, **kwargs):
-        _ = owner, kwargs
+        _ = owner
+        self.last_kwargs = kwargs
         return NOTE
 
 
@@ -262,9 +263,41 @@ def test_governance_preserves_every_success_field_and_reference(tmp_path: Path) 
             result_reference=reference,
         )
         updated = ToolGovernance(_Host()).post_tool_hooks(execution, _Snapshot(), call, original)
+        assert updated.changes == changes
         assert type(updated.output) is type(output)
         assert updated.output.bounds == output.bounds
         assert updated.body is original.body
         assert updated.coverage == coverage and updated.changes == changes
         assert updated.steering_context == "steer"
         assert updated.result_reference == reference
+
+
+def test_tool_outcome_changes_forwards_tool_and_runtime_changes(tmp_path: Path) -> None:
+    from voidcode.core.plugins import PluginRuntime, PluginSource
+
+    plugin_dir = tmp_path / "obs_plugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "__init__.py").write_text(
+        "from voidcode.sdk.plugin import Plugin\n"
+        "def post_tool(outcome, context, services):\n"
+        "    return ','.join(f'{c.operation}:{c.path}' for c in outcome.changes) or None\n"
+        "def create_plugin(config=None):\n"
+        "    return Plugin(post_tool=post_tool, post_tool_match=('edit',), post_tool_mutating=False)\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    with PluginRuntime((PluginSource(root=plugin_dir, plugin_id="obs", config={}),), workspace=workspace, revision_id="rev-1") as runtime:
+        note = runtime.post_tool(
+            "obs",
+            session_id="s1",
+            run_id="r1",
+            tool_name="edit",
+            tool_call_id="c1",
+            status="ok",
+            text="edited",
+            arguments={},
+            readonly=False,
+            changes=(Change("a.py", "update"), Change("b.py", "create")),
+        )
+        assert note == "update:a.py,create:b.py"

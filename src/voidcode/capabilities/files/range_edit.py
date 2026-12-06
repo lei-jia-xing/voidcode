@@ -404,13 +404,14 @@ def apply_range_edits(
     )
 
 
-def _position_to_offset(
+def position_to_offset(
     line_text: str,
     character_1based: int,
     *,
     encoding: PositionEncoding,
     file_path: str,
     line_number: int,
+    clamp_end: bool = False,
 ) -> int:
     col = character_1based - 1
     if col < 0:
@@ -431,7 +432,7 @@ def _position_to_offset(
                     details={"path": file_path, "line": line_number, "character": character_1based},
                 )
             curr_u16 += units
-        if col == curr_u16:
+        if col == curr_u16 or clamp_end:
             return len(line_text)
         raise_tool_diagnostic(
             message=f"edit range character {character_1based} is out of bounds for line {line_number} in {file_path} (max {curr_u16 + 1})",
@@ -456,7 +457,7 @@ def _position_to_offset(
                     details={"path": file_path, "line": line_number, "character": character_1based},
                 )
             curr_u8 += ch_bytes
-        if col == curr_u8:
+        if col == curr_u8 or clamp_end:
             return len(line_text)
         raise_tool_diagnostic(
             message=f"edit range character {character_1based} is out of bounds for line {line_number} in {file_path} (max {curr_u8 + 1})",
@@ -468,6 +469,8 @@ def _position_to_offset(
 
     else:
         if col > len(line_text):
+            if clamp_end:
+                return len(line_text)
             raise_tool_diagnostic(
                 message=f"edit range character {character_1based} is out of bounds for line {line_number} in {file_path} (max {len(line_text) + 1})",
                 error_kind="tool_input_mismatch",
@@ -478,4 +481,7 @@ def _position_to_offset(
         return col
 
 
-__all__ = ["RangeEditFileResult", "RangeEditResultBody", "_RangeEditArgs", "apply_range_edits"]
+_position_to_offset = position_to_offset
+
+
+__all__ = ["RangeEditFileResult", "RangeEditResultBody", "_RangeEditArgs", "apply_range_edits", "position_to_offset"]

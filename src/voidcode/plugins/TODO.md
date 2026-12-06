@@ -27,7 +27,7 @@
   - [x] `plugins/review` 现注册只读 `git://` `ResourceReader`（`status`/`diff`/`log`/`show`/`blob`，复用秘钥路径屏蔽与 ref 防护）；`plugins/archive`（`archive://` 防炸弹 zip/tar 读取）与 `plugins/sqlite`（`sqlite://` `mode=ro` + 只读 authorizer）作为独立按需插件提供，共享分页复用 `capabilities/resource_pages.py::render_text_resource_page`。
 - [ ] **把 LSP 语义重构、安全编辑和诊断连成一次可靠操作（部分完成）。**
   - [x] `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
-  - [ ] 完善闭环：`lsp_manager.py` 处理 `publishDiagnostics` 通知并支持多文档对账；`LspTool`（`rename`/`codeAction`/`willRenameFiles`）返回含全量 `expectedHash`/`document_state` 的机器可执行 `WorkspaceEdit`；新增 `WRITE` 治理 `lsp_apply` 实现 `planDocumentChanges`、`applyEditsThenRename` 原子回滚与漏改词法复核；经 `plugins/lsp` 的只读 `post_tool` hook 在 `edit`/`write`/`ast_grep_replace`/`lsp_apply` 后同步并经 `DiagnosticsLedger` 去重附注新增诊断（不做静默 `formatOnWrite`）。
+  - [x] 完善闭环：`lsp_manager.py` 处理 `publishDiagnostics` 通知并支持多文档对账；`LspTool`（`rename`/`codeAction`/`willRenameFiles`）返回含全量 `expectedHash`/`document_state` 的机器可执行 `WorkspaceEdit`；新增 `WRITE` 治理 `lsp_apply` 实现 `planDocumentChanges`、`applyEditsThenRename` 原子回滚与漏改词法复核；经 `plugins/lsp` 的只读 `post_tool` hook 在 `edit`/`write`/`ast_grep_replace`/`lsp_apply` 后同步并经 `DiagnosticsLedger` 去重附注新增诊断（不做静默 `formatOnWrite`）。
   - [ ] `EditTool` / `AstGrepReplaceTool` 增强：`range_edit.py` 支持整行区间替换与 `.ipynb` cell 往返编辑、可选 `tree-sitter` 解析退化告警（只告警不自动改写）、多文件 AST staged preflight。
 - [x] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
   - 四者已完成包化拆分；`[x]` subagents 的 spawn/output/wait outcome 投影收敛到单一 `_outcome_projection`；`[x]` goal 的 open-window 关闭收敛到 `close_open_windows`；`[x]` todo clear 与普通 mutation 共用 `_commit_state` CAS，reminder policy 拒绝另一种状态机的字段。

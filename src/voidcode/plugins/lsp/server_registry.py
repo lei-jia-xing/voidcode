@@ -33,6 +33,9 @@ class RunningLspServer:
     position_encoding: PositionEncoding = "utf-16"
     document_sync_enabled: bool = False
     documents: dict[str, OpenedLspDocument] = field(default_factory=dict)
+    diagnostics: dict[str, tuple[dict[str, object], ...]] = field(default_factory=dict)
+    diagnostics_versions: dict[str, int | None] = field(default_factory=dict)
+    seen_publish_diagnostics: bool = False
 
 
 @dataclass(slots=True)

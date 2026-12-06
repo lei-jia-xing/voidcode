@@ -219,6 +219,25 @@ class ToolExecutionHost(Protocol):
     ) -> CoreResult: ...
 
 
+def _merge_result_changes(result: ToolResult, staged_observations: tuple[Change, ...]) -> ToolResult:
+    """Merge runtime-observed host changes into ``result.changes`` idempotently."""
+    if not staged_observations:
+        return result
+    seen = {(item.path, item.operation, item.old_path) for item in result.changes}
+    extra: list[Change] = []
+    for observed in staged_observations:
+        key = (observed.path, observed.operation, observed.old_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        extra.append(Change(path=observed.path, operation=observed.operation, old_path=observed.old_path))
+        if len(extra) >= MAX_MERGED_OBSERVATIONS:
+            break
+    if not extra:
+        return result
+    return replace(result, changes=(*result.changes, *extra))
+
+
 class ToolExecutionManager:
     """Manages tool execution, suspensions, result reporting, and batch interruption."""
 
@@ -381,6 +400,7 @@ class ToolExecutionManager:
                     # reached an external system): preserve that verdict and its staged work
                     # instead of discarding both and fabricating a generic cancellation.
                     execution.cursor.stop_cause = stop_cause
+                    result = _merge_result_changes(result, staged_observations)
                     self.report(
                         execution,
                         call,
@@ -394,10 +414,10 @@ class ToolExecutionManager:
                         staged_receipts=staged_receipts,
                         staged_wakeups=staged_wakeups,
                         staged_wakeup_cancels=staged_wakeup_cancels,
-                        staged_observations=staged_observations,
                     )
                 return self._host.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
+            result = _merge_result_changes(result, staged_observations)
             result = self._host.post_tool_hooks(execution, snapshot, call, result)
 
             self.report(
@@ -412,7 +432,6 @@ class ToolExecutionManager:
                 staged_receipts=staged_receipts,
                 staged_wakeups=staged_wakeups,
                 staged_wakeup_cancels=staged_wakeup_cancels,
-                staged_observations=staged_observations,
             )
             claim_id = execution.cursor.continuation_id
             claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
@@ -535,6 +554,7 @@ class ToolExecutionManager:
 
                 self._commit_tool_intent(execution, call, effective, invocation_id)
 
+                result = _merge_result_changes(result, staged_observations)
                 result = self._host.post_tool_hooks(execution, snapshot, call, result)
 
                 self.report(
@@ -549,7 +569,6 @@ class ToolExecutionManager:
                     staged_receipts=staged_receipts,
                     staged_wakeups=staged_wakeups,
                     staged_wakeup_cancels=staged_wakeup_cancels,
-                    staged_observations=staged_observations,
                 )
 
                 claim_id = execution.cursor.continuation_id
@@ -818,19 +837,7 @@ class ToolExecutionManager:
         ask_answer_guard: str | None = None,
     ) -> None:
         """Report tool completion, observation merges, projection, and commit."""
-        if staged_observations:
-            seen = {(item.path, item.operation, item.old_path) for item in result.changes}
-            extra: list[Change] = []
-            for observed in staged_observations:
-                key = (observed.path, observed.operation, observed.old_path)
-                if key in seen:
-                    continue
-                seen.add(key)
-                extra.append(Change(path=observed.path, operation=observed.operation, old_path=observed.old_path))
-                if len(extra) >= MAX_MERGED_OBSERVATIONS:
-                    break
-            if extra:
-                result = replace(result, changes=(*result.changes, *extra))
+        result = _merge_result_changes(result, staged_observations)
         if result.steering_context:
             execution.ephemeral_steering.append(result.steering_context)
         cursor = execution.cursor

@@ -235,6 +235,7 @@ class ToolOutcome:
     status: Literal["ok", "error", "cancelled"]
     text: str
     arguments: Mapping[str, object]
+    changes: tuple[Change, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.tool_name, str) or not self.tool_name:
@@ -243,6 +244,8 @@ class ToolOutcome:
             raise ValueError("hook outcome status must be 'ok', 'error' or 'cancelled'")
         if not isinstance(self.text, str):
             raise ValueError("hook outcome text must be a string")
+        if not isinstance(self.changes, tuple) or any(not isinstance(item, Change) for item in self.changes):
+            raise ValueError("hook outcome changes must be a tuple of Change")
 
 
 def _measured_int(value: object, field: str) -> int:

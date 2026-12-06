@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
@@ -102,6 +103,26 @@ class LspManager(Protocol):
 
     def document_state(self, *, session_id: str, file_path: Path, workspace: Path) -> LspDocumentState | None: ...
 
+    def reconcile_changes(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        paths: Sequence[Path],
+        deleted_paths: Sequence[Path],
+        services: ProcessServices,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> dict[Path, list[dict[str, object]]]: ...
+
+    def collect_pushed_diagnostics(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        file_paths: Sequence[Path],
+        services: ProcessServices,
+    ) -> dict[Path, list[dict[str, object]]]: ...
+
     def shutdown(self) -> None: ...
 
 
@@ -131,6 +152,30 @@ class DisabledLspManager:
     def document_state(self, *, session_id: str, file_path: Path, workspace: Path) -> LspDocumentState | None:
         _ = session_id, file_path, workspace
         return None
+
+    def reconcile_changes(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        paths: Sequence[Path],
+        deleted_paths: Sequence[Path],
+        services: ProcessServices,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> dict[Path, list[dict[str, object]]]:
+        _ = session_id, workspace, paths, deleted_paths, services, abort_signal
+        return {}
+
+    def collect_pushed_diagnostics(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        file_paths: Sequence[Path],
+        services: ProcessServices,
+    ) -> dict[Path, list[dict[str, object]]]:
+        _ = session_id, workspace, file_paths, services
+        return {}
 
     def shutdown(self) -> None:
         return None
@@ -245,6 +290,120 @@ class ManagedLspManager:
     @staticmethod
     def _text_document_path(params: dict[str, object]) -> Path | None:
         return _documents.text_document_path(params)
+
+    def reconcile_changes(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        paths: Sequence[Path],
+        deleted_paths: Sequence[Path],
+        services: ProcessServices,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> dict[Path, list[dict[str, object]]]:
+        return self._owner.call(
+            self._reconcile_changes_owned,
+            session_id=session_id,
+            workspace=workspace,
+            paths=tuple(paths),
+            deleted_paths=tuple(deleted_paths),
+            services=services,
+            abort_signal=abort_signal,
+        )
+
+    def _reconcile_changes_owned(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        paths: tuple[Path, ...],
+        deleted_paths: tuple[Path, ...],
+        services: ProcessServices,
+        abort_signal: ProviderAbortSignal | None,
+    ) -> dict[Path, list[dict[str, object]]]:
+        _ = workspace
+        collected: dict[Path, list[dict[str, object]]] = {}
+        active_servers = [srv for key, srv in tuple(self._running_servers.items()) if key[0] == session_id]
+        if not active_servers:
+            return collected
+        for del_path in deleted_paths:
+            resolved_del = del_path.resolve()
+            for srv in active_servers:
+                _documents.reconcile_open_document(services, srv, resolved_del, notify=self._send_notification)
+        for path in paths:
+            resolved = path.resolve()
+            uri = resolved.as_uri()
+            for (key_sess, srv_name, _srv_root), srv in tuple(self._running_servers.items()):
+                if key_sess != session_id or not srv.config.matches_path(resolved):
+                    continue
+                if not resolved.is_relative_to(srv.workspace_root):
+                    continue
+                if uri in srv.documents:
+                    _documents.reconcile_open_document(services, srv, resolved, notify=self._send_notification)
+                else:
+                    _documents.synchronize_document(services, srv, resolved, notify=self._send_notification)
+                self._drain_notifications_owned(services, srv)
+                try:
+                    pull_resp = self._send_request_owned(
+                        services,
+                        srv,
+                        method="textDocument/diagnostic",
+                        params={"textDocument": {"uri": uri}},
+                        server_name=srv_name,
+                        abort_signal=abort_signal,
+                    )
+                except LspRuntimeError, TimeoutError, ValueError:
+                    continue
+                if pull_resp.get("error") is None:
+                    pull_result = pull_resp.get("result")
+                    if isinstance(pull_result, Mapping) and isinstance(pull_result.get("items"), list):
+                        items = [dict(d) for d in pull_result["items"] if isinstance(d, Mapping)]
+                        collected.setdefault(resolved, []).extend(items)
+                    continue
+                if srv.seen_publish_diagnostics and uri in srv.diagnostics:
+                    collected.setdefault(resolved, []).extend(dict(d) for d in srv.diagnostics[uri])
+        return collected
+
+    def collect_pushed_diagnostics(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        file_paths: Sequence[Path],
+        services: ProcessServices,
+    ) -> dict[Path, list[dict[str, object]]]:
+        return self._owner.call(
+            self._collect_pushed_diagnostics_owned,
+            session_id=session_id,
+            workspace=workspace,
+            file_paths=tuple(file_paths),
+            services=services,
+        )
+
+    def _collect_pushed_diagnostics_owned(
+        self,
+        *,
+        session_id: str,
+        workspace: Path,
+        file_paths: tuple[Path, ...],
+        services: ProcessServices,
+    ) -> dict[Path, list[dict[str, object]]]:
+        _ = workspace
+        collected: dict[Path, list[dict[str, object]]] = {}
+        active = [srv for key, srv in tuple(self._running_servers.items()) if key[0] == session_id]
+        if not active or not file_paths:
+            return collected
+        for srv in active:
+            self._drain_notifications_owned(services, srv)
+            for path in file_paths:
+                resolved = path.resolve()
+                uri = resolved.as_uri()
+                if not srv.config.matches_path(resolved) or not resolved.is_relative_to(srv.workspace_root):
+                    continue
+                pushed = srv.diagnostics.get(uri)
+                if pushed is not None:
+                    collected.setdefault(resolved, []).extend(dict(d) for d in pushed)
+        return collected
 
     def _synchronize_document_owned(
         self,
@@ -405,6 +564,36 @@ class ManagedLspManager:
     def _path_from_file_uri(uri: str) -> Path | None:
         return _documents.path_from_file_uri(uri)
 
+    @staticmethod
+    def _record_notification(running_server: _RunningLspServer, message: dict[str, object]) -> None:
+        if message.get("method") != "textDocument/publishDiagnostics":
+            return
+        params = message.get("params")
+        if not isinstance(params, Mapping):
+            return
+        raw_uri = params.get("uri")
+        raw_diagnostics = params.get("diagnostics")
+        if not isinstance(raw_uri, str) or not isinstance(raw_diagnostics, list):
+            return
+        canonical_uri = _documents.canonical_file_uri(raw_uri)
+        items = tuple(dict(item) for item in raw_diagnostics if isinstance(item, Mapping))
+        raw_version = params.get("version")
+        version = raw_version if type(raw_version) is int else None
+        running_server.seen_publish_diagnostics = True
+        running_server.diagnostics[canonical_uri] = items
+        running_server.diagnostics_versions[canonical_uri] = version
+
+    def _drain_notifications_owned(self, services: ProcessServices, running_server: _RunningLspServer) -> None:
+        for _ in range(64):
+            try:
+                frame = _protocol.try_read_lsp_frame(services, running_server)
+            except LspRuntimeError, ValueError:
+                break
+            if frame is None:
+                break
+            if "method" in frame and "id" not in frame:
+                self._record_notification(running_server, frame)
+
     def _send_request_owned(
         self,
         services: ProcessServices,
@@ -443,10 +632,29 @@ class ManagedLspManager:
                         running_server,
                         message={"jsonrpc": "2.0", "id": response["id"], "error": {"code": -32601, "message": "Method not found"}},
                     )
+                else:
+                    self._record_notification(running_server, response)
                 continue
             if type(response.get("id")) is int and response["id"] == request_id:
                 if ("result" in response) == ("error" in response):
                     raise LspProtocolError("LSP response requires exactly one of result or error")
+                self._drain_notifications_owned(services, running_server)
+                error_obj = response.get("error")
+                if (
+                    method == "textDocument/diagnostic"
+                    and isinstance(error_obj, Mapping)
+                    and error_obj.get("code") == -32601
+                    and running_server.seen_publish_diagnostics
+                ):
+                    text_doc = params.get("textDocument")
+                    doc_uri = text_doc.get("uri") if isinstance(text_doc, Mapping) else None
+                    if isinstance(doc_uri, str):
+                        canonical = _documents.canonical_file_uri(doc_uri)
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "result": {"kind": "full", "items": list(running_server.diagnostics.get(canonical, ()))},
+                        }
                 return response
 
     def _send_notification(

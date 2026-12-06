@@ -61,6 +61,45 @@ def _park_before_retry(idle_polls: int) -> None:
     _LSP_POLL_PARK.wait(min(_LSP_POLL_MAX_SECONDS, _LSP_POLL_MIN_SECONDS * (2 ** min(idle_polls, 6))))
 
 
+def _parse_header_content_length(header_bytes: bytes) -> int:
+    if len(header_bytes) > MAX_LSP_HEADER_BYTES:
+        raise LspMessageBoundsError(f"LSP header exceeded {MAX_LSP_HEADER_BYTES} bytes")
+    try:
+        header_text = header_bytes.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise LspProtocolError("invalid ASCII header from LSP server") from exc
+    content_length = None
+    for line in header_text.split("\r\n"):
+        if line.lower().startswith(_CONTENT_LENGTH_PREFIX):
+            raw_length = line.split(":", 1)[1].strip()
+            try:
+                content_length = int(raw_length)
+            except ValueError as exc:
+                raise LspProtocolError(f"invalid Content-Length from LSP server: {raw_length}") from exc
+            break
+    if content_length is None:
+        raise LspProtocolError("missing Content-Length in LSP response header")
+    if content_length < 0:
+        raise LspProtocolError("invalid negative Content-Length from LSP server")
+    if content_length > MAX_LSP_MESSAGE_BYTES:
+        raise LspMessageBoundsError(f"LSP Content-Length {content_length} exceeds {MAX_LSP_MESSAGE_BYTES} bytes")
+    return content_length
+
+
+def _decode_frame_body(body: bytes) -> dict[str, object]:
+    try:
+        decoded_body = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise LspProtocolError("invalid UTF-8 payload from LSP server") from exc
+    try:
+        payload = json.loads(decoded_body)
+    except json.JSONDecodeError as exc:
+        raise LspProtocolError("invalid JSON payload from LSP server") from exc
+    if not isinstance(payload, dict):
+        raise LspProtocolError("expected JSON-RPC object payload from LSP server")
+    return payload
+
+
 def read_lsp_frame(
     services: ProcessServices,
     running_server: ServerWireState,
@@ -104,28 +143,7 @@ def read_lsp_frame(
             return None
 
     header_end = bytes(buffer).find(b"\r\n\r\n")
-    header_bytes = bytes(buffer[:header_end])
-    if len(header_bytes) > MAX_LSP_HEADER_BYTES:
-        raise LspMessageBoundsError(f"LSP header exceeded {MAX_LSP_HEADER_BYTES} bytes")
-    try:
-        header_text = header_bytes.decode("ascii")
-    except UnicodeDecodeError as exc:
-        raise LspProtocolError("invalid ASCII header from LSP server") from exc
-    content_length = None
-    for line in header_text.split("\r\n"):
-        if line.lower().startswith(_CONTENT_LENGTH_PREFIX):
-            raw_length = line.split(":", 1)[1].strip()
-            try:
-                content_length = int(raw_length)
-            except ValueError as exc:
-                raise LspProtocolError(f"invalid Content-Length from LSP server: {raw_length}") from exc
-            break
-    if content_length is None:
-        raise LspProtocolError("missing Content-Length in LSP response header")
-    if content_length < 0:
-        raise LspProtocolError("invalid negative Content-Length from LSP server")
-    if content_length > MAX_LSP_MESSAGE_BYTES:
-        raise LspMessageBoundsError(f"LSP Content-Length {content_length} exceeds {MAX_LSP_MESSAGE_BYTES} bytes")
+    content_length = _parse_header_content_length(bytes(buffer[:header_end]))
 
     body_start = header_end + 4
     while len(buffer) - body_start < content_length:
@@ -135,15 +153,43 @@ def read_lsp_frame(
             return None
 
     running_server.stdout_cursor += body_start + content_length
-    body = bytes(buffer[body_start : body_start + content_length])
-    try:
-        decoded_body = body.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise LspProtocolError("invalid UTF-8 payload from LSP server") from exc
-    try:
-        payload = json.loads(decoded_body)
-    except json.JSONDecodeError as exc:
-        raise LspProtocolError("invalid JSON payload from LSP server") from exc
-    if not isinstance(payload, dict):
-        raise LspProtocolError("expected JSON-RPC object payload from LSP server")
-    return payload
+    return _decode_frame_body(bytes(buffer[body_start : body_start + content_length]))
+
+
+def try_read_lsp_frame(
+    services: ProcessServices,
+    running_server: ServerWireState,
+) -> dict[str, object] | None:
+    """Non-blocking read of one already-buffered LSP frame; never blocks or advances cursor on partial frames."""
+    buffer = bytearray()
+    header_probe = services.read_process_output(
+        running_server.process_id,
+        stream="stdout",
+        offset=running_server.stdout_cursor,
+        limit=MAX_LSP_HEADER_BYTES + 4,
+    )
+    if not header_probe.data:
+        return None
+    buffer.extend(header_probe.data)
+    header_end = bytes(buffer).find(b"\r\n\r\n")
+    if header_end < 0:
+        if len(buffer) > MAX_LSP_HEADER_BYTES:
+            raise LspMessageBoundsError(f"LSP header exceeded {MAX_LSP_HEADER_BYTES} bytes")
+        return None
+    content_length = _parse_header_content_length(bytes(buffer[:header_end]))
+
+    body_start = header_end + 4
+    while len(buffer) - body_start < content_length:
+        remaining = content_length - (len(buffer) - body_start)
+        next_page = services.read_process_output(
+            running_server.process_id,
+            stream="stdout",
+            offset=running_server.stdout_cursor + len(buffer),
+            limit=max(1, min(65536, remaining)),
+        )
+        if not next_page.data:
+            return None
+        buffer.extend(next_page.data)
+
+    running_server.stdout_cursor += body_start + content_length
+    return _decode_frame_body(bytes(buffer[body_start : body_start + content_length]))

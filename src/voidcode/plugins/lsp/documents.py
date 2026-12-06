@@ -259,6 +259,68 @@ def path_from_file_uri(uri: str) -> Path | None:
     return Path(url2pathname(raw_path))
 
 
+def canonical_file_uri(uri: str) -> str:
+    """Normalize a ``file://`` URI via resolved path so comparisons match across encodings."""
+    parsed_path = path_from_file_uri(uri)
+    if parsed_path is None:
+        return uri
+    return parsed_path.resolve().as_uri()
+
+
+def reconcile_open_document(
+    services: ProcessServices,
+    running_server: RunningLspServer,
+    file_path: Path,
+    *,
+    notify: NotificationSender,
+) -> LspDocumentState | None:
+    """Sync an already-opened document after external disk changes (``didChange`` or ``didClose``)."""
+    if not running_server.document_sync_enabled:
+        return None
+    path = file_path.resolve()
+    uri = path.as_uri()
+    opened = running_server.documents.get(uri)
+    if opened is None:
+        return None
+    if not path.is_file():
+        notify(
+            services,
+            running_server,
+            method="textDocument/didClose",
+            params={"textDocument": {"uri": uri}},
+            abort_signal=None,
+        )
+        running_server.documents.pop(uri, None)
+        running_server.diagnostics.pop(uri, None)
+        running_server.diagnostics_versions.pop(uri, None)
+        return None
+    return synchronize_document(services, running_server, path, notify=notify)
+
+
+_SEVERITY_NAMES: dict[int, str] = {1: "error", 2: "warning", 3: "info", 4: "hint"}
+
+
+def format_diagnostics(items: list[dict[str, object]] | tuple[dict[str, object], ...], *, rel_path: str) -> tuple[str, ...]:
+    """Render LSP Diagnostic dicts into canonical `<path>:<line>:<col> [SEVERITY] message` strings."""
+    rendered: list[str] = []
+    for diag in items:
+        if not isinstance(diag, dict):
+            continue
+        rng = diag.get("range")
+        point = rng.get("start") if isinstance(rng, dict) else None
+        s_line = point.get("line", 0) if isinstance(point, dict) else 0
+        s_char = point.get("character", 0) if isinstance(point, dict) else 0
+        line_1 = (s_line if isinstance(s_line, int) else 0) + 1
+        char_1 = (s_char if isinstance(s_char, int) else 0) + 1
+        raw_sev = diag.get("severity", 1)
+        severity = _SEVERITY_NAMES.get(raw_sev if isinstance(raw_sev, int) else 1, "error")
+        source = diag.get("source")
+        code = diag.get("code")
+        extra = f" ({source} {code})" if source or code else ""
+        rendered.append(f"{rel_path}:{line_1}:{char_1} [{severity.upper()}] {diag.get('message', '')}{extra}")
+    return tuple(rendered)
+
+
 def workspace_root_for_request(
     *,
     workspace: Path,

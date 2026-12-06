@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,8 @@ from lsprotocol import converters as lsp_converters
 from lsprotocol import types as lsp_types
 from pydantic import Field
 
+from voidcode.capabilities.files._common import to_display_path
+from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -25,12 +28,16 @@ from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
     ToolDefinition,
+    ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
 )
 
+from .diagnostics_ledger import DiagnosticsLedger
+from .documents import format_diagnostics
+from .edits import apply_workspace_edit, missing_occurrences_note, resolve_workspace_file_uri
 from .lsp_manager import LspManager, LspRequest
 from .lsp_types import LspDocumentState, LspRequester, LspRequestError, LspResponse
 
@@ -152,6 +159,7 @@ class LspTool(PydanticTool[_LspArgs]):
 
     def __init__(self, manager: LspManager) -> None:
         self._converter = lsp_converters.get_converter()
+        self._manager = manager
         self._requester: LspRequester = _bound_requester(manager)
 
     @staticmethod
@@ -329,6 +337,7 @@ class LspTool(PydanticTool[_LspArgs]):
             operation=operation,
             file_path=file_path,
             workspace_root=workspace_root,
+            session_id=context.require_session_id(),
             line=line_value,
             character=character_value,
             new_name=new_name if isinstance(new_name, str) else None,
@@ -371,6 +380,7 @@ class LspTool(PydanticTool[_LspArgs]):
         operation: LspOperation,
         file_path: str,
         workspace_root: Path,
+        session_id: str,
         line: int | None,
         character: int | None,
         new_name: str | None,
@@ -411,6 +421,25 @@ class LspTool(PydanticTool[_LspArgs]):
         if next_offset is not None:
             output_text += f" More results available; next_offset={next_offset}."
         output_text += f"\n{document_summary}\n\n{rendered_text}"
+        body_payload: dict[str, object] = {
+            "operation": operation.value,
+            "path": file_path,
+            "position_encoding": response.position_encoding,
+            "document_state": document_state_payload,
+            "item_count": item_count,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "truncated": is_truncated,
+        }
+        edit_metadata = _structured_edit_metadata(
+            operation,
+            payload,
+            workspace_root=workspace_root,
+            manager=self._manager,
+            session_id=session_id,
+        )
+        body_payload.update(edit_metadata)
         return ToolSuccess(
             tool_name=self.definition.name,
             output=TextOutput(
@@ -422,19 +451,7 @@ class LspTool(PydanticTool[_LspArgs]):
                     source=f"lsp:{source_operation.value}",
                 ),
             ),
-            body=OpaqueToolBody(
-                {
-                    "operation": operation.value,
-                    "path": file_path,
-                    "position_encoding": response.position_encoding,
-                    "document_state": document_state_payload,
-                    "item_count": item_count,
-                    "offset": offset,
-                    "limit": limit,
-                    "next_offset": next_offset,
-                    "truncated": is_truncated,
-                }
-            ),
+            body=OpaqueToolBody(body_payload),
         )
 
     def __repr__(self) -> str:
@@ -745,7 +762,7 @@ def _render_lsp_output(
             e_character = end_point.get("character", 0) + 1
             lines.append(f"    line {s_line}:{s_character}-{e_line}:{e_character} -> {edit.get('newText', '')}")
         if operation == LspOperation.RENAME:
-            lines.append("\nNote: Preview only. Apply with an available workspace-edit tool.")
+            lines.append("\nNote: Preview only. Apply cleanly with lsp_apply or an available workspace-edit tool.")
         return "\n".join(lines), count, start + len(page) < count
 
     if operation == LspOperation.CODE_ACTION:
@@ -768,7 +785,7 @@ def _render_lsp_output(
                 paths = _workspace_edit_paths(edit, workspace_root)
                 if paths:
                     lines.append(f"     affects: {', '.join(paths)}")
-        lines.append("\nNote: Preview only. Apply with an available workspace-edit tool.")
+        lines.append("\nNote: Preview only. Apply cleanly with lsp_apply or an available workspace-edit tool.")
         return "\n".join(lines), count, start + len(page) < count
 
     if operation in (LspOperation.INCOMING_CALLS, LspOperation.OUTGOING_CALLS):
@@ -791,3 +808,196 @@ def _render_lsp_output(
         return "\n".join(lines), count, start + len(page) < count
 
     return f"LSP {operation.value} response received.", 1, False
+
+
+def _file_state_snapshot(
+    rel_paths: tuple[str, ...],
+    *,
+    workspace_root: Path,
+    manager: LspManager,
+    session_id: str,
+) -> dict[str, dict[str, object]]:
+    states: dict[str, dict[str, object]] = {}
+    doc_lookup = getattr(manager, "document_state", None)
+    for rel_path in rel_paths:
+        target = (workspace_root / rel_path).resolve()
+        if not target.is_relative_to(workspace_root):
+            continue
+        if target.is_file():
+            expected_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+            doc_state = doc_lookup(session_id=session_id, file_path=target, workspace=workspace_root) if callable(doc_lookup) and session_id else None
+            doc_payload = (
+                {
+                    "version": doc_state.version,
+                    "content_hash": doc_state.content_hash,
+                    "position_encoding": doc_state.position_encoding,
+                }
+                if isinstance(doc_state, LspDocumentState)
+                else None
+            )
+            states[rel_path] = {"exists": True, "expectedHash": expected_hash, "document_state": doc_payload}
+        else:
+            states[rel_path] = {"exists": False, "expectedHash": None, "document_state": None}
+    return states
+
+
+def _structured_edit_metadata(
+    operation: LspOperation,
+    payload: object,
+    *,
+    workspace_root: Path,
+    manager: LspManager,
+    session_id: str,
+) -> dict[str, object]:
+    if operation in (LspOperation.RENAME, LspOperation.WILL_RENAME_FILES) and isinstance(payload, dict):
+        paths = _workspace_edit_paths(payload, workspace_root)
+        return {
+            "workspace_edit": payload,
+            "file_states": _file_state_snapshot(paths, workspace_root=workspace_root, manager=manager, session_id=session_id),
+        }
+    if operation == LspOperation.CODE_ACTION and isinstance(payload, list):
+        all_paths: list[str] = []
+        for action in payload:
+            if isinstance(action, dict) and isinstance(action.get("edit"), dict):
+                all_paths.extend(_workspace_edit_paths(action["edit"], workspace_root))
+        unique_paths = tuple(dict.fromkeys(all_paths))
+        return {
+            "code_actions": payload,
+            "file_states": _file_state_snapshot(unique_paths, workspace_root=workspace_root, manager=manager, session_id=session_id),
+        }
+    return {}
+
+
+class _LspApplyArgs(Arguments):
+    workspace_edit: dict[str, object] = Field(
+        description="Structured LSP WorkspaceEdit payload returned by lsp(operation='rename'|'willRenameFiles'|'codeAction')."
+    )
+    expected_hashes: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional workspace-relative path -> SHA-256 hex digest map from lsp file_states for optimistic concurrency.",
+    )
+    renamed_from: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional original identifier name to run a non-blocking lexical completeness check after applying edits.",
+    )
+    position_encoding: Literal["utf-8", "utf-16", "utf-32"] | None = Field(
+        default=None,
+        description="Optional coordinate encoding override; defaults to each opened file's negotiated LSP encoding or utf-16.",
+    )
+
+
+class LspApplyTool(PydanticTool[_LspApplyArgs]):
+    """Apply one machine-executable LSP WorkspaceEdit with rollback, sync, and diagnostics."""
+
+    args_model = _LspApplyArgs
+
+    definition: ClassVar[ToolDefinition] = ToolDefinition(
+        name="lsp_apply",
+        icon=Icon(glyph="λ"),
+        description="Atomically apply an LSP WorkspaceEdit with optional SHA-256 verification, LSP sync, and fresh diagnostics.",
+        input_schema=_LspApplyArgs.model_json_schema(),
+        effects=frozenset({ToolEffect.WRITE}),
+    )
+
+    def __init__(self, manager: LspManager, ledger: DiagnosticsLedger | None = None) -> None:
+        self._manager = manager
+        self._ledger = ledger or DiagnosticsLedger()
+
+    def invoke_args(self, args: _LspApplyArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        workspace_root = context.require_workspace().resolve()
+        session_id = context.require_session_id()
+        encoding_by_path: dict[str, PositionEncoding] = {}
+        doc_lookup = getattr(self._manager, "document_state", None)
+        changes_map = args.workspace_edit.get("changes")
+        doc_changes = args.workspace_edit.get("documentChanges")
+        candidate_uris: list[str] = []
+        if isinstance(changes_map, dict):
+            candidate_uris.extend(str(u) for u in changes_map)
+        if isinstance(doc_changes, list):
+            for entry in doc_changes:
+                if isinstance(entry, dict) and isinstance(entry.get("textDocument"), dict):
+                    uri = entry["textDocument"].get("uri")
+                    if isinstance(uri, str):
+                        candidate_uris.append(uri)
+        for uri in candidate_uris:
+            try:
+                resolved, rel = resolve_workspace_file_uri(uri, workspace_root)
+            except ValueError:
+                continue
+            if args.position_encoding is not None:
+                encoding_by_path[rel] = args.position_encoding
+            elif callable(doc_lookup) and resolved.is_file():
+                doc_state = doc_lookup(session_id=session_id, file_path=resolved, workspace=workspace_root)
+                if isinstance(doc_state, LspDocumentState):
+                    encoding_by_path[rel] = doc_state.position_encoding
+
+        try:
+            application = apply_workspace_edit(
+                args.workspace_edit,
+                workspace_root=workspace_root,
+                expected_hashes=args.expected_hashes or None,
+                encoding_by_path=encoding_by_path,
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            kind: Literal["stale_edit", "tool_input_mismatch"] = "stale_edit" if detail.startswith("stale_edit:") else "tool_input_mismatch"
+            reason = "stale_edit" if kind == "stale_edit" else "invalid_arguments"
+            return ToolFailure(
+                tool_name=self.definition.name,
+                error=detail,
+                diagnostics=ToolDiagnostics(kind=kind, summary=detail, details={"reason": reason}),
+            )
+
+        reconcile = getattr(self._manager, "reconcile_changes", None)
+        diagnostics_by_path: dict[Path, list[dict[str, object]]] = {}
+        if callable(reconcile):
+            diagnostics_by_path = reconcile(
+                session_id=session_id,
+                workspace=workspace_root,
+                paths=application.touched_paths,
+                deleted_paths=application.deleted_paths,
+                services=services,
+                abort_signal=context.abort_signal,
+            )
+        for del_path in application.deleted_paths:
+            self._ledger.clear(session_id, del_path)
+
+        diag_notes: list[str] = []
+        for path, raw_items in diagnostics_by_path.items():
+            rel = to_display_path(path, workspace_root)
+            formatted = format_diagnostics(raw_items, rel_path=rel)
+            fresh = self._ledger.reduce(session_id, path, formatted)
+            diag_notes.extend(fresh)
+
+        summary_lines = list(application.applied) or ["WorkspaceEdit contained no operations."]
+        if args.renamed_from:
+            completeness = missing_occurrences_note(
+                args.renamed_from,
+                workspace_root=workspace_root,
+                changed_paths=application.touched_paths,
+                edited_lines_by_path=application.edited_lines_by_path,
+            )
+            if completeness:
+                summary_lines.append("")
+                summary_lines.append(completeness)
+        if diag_notes:
+            summary_lines.append("")
+            summary_lines.append("LSP diagnostics (new):")
+            summary_lines.extend(f"  {note}" for note in diag_notes)
+
+        return ToolSuccess(
+            tool_name=self.definition.name,
+            output=TextOutput("\n".join(summary_lines)),
+            body=OpaqueToolBody(
+                {
+                    "applied": list(application.applied),
+                    "changed_paths": [c.path for c in application.changes],
+                    "diagnostics": diag_notes,
+                }
+            ),
+            changes=application.changes,
+        )
+
+    def __repr__(self) -> str:
+        return "<LspApplyTool plugin-owned>"
