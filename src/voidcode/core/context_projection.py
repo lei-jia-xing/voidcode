@@ -259,6 +259,7 @@ class ContextProjector:
             limits=limits,
             rate_tokens_per_char=rate,
             ceiling_bytes=TOOL_OUTPUT_BYTES,
+            shrinkable_characters=shrinkable_characters,
         )
         execution.projection_allocation = allocation
         budget = allocation.per_tool_max_bytes

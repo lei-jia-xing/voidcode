@@ -19,9 +19,12 @@ from voidcode.sdk.transcript import ContextRecord
 
 from .projection import (
     DEFAULT_KEEP_RECENT_TOKENS,
+    PrePruneSummary,
     ProjectionPlan,
     SummaryKind,
     clip_summary_text,
+    effective_trigger_input_tokens,
+    estimate_stored_context_tokens,
     measured_dispatch_input_tokens,
     plan_projection,
     render_model_replacement,
@@ -180,6 +183,7 @@ class ProjectionOutcome:
     covered_events: int | None = None
     summary_kind: SummaryKind | None = None
     measured_input_tokens: int | None = None
+    pre_prune: PrePruneSummary | None = None
 
     @property
     def accounting(self) -> _ProjectionAccounting:
@@ -289,6 +293,7 @@ def apply_projection(
         covered_events=plan.covered_event_count,
         summary_kind="model",
         measured_input_tokens=measured_input_tokens,
+        pre_prune=plan.pre_prune,
     )
     tip = max(state.cursor_sequence, events[-1].sequence)
     projected = CompactionState(
@@ -348,12 +353,14 @@ def compaction_observer(
         # An unsized gate can never fire. Do not read the session prefix just to measure a
         # value that cannot justify a projection (run_finished has no report of its own).
         return
-    measured: int | None = None
+    wire_tokens: int | None = None
+    core_stored_estimate: int | None = None
     if isinstance(fact, UsageFact):
-        # A dispatch's own report decides its own gate, before the window is even read.
-        measured = None if fact.usage is None else fact.usage.input_tokens
-        if not should_compact(measured, budget):
+        wire_tokens = None if fact.usage is None else fact.usage.input_tokens
+        if wire_tokens is None:
+            # Unknown wire usage never compacts.
             return
+        core_stored_estimate = fact.stored_estimate_tokens
     state, version = _store(services).load()
     events, reached_end = _read_window(services)
     if not events:
@@ -362,12 +369,16 @@ def compaction_observer(
     if state.last_projection is not None and tip <= state.cursor_sequence:
         # This plugin already acted on this tip: re-reading it can only repeat that decision.
         return
+    previous_covered = None if state.last_projection is None else state.last_projection.covered_to_sequence
+    history_stored = estimate_stored_context_tokens(events, previous_covered_to_sequence=previous_covered)
     if not isinstance(fact, UsageFact):
-        # The end of a run has no report of its own: the newest dispatch in the window is the
-        # measurement, and only a crossed gate justifies the read that measured it.
-        measured = measured_dispatch_input_tokens(events)
-        if not should_compact(measured, budget):
-            return
+        # The end of a run has no report of its own: the newest dispatch in the window supplies
+        # wire tokens, guarded by the unshrunk stored estimate.
+        wire_tokens = measured_dispatch_input_tokens(events)
+    stored_estimate = history_stored if core_stored_estimate is None else max(core_stored_estimate, history_stored)
+    measured = effective_trigger_input_tokens(wire_tokens=wire_tokens, stored_estimate=stored_estimate)
+    if not should_compact(measured, budget):
+        return
     apply_projection(
         services,
         state=state,
@@ -471,6 +482,11 @@ class CompactCommand(PydanticCommand[NoArguments]):
                 output="Nothing to compact: this session has no committed events.",
                 data={"noop": True, "reason": "no_events"},
             )
+        previous_covered = None if state.last_projection is None else state.last_projection.covered_to_sequence
+        measured_input = effective_trigger_input_tokens(
+            wire_tokens=measured_dispatch_input_tokens(events),
+            stored_estimate=estimate_stored_context_tokens(events, previous_covered_to_sequence=previous_covered),
+        )
         outcome = apply_projection(
             services,
             state=state,
@@ -479,7 +495,7 @@ class CompactCommand(PydanticCommand[NoArguments]):
             reason="manual",
             events=events,
             reached_end=reached_end,
-            measured_input_tokens=measured_dispatch_input_tokens(events),
+            measured_input_tokens=measured_input,
         )
         if outcome.status == "projected":
             return _compact_receipt(

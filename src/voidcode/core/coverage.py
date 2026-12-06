@@ -365,6 +365,7 @@ class ProjectionAllocation:
     per_tool_max_bytes: int | None
     tool_count: int
     context_window: int | None = None
+    stored_estimate_tokens: int | None = None
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -376,6 +377,7 @@ class ProjectionAllocation:
             "per_tool_max_bytes": self.per_tool_max_bytes,
             "tool_count": self.tool_count,
             "context_window": self.context_window,
+            "stored_estimate_tokens": self.stored_estimate_tokens,
         }
 
 
@@ -469,6 +471,7 @@ def allocate_tool_text_budget(
     limits: ModelContextLimits | None,
     rate_tokens_per_char: float | None,
     ceiling_bytes: int,
+    shrinkable_characters: int | None = None,
 ) -> ProjectionAllocation:
     """Size one dispatch's per-tool text budget: shrink-only under the host ceiling.
 
@@ -484,8 +487,23 @@ def allocate_tool_text_budget(
     for name, value in (("tool_count", tool_count), ("fixed_characters", fixed_characters), ("tool_schema_characters", tool_schema_characters)):
         if type(value) is not int or value < 0:
             raise ValueError(f"projection allocation field {name} must be a non-negative integer")
+    if shrinkable_characters is not None and (type(shrinkable_characters) is not int or shrinkable_characters < 0):
+        raise ValueError("projection allocation field shrinkable_characters must be a non-negative integer")
     limit_tokens, limit_source = effective_input_limit_tokens(limits)
     context_window = limits.context_window if limits is not None else None
+    valid_rate = (
+        not images_present
+        and rate_tokens_per_char is not None
+        and not isinstance(rate_tokens_per_char, bool)
+        and isinstance(rate_tokens_per_char, (int, float))
+        and math.isfinite(rate_tokens_per_char)
+        and rate_tokens_per_char > 0
+    )
+    stored_estimate_tokens: int | None = None
+    if valid_rate and shrinkable_characters is not None:
+        assert rate_tokens_per_char is not None
+        unshrunk = fixed_characters + shrinkable_characters + tool_schema_characters
+        stored_estimate_tokens = max(0, int(math.ceil(unshrunk * rate_tokens_per_char)))
 
     def fixed(reason: str) -> ProjectionAllocation:
         return ProjectionAllocation(
@@ -497,6 +515,7 @@ def allocate_tool_text_budget(
             per_tool_max_bytes=None,
             tool_count=tool_count,
             context_window=context_window,
+            stored_estimate_tokens=stored_estimate_tokens,
         )
 
     if tool_count <= 0:
@@ -505,14 +524,9 @@ def allocate_tool_text_budget(
         return fixed("images_present")
     if limit_tokens is None:
         return fixed("unknown_limits")
-    if (
-        rate_tokens_per_char is None
-        or isinstance(rate_tokens_per_char, bool)
-        or not isinstance(rate_tokens_per_char, (int, float))
-        or not math.isfinite(rate_tokens_per_char)
-        or rate_tokens_per_char <= 0
-    ):
+    if not valid_rate:
         return fixed("unknown_usage")
+    assert rate_tokens_per_char is not None
     shrinkable = int(limit_tokens / rate_tokens_per_char) - fixed_characters - tool_schema_characters
     if shrinkable < tool_count:
         return fixed("insufficient_budget")
@@ -528,6 +542,7 @@ def allocate_tool_text_budget(
         per_tool_max_bytes=share,
         tool_count=tool_count,
         context_window=context_window,
+        stored_estimate_tokens=stored_estimate_tokens,
     )
 
 

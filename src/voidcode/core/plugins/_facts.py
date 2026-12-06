@@ -217,6 +217,7 @@ class PluginFacts(PluginDispatch):
                 cost_usd=_optional_number(fact, "cost_usd"),
                 source=source,
                 owner=owner,
+                stored_estimate_tokens=_optional_positive_int(fact, "stored_estimate_tokens"),
             )
         if fact_type == "invocation_finished":
             call_id = fact.get("tool_call_id")

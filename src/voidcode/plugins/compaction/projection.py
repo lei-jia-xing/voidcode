@@ -24,6 +24,13 @@ from voidcode.sdk.tools import (
 )
 from voidcode.sdk.transcript import ContextRecord, TranscriptDispatch, TranscriptInterrupted, TranscriptTool
 
+from .pruning import (
+    DEFAULT_CACHE_WARM_SUFFIX_TOKENS,
+    PrePruneSummary,
+    estimate_record_tokens,
+    prepare_summary_inputs,
+)
+
 # --- Legacy constants (``runtime/context/window.py``) ---
 
 #: The output reserve is 15% of the window (``_TOKEN_RESERVE_*``), with a fixed floor.
@@ -227,6 +234,29 @@ def should_compact(measured_tokens: int | None, budget: CompactionBudget) -> boo
     return measured_tokens > budget.trigger_tokens
 
 
+def estimate_stored_context_tokens(
+    events: Sequence[ContextRecord],
+    *,
+    previous_covered_to_sequence: int | None = None,
+) -> int:
+    """Conservative ~4 bytes/token estimate over un-projected stored history records."""
+    total = 0
+    for event in events:
+        if previous_covered_to_sequence is not None and event.sequence <= previous_covered_to_sequence:
+            continue
+        total += estimate_record_tokens(event)
+    return total
+
+
+def effective_trigger_input_tokens(*, wire_tokens: int | None, stored_estimate: int | None) -> int | None:
+    """Combine wire usage and unshrunk stored estimate via ``max(wire_tokens, stored_estimate)``."""
+    if wire_tokens is None:
+        return None
+    if stored_estimate is None:
+        return wire_tokens
+    return max(wire_tokens, stored_estimate)
+
+
 # --- Measurement: the core's own ruler over committed events ---
 
 
@@ -373,6 +403,8 @@ class ProjectionPlan:
     summary_material: tuple[str, ...]
     #: True when the material is a sample or an item was clipped; the prompt says so.
     summary_truncated: bool = False
+    #: Zero-LLM stale-read pruning and mechanical shaking performed before ``model_query``.
+    pre_prune: PrePruneSummary = PrePruneSummary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,21 +438,22 @@ def _media_marker(result: ToolResult) -> str | None:
     return None
 
 
-def _material_item(index: int, event: ContextRecord) -> _MaterialItem | None:
+def _material_item(index: int, event: ContextRecord, *, text_override: str | None = None) -> _MaterialItem | None:
     content = event.content
     if isinstance(content, TranscriptTool):
         fact = tool_result_fact(event)
         if fact is None:
             return None
         arguments, arguments_truncated = _render_tool_arguments(content.call)
-        result_text, result_truncated = _clip_material(fact.text, _CONTINUITY_SUMMARY_RESULT_CHARS)
+        raw_text = fact.text if text_override is None else text_override
+        result_text, result_truncated = _clip_material(raw_text, _CONTINUITY_SUMMARY_RESULT_CHARS)
         body = f"[{index}] tool={fact.tool_name} status={fact.status}\nargs={arguments}\n{result_text}"
         media = _media_marker(content.result)
         if media is not None:
             body = f"{body}\n{media}"
         truncated = arguments_truncated or result_truncated
     elif isinstance(content, ProviderMessage):
-        text = content.content
+        text = content.content if text_override is None else text_override
         if text is None:
             return None
         text, text_truncated = _clip_material(text, _CONTINUITY_SUMMARY_RESULT_CHARS)
@@ -429,7 +462,7 @@ def _material_item(index: int, event: ContextRecord) -> _MaterialItem | None:
             body = f"{body}\n[{len(content.images)} image(s) omitted from summary]"
         truncated = text_truncated
     elif isinstance(content, ProviderTurnResult):
-        output = _model_turn_output(event)
+        output = _model_turn_output(event) if text_override is None else text_override
         if output is None:
             return None
         output, output_truncated = _clip_material(output, _CONTINUITY_SUMMARY_RESULT_CHARS)
@@ -440,21 +473,30 @@ def _material_item(index: int, event: ContextRecord) -> _MaterialItem | None:
     return _MaterialItem(body, len(body) + 2, event.sequence, truncated)
 
 
-def _summary_material(events: Sequence[ContextRecord]) -> tuple[tuple[str, ...], bool]:
+def _summary_material(
+    events: Sequence[ContextRecord],
+    *,
+    all_events: Sequence[ContextRecord] | None = None,
+    cache_warm_suffix_tokens: int | None = None,
+) -> tuple[tuple[str, ...], bool, PrePruneSummary]:
     """Bounded representative sample: earliest constraints plus newest covered work.
 
-    A full prefix can be far larger than one summary request. Walking it oldest-first (the
-    legacy behavior) meant a long prefix was summarized from its first handful of events,
-    while the recent covered work -- the part a continuation most needs -- never reached the
-    model. This spends one share of the budget on the earliest items (the objective and user
-    constraints) and the rest on the newest items, and marks the omitted middle. When the
-    whole prefix fits, the list is complete and only per-item clipping can set the flag.
+    Runs zero-LLM stale-read pruning and mechanical shaking before sampling so repeated
+    file reads and giant fenced/XML dumps do not crowd out decisions and constraints in
+    the bounded ``model_query`` prompt, while preserving ``artifact://`` recovery reads.
     """
-    items = tuple(item for index, event in enumerate(events) if (item := _material_item(index, event)) is not None)
+    overrides, pre_prune = prepare_summary_inputs(
+        events,
+        all_records=all_events,
+        cache_warm_suffix_tokens=cache_warm_suffix_tokens,
+    )
+    items = tuple(
+        item for index, event in enumerate(events) if (item := _material_item(index, event, text_override=overrides.get(event.sequence))) is not None
+    )
     if not items:
-        return (), False
+        return (), False, pre_prune
     if sum(item.cost for item in items) <= _CONTINUITY_SUMMARY_INPUT_CHARS:
-        return tuple(item.body for item in items), any(item.truncated for item in items)
+        return tuple(item.body for item in items), any(item.truncated for item in items), pre_prune
     early_budget = _CONTINUITY_SUMMARY_INPUT_CHARS // _CONTINUITY_SUMMARY_EARLY_DIVISOR
     late_budget = _CONTINUITY_SUMMARY_INPUT_CHARS - early_budget
 
@@ -481,7 +523,7 @@ def _summary_material(events: Sequence[ContextRecord]) -> tuple[tuple[str, ...],
     if late_start <= early_end:
         # Defensive: the two shares met. Keep the earliest item and disclose the rest
         # rather than duplicating or dropping everything.
-        return (items[0].body, "[... remaining covered material omitted from summary ...]"), True
+        return (items[0].body, "[... remaining covered material omitted from summary ...]"), True, pre_prune
 
     omitted = late_start - early_end
     marker = (
@@ -490,7 +532,7 @@ def _summary_material(events: Sequence[ContextRecord]) -> tuple[tuple[str, ...],
     )
     early = [item.body for item in items[:early_end]]
     late = [item.body for item in items[late_start:]]
-    return tuple([*early, marker, *late]), True
+    return tuple([*early, marker, *late]), True, pre_prune
 
 
 def plan_projection(
@@ -499,6 +541,7 @@ def plan_projection(
     previous_covered_to_sequence: int | None,
     keep_recent_tokens: int,
     reached_end: bool,
+    cache_warm_suffix_tokens: int | None = None,
 ) -> ProjectionPlan | None:
     """Plan the prefix a projection would cover, or ``None`` when there is nothing new to cover.
 
@@ -549,7 +592,11 @@ def plan_projection(
     covered = tuple(event for event in readable if event.sequence <= covered_to_sequence)
     covered_tool_result_count = sum(1 for event in covered if isinstance(event.content, TranscriptTool))
     retained_tool_result_count = sum(1 for event in readable if event.sequence > covered_to_sequence and isinstance(event.content, TranscriptTool))
-    summary_material, summary_truncated = _summary_material(covered)
+    summary_material, summary_truncated, pre_prune = _summary_material(
+        covered,
+        all_events=readable,
+        cache_warm_suffix_tokens=cache_warm_suffix_tokens,
+    )
     return ProjectionPlan(
         covered_from_sequence=readable[0].sequence,
         covered_to_sequence=covered_to_sequence,
@@ -559,6 +606,7 @@ def plan_projection(
         retained_tool_result_count=retained_tool_result_count,
         summary_material=summary_material,
         summary_truncated=summary_truncated,
+        pre_prune=pre_prune,
     )
 
 
@@ -610,16 +658,20 @@ __all__ = [
     "CONTINUITY_ANCHOR_PREFIX",
     "CONTINUITY_SUMMARY_OUTPUT_CHARS",
     "CONTINUITY_SUMMARY_SYSTEM_PROMPT",
+    "DEFAULT_CACHE_WARM_SUFFIX_TOKENS",
     "DEFAULT_CONTEXT_RESERVE_TOKENS",
     "DEFAULT_KEEP_RECENT_TOKENS",
     "MODEL_QUERY_MAX_BYTES",
     "PROJECTION_PREFIX",
     "CompactionBudget",
+    "PrePruneSummary",
     "ProjectionPlan",
     "ToolResultFact",
     "clip_summary_text",
     "continuity_anchor",
     "effective_reserve_tokens",
+    "effective_trigger_input_tokens",
+    "estimate_stored_context_tokens",
     "event_payload_bytes",
     "measured_dispatch_input_tokens",
     "measured_tokens_per_character",

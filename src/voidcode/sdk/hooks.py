@@ -79,6 +79,9 @@ class UsageFact:
     source: Literal["turn", "model_query"] = "turn"
     #: The invoking plugin owner for a model query; ``None`` for a turn.
     owner: str | None = None
+    #: Pre-adaptive-shrink stored context token estimate computed from the dispatch
+    #: window before tool outputs were shrunk; ``None`` when unknown or unavailable.
+    stored_estimate_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

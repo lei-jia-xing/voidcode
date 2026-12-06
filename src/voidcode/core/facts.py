@@ -70,6 +70,7 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
             "cost_usd": cost_usd,
             "source": "model_query",
             "owner": owner,
+            "stored_estimate_tokens": None,
         }
     if ev.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
         d_seq = ev.payload.get("dispatch_sequence")
@@ -94,6 +95,8 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
         input_limit_tokens = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) and raw_limit > 0 else None
         raw_window = allocation.get("context_window") if isinstance(allocation, Mapping) else None
         context_window = raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) and raw_window > 0 else None
+        raw_stored = allocation.get("stored_estimate_tokens") if isinstance(allocation, Mapping) else None
+        stored_estimate_tokens = raw_stored if isinstance(raw_stored, int) and not isinstance(raw_stored, bool) and raw_stored > 0 else None
         ms = ev.payload.get("elapsed_ms")
         elapsed_sec = (ms / 1000.0) if ms is not None and isinstance(ms, (int, float)) else None
         usage_payload: Mapping[str, object] | None = None
@@ -116,6 +119,7 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
             "context_window": context_window,
             "elapsed_seconds": elapsed_sec,
             "cost_usd": cost_usd,
+            "stored_estimate_tokens": stored_estimate_tokens,
         }
     if ev.event_type in (EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED):
         call_dict = _mapping(ev.payload.get("call"), "invocation call")
