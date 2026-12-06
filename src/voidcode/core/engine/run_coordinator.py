@@ -103,7 +103,7 @@ class RunCoordinatorHost(Protocol):
     def store_session(self, session_id: str) -> SessionRecord: ...
     def create_session_row(self, session_id: str) -> SessionRecord: ...
     def store_checkpoint(self, session_id: str) -> Checkpoint | None: ...
-    def store_events(self, session_id: str, *, after_sequence: int | None = None) -> Sequence[StoredEvent]: ...
+    def store_events(self, session_id: str, *, after_sequence: int | None = None, limit: int | None = None) -> Sequence[StoredEvent]: ...
     def store_sessions(self, workspace: str) -> Sequence[SessionRecord]: ...
     def ensure_root_budget(self, root_id: str, budget: int | None) -> None: ...
     def root_budget_state(self, root_id: str) -> tuple[int, int] | None: ...
@@ -358,7 +358,7 @@ class RunCoordinator:
                 execution = _Execution(
                     session,
                     _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps),
-                    list(self._host.store_events(effective_session_id)),
+                    list(self._host.store_events(effective_session_id, limit=session.last_event_sequence)) if session.last_event_sequence else [],
                     run_abort_id,
                     interaction=interaction,
                 )
@@ -475,7 +475,8 @@ class RunCoordinator:
                     self._host.captured_child_root_id(session_id)
                 if max_steps is not None:
                     cursor.max_steps = max_steps
-                execution = _Execution(session, cursor, list(self._host.store_events(session_id)), run_abort_id, interaction=interaction)
+                events = list(self._host.store_events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
+                execution = _Execution(session, cursor, events, run_abort_id, interaction=interaction)
                 self._host.project_messages(execution, allow_pending=True)
                 if cursor.intent_sequence is not None:
                     intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
@@ -753,7 +754,8 @@ class RunCoordinator:
                 return
             self._host.default_abort.set_cancelled(False)
             cursor.resume_intent = ""
-            execution = _Execution(session, cursor, list(self._host.store_events(session_id)), session.run_id or intent)
+            events = list(self._host.store_events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
+            execution = _Execution(session, cursor, events, session.run_id or intent)
             try:
                 self._host.commit(
                     execution,

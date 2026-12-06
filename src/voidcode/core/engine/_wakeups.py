@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Cursor, _Execution, committed_event
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event
 from ..storage.store import SessionRecord, SessionStatus, StoreConflict, WakeupRecord, WakeupSkip
 from ._lifecycle import CoreLifecycle
 from .turn_execution import CoreResult
@@ -171,7 +171,7 @@ class CoreWakeups(CoreLifecycle):
                 if current.run_id != run_id:
                     raise StoreConflict(f"wakeup {wakeup_id!r} claim was superseded by run {current.run_id!r}")
                 cursor = _Cursor(root_id=root_id, logical_turn=logical_turn)
-                execution = _Execution(current, cursor, list(self.store.events(session.session_id)), run_id)
+                execution = _Execution(current, cursor, bound_session_events(self.store, current), run_id)
                 self._fact_delivery.deliver(
                     execution,
                     (committed_event(execution, wakeup_sequence, EventType.WAKEUP_FIRED),),

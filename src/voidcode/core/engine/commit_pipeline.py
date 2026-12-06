@@ -10,7 +10,7 @@ from uuid import uuid4
 from ...sdk.hooks import ObservedFactKind
 from ...sdk.json_values import json_wire_object
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..facts import FACT_EVENT_TYPES
 from ..storage.store import (
     CheckpointKind,
@@ -255,7 +255,7 @@ class CommitPipeline:
             if checkpoint is not None
             else _Cursor(root_id=root_action_id or "", initial_root_budget=initial_root_budget)
         )
-        events = list(self._host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
+        events = bound_session_events(self._host.store, session)
         execution = _Execution(session, cursor, events, run_id)
         committed = tuple(event for event in events if after_sequence < event.sequence <= upto_sequence)
         if committed:
@@ -274,6 +274,8 @@ class CommitPipeline:
             current = self._host.store.session(execution.session.session_id)
             if batch.enforce_pin and current.run_id != batch.pinned_run_id:
                 raise StoreConflict(f"session run {current.run_id!r} does not match bound run {batch.pinned_run_id!r}")
+            if execution.session.status is SessionStatus.WAITING and current.status is not SessionStatus.WAITING:
+                raise StoreConflict(f"parked session {current.session_id!r} settled concurrently ({current.status.value})")
             self.reconcile_execution_events(
                 execution,
                 upto=current.last_event_sequence,

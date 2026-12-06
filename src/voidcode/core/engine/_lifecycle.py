@@ -46,7 +46,7 @@ from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..fact_delivery import FactDelivery
 from ..output_projection import ResultProjector
 from ..plugins import LeaseContext, PluginRuntime, PluginSource
@@ -397,7 +397,7 @@ class CoreLifecycle(ABC):
         cursor = _Cursor()
         if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        execution = _Execution(session, cursor, list(self.store.events(session_id)), parked_run_id)
+        execution = _Execution(session, cursor, bound_session_events(self.store, session), parked_run_id)
         try:
             if cursor.foreground_resume_payload is not None:
                 parent_payload = cursor.foreground_resume_payload

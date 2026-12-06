@@ -67,7 +67,6 @@ from .output import (
 from .profiles.resolution import _load_profile, _load_registry, _resolve_subagent, agent_definition
 from .rendering import (
     _batch_text,
-    _budget_exhaustion_payload,
     _group_text,
     _header,
     _outcome_entry,

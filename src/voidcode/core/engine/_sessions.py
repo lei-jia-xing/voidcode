@@ -18,7 +18,7 @@ from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
 from .followup import ClaimedFollowup, FollowupSubmission
@@ -125,7 +125,7 @@ class CoreSessions(CoreLifecycle):
                 )
                 if not self.admits_fresh_work(session) and not foreground_parked:
                     return
-                events = list(self.store.events(session_id))
+                events = bound_session_events(self.store, session)
                 completed_sequences = {
                     event.payload.get("batch_sequence")
                     for event in events

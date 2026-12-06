@@ -18,7 +18,7 @@ from ...sdk.tools import ToolCall
 from ..activation import Admission
 from ..activation_coordinator import ActivationFenced, ActivationSnapshot, PreparedActivation
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..plugins import PluginRuntime, PluginSource
 from ..sandbox import SandboxBackend
 from ..storage.store import CheckpointKind, EventDraft, StoreConflict
@@ -214,7 +214,7 @@ class CoreActivation(CoreLifecycle):
         checkpoint = self.store.checkpoint(session_id)
         if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        execution = _Execution(session, cursor, list(self.store.events(session_id)), session.run_id or request_id)
+        execution = _Execution(session, cursor, bound_session_events(self.store, session), session.run_id or request_id)
         try:
             self._commit_pipeline.commit(
                 execution,

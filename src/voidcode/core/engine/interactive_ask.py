@@ -23,7 +23,7 @@ from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSucc
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     AskAnswerConflict,
     CheckpointKind,
@@ -353,7 +353,7 @@ class InteractiveAskManager:
             raise StoreConflict("checkpoint lost its captured finite root authorization")
         if session.parent_session_id is not None:
             self._host.child_captured_root_id(session_id)
-        execution = _Execution(session, cursor, list(self._host.store.events(session_id)), run_abort_id)
+        execution = _Execution(session, cursor, bound_session_events(self._host.store, session), run_abort_id)
         self._host.project_messages(execution, allow_pending=True)
         binding = self.resolve_ask_binding(execution, cursor)
         if binding.request.request_id != request_id:

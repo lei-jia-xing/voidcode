@@ -23,7 +23,7 @@ from ..cancellation import Cancellation
 from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import CHILD_MESSAGE_OWNER, child_completion_notice_id
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -268,7 +268,7 @@ class ContinuationScheduler:
                             max_steps=payload_max_steps if type(payload_max_steps) is int else None,
                         )
                         session_record = cur_session
-                    execution = _Execution(session_record, cursor, list(self._host.store.events(session_id)), run_id)
+                    execution = _Execution(session_record, cursor, bound_session_events(self._host.store, session_record), run_id)
                     root_state = self._host.store.root_budget_state(cursor.root_id)
                     if max_steps is not None:
                         cursor.max_steps = max_steps if cursor.max_steps is None else min(cursor.max_steps, max_steps)

@@ -8,9 +8,9 @@ plain data plus one invariant; they own no store, lock, or provider handle.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -31,6 +31,17 @@ def wire_object(value: object, what: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{what} must be a JSON object")
     return json_wire_object(value)
+
+
+class _EventReader(Protocol):
+    def events(self, session_id: str, *, after_sequence: int = 0, limit: int | None = 200) -> Sequence[StoredEvent]: ...
+
+
+def bound_session_events(store: _EventReader, session: SessionRecord) -> list[StoredEvent]:
+    """Read ``0..session.last_event_sequence`` so the in-memory prefix matches the snapshot tip."""
+    if not session.last_event_sequence:
+        return []
+    return list(store.events(session.session_id, limit=session.last_event_sequence))
 
 
 class _Cursor(BaseModel):

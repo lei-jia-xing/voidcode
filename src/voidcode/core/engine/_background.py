@@ -18,7 +18,7 @@ from ...sdk.tools import ToolFailure
 from ..cancellation import Cancellation
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     CheckpointKind,
     ContinuationRecord,
@@ -93,7 +93,7 @@ class CoreBackground(CoreLifecycle):
                 or cursor.batch_sequence is None
             ):
                 return
-            events = list(self.store.events(record.session_id))
+            events = bound_session_events(self.store, session)
             if not session.run_id:
                 raise StoreConflict("foreground composition has no resumable run identity")
             execution = _Execution(session, cursor, events, session.run_id)
@@ -150,6 +150,10 @@ class CoreBackground(CoreLifecycle):
                             session.parent_session_id,
                             child_completion_notice_id(session.parent_session_id, record.session_id, result_after.run_id),
                         )
+            except StoreConflict:
+                if self.store.session(record.session_id).status is not SessionStatus.WAITING:
+                    return
+                raise
             finally:
                 self._cancellations.unregister_run(record.session_id)
         if resumed_notice is not None:
@@ -279,7 +283,7 @@ class CoreBackground(CoreLifecycle):
             ):
                 return False
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        events = list(self.store.events(record.session_id))
+        events = bound_session_events(self.store, session)
         terminal = next(
             (
                 event
@@ -501,7 +505,7 @@ class CoreBackground(CoreLifecycle):
     ) -> None:
         while True:
             expected_session = self.store.session(session_id)
-            events = list(self.store.events(session_id))
+            events = bound_session_events(self.store, expected_session)
             terminal_request_ids = self._background_execution.terminal_request_ids(events)
             requests = [
                 event

@@ -286,9 +286,9 @@ class CoreHostAdapters(CoreLifecycle):
     def store_checkpoint(self, session_id: str) -> Checkpoint | None:
         return self.store.checkpoint(session_id)
 
-    def store_events(self, session_id: str, *, after_sequence: int | None = None) -> Sequence[StoredEvent]:
+    def store_events(self, session_id: str, *, after_sequence: int | None = None, limit: int | None = None) -> Sequence[StoredEvent]:
         seq = 0 if after_sequence is None else after_sequence
-        return self.store.events(session_id, after_sequence=seq)
+        return self.store.events(session_id, after_sequence=seq, limit=limit)
 
     def ensure_root_budget(self, root_id: str, budget: int | None) -> None:
         self.store.ensure_root_budget(root_id, budget)

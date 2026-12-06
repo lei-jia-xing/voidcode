@@ -41,7 +41,7 @@ from ...sdk.services import (
 )
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..plugins import PluginRuntime
 from ..storage.store import EventDraft, SessionRecord, SqliteStore
 from ..usage import budget_block
@@ -233,7 +233,7 @@ class ModelQueryRuntime:
             context: tuple[ProviderMessage, ...] = ()
             if include_context:
                 session = self._host.store.session(session_id)
-                execution = _Execution(session, _Cursor(), list(self._host.store.events(session_id)), session.run_id or uuid4().hex)
+                execution = _Execution(session, _Cursor(), bound_session_events(self._host.store, session), session.run_id or uuid4().hex)
                 try:
                     context = self._host.messages(execution, completed_only=True, model=selected)
                 except ContextContributionFailed as exc:

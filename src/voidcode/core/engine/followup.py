@@ -22,7 +22,7 @@ from ..artifacts import SHA256_PATTERN, ArtifactStore
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..coverage import ArtifactPage, ArtifactReference, read_artifact_content
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import _Cursor, _Execution, bound_session_events
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -367,7 +367,7 @@ class FollowupManager:
                         max_steps=max_steps,
                         continuation_id=continuation_id,
                     ),
-                    list(self._host.store.events(session_id)),
+                    bound_session_events(self._host.store, session),
                     run_abort_id,
                 )
                 if session.status is SessionStatus.INTERRUPTED:

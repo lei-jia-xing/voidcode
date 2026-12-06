@@ -22,7 +22,7 @@ from ..sdk.hooks import ObservedFactKind
 from ..sdk.json_values import json_wire_object
 from ..sdk.services import PluginBudget
 from .events import EventType
-from .execution import _Cursor, _Execution
+from .execution import _Cursor, _Execution, bound_session_events
 from .facts import FACT_EVENT_TYPES, fact_for_event
 from .plugins import PluginRuntime
 from .storage.store import (
@@ -154,7 +154,7 @@ class FactDelivery:
                 continue
             checkpoint = self._host.store.checkpoint(session.session_id)
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload)) if checkpoint is not None else _Cursor()
-            execution = _Execution(session, cursor, list(self._host.store.events(session.session_id)), session.run_id or uuid4().hex)
+            execution = _Execution(session, cursor, bound_session_events(self._host.store, session), session.run_id or uuid4().hex)
             settled = [self._record_unknown_dispatch(execution, ev) if ev.event_type == EventType.PROVIDER_INTENT else ev for ev in pending]
             self.deliver(
                 execution,
