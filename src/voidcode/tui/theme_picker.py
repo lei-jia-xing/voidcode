@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rich import box as rich_box
-from rich.panel import Panel
 from rich.text import Text
 
 from voidcode.sdk import ui
@@ -14,9 +13,10 @@ from voidcode.sdk.ui import ThemeBackground
 
 from .keys import Key
 from .styles import Styles
-from .term import clamp_row, escape_terminal_controls, grapheme_spans, render_lines, visible_width
+from .term import clamp_row, escape_terminal_controls, grapheme_spans, visible_width
 from .ui_layout import render_ui_node
 from .view_outcomes import ThemeCancelled, ThemePreviewChanged, ThemeSelected
+from .view_overlays import frame_overlay_panel, move_list_index
 
 __all__ = ["InteractiveThemePicker", "ThemeEntry"]
 
@@ -112,23 +112,9 @@ class InteractiveThemePicker:
                 return self._preview_event(previous)
             return ThemeCancelled(restore=self.initial_theme)
         filtered = self.filtered_entries
-        if key.name in ("up", "k") and (key.name == "up" or not self.filter):
-            if filtered:
-                self.selected_index = (self.selected_index - 1) % len(filtered)
-            return self._preview_event(previous)
-        if key.name in ("down", "j") and (key.name == "down" or not self.filter):
-            if filtered:
-                self.selected_index = (self.selected_index + 1) % len(filtered)
-            return self._preview_event(previous)
-        if key.name in ("pageUp", "pageDown", "home", "end"):
-            if filtered:
-                if key.name == "home":
-                    self.selected_index = 0
-                elif key.name == "end":
-                    self.selected_index = len(filtered) - 1
-                else:
-                    delta = -_PAGE_STEP if key.name == "pageUp" else _PAGE_STEP
-                    self.selected_index = min(max(0, self.selected_index + delta), len(filtered) - 1)
+        moved = move_list_index(key.name, self.selected_index, len(filtered), page_step=_PAGE_STEP, allow_jk=not self.filter)
+        if moved is not None:
+            self.selected_index = moved
             return self._preview_event(previous)
         if key.name == "ctrl+u":
             if self.filter:
@@ -205,14 +191,4 @@ class InteractiveThemePicker:
         hint = f"Filter: {escape_terminal_controls(self.filter)}" if self.filter else "Type to filter · ↑/↓ preview · Enter apply · Esc revert"
         text.append(clamp_row(hint, inner), style=resolved.style("dim"))
 
-        panel = Panel(
-            text,
-            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style("border_active"),
-            expand=True,
-        )
-        rows = render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
-        if len(rows) > max_rows:
-            rows = rows[: max_rows - 1] + [rows[-1]]
-        return rows
+        return frame_overlay_panel(text, title=self.title, width=width, styles=resolved, panel_box=panel_box, max_rows=max_rows)

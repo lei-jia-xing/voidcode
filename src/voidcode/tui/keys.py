@@ -277,7 +277,7 @@ def _esc_pair(code: int, kitty_active: bool) -> str | None:
     if 0x61 <= code <= 0x7A:
         return f"alt+{chr(code)}"
     if 0x41 <= code <= 0x5A:
-        return f"alt+shift+{chr(code + 32)}"
+        return f"shift+alt+{chr(code + 32)}"
     return None
 
 

@@ -112,7 +112,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 ## 代码异味（待重构）
 
 - [ ] **`CoreTuiApp` 7-Mixin 双向紧耦合。** `terminal_app.py` 继承 7 个 `*Actions` mixin，各 mixin 用 `self: CoreTuiApp` 直接读写私有属性（`_active_tools`、`_live_views`、`_overlays` 等），应逐步收敛为显式上下文与独立子控制器。
-- [ ] **渲染层反向读取 App 私有状态与裸属性反射。** `rendering.py` 的 `border_status` / `render_frame` / `_render_composer` 直接读取 `app._*` 私有字段（应改为冻结渲染快照）；`formatting.py` 的 `model_segment` / `effort_segment` / `levels_text` 仍用 `getattr(model, ...)` 替代静态 `HealthModel | None`。
-- [ ] **浮层样板与按键循环分散。** `view_overlays.py`、`view_forms.py`、`ui_layout.py` 各自重复 `Panel(...) + render_lines(...)` 边框包装及 `up`/`down`/`pageUp`/`pageDown`/`esc` 分发；`InteractiveApproval._edit_preview` 仍按工具名 `"edit"` 猜测参数结构。
-- [ ] **快捷键修饰键序不一致。** `composer.py` 与 `formatting.py:RESERVED_SHORTCUTS` 使用 `"alt+shift+e"` 写法，而 `keys.py:_format_with_mods` 与 `sdk/commands.py:normalize_default_shortcut` 使用 `"shift+alt+e"`，且 `formatting.normalize_chord` 仅做 `.strip().lower()` 未规范化修饰键序。
-- [ ] **事件负载未边界解码与轮询/通道重复。** `stream_handlers.py` 多处用 `payload.get(...)` 拆 dict，`_record_model_turn` 在 `stream_actions.py` 内兜底 3 条 `usage` 读取路径；`CommandInputReadyEvent` 与 `LiveInputReadyEvent`（及 `operations.command_input` / `live_input`）高度重复；`runtime.py` 手工维护 4 组独立 deadline 轮询。
+- [ ] **渲染层反向读取 App 私有状态。** `rendering.py` 的 `border_status` / `render_frame` / `_render_composer` 仍直接读取 `app._*` 私有字段（应改为冻结渲染快照）；[x] `formatting.py` / `command_actions.py` 与 `InteractiveAsk.render_rows` 已收敛为静态 `HealthModel | None` 与 `AskMultiSelect` 窄化访问，消除 `getattr` 反射。
+- [x] **收敛浮层边框与列表/滚动导航样板。** `view_overlays.py` 抽出共享 `frame_overlay_panel`、`scroll_offset_for_key` 与 `move_list_index`，供 `view_forms.py`、`ui_layout.py` 与 `theme_picker.py` 复用（残留：`InteractiveApproval._edit_preview` 仍按工具名 `"edit"` 猜测参数结构）。
+- [x] **统一快捷键修饰键序规范化。** `keys.py:_esc_pair`、`composer.py`、`formatting.py:normalize_chord` / `RESERVED_SHORTCUTS` 与 `config.py:_NON_REMAPPABLE_EDITOR_KEYS` 统一采用 `shift+ctrl+alt+super+<key>` 规范序，消除 Kitty 与 ESC+Shift 终端协议及 `[tui.keys]` 保留校验不一致。
+- [ ] **事件负载未边界解码与通道/轮询重复。** `stream_handlers.py` 多处用 `payload.get(...)` 拆 dict；[x] `operations.py` 已抽出共享 `_fetch_input_view` 合并 `command_input`/`live_input` 主体，`stream_actions.py:_record_model_turn` 收敛 token 校验；残留 `runtime.py` 的 4 组独立 deadline 轮询。

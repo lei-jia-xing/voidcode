@@ -272,7 +272,7 @@ class CommandActions:
             self._tui_switch_model("model", arg)
             return
         if not self.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
-            model = getattr(self.upgrade, "model", None)
+            model = self.upgrade.model if self.upgrade is not None else None
             self.terminal.commit_rows(
                 [
                     self.styles.render("accent", "=== Model (admitted) ==="),
@@ -296,7 +296,7 @@ class CommandActions:
 
     def _tui_effort(self: CoreTuiApp, arg: str) -> None:
         """Show current + supported levels, or set one (declared capability, idle only)."""
-        model = getattr(self.upgrade, "model", None)
+        model = self.upgrade.model if self.upgrade is not None else None
         if not arg:
             self.terminal.commit_rows(
                 [
@@ -347,9 +347,9 @@ class CommandActions:
         if target is None:
             return
         if field == "reasoning_effort":
-            model = getattr(self.upgrade, "model", None)
-            levels = getattr(model, "reasoning_levels", None)
-            if isinstance(levels, (list, tuple)) and levels and value != "off" and value not in levels:
+            model = self.upgrade.model if self.upgrade is not None else None
+            levels = model.reasoning_levels if model is not None else ()
+            if levels and value != "off" and value not in levels:
                 self.terminal.commit_rows(
                     [self.styles.fg("error", f"Unsupported level for this model: {_safe(value)} ({_safe(_levels_text(model))})")]
                 )

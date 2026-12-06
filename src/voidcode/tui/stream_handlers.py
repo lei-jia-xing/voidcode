@@ -286,7 +286,9 @@ def _activation_committed(app: CoreTuiApp, payload: Mapping[str, object], rows: 
     overlay = app.active_overlay
     if isinstance(overlay, InteractiveArtifactViewer):
         overlay.mark_revision_changed(to_revision_id)
-    dropped = overlay is not None and not isinstance(overlay, InteractiveArtifactViewer) and getattr(overlay, "revision_id", "") != to_revision_id
+        dropped = False
+    else:
+        dropped = overlay is not None and overlay.revision_id != to_revision_id
     if dropped:
         app._close_live_input()
         app._overlays.clear_active()

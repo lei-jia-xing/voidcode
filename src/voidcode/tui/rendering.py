@@ -30,6 +30,7 @@ from .styles import SPINNER_FRAMES, Styles
 from .term import clamp_row, escape_terminal_controls, visible_width, wrap_row
 from .ui_layout import render_ui_view
 from .views import (
+    InteractiveAsk,
     InteractiveChoices,
     InteractiveConfirmation,
     InteractiveForm,
@@ -510,7 +511,7 @@ def render_frame(app: CoreTuiApp) -> None:
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         elif isinstance(overlay, (InteractiveMarkdown, InteractiveChoices)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
-        elif isinstance(overlay, (InteractiveConfirmation, InteractiveForm)):
+        elif isinstance(overlay, (InteractiveConfirmation, InteractiveForm, InteractiveAsk)):
             overlay_rows = overlay.render_rows(width, app.styles, panel_box=panel_box)
         else:
             overlay_rows = overlay.render_rows(width, app.styles)

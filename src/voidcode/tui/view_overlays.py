@@ -35,6 +35,75 @@ _PAGE_SCROLL_ROWS = 8
 OVERLAY_MAX_ROWS = 22
 
 
+def frame_overlay_panel(
+    content: Text,
+    *,
+    title: str,
+    width: int,
+    styles: Styles,
+    panel_box: rich_box.Box = rich_box.ROUNDED,
+    border_slot: str = "border_active",
+    border_color: str | None = None,
+    border_bg: str | None = None,
+    max_rows: int | None = None,
+) -> list[str]:
+    """Wrap overlay content in one consistently styled bordered Panel and clip to ``max_rows``."""
+    panel = Panel(
+        content,
+        title=Text(escape_terminal_controls(title), style=styles.style("title")),
+        box=panel_box,
+        border_style=styles.style(border_slot, color=border_color, background=border_bg),
+        expand=True,
+    )
+    rows = render_lines(panel, width, theme=styles.rich_theme(), color_system=styles.color_system)
+    if max_rows is not None and len(rows) > max_rows:
+        rows = rows[: max_rows - 1] + [rows[-1]]
+    return rows
+
+
+def scroll_offset_for_key(key_name: str, scroll: int, max_scroll: int, *, page_rows: int = _PAGE_SCROLL_ROWS) -> int | None:
+    """Return clamped scroll offset if ``key_name`` is a scroll navigation key, else None."""
+    deltas = {
+        "up": -1,
+        "down": 1,
+        "pageUp": -page_rows,
+        "pageDown": page_rows,
+        "home": -max_scroll,
+        "end": max_scroll,
+    }
+    delta = deltas.get(key_name)
+    if delta is None:
+        return None
+    return min(max_scroll, max(0, scroll + delta))
+
+
+def move_list_index(
+    key_name: str,
+    selected_index: int,
+    total: int,
+    *,
+    page_step: int = _PAGE_SCROLL_ROWS,
+    allow_jk: bool = False,
+) -> int | None:
+    """Move a list cursor by up/down/page/home/end; returns None when ``key_name`` is not navigation."""
+    up_keys = ("up", "k") if allow_jk else ("up",)
+    down_keys = ("down", "j") if allow_jk else ("down",)
+    if key_name in up_keys:
+        return (selected_index - 1) % total if total else 0
+    if key_name in down_keys:
+        return (selected_index + 1) % total if total else 0
+    if key_name in ("pageUp", "pageDown", "home", "end"):
+        if not total:
+            return 0
+        if key_name == "home":
+            return 0
+        if key_name == "end":
+            return total - 1
+        delta = -page_step if key_name == "pageUp" else page_step
+        return min(max(0, selected_index + delta), total - 1)
+    return None
+
+
 class InteractiveMarkdown:
     """A scrollable detail with explicit actions; never mounted from history replay."""
 
@@ -53,16 +122,9 @@ class InteractiveMarkdown:
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
         if key.name == "esc":
             return OverlayCancelled()
-        if key.name in ("up", "down", "pageUp", "pageDown", "home", "end"):
-            delta = {
-                "up": -1,
-                "down": 1,
-                "pageUp": -_PAGE_SCROLL_ROWS,
-                "pageDown": _PAGE_SCROLL_ROWS,
-                "home": -self._max_scroll,
-                "end": self._max_scroll,
-            }[key.name]
-            self.scroll = min(self._max_scroll, max(0, self.scroll + delta))
+        scrolled = scroll_offset_for_key(key.name, self.scroll, self._max_scroll)
+        if scrolled is not None:
+            self.scroll = scrolled
         elif self.view.actions and key.name in ("tab", "right", "shift+tab", "left"):
             self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
         elif self.view.actions and key.name == "enter":
@@ -96,18 +158,7 @@ class InteractiveMarkdown:
                 "\n" + clamp_row(f"{cursor_glyph if selected else ' '} {escape_terminal_controls(action.label)}", max(1, width - 4)),
                 style=resolved.style("selection" if selected else "text", bold=selected),
             )
-        return render_lines(
-            Panel(
-                text,
-                title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
-                box=panel_box,
-                border_style=resolved.style("border_active"),
-                expand=True,
-            ),
-            width,
-            theme=resolved.rich_theme(),
-            color_system=resolved.color_system,
-        )
+        return frame_overlay_panel(text, title=self.title, width=width, styles=resolved, panel_box=panel_box)
 
 
 class InteractiveChoices:
@@ -178,23 +229,9 @@ class InteractiveChoices:
                 return None
             return OverlayCancelled()
         filtered = self.filtered_options
-        if key.name == "up":
-            if filtered:
-                self.selected_index = (self.selected_index - 1) % len(filtered)
-            return None
-        if key.name == "down":
-            if filtered:
-                self.selected_index = (self.selected_index + 1) % len(filtered)
-            return None
-        if key.name in ("pageUp", "pageDown", "home", "end"):
-            if filtered:
-                if key.name == "home":
-                    self.selected_index = 0
-                elif key.name == "end":
-                    self.selected_index = len(filtered) - 1
-                else:
-                    delta = -_PAGE_SCROLL_ROWS if key.name == "pageUp" else _PAGE_SCROLL_ROWS
-                    self.selected_index = min(max(0, self.selected_index + delta), len(filtered) - 1)
+        moved = move_list_index(key.name, self.selected_index, len(filtered))
+        if moved is not None:
+            self.selected_index = moved
             return None
         if key.name in ("ctrl+u",):
             if self.filter:
@@ -293,17 +330,17 @@ class InteractiveChoices:
             text.append(f"Filter: {escape_terminal_controls(self.filter)}\n", style=resolved.style("dim"))
         else:
             text.append("Type to filter · ↑/↓ select · Enter · Esc\n", style=resolved.style("dim"))
-        panel = Panel(
+        return frame_overlay_panel(
             text,
-            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style(tone_slot or "warning", color=fg, background=bg),
-            expand=True,
+            title=self.title,
+            width=width,
+            styles=resolved,
+            panel_box=panel_box,
+            border_slot=tone_slot or "warning",
+            border_color=fg,
+            border_bg=bg,
+            max_rows=max_rows,
         )
-        rows = render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
-        if max_rows is not None and len(rows) > max_rows:
-            rows = rows[: max_rows - 1] + [rows[-1]]
-        return rows
 
 
 class InteractiveModelPicker(InteractiveChoices):
@@ -380,14 +417,16 @@ class InteractiveConfirmation:
                 style = resolved.style("dim")
             text.append(f" [ {clean.upper()} ] ", style=style)
             text.append("  ")
-        panel = Panel(
+        return frame_overlay_panel(
             text,
-            title=Text("Action Confirmation", style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style(tone_slot or "error", color=fg, background=bg),
-            expand=True,
+            title="Action Confirmation",
+            width=width,
+            styles=resolved,
+            panel_box=panel_box,
+            border_slot=tone_slot or "error",
+            border_color=fg,
+            border_bg=bg,
         )
-        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 class InteractiveApproval:

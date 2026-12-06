@@ -175,11 +175,11 @@ _NON_REMAPPABLE_EDITOR_KEYS = frozenset(
         "alt+delete",
         "alt+d",
         "alt+e",
-        "alt+shift+e",
+        "shift+alt+e",
         "alt+c",
-        "alt+shift+c",
+        "shift+alt+c",
         "alt+x",
-        "alt+shift+x",
+        "shift+alt+x",
     }
 )
 

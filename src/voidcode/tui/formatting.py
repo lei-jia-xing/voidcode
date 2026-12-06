@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Final, Literal
 
-from voidcode.sdk.client import CommandResult
+from voidcode.sdk.client import CommandResult, HealthModel
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.views import PluginViewDescriptor
 
@@ -84,11 +84,11 @@ RESERVED_SHORTCUTS: frozenset[str] = frozenset(
         "alt+delete",
         "alt+d",
         "alt+e",
-        "alt+shift+e",
+        "shift+alt+e",
         "alt+c",
-        "alt+shift+c",
+        "shift+alt+c",
         "alt+x",
-        "alt+shift+x",
+        "shift+alt+x",
         "alt+up",
         "alt+i",
         "alt+v",
@@ -214,9 +214,22 @@ DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
 }
 
 
+_CHORD_MODIFIERS: tuple[str, ...] = ("shift", "ctrl", "alt", "super")
+_CHORD_MODIFIER_SET: frozenset[str] = frozenset(_CHORD_MODIFIERS)
+
+
 def normalize_chord(name: str) -> str:
-    """Case-insensitive chord form so ``alt+pageUp`` matches ``alt+pageup``."""
-    return name.strip().lower()
+    """Case-insensitive and canonical modifier order so ``alt+shift+e`` matches ``shift+alt+e``."""
+    clean = name.strip().lower()
+    if "+" not in clean:
+        return clean
+    *modifiers, base = clean.split("+")
+    if not base or not modifiers or any(mod not in _CHORD_MODIFIER_SET for mod in modifiers):
+        return clean
+    ordered = tuple(mod for mod in _CHORD_MODIFIERS if mod in modifiers)
+    if len(ordered) != len(modifiers):
+        return clean
+    return "+".join([*ordered, base])
 
 
 def resolve_keymaps(
@@ -282,31 +295,28 @@ def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[
     return bindings, conflicts
 
 
-def model_segment(model: object) -> str:
+def model_segment(model: HealthModel | None) -> str:
     """`provider/model`, elif raw, else `no model` — from the frozen health.model DTO only."""
     if model is None:
         return "no model"
-    raw = getattr(model, "raw", None)
-    provider = getattr(model, "provider", None)
-    name = getattr(model, "model", None)
-    if isinstance(provider, str) and provider and isinstance(name, str) and name:
-        return f"{provider}/{name}"
-    if isinstance(raw, str) and raw:
-        return raw
+    if model.provider and model.model:
+        return f"{model.provider}/{model.model}"
+    if model.raw:
+        return model.raw
     return "no model"
 
 
-def effort_segment(model: object) -> str | None:
+def effort_segment(model: HealthModel | None) -> str | None:
     """reasoning_effort verbatim; None hides the segment (no marker)."""
-    effort = getattr(model, "reasoning_effort", None)
-    return effort if isinstance(effort, str) and effort else None
+    if model is None:
+        return None
+    return model.reasoning_effort or None
 
 
-def levels_text(model: object) -> str:
+def levels_text(model: HealthModel | None) -> str:
     """Supported levels verbatim, generic over the DTO; empty/unknown stays honest."""
-    levels = getattr(model, "reasoning_levels", None)
-    if isinstance(levels, (list, tuple)) and levels and all(isinstance(entry, str) for entry in levels):
-        return ", ".join(levels)
+    if model is not None and model.reasoning_levels:
+        return ", ".join(model.reasoning_levels)
     return "unknown"
 
 

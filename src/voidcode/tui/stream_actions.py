@@ -33,37 +33,34 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 
+def _valid_token_count(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
 class StreamActions:
     def _record_user_prompt_history(self: CoreTuiApp, prompt: str) -> None:
         self.composer._push_history(prompt)
 
     def _record_model_turn(self: CoreTuiApp, payload: Mapping[str, object], entry_content: object = None) -> None:
-        usage = None
-        if isinstance(entry_content, ProviderTurnResult) and entry_content.usage is not None:
-            usage = entry_content.usage
+        usage: object = entry_content.usage if isinstance(entry_content, ProviderTurnResult) else None
         if usage is None:
             raw_result = payload.get("result")
-            if isinstance(raw_result, ProviderTurnResult) and raw_result.usage is not None:
+            if isinstance(raw_result, ProviderTurnResult):
                 usage = raw_result.usage
             elif isinstance(raw_result, Mapping):
                 usage = raw_result.get("usage")
         if usage is None:
             usage = payload.get("usage")
 
-        in_tok: int | None = None
-        out_tok: int | None = None
         if isinstance(usage, ProviderTokenUsage):
-            if not isinstance(usage.input_tokens, bool) and isinstance(usage.input_tokens, int):
-                in_tok = usage.input_tokens
-            if not isinstance(usage.output_tokens, bool) and isinstance(usage.output_tokens, int):
-                out_tok = usage.output_tokens
+            in_tok = _valid_token_count(usage.input_tokens)
+            out_tok = _valid_token_count(usage.output_tokens)
         elif isinstance(usage, Mapping):
-            raw_in = usage.get("input_tokens")
-            if not isinstance(raw_in, bool) and isinstance(raw_in, int):
-                in_tok = raw_in
-            raw_out = usage.get("output_tokens")
-            if not isinstance(raw_out, bool) and isinstance(raw_out, int):
-                out_tok = raw_out
+            in_tok = _valid_token_count(usage.get("input_tokens"))
+            out_tok = _valid_token_count(usage.get("output_tokens"))
+        else:
+            in_tok = None
+            out_tok = None
 
         if in_tok is not None:
             self.latest_input_tokens = in_tok

@@ -38,6 +38,7 @@ from .keys import Key
 from .styles import SPINNER_FRAMES, Styles, resolve_component
 from .term import clamp_row, escape_terminal_controls, render_lines, visible_width
 from .view_outcomes import OverlayActionSelected, OverlayCancelled
+from .view_overlays import frame_overlay_panel, scroll_offset_for_key
 
 __all__ = [
     "InteractiveUiOverlay",
@@ -45,8 +46,6 @@ __all__ = [
     "render_ui_node",
     "render_ui_view",
 ]
-
-_PAGE_SCROLL_ROWS = 8
 
 
 def _wrap_or_clip_line(text: Text, width: int, *, wrap: str, styles: Styles) -> list[str]:
@@ -427,16 +426,9 @@ class InteractiveUiOverlay:
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
         if key.name == "esc":
             return OverlayCancelled()
-        if key.name in ("up", "down", "pageUp", "pageDown", "home", "end"):
-            delta = {
-                "up": -1,
-                "down": 1,
-                "pageUp": -_PAGE_SCROLL_ROWS,
-                "pageDown": _PAGE_SCROLL_ROWS,
-                "home": -self._max_scroll,
-                "end": self._max_scroll,
-            }[key.name]
-            self.scroll = min(self._max_scroll, max(0, self.scroll + delta))
+        scrolled = scroll_offset_for_key(key.name, self.scroll, self._max_scroll)
+        if scrolled is not None:
+            self.scroll = scrolled
         elif self.view.actions and key.name in ("tab", "right", "shift+tab", "left"):
             self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
         elif self.view.actions and key.name == "enter":
@@ -479,11 +471,13 @@ class InteractiveUiOverlay:
                     "\n" + clamp_row(f"{cursor_glyph if selected else ' '} {escape_terminal_controls(act.label)}", inner_w),
                     style=resolved.style("selection" if selected else "text", bold=selected),
                 )
-        panel = Panel(
+        return frame_overlay_panel(
             text,
-            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style(tone_slot or "border_active", color=fg, background=bg),
-            expand=True,
+            title=self.title,
+            width=width,
+            styles=resolved,
+            panel_box=panel_box,
+            border_slot=tone_slot or "border_active",
+            border_color=fg,
+            border_bg=bg,
         )
-        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)

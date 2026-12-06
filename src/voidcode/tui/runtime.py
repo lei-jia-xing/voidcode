@@ -174,14 +174,18 @@ class RuntimeActions:
     def _animations_live(self: CoreTuiApp) -> bool:
         return bool(self._run_active or self._stream_dispatch is not None or self._active_tools)
 
+    def _live_refresh_target_valid(self: CoreTuiApp, live: events.LiveInput) -> bool:
+        if self.pending_approval is not None:
+            return False
+        overlay = self.active_overlay
+        if not isinstance(overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
+            return False
+        return overlay.revision_id == live.revision
+
     def _live_refresh_armed(self: CoreTuiApp) -> bool:
         """Whether a live refresh would fire now apart from its deadline (mirror of _poll_live_input's gates)."""
         live = self._live_input
-        if live is None or self._live_refresh_at <= 0.0:
-            return False
-        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
-            return False
-        return getattr(self.active_overlay, "revision_id", "") == live.revision
+        return live is not None and self._live_refresh_at > 0.0 and self._live_refresh_target_valid(live)
 
     def _idle_timeout(self: CoreTuiApp) -> float:
         """Seconds until the next timer fire; fully idle parks on the liveness snooze."""
@@ -236,9 +240,12 @@ class RuntimeActions:
             return
         if time.monotonic() < self._live_refresh_at:
             return
-        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
-            return  # gate/editor owns focus: pause, keep the deadline so resume fires at once
-        if getattr(self.active_overlay, "revision_id", "") != live.revision:
+        if self.pending_approval is not None:
+            return  # gate owns focus: pause, keep the deadline so resume fires at once
+        overlay = self.active_overlay
+        if not isinstance(overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
+            return
+        if overlay.revision_id != live.revision:
             self._live_input = None
             self._live_refresh_at = 0.0
             return

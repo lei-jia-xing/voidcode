@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from rich import box as rich_box
-from rich.panel import Panel
 from rich.text import Text
 
 from voidcode.sdk.ask import AskMultiSelect, AskRequest
@@ -14,8 +13,9 @@ from voidcode.sdk.views import FormViewData, validate_form_submission
 
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import escape_terminal_controls, render_lines
+from .term import escape_terminal_controls
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
+from .view_overlays import frame_overlay_panel
 from .view_renderers import _styles_arg
 
 
@@ -224,14 +224,16 @@ class InteractiveForm:
             else:
                 text.append(f"'{val}'\n", style=resolved.style("warning") if is_active else resolved.style("dim"))
 
-        panel = Panel(
+        return frame_overlay_panel(
             text,
-            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style(tone_slot or "accent", color=fg, background=bg),
-            expand=True,
+            title=self.title,
+            width=width,
+            styles=resolved,
+            panel_box=panel_box,
+            border_slot=tone_slot or "accent",
+            border_color=fg,
+            border_bg=bg,
         )
-        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 class InteractiveAsk:
@@ -380,7 +382,7 @@ class InteractiveAsk:
             label_style = resolved.style("text", bold=is_active)
             text.append(prefix, style=cursor_style)
             text.append(f"{escape_terminal_controls(q.label)}", style=label_style)
-            if getattr(q, "required", False):
+            if q.required:
                 text.append(" *", style=resolved.style("error"))
             text.append(": ")
 
@@ -396,10 +398,10 @@ class InteractiveAsk:
                     if o_idx < len(q.options) - 1:
                         text.append("  ")
                 text.append("\n")
-            elif getattr(q, "options", None) is not None:
+            elif q.options is not None:
                 val = self.values.get(q.name, "")
                 text.append(f"<{escape_terminal_controls(str(val))}>\n", style=resolved.style("warning" if is_active else "dim"))
-            elif getattr(q, "field_type", None) == "boolean":
+            elif q.field_type == "boolean":
                 val = self.values.get(q.name)
                 b_str = "true" if val is True else "false" if val is False else "unset"
                 text.append(f"[{b_str}]\n", style=resolved.style("warning" if is_active else "dim"))
@@ -411,11 +413,4 @@ class InteractiveAsk:
             text.append(f"\n  Error: {escape_terminal_controls(self.validation_error)}\n", style=resolved.style("error", bold=True))
 
         text.append("\n[Enter] next/submit    [Space] toggle/select    [Esc] cancel\n", style=resolved.style("dim"))
-        panel = Panel(
-            text,
-            title=Text("Interactive Ask", style=resolved.style("title")),
-            box=panel_box,
-            border_style=resolved.style("accent"),
-            expand=True,
-        )
-        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+        return frame_overlay_panel(text, title="Interactive Ask", width=width, styles=resolved, panel_box=panel_box, border_slot="accent")

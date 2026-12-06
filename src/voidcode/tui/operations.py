@@ -212,6 +212,27 @@ def switch_model(
     )
 
 
+def _fetch_input_view(
+    client: SessionClient,
+    *,
+    session_id: str,
+    owner: str,
+    name: str,
+    revision: str,
+    arguments: Mapping[str, object],
+) -> tuple[PluginViewDescriptor | None, str | None, int | None]:
+    """Fetch a command or live view input snapshot under an expected revision."""
+    try:
+        snapshot = client.command_input(session_id, name, revision, arguments=dict(arguments))
+        if snapshot.revision_id != revision:
+            raise ValueError("command input revision changed; refresh the catalog")
+        presentation = snapshot.presentation
+        view = PluginViewDescriptor(owner=owner, name=name, title=presentation.title, view_type=presentation.view_type, data=presentation.data)
+        return view, None, presentation.refresh_after_ms
+    except Exception as exc:
+        return None, str(exc), None
+
+
 def command_input(
     client: SessionClient,
     *,
@@ -223,18 +244,14 @@ def command_input(
     session_id: str,
     generation: int,
 ) -> CommandInputReadyEvent:
-    view: PluginViewDescriptor | None = None
-    error: str | None = None
-    refresh_after_ms: int | None = None
-    try:
-        snapshot = client.command_input(session_id, name, revision, arguments=dict(arguments))
-        if snapshot.revision_id != revision:
-            raise ValueError("command input revision changed; refresh the catalog")
-        presentation = snapshot.presentation
-        view = PluginViewDescriptor(owner=owner, name=name, title=presentation.title, view_type=presentation.view_type, data=presentation.data)
-        refresh_after_ms = presentation.refresh_after_ms
-    except Exception as exc:
-        error = str(exc)
+    view, error, refresh_after_ms = _fetch_input_view(
+        client,
+        session_id=session_id,
+        owner=owner,
+        name=name,
+        revision=revision,
+        arguments=arguments,
+    )
     return CommandInputReadyEvent(
         token=token,
         revision_id=revision,
@@ -258,18 +275,14 @@ def live_input(
     session_id: str,
     generation: int,
 ) -> LiveInputReadyEvent:
-    view: PluginViewDescriptor | None = None
-    error: str | None = None
-    refresh_after_ms: int | None = None
-    try:
-        snapshot = client.command_input(session_id, action, revision, arguments=dict(arguments))
-        if snapshot.revision_id != revision:
-            raise ValueError("command input revision changed; refresh the catalog")
-        presentation = snapshot.presentation
-        view = PluginViewDescriptor(owner="live", name=action, title=presentation.title, view_type=presentation.view_type, data=presentation.data)
-        refresh_after_ms = presentation.refresh_after_ms
-    except Exception as exc:
-        error = str(exc)
+    view, error, refresh_after_ms = _fetch_input_view(
+        client,
+        session_id=session_id,
+        owner="live",
+        name=action,
+        revision=revision,
+        arguments=arguments,
+    )
     return LiveInputReadyEvent(
         token=token,
         revision_id=revision,

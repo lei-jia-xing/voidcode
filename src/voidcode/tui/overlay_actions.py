@@ -308,12 +308,13 @@ class OverlayActions:
 
     def _resolve_confirmation(self: CoreTuiApp, decision: Literal["allow", "deny"]) -> None:
         """Submit the stored request id's decision; the overlay never lies about it."""
-        request_id = getattr(self.active_overlay, "request_id", "")
-        # The revision of the envelope that displayed this confirmation.
-        revision = getattr(self.active_overlay, "revision_id", "")
-        if not request_id:
+        overlay = self.active_overlay
+        if not isinstance(overlay, InteractiveConfirmation) or not overlay.request_id:
             self.status_line = "No pending confirmation to resolve"
             return
+        request_id = overlay.request_id
+        # The revision of the envelope that displayed this confirmation.
+        revision = overlay.revision_id
         if request_id in self._in_flight:
             return  # a held key while the decision is outstanding: not a second thread
         # The overlay stays mounted until the server accepts or the durable
