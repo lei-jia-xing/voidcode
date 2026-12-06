@@ -78,7 +78,7 @@ def test_run_coordinator_run_session_busy() -> None:
         turn=1,
         last_event_sequence=1,
     )
-    host.store_session.return_value = sess
+    host.store.session.return_value = sess
 
     with pytest.raises(ValueError, match="unfinished session requires explicit resume"):
         coordinator.run("hello", session_id="s1")
@@ -107,8 +107,8 @@ def test_run_coordinator_run_success() -> None:
         turn=0,
         last_event_sequence=0,
     )
-    host.store_session.return_value = sess
-    host.store_events.return_value = ()
+    host.store.session.return_value = sess
+    host.store.events.return_value = ()
     host.drive.return_value = CoreResult(
         session_id="s1",
         run_id="r1",

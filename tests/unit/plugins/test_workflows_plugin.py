@@ -280,3 +280,23 @@ def test_declared_state_schema_matches_payload_and_refuses_a_version_bump() -> N
     invalid_float_version = {"schema_version": 1.0, "runs": {}}
     with pytest.raises(ValueError, match="schema_version"):
         WorkflowState.from_payload(invalid_float_version)
+
+
+def test_workflow_action_payload_and_task_json_guard() -> None:
+    from voidcode.plugins.workflows.commands import _WorkflowRunArgs
+    from voidcode.plugins.workflows.driver import _WorkflowActionPayload
+    from voidcode.plugins.workflows.tool import _WorkflowRunToolArgs
+
+    decoded = _WorkflowActionPayload.from_payload({"kind": "workflow", "run_id": "run-1", "workflow": "review"})
+    assert decoded == _WorkflowActionPayload(run_id="run-1", workflow="review")
+    with pytest.raises(ValueError, match="foreign action payload"):
+        _WorkflowActionPayload.from_payload({"kind": "other", "run_id": "run-1", "workflow": "review"})
+
+    cmd_args = _WorkflowRunArgs.model_validate({"workflow": "review"})
+    assert cmd_args.task == ""
+    tool_args = _WorkflowRunToolArgs.model_validate({"workflow": "review", "task": {"nested": [1, 2]}})
+    assert tool_args.task == {"nested": (1, 2)}
+    with pytest.raises(ValueError, match="must be a JSON value"):
+        _WorkflowRunArgs.model_validate({"workflow": "review", "task": float("nan")})
+    with pytest.raises(ValueError, match="must be a JSON value"):
+        _WorkflowRunToolArgs.model_validate({"workflow": "review", "task": object()})

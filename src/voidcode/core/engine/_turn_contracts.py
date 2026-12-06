@@ -27,6 +27,7 @@ from ..storage.store import (
     ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
+    SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
@@ -226,8 +227,8 @@ class TurnExecutionHost(Protocol):
         ask_answer_guard: str | None = None,
     ) -> tuple[StoredEvent, ...]: ...
     def measured_run_elapsed_fields(self, execution: _Execution) -> dict[str, int]: ...
-    def store_session(self, session_id: str) -> SessionRecord: ...
-    def store_events(self, session_id: str) -> Sequence[StoredEvent]: ...
+    @property
+    def store(self) -> SqliteStore: ...
 
 
 class TurnDriverState:

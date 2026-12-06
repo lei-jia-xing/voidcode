@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Any, ClassVar
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
@@ -19,6 +19,7 @@ from voidcode.sdk.commands import (
     PydanticCommand,
     SlashEntry,
 )
+from voidcode.sdk.json_values import own_json_value
 from voidcode.sdk.services import BackgroundActionStatus, PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -29,13 +30,21 @@ from .nodes import _cancel_run_children, _cancellation_note, _settled_open_nodes
 from .notices import _notify_terminal
 from .source import snapshot_workflow_source
 from .state import _state_lock, _store
-from .tool import _parse_run_arguments, _run_row, _start_run
+from .tool import _run_row, _start_run
 from .views import WorkflowRunFormView
 
 
 class _WorkflowRunArgs(Arguments):
     workflow: str = Field(min_length=1)
-    task: Any = None
+    task: Any = ""
+
+    @field_validator("task", mode="before")
+    @classmethod
+    def _own_task(cls, value: object) -> object:
+        try:
+            return own_json_value(value)
+        except ValueError:
+            raise ValueError("workflow.run 'task' must be a JSON value") from None
 
 
 class _WorkflowStatusArgs(Arguments):
@@ -75,15 +84,13 @@ class WorkflowRunCommand(PydanticCommand[_WorkflowRunArgs]):
         return CommandPresentation(title=view.title, view_type="form", data=view.data)
 
     def invoke_args(self, args: _WorkflowRunArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
         try:
-            workflow, task = _parse_run_arguments(invocation.arguments)
             workspace = invocation.context.require_workspace()
             session_id = invocation.context.require_session_id()
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
         try:
-            started = _start_run(services, workspace, session_id, workflow, task, self._workflows, notify_on_completion=False)
+            started = _start_run(services, workspace, session_id, args.workflow, args.task, self._workflows, notify_on_completion=False)
         except (ValueError, RuntimeError, PermissionError) as exc:
             return CommandResult(status="error", error=f"workflow run failed to start: {exc}")
         return CommandResult(

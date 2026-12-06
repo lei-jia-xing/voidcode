@@ -11,14 +11,23 @@ from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.codec import decode_tool_call, decode_tool_result, encode_tool_call, encode_tool_result
+from ...sdk.codec import decode_tool_result, encode_tool_call, encode_tool_result
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolFailure
 from ..cancellation import Cancellation
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
+from ..execution import (
+    DeferredToolRequest,
+    _Cursor,
+    _Execution,
+    bound_session_events,
+    committed_event,
+    deferred_cancellation_draft,
+    pending_tool_call,
+    wire_object,
+)
 from ..storage.store import (
     CheckpointKind,
     ContinuationRecord,
@@ -520,8 +529,8 @@ class CoreBackground(CoreLifecycle):
             terminal_events: list[EventDraft] = []
             request_intents: dict[int, bool] = {}
             for request in requests:
-                request_id = request.payload.get("request_id")
-                if not isinstance(request_id, str) or not request_id:
+                decoded = DeferredToolRequest.from_event(request)
+                if decoded.request_id is None:
                     continue
                 intent_exists = any(
                     event.event_type == EventType.TOOL_INTENT and event.payload.get("batch_sequence") == request.sequence for event in events
@@ -529,24 +538,18 @@ class CoreBackground(CoreLifecycle):
                 request_intents[request.sequence] = intent_exists
                 if status == "cancelled" and intent_exists:
                     continue
-                payload: dict[str, object] = {
-                    "request_id": request_id,
-                    action_key: action_id,
-                    "owner": request.payload.get("requester", ""),
-                    "revision_id": request.payload.get("expected_revision", ""),
-                    "tool_name": decode_tool_call(wire_object(request.payload["call"], "deferred tool call")).tool_name,
-                    "status": status,
-                    "reason": reason,
-                }
-                if stop_cause is not None:
-                    payload["stop_cause"] = stop_cause
-                if intent_exists and status in {"interrupted", "core_lost"}:
-                    payload["execution"] = {
-                        "cancellation_signalled": stop_cause in {"user_stop", "owner_cancel", "shutdown"},
-                        "execution_stopped": False,
-                        "side_effect_state": "unknown",
-                    }
-                terminal_events.append(EventDraft(EventType.TOOL_DEFERRED_CANCELLED, "core", "plugin", payload))
+                terminal_events.append(
+                    deferred_cancellation_draft(
+                        decoded,
+                        action_key=action_key,
+                        action_id=action_id,
+                        request_id=decoded.request_id,
+                        status=status,
+                        reason=reason,
+                        stop_cause=stop_cause,
+                        dispatched_without_completion=intent_exists and status in {"interrupted", "core_lost"},
+                    )
+                )
             if not terminal_events:
                 return
             checkpoint = self.store.checkpoint(session_id)

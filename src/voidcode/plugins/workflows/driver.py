@@ -31,14 +31,27 @@ from .source import WorkflowScript, load_workflow_script, snapshot_workflow_sour
 from .state import WorkflowRun, _state_lock, _store
 
 
+@dataclass(frozen=True, slots=True)
+class _WorkflowActionPayload:
+    run_id: str
+    workflow: str
+
+    @staticmethod
+    def from_payload(raw_payload: Mapping[str, object]) -> _WorkflowActionPayload:
+        payload = json_wire_object(raw_payload)
+        run_id = payload.get("run_id")
+        workflow = payload.get("workflow")
+        kind = payload.get("kind")
+        if kind != "workflow" or not isinstance(run_id, str) or not run_id or not isinstance(workflow, str) or not workflow:
+            raise ValueError(f"workflows driver received a foreign action payload: {sorted(str(key) for key in payload)}")
+        return _WorkflowActionPayload(run_id=run_id, workflow=workflow)
+
+
 def drive_workflow_action(context: BackgroundContext, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
     """Background entry: run one script to its next rest point, then persist honestly."""
-    payload = json_wire_object(context.payload)
-    run_id = payload.get("run_id")
-    workflow = payload.get("workflow")
-    kind = payload.get("kind")
-    if kind != "workflow" or not isinstance(run_id, str) or not run_id or not isinstance(workflow, str) or not workflow:
-        raise ValueError(f"workflows driver received a foreign action payload: {sorted(str(key) for key in payload)}")
+    action = _WorkflowActionPayload.from_payload(context.payload)
+    run_id = action.run_id
+    workflow = action.workflow
     try:
         script = _load_script_for_action(context, run_id, workflow, workflows)
     except _LoadFailed as broken:

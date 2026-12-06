@@ -17,8 +17,7 @@ from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
-from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events
+from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
 from .followup import ClaimedFollowup, FollowupSubmission
@@ -126,38 +125,16 @@ class CoreSessions(CoreLifecycle):
                 if not self.admits_fresh_work(session) and not foreground_parked:
                     return
                 events = bound_session_events(self.store, session)
-                completed_sequences = {
-                    event.payload.get("batch_sequence")
-                    for event in events
-                    if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is True
-                }
-                terminal_request_ids = {event.payload.get("request_id") for event in events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED}
-                request = next(
-                    (
-                        event
-                        for event in events
-                        if event.event_type == EventType.TOOL_DEFERRED
-                        and event.sequence not in completed_sequences
-                        and event.payload.get("request_id") not in terminal_request_ids
-                        and (
-                            event.payload.get("background_action_id") == background_action_id
-                            if background_action_id is not None
-                            else (
-                                event.payload.get("foreground_composition_id") == foreground_composition_id
-                                if foreground_composition_id is not None
-                                else event.payload.get("background_action_id") is None and event.payload.get("foreground_composition_id") is None
-                            )
-                        )
-                    ),
-                    None,
+                decoded = find_pending_deferred_request(
+                    events,
+                    background_action_id=background_action_id,
+                    foreground_composition_id=foreground_composition_id,
                 )
-                if request is None:
+                if decoded is None:
                     return
-                raw_action_id = request.payload.get("background_action_id")
-                request_action_id = raw_action_id if isinstance(raw_action_id, str) else None
-                raw_foreground_id = request.payload.get("foreground_composition_id")
-                request_foreground_id = raw_foreground_id if isinstance(raw_foreground_id, str) else None
-                action_id = request_action_id or request_foreground_id
+                request_action_id = decoded.background_action_id
+                request_foreground_id = decoded.foreground_composition_id
+                action_id = decoded.action_id
                 if action_abort is not None and action_abort.is_set():
                     if action_id is not None:
                         action_stop_cause = self._background.abort_cause(action_id)
@@ -173,19 +150,11 @@ class CoreSessions(CoreLifecycle):
                             reason="driver stopped before deferred dispatch",
                         )
                     return
-                raw_root = request.payload.get("root_id")
-                root_id = raw_root if isinstance(raw_root, str) and raw_root else ("" if action_id else uuid4().hex)
-                raw_budget = request.payload.get("root_action_budget")
-                root_budget = raw_budget if type(raw_budget) is int and raw_budget >= 0 else None
-                raw_tools = request.payload.get("origin_visible_tools")
-                origin_tools = (
-                    tuple(raw_tools) if isinstance(raw_tools, (list, tuple)) and all(isinstance(name, str) and name for name in raw_tools) else None
-                )
-                raw_readonly = request.payload.get("origin_readonly")
-                origin_readonly = raw_readonly if type(raw_readonly) is bool else None
-                authority_missing = action_id is not None and (
-                    not root_id or "root_action_budget" not in request.payload or origin_tools is None or origin_readonly is None
-                )
+                root_id = decoded.root_id or ("" if action_id else uuid4().hex)
+                root_budget = decoded.root_action_budget
+                origin_tools = decoded.origin_visible_tools
+                origin_readonly = decoded.origin_readonly
+                authority_missing = decoded.authority_missing
                 foreground_resume_run_id: str | None = None
                 resume_payload: Mapping[str, object] | None = None
                 raw_owner: object | None = None

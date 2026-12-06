@@ -261,3 +261,125 @@ def test_pending_tool_call_resolution() -> None:
     assert ev == event
     assert call.tool_name == "echo"
     assert call.arguments == {"msg": "hi"}
+
+
+def test_deferred_tool_request_decoding_and_pending_selection() -> None:
+    from voidcode.core.execution import (
+        DeferredToolRequest,
+        deferred_cancellation_draft,
+        find_pending_deferred_request,
+    )
+
+    def _deferred(seq: int, req_id: str, **extra: object) -> StoredEvent:
+        payload: dict[str, object] = {
+            "request_id": req_id,
+            "root_id": "root-1",
+            "root_action_budget": 3,
+            "origin_visible_tools": ["read"],
+            "origin_readonly": False,
+            "requester": "subagents",
+            "expected_revision": "rev-1",
+            "result_delivery": "requester",
+            "call": {"tool_name": "echo", "arguments": {"msg": req_id}, "tool_call_id": req_id},
+            **extra,
+        }
+        return StoredEvent("s1", seq, "r1", EventType.TOOL_DEFERRED, "core", "plugin", "rev-1", payload)
+
+    settled_ev = _deferred(1, "req-settled", background_action_id="bg-1")
+    cancelled_ev = _deferred(2, "req-cancelled", background_action_id="bg-1")
+    active_ev = _deferred(3, "req-active", background_action_id="bg-1", root_action_budget=True, origin_readonly="yes")
+    completed = StoredEvent("s1", 4, "r1", EventType.TOOL_COMPLETED, "core", "core", "rev-1", {"deferred": True, "batch_sequence": 1})
+    cancelled = StoredEvent("s1", 5, "r1", EventType.TOOL_DEFERRED_CANCELLED, "core", "plugin", "rev-1", {"request_id": "req-cancelled"})
+
+    pending = find_pending_deferred_request(
+        [settled_ev, cancelled_ev, active_ev, completed, cancelled],
+        root_id="root-1",
+        background_action_id="bg-1",
+    )
+    assert pending is not None
+    assert pending.request_id == "req-active"
+    assert pending.action_key == "background_action_id"
+    # bool root_action_budget and non-bool origin_readonly fail strict boundary checks
+    assert pending.root_action_budget is None
+    assert pending.origin_readonly is None
+    assert pending.authority_missing is True
+
+    valid = DeferredToolRequest.from_event(settled_ev)
+    assert valid.authority_missing is False
+    assert valid.root_action_budget == 3
+    assert valid.origin_visible_tools == ("read",)
+    draft = deferred_cancellation_draft(
+        valid,
+        action_key="background_action_id",
+        action_id="bg-1",
+        request_id="req-settled",
+        status="budget_exhausted",
+        reason="budget reached",
+        stop_cause="limit_reached",
+        budget_exhaustion=BudgetExhaustion("root_actions", "root_action_budget", 3, 3, 0, "extend_root_actions"),
+        dispatched_without_completion=True,
+    )
+    assert draft.event_type == EventType.TOOL_DEFERRED_CANCELLED
+    assert draft.payload["tool_name"] == "echo"
+    assert draft.payload["status"] == "budget_exhausted"
+    assert draft.payload["execution"] == {
+        "cancellation_signalled": False,
+        "execution_stopped": False,
+        "side_effect_state": "unknown",
+    }
+
+
+@pytest.mark.parametrize(
+    ("stop_cause", "budget_exhaustion", "bridge_action_key", "bridge_not_dispatched", "active_pending", "expected"),
+    [
+        ("user_stop", None, "background_action_id", True, True, (True, True, False, True, "budget_no", "cancelled")),
+        (
+            "limit_reached",
+            BudgetExhaustion("root_actions", "root_action_budget", 2, 2, 0, "extend_root_actions"),
+            "background_action_id",
+            True,
+            True,
+            (False, True, False, True, "budget_yes", "budget_exhausted"),
+        ),
+        ("error", None, "foreground_composition_id", False, True, (False, False, True, False, "budget_no", "interrupted")),
+    ],
+)
+def test_decide_terminal_stop_matrix(
+    stop_cause: object,
+    budget_exhaustion: BudgetExhaustion | None,
+    bridge_action_key: object,
+    bridge_not_dispatched: bool,
+    active_pending: bool,
+    expected: tuple[bool, bool, bool, bool, str, str],
+) -> None:
+    from typing import Literal
+
+    from voidcode.core.engine._turn_terminal import decide_terminal_stop
+    from voidcode.core.storage.store import CheckpointKind
+    from voidcode.sdk.hooks import StopCause
+
+    typed_cause: StopCause = "user_stop" if stop_cause == "user_stop" else "limit_reached" if stop_cause == "limit_reached" else "error"
+    typed_key: Literal["background_action_id", "foreground_composition_id"] | None = (
+        "background_action_id"
+        if bridge_action_key == "background_action_id"
+        else "foreground_composition_id"
+        if bridge_action_key == "foreground_composition_id"
+        else None
+    )
+    decision = decide_terminal_stop(
+        stop_cause=typed_cause,
+        budget_exhaustion=budget_exhaustion,
+        foreground_has_pending_batch=True,
+        active_has_pending_batch=active_pending,
+        active_composition_id=None,
+        bridge_action_key=typed_key,
+        bridge_not_dispatched=bridge_not_dispatched,
+    )
+    deliberate, skip_interrupt, interrupt_active, emit_bridge, _tag, deferred_status = expected
+    assert decision.deliberate is deliberate
+    assert decision.interrupt_foreground_batch is True
+    assert decision.skip_batch_interrupt is skip_interrupt
+    assert decision.interrupt_active_batch is interrupt_active
+    assert decision.emit_bridge_cancellation is emit_bridge
+    assert decision.deferred_terminal_status == deferred_status
+    assert decision.checkpoint_kind is (CheckpointKind.TERMINAL if deliberate else CheckpointKind.INTERRUPTED)

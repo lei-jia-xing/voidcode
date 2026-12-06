@@ -9,18 +9,19 @@ plain data plus one invariant; they own no store, lock, or provider handle.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..sdk.client import BudgetExhaustion
 from ..sdk.codec import decode_provider_result, decode_tool_call
 from ..sdk.hooks import StopCause
 from ..sdk.json_values import json_wire_object
 from ..sdk.tools import ToolCall
 from .coverage import ProjectionAllocation
 from .events import EventType
-from .storage.store import SessionRecord, StoredEvent
+from .storage.store import EventDraft, SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
     from .plugins import EffectiveTool
@@ -126,3 +127,146 @@ def pending_tool_call(execution: _Execution) -> tuple[StoredEvent, ToolCall]:
     if cursor.next_call >= len(turn.tool_calls):
         raise ValueError("checkpoint is outside its native batch")
     return event, turn.tool_calls[cursor.next_call]
+
+
+@dataclass(frozen=True, slots=True)
+class DeferredToolRequest:
+    """Typed boundary projection decoded from one committed ``core.tool_deferred`` event."""
+
+    event: StoredEvent
+    raw_request_id: object
+    request_id: str | None
+    background_action_id: str | None
+    foreground_composition_id: str | None
+    raw_root_id: object
+    root_id: str
+    root_action_budget: int | None
+    has_root_action_budget: bool
+    origin_visible_tools: tuple[str, ...] | None
+    origin_readonly: bool | None
+    requester: str
+    expected_revision: str
+    result_delivery: str | None
+
+    @property
+    def action_id(self) -> str | None:
+        return self.background_action_id or self.foreground_composition_id
+
+    @property
+    def action_key(self) -> Literal["background_action_id", "foreground_composition_id"] | None:
+        if self.background_action_id is not None:
+            return "background_action_id"
+        if self.foreground_composition_id is not None:
+            return "foreground_composition_id"
+        return None
+
+    @property
+    def authority_missing(self) -> bool:
+        return self.action_id is not None and (
+            not self.root_id or not self.has_root_action_budget or self.origin_visible_tools is None or self.origin_readonly is None
+        )
+
+    def tool_call(self) -> ToolCall:
+        return decode_tool_call(wire_object(self.event.payload["call"], "deferred tool call"))
+
+    @staticmethod
+    def from_event(event: StoredEvent) -> DeferredToolRequest:
+        payload = event.payload
+        raw_req = payload.get("request_id")
+        raw_bg = payload.get("background_action_id")
+        raw_fg = payload.get("foreground_composition_id")
+        raw_root_id: object = payload.get("root_id", "")
+        root_id = raw_root_id if isinstance(raw_root_id, str) and raw_root_id else ""
+        raw_budget = payload.get("root_action_budget")
+        budget = raw_budget if type(raw_budget) is int and raw_budget >= 0 else None
+        raw_tools = payload.get("origin_visible_tools")
+        origin_tools = (
+            tuple(raw_tools) if isinstance(raw_tools, (list, tuple)) and all(isinstance(name, str) and name for name in raw_tools) else None
+        )
+        raw_readonly = payload.get("origin_readonly")
+        raw_delivery = payload.get("result_delivery")
+        return DeferredToolRequest(
+            event=event,
+            raw_request_id=raw_req,
+            request_id=raw_req if isinstance(raw_req, str) and raw_req else None,
+            background_action_id=raw_bg if isinstance(raw_bg, str) else None,
+            foreground_composition_id=raw_fg if isinstance(raw_fg, str) else None,
+            raw_root_id=raw_root_id,
+            root_id=root_id,
+            root_action_budget=budget,
+            has_root_action_budget="root_action_budget" in payload,
+            origin_visible_tools=origin_tools,
+            origin_readonly=raw_readonly if type(raw_readonly) is bool else None,
+            requester=str(payload.get("requester") or ""),
+            expected_revision=str(payload.get("expected_revision") or ""),
+            result_delivery=raw_delivery if isinstance(raw_delivery, str) else None,
+        )
+
+
+def find_pending_deferred_request(
+    events: Sequence[StoredEvent],
+    *,
+    root_id: str | None = None,
+    background_action_id: str | None = None,
+    foreground_composition_id: str | None = None,
+) -> DeferredToolRequest | None:
+    """Return the first unsettled ``core.tool_deferred`` request matching the given scope."""
+    completed_sequences = {
+        event.payload.get("batch_sequence")
+        for event in events
+        if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is True
+    }
+    terminal_request_ids = {event.payload.get("request_id") for event in events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED}
+    for event in events:
+        if event.event_type != EventType.TOOL_DEFERRED or event.sequence in completed_sequences:
+            continue
+        req = DeferredToolRequest.from_event(event)
+        if req.raw_request_id in terminal_request_ids:
+            continue
+        if root_id is not None and req.raw_root_id not in {"", root_id}:
+            continue
+        if background_action_id is not None:
+            if req.background_action_id != background_action_id:
+                continue
+        elif foreground_composition_id is not None:
+            if req.foreground_composition_id != foreground_composition_id:
+                continue
+        elif req.background_action_id is not None or req.foreground_composition_id is not None:
+            continue
+        return req
+    return None
+
+
+def deferred_cancellation_draft(
+    request: DeferredToolRequest,
+    *,
+    action_key: Literal["background_action_id", "foreground_composition_id"],
+    action_id: str,
+    request_id: str,
+    status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+    reason: str,
+    stop_cause: StopCause | None = None,
+    budget_exhaustion: BudgetExhaustion | None = None,
+    dispatched_without_completion: bool = False,
+) -> EventDraft:
+    """Build one canonical ``core.tool_deferred_cancelled`` draft from a decoded request."""
+    payload: dict[str, object] = {
+        "request_id": request_id,
+        action_key: action_id,
+        "owner": request.requester,
+        "revision_id": request.expected_revision,
+        "tool_name": request.tool_call().tool_name,
+        "status": status,
+        "reason": reason,
+    }
+    if stop_cause is not None:
+        payload["stop_cause"] = stop_cause
+    if budget_exhaustion is not None:
+        payload["budget_exhaustion"] = asdict(budget_exhaustion)
+    if dispatched_without_completion:
+        payload["execution"] = {
+            "cancellation_signalled": stop_cause in {"user_stop", "owner_cancel", "shutdown"},
+            "execution_stopped": False,
+            "side_effect_state": "unknown",
+        }
+    return EventDraft(EventType.TOOL_DEFERRED_CANCELLED, "core", "plugin", payload)

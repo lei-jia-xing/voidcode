@@ -9,8 +9,7 @@ from typing import Literal
 
 from ...sdk.tools import ToolCall, ToolEffect
 from ..cancellation import Cancellation
-from ..events import EventType
-from ..execution import _Execution
+from ..execution import _Execution, find_pending_deferred_request
 from ..storage.store import StoredEvent
 from ..usage import budget_block
 from ._turn_contracts import CoreResult, TurnExecutionSnapshot
@@ -78,36 +77,13 @@ class TurnPolicyMixin(TurnTerminalMixin):
 
     def next_deferred(self, execution: _Execution) -> StoredEvent | None:
         """Unsettled requests of this chain, in commit order; no synthetic provider turns."""
-        completed_sequences = {
-            event.payload.get("batch_sequence")
-            for event in execution.events
-            if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is True
-        }
-        terminal_request_ids = {
-            event.payload.get("request_id") for event in execution.events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED
-        }
-        action_id = execution.cursor.deferred_action_id
-        composition_id = execution.cursor.composition_id
-        return next(
-            (
-                event
-                for event in execution.events
-                if event.event_type == EventType.TOOL_DEFERRED
-                and event.sequence not in completed_sequences
-                and event.payload.get("request_id") not in terminal_request_ids
-                and event.payload.get("root_id", "") in {"", execution.cursor.root_id}
-                and (
-                    event.payload.get("background_action_id") == action_id
-                    if action_id is not None
-                    else (
-                        event.payload.get("foreground_composition_id") == composition_id
-                        if composition_id is not None
-                        else event.payload.get("background_action_id") is None and event.payload.get("foreground_composition_id") is None
-                    )
-                )
-            ),
-            None,
+        pending = find_pending_deferred_request(
+            execution.events,
+            root_id=execution.cursor.root_id,
+            background_action_id=execution.cursor.deferred_action_id,
+            foreground_composition_id=execution.cursor.composition_id,
         )
+        return None if pending is None else pending.event
 
     def _can_run_concurrent_readonly(
         self,

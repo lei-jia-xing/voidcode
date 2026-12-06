@@ -7,7 +7,7 @@ real work lives in the owning component."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Literal
 
 from ...sdk.client import BudgetExhaustion
@@ -19,16 +19,13 @@ from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..execution import _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
-    Checkpoint,
     EventDraft,
     ObserverReceiptRecord,
-    SessionRecord,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
     StagedWakeup,
     StagedWakeupCancel,
-    StoredEvent,
 )
 from ._lifecycle import CoreLifecycle
 from .governance import GovernanceSnapshot
@@ -276,24 +273,5 @@ class CoreHostAdapters(CoreLifecycle):
             owner=owner,
             abort_signal=abort_signal,
         )
-
-    def store_sessions(self, workspace: str) -> Sequence[SessionRecord]:
-        return self.store.sessions(workspace=workspace, limit=None)
-
-    def store_session(self, session_id: str) -> SessionRecord:
-        return self.store.session(session_id)
-
-    def store_checkpoint(self, session_id: str) -> Checkpoint | None:
-        return self.store.checkpoint(session_id)
-
-    def store_events(self, session_id: str, *, after_sequence: int | None = None, limit: int | None = None) -> Sequence[StoredEvent]:
-        seq = 0 if after_sequence is None else after_sequence
-        return self.store.events(session_id, after_sequence=seq, limit=limit)
-
-    def ensure_root_budget(self, root_id: str, budget: int | None) -> None:
-        self.store.ensure_root_budget(root_id, budget)
-
-    def root_budget_state(self, root_id: str) -> tuple[int, int] | None:
-        return self.store.root_budget_state(root_id)
 
     _interrupt_batch = interrupt_batch

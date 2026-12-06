@@ -25,7 +25,6 @@ from ..events import EventType, child_completion_notice_id
 from ..execution import _Cursor, _Execution, committed_event, pending_tool_call
 from ..plugins import EffectiveTool
 from ..storage.store import (
-    Checkpoint,
     CheckpointKind,
     ContinuationRecord,
     ContinuationStatus,
@@ -33,6 +32,7 @@ from ..storage.store import (
     ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
+    SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
@@ -100,13 +100,9 @@ class RunCoordinatorHost(Protocol):
     def unregister_run(self, session_id: str) -> None: ...
     def has_abort(self, session_id: str) -> bool: ...
 
-    def store_session(self, session_id: str) -> SessionRecord: ...
+    @property
+    def store(self) -> SqliteStore: ...
     def create_session_row(self, session_id: str) -> SessionRecord: ...
-    def store_checkpoint(self, session_id: str) -> Checkpoint | None: ...
-    def store_events(self, session_id: str, *, after_sequence: int | None = None, limit: int | None = None) -> Sequence[StoredEvent]: ...
-    def store_sessions(self, workspace: str) -> Sequence[SessionRecord]: ...
-    def ensure_root_budget(self, root_id: str, budget: int | None) -> None: ...
-    def root_budget_state(self, root_id: str) -> tuple[int, int] | None: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
     def check_session(self, session: SessionRecord) -> None: ...
@@ -301,7 +297,7 @@ class RunCoordinator:
             raise ValueError("session_id must be nonempty text within 128 characters without NUL")
         if session_id is not None:
             try:
-                active_sess = self._host.store_session(session_id)
+                active_sess = self._host.store.session(session_id)
                 if active_sess.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
@@ -317,7 +313,7 @@ class RunCoordinator:
             self._host.register_run(effective_session_id, run_abort_id, abort)
             try:
                 try:
-                    session = self._host.store_session(effective_session_id)
+                    session = self._host.store.session(effective_session_id)
                 except KeyError:
                     session = self._host.create_session_row(effective_session_id)
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
@@ -338,7 +334,7 @@ class RunCoordinator:
                     raise ValueError("an inherited root action identity is only valid for a child session")
                 initial_root_budget = root_action_budget
                 if _root_id is None:
-                    self._host.ensure_root_budget(root_id, root_action_budget)
+                    self._host.store.ensure_root_budget(root_id, root_action_budget)
                 else:
                     birth = self._host.raw_birth_record(effective_session_id)
                     if birth is None or birth.get("root_id") != root_id:
@@ -348,7 +344,7 @@ class RunCoordinator:
                     birth_budget = birth.get("root_action_budget")
                     if birth_budget is not None and (type(birth_budget) is not int or birth_budget < 0):
                         raise StoreConflict(f"child {effective_session_id!r} has an invalid captured root budget")
-                    root_state = self._host.root_budget_state(root_id)
+                    root_state = self._host.store.root_budget_state(root_id)
                     if birth_budget is None:
                         if root_state is not None:
                             raise StoreConflict("captured uncapped root authorization conflicts with a finite budget row")
@@ -358,7 +354,7 @@ class RunCoordinator:
                 execution = _Execution(
                     session,
                     _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps),
-                    list(self._host.store_events(effective_session_id, limit=session.last_event_sequence)) if session.last_event_sequence else [],
+                    list(self._host.store.events(effective_session_id, limit=session.last_event_sequence)) if session.last_event_sequence else [],
                     run_abort_id,
                     interaction=interaction,
                 )
@@ -378,7 +374,7 @@ class RunCoordinator:
                     # Finish the abandoned stopped prefix on its own cursor first,
                     # then start the new user turn with a fresh cursor: it must not
                     # inherit a stale continuation claim or a spent chain budget.
-                    previous = self._host.store_checkpoint(effective_session_id)
+                    previous = self._host.store.checkpoint(effective_session_id)
                     if previous is not None and isinstance(previous.payload, Mapping):
                         execution.cursor = _Cursor.model_validate(json_wire_object(previous.payload))
                         execution.cursor.step = 0
@@ -433,9 +429,9 @@ class RunCoordinator:
             resumed_notice: tuple[str, str] | None = None
             stopped_result: CoreResult | None = None
             try:
-                session = self._host.store_session(session_id)
+                session = self._host.store.session(session_id)
                 self._host.check_session(session)
-                checkpoint = self._host.store_checkpoint(session_id)
+                checkpoint = self._host.store.checkpoint(session_id)
                 if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL:
                     raise ValueError("session has no resumable checkpoint")
                 if (
@@ -444,7 +440,7 @@ class RunCoordinator:
                     or checkpoint.last_event_sequence > session.last_event_sequence
                 ):
                     raise ValueError("checkpoint identity does not match the durable session")
-                events_after_cp = self._host.store_events(session_id, after_sequence=checkpoint.last_event_sequence)
+                events_after_cp = self._host.store.events(session_id, after_sequence=checkpoint.last_event_sequence)
                 for ev in events_after_cp:
                     if not is_parked_intervening(ev):
                         raise ValueError(f"Intervening event {ev.event_type} violates parked checkpoint prefix")
@@ -465,7 +461,7 @@ class RunCoordinator:
                             linked_stop_cause_provider=lambda: self._host.background_stop_cause(driver_action_id) or "user_stop",
                         )
                         self._host.register_run(session_id, run_abort_id, abort)
-                root_state = self._host.root_budget_state(cursor.root_id)
+                root_state = self._host.store.root_budget_state(cursor.root_id)
                 if cursor.initial_root_budget is None:
                     if root_state is not None:
                         raise StoreConflict("checkpoint captured an uncapped root with a finite budget row")
@@ -475,7 +471,7 @@ class RunCoordinator:
                     self._host.captured_child_root_id(session_id)
                 if max_steps is not None:
                     cursor.max_steps = max_steps
-                events = list(self._host.store_events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
+                events = list(self._host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
                 execution = _Execution(session, cursor, events, run_abort_id, interaction=interaction)
                 self._host.project_messages(execution, allow_pending=True)
                 if cursor.intent_sequence is not None:
@@ -609,8 +605,8 @@ class RunCoordinator:
                     # A safe read reuses the durable invocation identity below.
                 result = stopped_result if stopped_result is not None else self._host.drive(execution)
                 if session.parent_session_id is not None and _terminal_run_result(result):
-                    child_now = self._host.store_session(session_id)
-                    notify = self._host.notify_requested(child_now, self._host.store_events(session_id))
+                    child_now = self._host.store.session(session_id)
+                    notify = self._host.notify_requested(child_now, self._host.store.events(session_id))
                     self._host.publish_child_terminal(
                         session.parent_session_id,
                         session_id,
@@ -675,13 +671,13 @@ class RunCoordinator:
         claimed here: they stay durable until a user run or explicit drain.
         """
         try:
-            for session in self._host.store_sessions(str(self._host.workspace)):
+            for session in self._host.store.sessions(workspace=str(self._host.workspace), limit=None):
                 if self._host.closed:
                     return
                 self._host.background_reconcile_lost(session.session_id)
                 if self._host.admits_fresh_work(session):
                     self._host.drain_deferred_requests(session.session_id)
-                checkpoint = self._host.store_checkpoint(session.session_id)
+                checkpoint = self._host.store.checkpoint(session.session_id)
                 if checkpoint is None or not isinstance(checkpoint.payload, Mapping):
                     continue
                 cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
@@ -713,7 +709,7 @@ class RunCoordinator:
                 return
             self._host.deliver_child_notice(parent_id, notice_id)
         # Queued follow-ups and notices are durable messages: deliver each exact identity once.
-        for session in self._host.store_sessions(str(self._host.workspace)):
+        for session in self._host.store.sessions(workspace=str(self._host.workspace), limit=None):
             if self._host.closed:
                 return
             if not self._host.admits_fresh_work(session):
@@ -742,19 +738,19 @@ class RunCoordinator:
             self._host.ensure_open()
             if self._host.has_abort(session_id):
                 return
-            checkpoint = self._host.store_checkpoint(session_id)
+            checkpoint = self._host.store.checkpoint(session_id)
             if checkpoint is None or not isinstance(checkpoint.payload, Mapping):
                 return
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
             intent = cursor.resume_intent
             if not intent:
                 return
-            session = self._host.store_session(session_id)
+            session = self._host.store.session(session_id)
             if checkpoint.revision_id != self._host.revision_id or session.active_revision_id != self._host.revision_id:
                 return
             self._host.default_abort.set_cancelled(False)
             cursor.resume_intent = ""
-            events = list(self._host.store_events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
+            events = list(self._host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
             execution = _Execution(session, cursor, events, session.run_id or intent)
             try:
                 self._host.commit(

@@ -82,8 +82,8 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         # This run is the automatic continuation the activation implied; the
                         # next commit persists the consumed intent.
                         execution.cursor.resume_intent = ""
-                    execution.session = self._host.store_session(execution.session.session_id)
-                    execution.events = list(self._host.store_events(execution.session.session_id))
+                    execution.session = self._host.store.session(execution.session.session_id)
+                    execution.events = list(self._host.store.events(execution.session.session_id))
                     cursor = execution.cursor
                     snapshot = self._host.snapshot
                 if cursor.deferred_only:

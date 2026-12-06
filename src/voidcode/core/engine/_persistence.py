@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from typing import Literal
 
 from ...sdk.json_values import json_wire_object
@@ -219,10 +220,8 @@ class CorePersistence(CoreLifecycle):
 
     def commit_control_event(self, session_id: str, event: EventDraft) -> None:
         """Append one best-effort diagnostic control fact; losing it never blocks owner work."""
-        try:
+        with suppress(Exception):
             self.commit_accounted_event(session_id, event)
-        except Exception:
-            return
 
     def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
         """Append hook bookkeeping events without advancing the execution checkpoint."""
