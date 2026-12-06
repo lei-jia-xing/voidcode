@@ -10,6 +10,9 @@ api_key = "replace-with-your-key"
 [plugins.ast_grep]
 enabled = false
 
+[plugins.ask]
+enabled = false
+
 [plugins.btw]
 enabled = false
 
@@ -23,6 +26,9 @@ enabled = false
 enabled = false
 
 [plugins.exec]
+enabled = false
+
+[plugins.eval]
 enabled = false
 
 [plugins.files]
