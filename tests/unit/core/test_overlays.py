@@ -127,7 +127,7 @@ def test_overlay_survives_a_capability_reload(tmp_path: Path) -> None:
         core.create_session("sess-reload-plan")
         assert core.invoke_command("sess-reload-plan", OVERLAY_COMMAND, {"action": "on"}, expected_revision=core.revision_id).status == "ok"
         write_reload_plugin(source, tool_output="v2", overlay_command=True)
-        switched = core.invoke_command("sess-reload-plan", "core.reload", {}, expected_revision=core.revision_id)
+        switched = core.invoke_command("sess-reload-plan", "reload", {}, expected_revision=core.revision_id)
         assert switched.status == "ok", switched.error
         assert core.store.session_overlays("sess-reload-plan") == ("read-only",)
         result = core.run("write after reload", session_id="sess-reload-plan")
@@ -150,7 +150,7 @@ def test_deactivating_the_owner_revokes_its_overlay_in_the_switch(tmp_path: Path
         config["plugins"][PLUGIN_ID]["enabled"] = False
         (tmp_path / "workspace" / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 
-        switched = core.invoke_command("sess-disable", "core.reload", {}, expected_revision=core.revision_id)
+        switched = core.invoke_command("sess-disable", "reload", {}, expected_revision=core.revision_id)
         assert switched.status == "ok", switched.error
         # The disabled owner's constraint is gone with it; the other owner's remains.
         # Exactly the foreign owner's row survives (one tier string), so the disabled owner's

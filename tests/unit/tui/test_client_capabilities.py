@@ -205,7 +205,7 @@ def test_declared_effort_capability_switches_and_reloads(tmp_path: Path) -> None
 
     payload = tomllib.loads((tmp_path / "voidcode.toml").read_text(encoding="utf-8"))
     assert payload["model"]["reasoning_effort"] == "high"
-    assert client.invoked == [("s1", "core.reload", "rev-1")]
+    assert client.invoked == [("s1", "reload", "rev-1")]
     assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
 
 

@@ -318,7 +318,7 @@ def test_goal_state_schema_survives_hot_reload_with_live_and_cleared_state(tmp_p
         assert created.status == "ok", created.error
         goal_id = created.data["goal"]["goal_id"]
 
-        reloaded = _invoke(core, session_id, "core.reload", {})
+        reloaded = _invoke(core, session_id, "reload", {})
         assert reloaded.status == "ok", reloaded.error
         after = _invoke(core, session_id, "goal", {})
         assert after.data["goal"]["goal_id"] == goal_id
@@ -327,7 +327,7 @@ def test_goal_state_schema_survives_hot_reload_with_live_and_cleared_state(tmp_p
 
         cleared = _invoke(core, session_id, "goal.clear", {})
         assert cleared.status == "ok", cleared.error
-        reloaded_cleared = _invoke(core, session_id, "core.reload", {})
+        reloaded_cleared = _invoke(core, session_id, "reload", {})
         assert reloaded_cleared.status == "ok", reloaded_cleared.error
         assert _invoke(core, session_id, "goal", {}).data["goal"] is None
 
@@ -444,7 +444,7 @@ def test_hot_reload_refuses_schema_invalid_goal_state(tmp_path: Path, mutation: 
             status=record.status,
             staged_state=(StagedStateUpdate("goal", "session", session, malformed, version, SCHEMA_VERSION, core.revision_id),),
         )
-        reloaded = _invoke(core, session, "core.reload", {})
+        reloaded = _invoke(core, session, "reload", {})
         assert reloaded.status == "error"
         assert "declared state schema" in (reloaded.error or "")
 

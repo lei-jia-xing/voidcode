@@ -29,7 +29,7 @@ hooks (plus match lists), state schema, migration/deactivation transforms, and
 `close`.
 
 The runtime refuses duplicate or missing tool/command/provider names, reserved
-names (`core_reload`, the core command names, `core.*`/
+names (`reload`, the core command names, `core.*`/
 `voidcode.*` command prefixes), and cross-plugin name collisions. Define
 `ToolDefinition`/`CommandDefinition` values in the same module as their
 handlers, so drift is impossible by construction.
@@ -245,12 +245,12 @@ Conventions that keep state debuggable:
 - Activation re-admits the live configuration and commits one new revision
   transactionally; clients refetch catalog + views on
   `core.activation_committed`. Two paths (`docs/contracts/hot-activation.md`):
-  the user command `core.reload` (idle sessions only, refused under `read_only`
+  the user command `reload` (idle sessions only, refused under `read_only`
   and while busy, no automatic continuation) and the native model tool
-  `core_reload` (stages the request mid-run; the switch commits at the
+  `reload` (stages the request mid-run; the switch commits at the
   native-batch boundary and the same session continues automatically with no
   prompt resend).
-- To remove a plugin, disable it via `core.reload` on the old running
+- To remove a plugin, disable it via `reload` on the old running
   core first so its real `prepare_deactivate` runs, then adopt the new
   generation; a disabled owner's historic state rows may remain.
 

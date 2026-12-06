@@ -58,8 +58,8 @@ credentials.
 
 ## After editing the plugin
 
-Restart the core, or run `core.reload` in a session: a restart imports
-the current source with the recorded configuration, and `core.reload`
+Restart the core, or run `reload` in a session: a restart imports
+the current source with the recorded configuration, and `reload`
 re-admits the live configuration as a new generation in-session.
 
 ## Contract notes

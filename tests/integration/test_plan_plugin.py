@@ -249,7 +249,7 @@ def test_plan_ignores_absent_and_malformed_legacy_state(tmp_path: Path) -> None:
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["plan"]["enabled"] = False
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        switched = _invoke(reopened, session_id, "core.reload", {})
+        switched = _invoke(reopened, session_id, "reload", {})
         assert switched.status == "ok", switched.error
         assert reopened.overlay_active(session_id, "plan") is False
         assert reopened.session_read_only(session_id) is False
@@ -307,7 +307,7 @@ def test_disabling_plan_revokes_only_its_overlay(tmp_path: Path) -> None:
         config["plugins"]["plan"]["enabled"] = False
         config_path.write_text(dumps_toml(config), encoding="utf-8")
 
-        switched = _invoke(core, session_id, "core.reload", {})
+        switched = _invoke(core, session_id, "reload", {})
         assert switched.status == "ok", switched.error
         assert core.overlay_active(session_id, "plan") is False
         assert core.overlay_active(session_id, "other-owner") is True

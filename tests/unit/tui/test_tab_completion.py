@@ -346,16 +346,26 @@ def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() ->
 
 def test_spaced_core_path_dispatches_canonical_id_without_dotted_alias() -> None:
     app, terminal = _app()
-    cache_catalog(app, (CommandDescriptor(name="core.reload", owner="core", description="Reload"),), "rev-1")
+    cache_catalog(
+        app,
+        (
+            CommandDescriptor(name="reload", owner="core", description="Reload"),
+            CommandDescriptor(name="plugin.reload", owner="plugin", description="Plugin Reload"),
+        ),
+        "rev-1",
+    )
     calls: list[tuple[str, Any, str]] = []
     app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments, revision))
 
-    app._dispatch_slash_command("/core   reload")
-    assert calls == [("core.reload", {}, "rev-1")]
+    app._dispatch_slash_command("/reload")
+    assert calls == [("reload", {}, "rev-1")]
+
+    app._dispatch_slash_command("/plugin   reload")
+    assert calls == [("reload", {}, "rev-1"), ("plugin.reload", {}, "rev-1")]
 
     terminal.committed.clear()
-    app._dispatch_slash_command("/core.reload")
-    assert calls == [("core.reload", {}, "rev-1")]
+    app._dispatch_slash_command("/plugin.reload")
+    assert calls == [("reload", {}, "rev-1"), ("plugin.reload", {}, "rev-1")]
     assert any("Unknown command" in row for row in terminal.committed), terminal.committed
 
 

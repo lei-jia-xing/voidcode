@@ -166,11 +166,11 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     host.default_abort = Cancellation()
     host.active_abort.return_value = None
     host.bound_target.return_value = "rev-target"
-    host.prepare_report.return_value = (ToolSuccess("core_reload", TextOutput("ok")), 10, False)
+    host.prepare_report.return_value = (ToolSuccess("reload", TextOutput("ok")), 10, False)
 
     snapshot = MagicMock(spec=ToolExecutionSnapshot)
-    native_def = ToolDefinition(name="core_reload", description="", input_schema={})
-    snapshot.native_tools = {"core_reload": native_def}
+    native_def = ToolDefinition(name="reload", description="", input_schema={})
+    snapshot.native_tools = {"reload": native_def}
     snapshot.owner_of.return_value = "core"
     snapshot.definition_of.return_value = native_def
 
@@ -181,7 +181,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     host.dispatch.side_effect = dispatch_cm
 
     manager = ToolExecutionManager(host)
-    call = ToolCall(tool_name="core_reload", arguments={"reason": "reload requested"})
+    call = ToolCall(tool_name="reload", arguments={"reason": "reload requested"})
     execution = _make_execution(tool_calls=(call,))
 
     # Host commit needs to record the intent sequence binding
@@ -198,7 +198,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     result = manager.invoke(
         execution,
         call,
-        EffectiveTool(definition=native_def, tool=None, owner="core", target_id="core_reload", digest="native-digest"),
+        EffectiveTool(definition=native_def, tool=None, owner="core", target_id="reload", digest="native-digest"),
     )
     assert result is None
     # Verify commit called with intent and report called

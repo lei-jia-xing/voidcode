@@ -903,7 +903,7 @@ def test_activation_retires_live_tool_wait_before_new_revision(tmp_path: Path) -
             before_revision = core.revision_id
             outcome = core.invoke_command(
                 "activation",
-                "core.reload",
+                "reload",
                 {},
                 expected_revision=core.command_catalog().revision_id,
             )

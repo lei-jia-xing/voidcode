@@ -176,7 +176,7 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
 
 
 def _rollback_model_config(config_path: Path, previous_bytes: bytes | None, written_bytes: bytes | None) -> str | None:
-    """Restore ``voidcode.toml`` after a rejected ``core.reload``, without clobbering concurrent writes."""
+    """Restore ``voidcode.toml`` after a rejected ``reload``, without clobbering concurrent writes."""
     if written_bytes is None:
         return None
     try:
@@ -211,7 +211,7 @@ def switch_model(
     except Exception as exc:
         return ModelSwitchDoneEvent(ok=False, stage="config", error=str(exc), session_id=session_id, generation=generation)
     try:
-        result = client.invoke_command(session_id, "core.reload", {}, expected_revision=revision)
+        result = client.invoke_command(session_id, "reload", {}, expected_revision=revision)
     except Exception as exc:
         rollback_note = _rollback_model_config(config_path, previous_bytes, written_bytes) or ""
         return ModelSwitchDoneEvent(

@@ -305,7 +305,7 @@ def test_command_input_returns_dynamic_values_without_invoking(remote) -> None:
     try:
         client.create_session("input")
         catalog = client.command_catalog()
-        assert client.invoke_command("input", "core.reload", {}, catalog.revision_id).status == "ok"
+        assert client.invoke_command("input", "reload", {}, catalog.revision_id).status == "ok"
         catalog = client.command_catalog()
         assert next(command for command in catalog.commands if command.name == "workflow.run").has_input
         before = client.get_session("input").last_event_sequence

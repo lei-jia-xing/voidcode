@@ -1,6 +1,6 @@
 """Reserved command dispatch and the typed command/control surface.
 
-Catalog resolution, input rendering, confirmation, reserved `core.reload`, and
+Catalog resolution, input rendering, confirmation, reserved `reload`, and
 continuation draining stay on the facade; execution belongs to the command
 runtime."""
 
@@ -22,7 +22,7 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.services import ContinuationResult
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from ..cancellation import Cancellation
-from ..storage.store import SessionRecord, SessionStatus, StagedCancellation, StaleRevision
+from ..storage.store import SessionStatus, StagedCancellation, StaleRevision
 from ._capability import RELOAD_COMMAND_NAME
 from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandPlan
@@ -40,30 +40,6 @@ class CoreCommands(CoreLifecycle):
         self.ensure_open()
         snapshot = self._snapshot
         return CommandCatalog(revision_id=snapshot.revision_id, commands=snapshot.commands)
-
-    def command_status(self, session: SessionRecord) -> CommandResult:
-        """Reserved status command: session truth, usage, budgets, and event counts."""
-        data = self.show(session.session_id, events=False)
-        counts = self.store.event_type_counts(session.session_id)
-        usage = self.usage(session.session_id)
-        budgets = self.store.session_budgets(session.session_id)
-        data["event_counts"] = counts
-        data["usage"] = usage.as_payload()
-        data["budgets"] = [budget.as_payload() for budget in budgets]
-        model = self.config.model
-        lines = [
-            f"session: {session.session_id}",
-            f"status: {session.status.value}",
-            f"workspace: {self.workspace}",
-            f"revision: {session.active_revision_id}",
-            f"model: {model}" if model is not None else "model: not configured",
-            f"run: {session.run_id or 'none'}",
-            f"turn: {session.turn}, last event: {session.last_event_sequence}",
-            f"turns: {usage.turn_count}, input tokens: {usage.input_tokens}, output tokens: {usage.output_tokens}, cost: {usage.total_cost_usd}",
-        ]
-        lines.extend("budget: " + ", ".join(f"{key}={value}" for key, value in budget.as_payload().items()) for budget in budgets)
-        lines.extend(f"{event_type}: {count}" for event_type, count in sorted(counts.items()))
-        return CommandResult(status="ok", output="\n".join(lines), data=data)
 
     def command_help(self) -> CommandResult:
         """Reserved help command: the attached revision's command catalog with usage."""

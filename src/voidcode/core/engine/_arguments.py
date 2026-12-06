@@ -10,10 +10,6 @@ from ...sdk.arguments import Arguments, NoArguments
 from ...sdk.client import ResumeSpec
 
 
-class RunCommandArgs(Arguments):
-    prompt: str = Field(min_length=1, max_length=65536)
-
-
 class ResumeCommandArgs(Arguments):
     approval_request_id: str | None = Field(default=None, min_length=1, max_length=128)
     decision: Literal["allow", "deny"] | None = None
@@ -28,12 +24,8 @@ class ResumeCommandArgs(Arguments):
         return ResumeSpec(approval_request_id=self.approval_request_id, decision=self.decision)
 
 
-class ShowCommandArgs(Arguments):
-    events: bool = False
-
-
 class ReloadToolArgs(Arguments):
     reason: str | None = Field(default=None, max_length=500)
 
 
-__all__ = ["NoArguments", "ReloadToolArgs", "ResumeCommandArgs", "RunCommandArgs", "ShowCommandArgs"]
+__all__ = ["NoArguments", "ReloadToolArgs", "ResumeCommandArgs"]

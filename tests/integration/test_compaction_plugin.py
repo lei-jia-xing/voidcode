@@ -462,7 +462,7 @@ def test_disable_and_reenable_clears_the_parked_coverage_and_reprojects(tmp_path
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["compaction"]["enabled"] = False
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        disabled = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        disabled = core.invoke_command(session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert disabled.status == "ok", disabled
         assert core.store.window_projection(session_id) is None
         parked, _ = core.store.plugin_state("compaction", "session", session_id)
@@ -472,7 +472,7 @@ def test_disable_and_reenable_clears_the_parked_coverage_and_reprojects(tmp_path
 
         config["plugins"]["compaction"]["enabled"] = True
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        enabled = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        enabled = core.invoke_command(session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert enabled.status == "ok", enabled
         assert core.store.window_projection(session_id) is None
 

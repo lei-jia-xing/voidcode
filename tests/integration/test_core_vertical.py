@@ -92,7 +92,7 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
             state,
             "invoke",
             first["session_id"],
-            "core.reload",
+            "reload",
             "--arguments",
             "{}",
             "--expected-revision",

@@ -13,6 +13,7 @@ import pytest
 from voidcode.bootstrap import open_core
 from voidcode.core.engine import MODEL_CONFIGURATION_GUIDANCE
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk.commands import SlashEntry
 from voidcode.sdk.services import ModelQueryModelUnavailable
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -34,18 +35,18 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
         core.create_session("fresh-session")
 
         catalog = core.command_catalog()
-        names = {command.name for command in catalog.commands}
-        assert {"run", "resume", "show", "status", "help", "core.reload"} <= names
+        core_commands = {command.name: command for command in catalog.commands if command.owner == "core"}
+        assert set(core_commands) == {"resume", "help", "reload"}
+        assert core_commands["resume"].entry is None
+        assert core_commands["help"].entry is None
+        assert core_commands["reload"].entry == SlashEntry()
 
         help_result = core.invoke_command("fresh-session", "help", {}, expected_revision=revision)
         assert help_result.status == "ok"
         assert "Available commands:" in (help_result.output or "")
 
-        status = core.invoke_command("fresh-session", "status", {}, expected_revision=revision)
-        assert status.status == "ok"
-        assert "model: not configured" in (status.output or "")
-        assert status.data is not None
-        assert {key: status.data[key] for key in ("session_id", "status", "run_id", "revision_id", "turn", "last_event_sequence")} == {
+        shown = core.show("fresh-session", events=False)
+        assert {key: shown[key] for key in ("session_id", "status", "run_id", "revision_id", "turn", "last_event_sequence")} == {
             "session_id": "fresh-session",
             "status": "idle",
             "run_id": None,
@@ -53,9 +54,9 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
             "turn": 0,
             "last_event_sequence": 0,
         }
-        assert status.data["event_counts"] == {}
-        assert status.data["usage"]["turn_count"] == 0
-        assert status.data["budgets"] == ()
+        assert core.store.event_type_counts("fresh-session") == {}
+        assert core.usage("fresh-session").turn_count == 0
+        assert core.store.session_budgets("fresh-session") == ()
 
         failed = core.run("hello", session_id="fresh-session")
         assert failed.status == "failed"
@@ -107,11 +108,9 @@ def test_existing_revision_restores_without_live_config_and_reload_stays_strict(
     with open_core(workspace, state_dir=state) as core:
         assert core.revision_id == revision
         core.create_session("restored-live")
-        status = core.invoke_command("restored-live", "status", {}, expected_revision=revision)
-        assert status.status == "ok"
-        assert "model: not configured" in (status.output or "")
+        assert core.config.model is None
 
-        reloaded = core.invoke_command("restored-live", "core.reload", {}, expected_revision=revision)
+        reloaded = core.invoke_command("restored-live", "reload", {}, expected_revision=revision)
         assert reloaded.status == "error"
         assert "configuration not found" in (reloaded.error or "")
         assert core.revision_id == revision

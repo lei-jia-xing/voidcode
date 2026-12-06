@@ -49,6 +49,6 @@ unknown fields. See [configuration](../../../../docs/configuration.md) for globa
 - There is no plugin state and no deactivation state transform. Legacy `plan` state rows
   from earlier builds are ignored and cannot block status, entry, context, `/plan off`, or
   dropping the owner.
-- `/core reload` is a client configuration command. Its only read-only refusal is the
+- `/reload` is a client configuration command. Its only read-only refusal is the
   frozen core policy, not this session overlay; a reload that disables `plan` deletes the
   overlay as part of the owner switch. A reload that keeps `plan` enabled preserves it.

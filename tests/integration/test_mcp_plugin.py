@@ -395,7 +395,7 @@ def test_mcp_order_lookup_completes_customer_task_through_core(tmp_path: Path) -
             assert inventory.status == "ok"
             assert "lookup_order" in (inventory.output or "")
             old_pid = int(pid_file.read_text())
-            reloaded = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.revision_id)
+            reloaded = core.invoke_command(session_id, "reload", {}, expected_revision=core.revision_id)
             assert reloaded.status == "ok"
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:

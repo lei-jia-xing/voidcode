@@ -152,7 +152,7 @@ def test_model_switch_rewrites_and_reloads_off_the_ui_thread(tmp_path: Path) -> 
     assert not any("Model switched" in row for row in terminal.committed)
     client.release.set()
     _settle(app)
-    assert client.calls == [("s1", "core.reload", "rev-1")]
+    assert client.calls == [("s1", "reload", "rev-1")]
     assert (tmp_path / "voidcode.toml").exists()
     assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
 

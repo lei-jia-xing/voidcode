@@ -34,7 +34,9 @@ def test_local_client_matches_http_shapes_and_refusals(tmp_path: Path) -> None:
         assert health.revision_id == core.revision_id
         catalog = client.command_catalog()
         assert catalog.revision_id == core.revision_id
-        assert any(command.name == "status" for command in catalog.commands)
+        command_names = {command.name for command in catalog.commands}
+        assert {"resume", "help", "reload"} <= command_names
+        assert {"run", "show", "status", "core.reload"}.isdisjoint(command_names)
         record = client.create_session()
         session_id = record.session_id
         assert client.get_session(session_id).session_id == session_id
@@ -46,7 +48,7 @@ def test_local_client_matches_http_shapes_and_refusals(tmp_path: Path) -> None:
         assert usage.session_id == session_id
 
         with pytest.raises(CoreClientError) as stale:
-            client.invoke_command(session_id, "status", {}, expected_revision="not-the-displayed-revision")
+            client.invoke_command(session_id, "help", {}, expected_revision="not-the-displayed-revision")
         assert stale.value.status_code == 409
         assert stale.value.code == "stale_revision"
 

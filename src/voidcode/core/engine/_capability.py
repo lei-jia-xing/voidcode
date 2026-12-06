@@ -20,16 +20,9 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolDefinition, ToolEffect
 from ..activation import Admission, ExecutionConfig
 from ..plugins import PluginRuntime
-from ._arguments import NoArguments, ReloadToolArgs, ResumeCommandArgs, RunCommandArgs, ShowCommandArgs
+from ._arguments import NoArguments, ReloadToolArgs, ResumeCommandArgs
 
 _CORE_COMMAND_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], bool], ...] = (
-    (
-        "run",
-        "Run an agent turn with a user prompt",
-        RunCommandArgs.model_json_schema(),
-        (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
-        True,
-    ),
     (
         "resume",
         "Resume a paused session (approval or interrupted)",
@@ -37,21 +30,13 @@ _CORE_COMMAND_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffec
         (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
         True,
     ),
-    (
-        "show",
-        "Show session state, checkpoint, and events",
-        ShowCommandArgs.model_json_schema(),
-        (ToolEffect.READ,),
-        False,
-    ),
-    ("status", "Show workspace status", NoArguments.model_json_schema(), (ToolEffect.READ,), False),
     ("help", "Show available commands and documentation", NoArguments.model_json_schema(), (ToolEffect.READ,), False),
 )
 
 #: Tools the core itself dispatches. A plugin can never shadow these names.
 _CORE_TOOL_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], Icon], ...] = (
     (
-        "core_reload",
+        "reload",
         "Request that the configured plugins be re-admitted as a new capability revision. This only stages the "
         "request: the switch happens after the current tool batch finishes, and it needs user approval first.",
         ReloadToolArgs.model_json_schema(),
@@ -61,7 +46,7 @@ _CORE_TOOL_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, 
 )
 
 #: Reserved core command that activates the configured sources on explicit request.
-RELOAD_COMMAND_NAME = "core.reload"
+RELOAD_COMMAND_NAME = "reload"
 _RELOAD_COMMAND_SPEC: tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], bool] = (
     RELOAD_COMMAND_NAME,
     "Re-admit the configured plugin sources and switch this workspace to the new capability revision.",
@@ -82,7 +67,7 @@ def _core_command_descriptors(*, with_reload: bool) -> tuple[CommandDescriptor, 
             argument_schema=dict(schema),
             effects=effects,
             busy_gate=busy_gate,
-            entry=None if name in ("help", "run", "resume") else SlashEntry(),
+            entry=None if name in ("help", "resume") else SlashEntry(),
         )
         for name, description, schema, effects, busy_gate in specs
     )

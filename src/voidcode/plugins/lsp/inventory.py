@@ -89,7 +89,7 @@ class LspInventoryCommand(PydanticCommand[_LspInventoryArgs]):
             presentation = CommandPresentation(
                 title="Language servers",
                 view_type="notice",
-                data={"message": message + " Check LSP configuration in voidcode.toml, then run /core reload."},
+                data={"message": message + " Check LSP configuration in voidcode.toml, then run /reload."},
             )
         else:
             presentation = CommandPresentation(

@@ -220,7 +220,7 @@ A request id from one gate is never sent to the other endpoint. Both are project
   explicit deny.
 - The core `help` command remains available by ID to CLI/RPC callers. The TUI uses inline command suggestions instead.
 - The exact local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches directly. Local controls win exact slash-path conflicts without hiding longer catalog paths; their names do not change CLI or RPC command IDs.
-- `/model` in an idle embedded session opens a searchable list of shipped model IDs for configured providers. Selecting a row or entering `/model <provider/model>` updates the workspace model and invokes `core.reload` once. `/effort` lists admitted reasoning levels or sets one; the remote client shows admitted state and refuses switching. Numeric budgets remain valid backend configuration.
+- `/model` in an idle embedded session opens a searchable list of shipped model IDs for configured providers. Selecting a row or entering `/model <provider/model>` updates the workspace model and invokes `reload` once. `/effort` lists admitted reasoning levels or sets one; the remote client shows admitted state and refuses switching. Numeric budgets remain valid backend configuration.
 - All blocking client calls happen on worker threads; only the main loop writes rows.
 
 ### TUI footer and `health.model`

@@ -41,7 +41,7 @@ class SkillsCommand(PydanticCommand[NoArguments]):
                 status="ok",
                 output="Skills are disabled.",
                 data={"enabled": False, "skills": []},
-                presentation=_skills_notice("Skills are disabled. Set plugins.skills.config.enabled to true in voidcode.toml and run /core reload."),
+                presentation=_skills_notice("Skills are disabled. Set plugins.skills.config.enabled to true in voidcode.toml and run /reload."),
             )
         workspace = invocation.context.require_workspace()
         try:
@@ -118,7 +118,7 @@ class SkillsCommand(PydanticCommand[NoArguments]):
 
 
 def _broken_skill_recovery(failure: SkillLoadFailure) -> str:
-    return f'fix {failure.path} or disable it in plugins.skills.config with {{"path": "<that path>", "enabled": false}}, then run /core reload'
+    return f'fix {failure.path} or disable it in plugins.skills.config with {{"path": "<that path>", "enabled": false}}, then run /reload'
 
 
 def _skills_notice(message: str) -> CommandPresentation:
@@ -147,7 +147,7 @@ class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
     def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         _ = services
         if not self._config.enabled:
-            return _skills_notice("Skills are disabled. Enable plugins.skills.config.enabled in voidcode.toml and run /core reload.")
+            return _skills_notice("Skills are disabled. Enable plugins.skills.config.enabled in voidcode.toml and run /reload.")
         try:
             registry = build_registry(workspace=invocation.context.require_workspace(), config=self._config)
         except (ValueError, OSError) as exc:

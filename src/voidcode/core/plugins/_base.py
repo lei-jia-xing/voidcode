@@ -44,10 +44,12 @@ if TYPE_CHECKING:
     from ..storage.store import ContinuationRecord, SqliteStore
     from ._contracts import LeaseContext, PluginSource
 
-RESERVED_COMMAND_NAMES: frozenset[str] = frozenset({"run", "resume", "show", "cancel", "close", "init", "help", "status", "sessions", "catalog"})
+RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
+    {"run", "resume", "show", "reload", "cancel", "close", "init", "help", "status", "sessions", "catalog"}
+)
 RESERVED_COMMAND_PREFIXES: tuple[str, ...] = ("core.", "voidcode.")
 #: Names the core itself registers, which a plugin can never shadow.
-RESERVED_TOOL_NAMES: frozenset[str] = frozenset({"core_reload"})
+RESERVED_TOOL_NAMES: frozenset[str] = frozenset({"reload"})
 #: One plugin query answer stays a small JSON object: it is a read convenience, never a transport.
 MAX_QUERY_RESULT_BYTES: Final[int] = 256 * 1024
 

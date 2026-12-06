@@ -14,7 +14,7 @@ This package is a thin adapter: `create_plugin` forwards to the shared `voidcode
 
 ## Configuration
 
-Takes the product-injected `providers` section: bootstrap discovers supported environment credentials and merges explicit configuration once, then records the private map. Built-in endpoints need no `base_url`; explicit fields win. An explicit nested `auth` block is authoritative over discovered flat credentials. There are no configuration fields that name an environment variable for later resolution: credentials are captured at admission and restored from the recorded snapshot. Public facts and results contain provider identities and model IDs, never credentials. Model selection and credential changes use configuration plus `/core reload`; restarts keep the recorded values. See [configuration](../../../../docs/configuration.md).
+Takes the product-injected `providers` section: bootstrap discovers supported environment credentials and merges explicit configuration once, then records the private map. Built-in endpoints need no `base_url`; explicit fields win. An explicit nested `auth` block is authoritative over discovered flat credentials. There are no configuration fields that name an environment variable for later resolution: credentials are captured at admission and restored from the recorded snapshot. Public facts and results contain provider identities and model IDs, never credentials. Model selection and credential changes use configuration plus `/reload`; restarts keep the recorded values. See [configuration](../../../../docs/configuration.md).
 
 ## Behavior and limits
 

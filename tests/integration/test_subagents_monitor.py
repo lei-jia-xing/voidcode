@@ -764,7 +764,7 @@ def create_plugin(config):
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["late_registration"] = {"path": str(source)}
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        reloaded = core.invoke_command("root", "core.reload", {}, expected_revision=core.revision_id)
+        reloaded = core.invoke_command("root", "reload", {}, expected_revision=core.revision_id)
         assert reloaded.status == "ok", reloaded.error
         child = core.spawn_child("root", "prepare parent", notify_on_completion=False)
         assert core.join_child("root", child, timeout_seconds=30).status == "completed"

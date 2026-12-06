@@ -49,7 +49,7 @@ from ..storage.store import (
     StaleRevision,
     StoreConflict,
 )
-from ._arguments import ResumeCommandArgs, RunCommandArgs, ShowCommandArgs
+from ._arguments import ResumeCommandArgs
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -128,13 +128,7 @@ class CommandHost(Protocol):
 
     def command_help(self) -> CommandResult: ...
 
-    def command_status(self, session: SessionRecord) -> CommandResult: ...
-
-    def run(self, prompt: str, *, session_id: str) -> CoreResult: ...
-
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
-
-    def show(self, session_id: str, *, events: bool = False) -> dict[str, object]: ...
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
 
@@ -359,18 +353,9 @@ class CommandRuntime:
     def _invoke_core(self, plan: CommandPlan) -> CommandOutcome:
         try:
             match plan.descriptor.name:
-                case "run":
-                    run_args = RunCommandArgs.model_validate(json_wire_object(plan.arguments))
-                    return CommandOutcome(core_command_result(self._host.run(run_args.prompt, session_id=plan.session.session_id)))
                 case "resume":
                     resume_args = ResumeCommandArgs.model_validate(json_wire_object(plan.arguments))
                     return CommandOutcome(core_command_result(self._host.resume(plan.session.session_id, resume_args.to_spec())))
-                case "show":
-                    show_args = ShowCommandArgs.model_validate(json_wire_object(plan.arguments))
-                    return CommandOutcome(CommandResult(status="ok", data=self._host.show(plan.session.session_id, events=show_args.events)))
-                case "status":
-                    NoArguments.model_validate(json_wire_object(plan.arguments))
-                    return CommandOutcome(self._host.command_status(plan.session))
                 case "help":
                     NoArguments.model_validate(json_wire_object(plan.arguments))
                     return CommandOutcome(self._host.command_help())

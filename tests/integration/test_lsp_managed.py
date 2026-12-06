@@ -482,7 +482,7 @@ def test_reload_retires_old_runtime_and_its_service_tree(tmp_path: Path) -> None
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["lsp"]["config"]["servers"]["echo"]["extensions"] = [".txt", ".md"]
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        reloaded = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        reloaded = core.invoke_command(session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert reloaded.status == "ok", reloaded
         assert core.plugin_runtime is not old_runtime, "reload must swap the plugin runtime"
         assert _pid_gone(server_pid, timeout=20), f"server pid {server_pid} survived reload"
@@ -560,7 +560,7 @@ def test_core_close_after_reload_stops_a_preexisting_background_job(tmp_path: Pa
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["lsp"]["config"]["servers"]["echo"]["extensions"] = [".txt", ".md"]
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        reloaded = core.invoke_command(session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        reloaded = core.invoke_command(session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert reloaded.status == "ok", reloaded
         assert core.plugin_runtime is not old_runtime
         assert not _pid_gone(bg_pid, timeout=0.1), "the job must survive the reload"

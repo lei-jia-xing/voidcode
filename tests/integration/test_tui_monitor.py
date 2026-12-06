@@ -415,8 +415,8 @@ def test_monitor_open_view_invalidates_on_remote_plugin_disable(tmp_path: Path) 
                 # open: the activation must visibly drop the live view.
                 _write_config(workspace, server, subagents=False)
                 revision = client.command_catalog().revision_id
-                result = client.invoke_command(root, "core.reload", {}, expected_revision=revision)
-                assert result.status == "ok", f"core.reload failed: {result.error}"
+                result = client.invoke_command(root, "reload", {}, expected_revision=revision)
+                assert result.status == "ok", f"reload failed: {result.error}"
                 terminal.until("pending action discarded after configuration changed")
                 terminal.until_gone("Running subagents")
                 visible = terminal.settle()

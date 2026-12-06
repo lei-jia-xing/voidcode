@@ -2,10 +2,10 @@
 
 VoidCode is configured by exactly one file per workspace: `voidcode.toml` at the workspace root, read by the product layer at startup. There is no configuration CLI, no user-level configuration file, and no per-run override.
 
-A fresh state directory (no database or adopted revision) starts with bundled plugins enabled and no selected model; supported environment credentials can supply providers without a file. It never creates `voidcode.toml`. Restarts restore the recorded configuration and private snapshot without reading new environment keys or the live file. The live file is required for explicit `/core reload`, or when a database exists without an adopted revision. `/status` and command suggestions work without a model; model turns require a selected `model.model` and an available provider.
+A fresh state directory (no database or adopted revision) starts with bundled plugins enabled and no selected model; supported environment credentials can supply providers without a file. It never creates `voidcode.toml`. Restarts restore the recorded configuration and private snapshot without reading new environment keys or the live file. The live file is required for explicit `/reload`, or when a database exists without an adopted revision. Command suggestions and TUI controls work without a model; model turns require a selected `model.model` and an available provider.
 
-Configuration is adopted as a *revision*. To apply an edited `voidcode.toml` or changed environment credentials, run `/core reload` on an idle session (`voidcode invoke <session_id> core.reload --expected-revision <revision_id>` from the CLI). It re-admits the live file and commits a new revision; busy sessions and `policy.read_only` refuse the reload. A new `--state-dir` adopts the current file and environment as a fresh first revision.
-Before upgrading from a build that bundles `effectiveness`, set `plugins.effectiveness.enabled` to `false` in `voidcode.toml`, then run `/core reload` and confirm the revision commits while still on the old build. Editing the file alone is insufficient: restart restores the recorded revision, not the live file.
+Configuration is adopted as a *revision*. To apply an edited `voidcode.toml` or changed environment credentials, run `/reload` on an idle session (`voidcode invoke <session_id> reload --expected-revision <revision_id>` from the CLI). It re-admits the live file and commits a new revision; busy sessions and `policy.read_only` refuse the reload. A new `--state-dir` adopts the current file and environment as a fresh first revision.
+Before upgrading from a build that bundles `effectiveness`, set `plugins.effectiveness.enabled` to `false` in `voidcode.toml`, then run `/reload` and confirm the revision commits while still on the old build. Editing the file alone is insufficient: restart restores the recorded revision, not the live file.
 
 Plugins may additionally read their own resources (for example agent profiles under `$XDG_CONFIG_HOME/voidcode/agents`), but that never overrides `voidcode.toml`.
 
@@ -107,7 +107,7 @@ colors = ["#8b5cf6", "#06b6d4"]
 
 | Field | Type | Description |
 |---|---|---|
-| `model` | string | `provider/model`, where the provider is explicitly configured or discovered from its environment credential, and an admitted plugin declares it. Unconfigured or undeclared providers are refused at admission. No model is selected automatically; set this field and run `/core reload` to enable model turns. |
+| `model` | string | `provider/model`, where the provider is explicitly configured or discovered from its environment credential, and an admitted plugin declares it. Unconfigured or undeclared providers are refused at admission. No model is selected automatically; set this field and run `/reload` to enable model turns. |
 | `reasoning_effort` | string or integer | One of `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or a non-negative token budget integer. |
 
 ### `policy`
@@ -325,7 +325,7 @@ export OPENAI_API_KEY="sk-..."
 voidcode run "Summarize this repository"
 ```
 
-A supported environment credential can make its provider available without a `providers` entry (see provider discovery above). It does not select a model, and it does not pin a non-default `base_url` or explicit auth: put those in `voidcode.toml`. Provider credentials are captured when a revision is admitted and restored from its private snapshot on restart. To adopt a changed key, export it before starting the core process and invoke `core.reload`; changing another shell's environment does not affect an already-running core.
+A supported environment credential can make its provider available without a `providers` entry (see provider discovery above). It does not select a model, and it does not pin a non-default `base_url` or explicit auth: put those in `voidcode.toml`. Provider credentials are captured when a revision is admitted and restored from its private snapshot on restart. To adopt a changed key, export it before starting the core process and invoke `reload`; changing another shell's environment does not affect an already-running core.
 
 The normal turn path streams and is single-attempt. Once a provider dispatch has started, a failure is reported rather than retried or rerouted to another provider/model; the runtime retry policy applies to non-streaming provider implementations. No fallback provider or model is configured automatically.
 
@@ -352,14 +352,14 @@ These are read directly from the core process environment by the web plugin, ind
 There is no trust flag, no manifest, and no sandbox: configuring a plugin id
 means loading that source as code equal to the application, in the core
 process. A restart imports the *current* source with the *recorded*
-configuration; `core.reload` re-admits the *live* configuration as a new
+configuration; `reload` re-admits the *live* configuration as a new
 generation in-session.
 
 Changed configuration is never admitted implicitly: a restart restores the
 persisted revision's recorded configuration and private snapshot. To move to
 different code, stop the process and start the new installation against the
 same workspace and state directory; to move to different configuration, edit
-`voidcode.toml` and run `core.reload`.
+`voidcode.toml` and run `reload`.
 
 ## State Directory
 

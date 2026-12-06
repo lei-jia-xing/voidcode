@@ -102,7 +102,7 @@ def test_one_captured_invocation_identity_reaches_the_plugin(core: Core) -> None
     assert data["actor"] == "client"
     assert data["root_action_id"]
     assert data["initial_root_budget"] is None
-    assert data["origin_visible_tools"] == ["core_reload"]
+    assert data["origin_visible_tools"] == ["reload"]
     assert data["origin_readonly"] is False
     completed = [event for event in core.events_after("s") if event.event_type == "core.command_completed"]
     assert len(completed) == 1

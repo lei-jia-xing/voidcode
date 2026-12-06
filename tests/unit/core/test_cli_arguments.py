@@ -184,10 +184,11 @@ def _catalog(*names: str) -> SimpleNamespace:
 
 
 def test_invoke_resolves_public_path_to_the_canonical_id() -> None:
-    core = _catalog("goal", "goal.set", "core.reload")
+    core = _catalog("goal", "goal.set", "reload", "sub.cmd")
     assert _resolve_command_name(core, "goal.set") == "goal.set"
     assert _resolve_command_name(core, "goal  set") == "goal.set"
-    assert _resolve_command_name(core, "core reload") == "core.reload"
+    assert _resolve_command_name(core, "sub cmd") == "sub.cmd"
+    assert _resolve_command_name(core, "reload") == "reload"
     assert _resolve_command_name(core, "missing command") == "missing command"
 
 

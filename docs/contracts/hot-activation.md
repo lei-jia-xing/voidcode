@@ -68,10 +68,10 @@ run's own tool stack waits for or triggers the switch.
 
 ## The two control surfaces
 
-- Reserved tool `core_reload` (core-owned, `EXECUTE` effect, so `ask` mode parks it for user
+- Reserved tool `reload` (core-owned, `EXECUTE` effect, so `ask` mode parks it for user
   approval): it only records `core.activation_requested` with the prepared target and returns. It
   never waits, never imports, and never switches anything inside the tool call.
-- Reserved command `core.reload` (client-initiated, same activation service): refused in
+- Reserved command `reload` (client-initiated, same activation service): refused in
   `read_only` mode and for busy sessions, and it owes no automatic continuation.
 
 When an approval is required, the target revision is prepared *before* the user is asked
@@ -150,7 +150,7 @@ and that dispatch leaves the intent durable, and `Core._drive_pending_activation
 startup driver, gated by `auto_drain`) claims it exactly once — one CAS commit clears the intent
 before any provider call — and drives the session on the committed generation with the root action
 budget the chain already owns. No client resume, prompt, or drain is involved, and a user-issued
-`core.reload` records no intent, so an idle reload never bills a turn.
+`reload` records no intent, so an idle reload never bills a turn.
 
 ## Restart restore
 

@@ -113,7 +113,7 @@ def test_same_session_reload_switches_generation_and_preserves_state(tmp_path: P
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
     replies = [
-        _turn(_call("probe-1", PROBE_TOOL), _call("reload-1", "core_reload", reason="upgrade the probe")),
+        _turn(_call("probe-1", PROBE_TOOL), _call("reload-1", "reload", reason="upgrade the probe")),
         _turn(output="switched"),
         _turn(_call("probe-2", PROBE_TOOL)),
         _turn(output="v2 wrote"),
@@ -168,7 +168,7 @@ def test_failed_candidate_keeps_the_old_generation(tmp_path: Path, defect: str) 
     write_reload_plugin(source, tool_output="v1")
     replies = [
         _turn(_call("probe-0", PROBE_TOOL)),
-        _turn(_call("reload-1", "core_reload", reason="try a bad candidate")),
+        _turn(_call("reload-1", "reload", reason="try a bad candidate")),
         _turn(output="kept"),
         _turn(_call("probe-2", PROBE_TOOL)),
         _turn(output="still v1"),
@@ -223,7 +223,7 @@ def test_activation_is_blocked_by_a_waiting_session(tmp_path: Path) -> None:
         write_reload_plugin(source, tool_output="v2")
         outcome = core.invoke_command(
             idle.session_id,
-            "core.reload",
+            "reload",
             {},
             expected_revision=core.command_catalog().revision_id,
         )
@@ -266,7 +266,7 @@ def test_disable_pauses_owner_state_and_reenable_restores_the_paused_copy(tmp_pa
         tip = core.session(session.session_id).last_event_sequence
 
         _configure(tmp_path / "workspace", server, source, enabled=False)
-        disabled = core.invoke_command(session.session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        disabled = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert disabled.status == "ok", disabled.error
         assert disabled.data is not None
         assert _owner_list(disabled.data, "deactivated_owners") == [PLUGIN_ID]
@@ -283,7 +283,7 @@ def test_disable_pauses_owner_state_and_reenable_restores_the_paused_copy(tmp_pa
         # Re-enabling migrates the paused copy; nothing resumes implicitly.
         _configure(tmp_path / "workspace", server, source)
         write_reload_plugin(source, tool_output="v2", deactivation="pause", observe=True)
-        enabled = core.invoke_command(session.session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        enabled = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert enabled.status == "ok", enabled.error
         assert enabled.data is not None
         assert "migrated_owners" not in enabled.data
@@ -335,7 +335,7 @@ def test_restart_restores_the_persisted_generation_until_an_explicit_reload(tmp_
         assert _tool_outputs(restarted, session.session_id)[-1] == "probe=v2"
         assert all(request["model"] == "exact-model" for request in server.requests)
 
-        switched = restarted.invoke_command(session.session_id, "core.reload", {}, expected_revision=restarted.command_catalog().revision_id)
+        switched = restarted.invoke_command(session.session_id, "reload", {}, expected_revision=restarted.command_catalog().revision_id)
         assert switched.status == "ok", switched.error
         after = restarted.run("now v2", session_id=session.session_id)
         assert after.status == "completed"
@@ -380,7 +380,7 @@ def test_new_observer_subscription_never_receives_old_facts(tmp_path: Path) -> N
             extra_plugins={"observer-secondary": {"path": str(secondary), "enabled": True}},
         )
         write_reload_plugin(source, tool_output="v2", observe=True)
-        switched = core.invoke_command(session.session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        switched = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert switched.status == "ok", switched.error
         assert core.run("write v2", session_id=session.session_id).status == "completed"
 
@@ -451,7 +451,7 @@ def test_prepared_approval_target_ignores_later_source_edits(tmp_path: Path) -> 
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
     replies = [
-        _turn(_call("reload-1", "core_reload", reason="approved upgrade")),
+        _turn(_call("reload-1", "reload", reason="approved upgrade")),
         _turn(output="activated"),
     ]
     with loopback_server(replies) as server:
@@ -510,7 +510,7 @@ def test_environment_provider_discovery_requires_reload_not_restart(tmp_path, mo
             shown = core.invoke_command(session.session_id, "model", {}, expected_revision=core.command_catalog().revision_id)
             assert shown.status == "ok" and shown.output is not None
             assert "openai" not in shown.output
-            reloaded = core.invoke_command(session.session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+            reloaded = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
             assert reloaded.status == "ok", reloaded.error
             assert core.run("after reload", session_id=session.session_id).status == "completed"
             shown = core.invoke_command(session.session_id, "model", {}, expected_revision=core.command_catalog().revision_id)

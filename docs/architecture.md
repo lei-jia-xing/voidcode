@@ -81,7 +81,7 @@ graph TD
 
 ### Core (`src/voidcode/core/`)
 
-- **`engine/` (`Core`)** — the authority for a run: it plans against admitted tools, classifies tool effects (`READ`, `WRITE`, `EXECUTE`, `SPAWN`, `SESSION`, `NETWORK`), applies the neutral execution policy (`approval_mode` ∈ `ask` / `write` / `yolo` plus `read_only`), gates externally mutating work, appends durable events and checkpoints, drives durable continuations, and settles cancellations and budget exhaustion. Reserved core commands (`run`, `resume`, `show`, `status`, `help`, `core.reload`) and the reserved `core_reload` tool are dispatched through the same typed command/tool contracts plugins use. `engine/__init__.py` is the deliberate public facade; construction, state, activation, commands, sessions, children, wakeups, background actions, persistence hooks, and host adapters live in private responsibility mixins behind it.
+- **`engine/` (`Core`)** — the authority for a run: it plans against admitted tools, classifies tool effects (`READ`, `WRITE`, `EXECUTE`, `SPAWN`, `SESSION`, `NETWORK`), applies the neutral execution policy (`approval_mode` ∈ `ask` / `write` / `yolo` plus `read_only`), gates externally mutating work, appends durable events and checkpoints, drives durable continuations, and settles cancellations and budget exhaustion. Reserved core commands (`resume`, `help`, `reload`) and the reserved `reload` tool are dispatched through the same typed command/tool contracts plugins use. `engine/__init__.py` is the deliberate public facade; construction, state, activation, commands, sessions, children, wakeups, background actions, persistence hooks, and host adapters live in private responsibility mixins behind it.
 - **`activation.py`** — neutral admission types (`Admission`, `ExecutionConfig`, `ExecutionPolicy`, `SandboxPolicy`), private configuration snapshot storage, and state validation/deactivation plans for capability switches. No product configuration concepts live here.
 - **`plugins.py` (`PluginRuntime`)** — the in-process plugin runtime: loads each configured plugin package (`__init__.py:create_plugin`) under a unique namespace per generation, and dispatches tool, command, provider, hook, view, observer, and query calls by direct synchronous call. Cancellation is cooperative: a hung plugin blocks its dispatch until the core restarts.
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
@@ -137,7 +137,7 @@ Model tools are SDK contracts plus owner-registered handlers: each plugin's
 `create_plugin` returns `Plugin.tools` with definitions next to the handlers,
 the runtime serves them as the init catalog, and the
 core admits, validates, approves, dispatches, and records every call. The
-engine-owned model tool `core_reload` is not plugin-declared; `core.reload`
+engine-owned model tool `reload` is not plugin-declared; `reload`
 is the corresponding user command. Product tools belong in plugins, not in core.
 `edit` accepts exact text replacements (single replacement or ordered batch) and
 LSP-style range edits (`mode="range"`) across one or more files. File editing

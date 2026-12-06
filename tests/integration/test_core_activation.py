@@ -114,7 +114,7 @@ def _spawn_reloading_holder(workspace: Path, state: Path, session_id: str, trigg
 
     Under the current-source contract a fresh process would boot the edited source; only a
     core opened BEFORE the edit can run a live activation against it. The holder watches
-    for the trigger file, invokes `core.reload` once, and records the outcome.
+    for the trigger file, invokes `reload` once, and records the outcome.
     """
     code = (
         "import sys, time\n"
@@ -130,7 +130,7 @@ def _spawn_reloading_holder(workspace: Path, state: Path, session_id: str, trigg
         "    if time.monotonic() > deadline:\n"
         "        raise SystemExit('holder timed out waiting for the trigger')\n"
         "    time.sleep(0.05)\n"
-        "result = core.invoke_command(session, 'core.reload', {}, expected_revision=revision)\n"
+        "result = core.invoke_command(session, 'reload', {}, expected_revision=revision)\n"
         "done.write_text(result.status + ':' + (result.error or ''), encoding='utf-8')\n"
         "time.sleep(120)\n"
     )
@@ -152,7 +152,7 @@ def _spawn_reloading_holder(workspace: Path, state: Path, session_id: str, trigg
 def _spawn_model_reloading_holder(workspace: Path, state: Path, session_id: str, trigger: Path, ready: Path) -> subprocess.Popen[str]:
     """A long-lived v1 core that runs one model turn after the source edit.
 
-    The model turn asks for `core_reload`, so the committed switch owes the same run a
+    The model turn asks for `reload`, so the committed switch owes the same run a
     continuation. Only a core opened BEFORE the edit can do this: a fresh process boots the
     edited source and the state-schema guard refuses.
     """
@@ -321,7 +321,7 @@ def test_crash_after_the_commit_keeps_exactly_one_committed_target(tmp_path: Pat
         _turn(output="v1 done"),
         # The upgrade batch switches the generation; every later turn asks for the probe, so the
         # automatic continuation always executes it in the new generation.
-        _turn(_call("reload-1", "core_reload", reason="upgrade now")),
+        _turn(_call("reload-1", "reload", reason="upgrade now")),
         _turn(_call("probe-2", PROBE_TOOL)),
         _turn(output="post switch one"),
     ]
@@ -389,7 +389,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
         _turn(output="v1 done"),
         # The model asks for the switch; the migration below hangs, so the request is never
         # answered and nothing commits.
-        _turn(_call("reload-1", "core_reload", reason="crash before commit")),
+        _turn(_call("reload-1", "reload", reason="crash before commit")),
         _turn(output="resumed on the adopted generation"),
     ]
     with _server(replies) as server:
@@ -465,7 +465,7 @@ def test_adoption_recovers_a_non_acting_orphaned_run(tmp_path: Path) -> None:
     replies = [
         _turn(_call("probe-1", PROBE_TOOL)),
         _turn(output="v1 done"),
-        _turn(_call("reload-1", "core_reload", reason="crash before commit")),
+        _turn(_call("reload-1", "reload", reason="crash before commit")),
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)

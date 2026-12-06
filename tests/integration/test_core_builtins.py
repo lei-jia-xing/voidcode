@@ -51,7 +51,7 @@ def test_zero_plugins_core_manages_sessions_and_database(tmp_path: Path) -> None
         assert sessions[0].session_id == "sess-zero-1"
 
 
-def test_core_status_reports_counts_usage_and_all_owner_budgets_without_plugins(tmp_path: Path) -> None:
+def test_core_truth_and_catalog_surface_work_without_plugins(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
     state_dir = tmp_path / "state"
     with open_core(workspace, state_dir=state_dir) as core:
@@ -71,18 +71,18 @@ def test_core_status_reports_counts_usage_and_all_owner_budgets_without_plugins(
                 StagedBudgetUpdate(owner="probe", action="set", budget=PluginBudget(owner="probe", max_total_tokens=50)),
             ),
         )
-        result = core.invoke_command(session_id, "status", {}, expected_revision=revision)
-        assert result.status == "ok"
-        assert result.data is not None
-        assert result.data["event_counts"] == {"core.command_completed": 1, "core.user_message": 1}
-        assert result.data["usage"]["turn_count"] == 0
-        assert {item["owner"]: item["max_total_tokens"] for item in result.data["budgets"]} == {"goal": 100, "probe": 50}
-        assert "goal" in (result.output or "") and "core.user_message: 1" in (result.output or "")
-        with pytest.raises(ValueError, match="Unknown command"):
-            core.invoke_command(session_id, "session_status", {}, expected_revision=revision)
+        assert {cmd.name for cmd in core.command_catalog().commands} == {"resume", "help", "reload"}
+        assert core.store.event_type_counts(session_id) == {"core.command_completed": 1, "core.user_message": 1}
+        assert core.usage(session_id).turn_count == 0
+        assert {item.owner: item.max_total_tokens for item in core.store.session_budgets(session_id)} == {"goal": 100, "probe": 50}
+        help_res = core.invoke_command(session_id, "help", {}, expected_revision=revision)
+        assert help_res.status == "ok" and "Available commands:" in (help_res.output or "")
+        for removed in ("run", "show", "status", "session_status", "core.reload"):
+            with pytest.raises(ValueError, match="Unknown command"):
+                core.invoke_command(session_id, removed, {}, expected_revision=revision)
 
 
-def test_core_status_stays_read_only_direct_receipt(tmp_path: Path) -> None:
+def test_core_help_stays_read_only_direct_receipt(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "voidcode.toml").write_text(
@@ -92,9 +92,8 @@ def test_core_status_stays_read_only_direct_receipt(tmp_path: Path) -> None:
     with open_core(workspace, state_dir=tmp_path / "state") as core:
         session_id = core.create_session("sess-ro").session_id
         before = core.store.events(session_id)
-        result = core.invoke_command(session_id, "status", {}, expected_revision=core.revision_id)
+        result = core.invoke_command(session_id, "help", {}, expected_revision=core.revision_id)
         assert result.status == "ok"
-        assert result.data["budgets"] == ()
         assert core.store.events(session_id) == before
 
 

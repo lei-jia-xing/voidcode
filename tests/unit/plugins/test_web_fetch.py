@@ -147,7 +147,7 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         stored_digest = fetched_payload["artifact"]["sha256"]
         monkeypatch.undo()
         (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": {"web": {"enabled": False}}}), encoding="utf-8")
-        reloaded = core.invoke_command(session.session_id, "core.reload", {}, expected_revision=core.command_catalog().revision_id)
+        reloaded = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert reloaded.status == "ok", reloaded.error
         assert "web_fetch" not in {d.name for d in core.plugin_runtime.tools}
         context = ToolContext(
