@@ -73,16 +73,16 @@
 
 ## vNext：Schema v7、Prompt Cache 保序与长会话扩展性
 
-- [ ] **推进 Storage Schema v7（无历史版本兼容负担，统一收口主对话 `/plan` 底座与索引）。**
+- [x] **推进 Storage Schema v7（无历史版本兼容负担，统一收口主对话 `/plan` 底座与索引）。**
   - 扩展 `session_overlays` 支持可选 `model_override` 与 `reasoning_effort_override`；`TurnDriver` 按 `子会话 birth.model > 活跃 owner overlay 覆写 > 当前生效配置` 确定性解析模型与推理强度，并在写入及分派前严格校验目标 `provider/model` 存在于已接纳配置与注册表（失效即显式报错，不静默降级）。
-  - 为 `sessions` 表增加 `(workspace, updated_at)` 索引，并用单次/批量 SQL 投影取代 `session_meta` 的 `1 + 2N` N+1 查询。
+  - 为 `sessions` 表增加 `(workspace, updated_at)` 索引（`sessions_workspace_updated_idx`），并用单次/批量 SQL 投影（`session_metas`）取代 `session_meta` 的 `1 + 2N` N+1 查询。
 - [ ] **修复 Prompt Cache 前缀失效链路，补齐 OpenAI / Google 适配器缺口。**
   - 重构 `ContextProjector.messages` 与 `anthropic_native.py` / `openai_responses.py` / `openai_native.py` 的系统块拼接逻辑：保持基础系统指令前缀字节稳定，禁止将每轮可变插件上下文（如规则 `touched_paths`、`goal`/`todo`/`mcp` 状态、`Tool Guidance` 与 `/plan` 动态引导）提升至顶层 `system`/`instructions` 前缀之前。
   - 在 `openai_native.py` 接入 `prompt_cache_key`；在 `google_native.py` 接入 `write_provider_trace`。
-- [ ] **消除长会话投影热点，建立 $0 成本离线性能压测基准。**
-  - 让 `UsageProjector` 改为轻量字段提取或增量统计，避免每轮 `budget_admission` 从 seq 0 全量解码历史 `MODEL_TURN` 文本与工具参数；让 `TraceProjector` 将 `since_sequence` / `until_sequence` 过滤下推至 SQLite 查询层。
+- [x] **消除长会话投影热点，建立 $0 成本离线性能压测基准。**
+  - `UsageProjector` 通过 `provider_usage_rows` 直接经 SQLite `json_extract` 提取轻量用量元数据，彻底避免每轮 `budget_admission` 全量解码历史 `MODEL_TURN` 消息与工具参数；`TraceProjector` 已将 `since_sequence` / `until_sequence` 过滤下推至 `SqliteStore.events` 主键区间查询，并建立 10,200 事件压测基线。
 - [ ] **向 Hook 执行链路传递 `abort_signal` 并修复 Windows Sandbox 遗留约束。**
   - 将当前 run 的 `Cancellation` / `abort_signal` 贯通到 `ToolGovernance` 与 `PluginRuntime` 的 `pre_tool` / `post_tool` / `lifecycle` 调用。
   - 补全 `core/sandbox.py` 与 `bootstrap.py` `_ENV_BASELINE_KEYS` 对 Windows 运行必需环境变量（如 `SYSTEMROOT`/`COMSPEC`/`USERPROFILE`/`LOCALAPPDATA`/`TEMP`/`TMP`/`PATHEXT`）的支持。
 - [ ] **拆薄超千行引擎核心模块与统一会话列表元信息。**
-  - 视演进节奏梳理拆分 `tool_execution.py`（约 1100 行）与 `background_execution.py`（约 1122 行）；统一 `cli.py sessions` 与 RPC/Local `session.list` 的摘要与时间戳语义。
+  - `[ ]` 视演进节奏梳理拆分 `tool_execution.py`（约 1100 行）与 `background_execution.py`（约 1122 行）；`[x]` 已统一 `cli.py sessions` 与 RPC/Local `session.list` 的摘要与时间戳语义。

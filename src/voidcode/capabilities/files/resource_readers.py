@@ -11,6 +11,7 @@ them: ``artifact://`` pages bytes by default and lines with ``offset``
 UTF-8 byte cursor and rejects ``offset``, and ``tool://`` is a single
 document with no paging arguments.
 """
+
 from __future__ import annotations
 
 import json

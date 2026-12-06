@@ -25,6 +25,7 @@ from .projections import (
     ChildSendReceipt,
     DescendantNode,
     EventView,
+    OverlayState,
     ParentSendReceipt,
     SessionInfo,
 )
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from ..foreground import CompositionDraft, CompositionReceipt
     from ..hooks import FactPage
     from ..invocation import ToolContext
+    from ..provider import ProviderReasoningEffort
     from ..resources import (
         ResourceEnumPage,
         ResourceEnumRequest,
@@ -145,11 +147,18 @@ class StateServices(Protocol):
         """The session's current verified projection (coverage, replacement, measured accounting)."""
         ...
 
-    def set_overlay(self, tier: Literal["read-only"] = "read-only") -> None:
+    def set_overlay(
+        self,
+        tier: Literal["read-only"] = "read-only",
+        *,
+        model: str | None = None,
+        reasoning_effort: ProviderReasoningEffort | None = None,
+    ) -> None:
         """Tighten the bound session with an owner-owned restrictive overlay.
 
-        Overlays can only restrict; an owner revokes exactly its own row, and the core's
-        frozen policy is never affected.
+        Overlays can only restrict; optional model/reasoning_effort overrides only affect
+        turns while active (child birth.model takes precedence over overlays). An owner
+        revokes exactly its own row, and the core's frozen policy is never affected.
         """
         ...
 
@@ -163,6 +172,10 @@ class StateServices(Protocol):
         Reads the same session-overlay truth the core's effective read-only stance uses;
         another owner's overlay and the frozen core policy are not reported here.
         """
+        ...
+
+    def overlay_state(self) -> OverlayState | None:
+        """Return this owner's active overlay state (tier and optional overrides), or None."""
         ...
 
     def session_read_only(self) -> bool:

@@ -278,7 +278,6 @@ def _freeze_wait_clock(monkeypatch, *, poll_seconds: float) -> None:
     monkeypatch.setattr(background_scan.time, "sleep", sleep)
 
 
-
 def test_the_plugin_registers_both_tools() -> None:
     definitions = {tool.definition.name: tool.definition for tool in create_plugin({}).tools}
 
@@ -1221,7 +1220,6 @@ def test_stop_of_an_id_this_host_does_not_supervise_is_externally_managed(tmp_pa
     assert body.stdout_path == gone.stdout_path
     # The identity is all there is: this tool never guesses at another session's process group.
     assert services.names() == ["get_state", "list_processes"]
-
 
 
 def test_wait_of_an_id_this_host_does_not_supervise_is_externally_managed(tmp_path: Path) -> None:

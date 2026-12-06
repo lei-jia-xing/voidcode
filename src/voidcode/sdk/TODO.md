@@ -23,7 +23,7 @@
 
 ## vNext：契约演进与无兼容包袱设计
 
-- [ ] **泛化会话叠加层契约（服务新一代主对话 `/plan` 等场景，不考虑旧 overlay 兼容）。**
+- [x] **泛化会话叠加层契约（服务新一代主对话 `/plan` 等场景，不考虑旧 overlay 兼容）。**
   - `PluginServices.set_overlay` / `OverlayState` 从纯布尔 `read-only` 扩展为支持声明可选 `model` 与 `reasoning_effort` 的只读叠加契约（保持 `tier="read-only"` 只收紧不提权，owner 隔离不变，不把配置结构漏进 SDK/Core）。
 - [ ] **区隔上下文贡献的缓存位置语义。**
   - 为 `ContextContribution`（`sdk/hooks.py`）区分稳定的静态系统前缀与每轮可变动态上下文，避免插件动态内容被归类为对话顶层 `system` 前缀。

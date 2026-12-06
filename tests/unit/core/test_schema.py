@@ -30,7 +30,7 @@ def test_historical_facts_cannot_be_rewritten_or_orphaned() -> None:
         assert connection.execute("SELECT payload_json FROM revisions").fetchall() == [("{}",)]
 
 
-def test_v5_database_refused_and_v6_database_boots(tmp_path: pytest.TempPathFactory) -> None:
+def test_v6_database_refused_and_v7_database_boots(tmp_path: pytest.TempPathFactory) -> None:
     from pathlib import Path
 
     from voidcode.core.storage.store import ForeignDatabaseError, SqliteStore
@@ -47,20 +47,22 @@ def test_v5_database_refused_and_v6_database_boots(tmp_path: pytest.TempPathFact
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(foreign_id_path)
 
-    # Wrong user_version: a legacy schema this build refuses to read.
-    legacy_path = Path(tmp_path) / "test_v5.db"
+    # Wrong user_version: a legacy schema (v6) this build refuses to read.
+    legacy_path = Path(tmp_path) / "test_v6.db"
     with sqlite3.connect(legacy_path) as conn:
         conn.executescript(schema_sql)
         conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
-        conn.execute("PRAGMA user_version = 5")
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
         conn.commit()
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(legacy_path)
 
-    v6_path = Path(tmp_path) / "test_v6.db"
-    with SqliteStore(v6_path):
+    v7_path = Path(tmp_path) / "test_v7.db"
+    with SqliteStore(v7_path):
         pass
-    assert v6_path.is_file()
-    with sqlite3.connect(v6_path) as conn:
+    assert v7_path.is_file()
+    with sqlite3.connect(v7_path) as conn:
         assert conn.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        indexes = {row[1] for row in conn.execute("PRAGMA index_list('sessions')").fetchall()}
+        assert "sessions_workspace_updated_idx" in indexes

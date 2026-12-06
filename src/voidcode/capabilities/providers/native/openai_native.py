@@ -300,9 +300,7 @@ class OpenAIChatCompletionsProvider:
         try:
             payload = self._payload(request, stream=False)
             raw_response = self._transport().request(payload, timeout_seconds=self._timeout())
-            response_payload = (
-                decode_responses_payload(raw_response) if self._uses_responses_api() else decode_response_payload(raw_response)
-            )
+            response_payload = decode_responses_payload(raw_response) if self._uses_responses_api() else decode_response_payload(raw_response)
             if response_payload.get("error") is not None or response_payload.get("type") == "error":
                 raise TransportError(response_payload)
             if self._uses_responses_api():

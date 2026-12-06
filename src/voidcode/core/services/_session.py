@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Literal
 
+from ...sdk.provider import ProviderReasoningEffort
+from ...sdk.services import OverlayState
 from ..events import EventType
 from ._lease import ServiceLease
 
@@ -30,10 +32,31 @@ class SessionServices(ServiceLease):
         record = self._runtime.require_store().window_projection(lease.identity.session_id)
         return None if record is None else asdict(record)
 
-    def set_overlay(self, tier: Literal["read-only"] = "read-only") -> None:
+    def set_overlay(
+        self,
+        tier: Literal["read-only"] = "read-only",
+        *,
+        model: str | None = None,
+        reasoning_effort: ProviderReasoningEffort | None = None,
+    ) -> None:
         lease = self._active_lease()
         self._check_hook("set_overlay")
-        self._runtime.require_store().set_session_overlay(lease.identity.session_id, lease.identity.owner, str(tier))
+        validated = OverlayState(tier=tier, model=model, reasoning_effort=reasoning_effort)
+        if validated.model is not None:
+            validator = self._runtime.validate_model_callback
+            if validator is not None:
+                validator(validated.model)
+            else:
+                provider_name, _sep, _model_name = validated.model.partition("/")
+                if provider_name not in self._runtime.providers:
+                    raise ValueError("overlay model must name a configured provider/model")
+        self._runtime.require_store().set_session_overlay(
+            lease.identity.session_id,
+            lease.identity.owner,
+            validated.tier,
+            model=validated.model,
+            reasoning_effort=validated.reasoning_effort,
+        )
 
     def clear_overlay(self) -> bool:
         lease = self._active_lease()
@@ -44,6 +67,14 @@ class SessionServices(ServiceLease):
         lease = self._active_lease()
         self._check_hook("overlay_active")
         return self._runtime.require_store().session_overlay(lease.identity.session_id, lease.identity.owner) is not None
+
+    def overlay_state(self) -> OverlayState | None:
+        lease = self._active_lease()
+        self._check_hook("overlay_state")
+        row = self._runtime.require_store().session_overlay_record(lease.identity.session_id, lease.identity.owner)
+        if row is None:
+            return None
+        return OverlayState(tier=row.tier, model=row.model_override, reasoning_effort=row.reasoning_effort_override)
 
     def session_read_only(self) -> bool:
         lease = self._active_lease()

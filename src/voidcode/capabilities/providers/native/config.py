@@ -44,6 +44,7 @@ class _OpenAIProviderConfigPayload(_ProviderPayloadModel):
     timeout_seconds: BoundaryOptionalTimeout = None
     api: Literal["chat_completions", "responses"] = "chat_completions"
 
+
 class _AnthropicProviderConfigPayload(_ProviderPayloadModel):
     api_key: BoundaryOptionalString = Field(default=None, repr=False)
     base_url: BoundaryOptionalString = None
@@ -344,6 +345,7 @@ class OpenAIProviderConfig:
     timeout_seconds: float | None = None
     api: Literal["chat_completions", "responses"] = "chat_completions"
 
+
 @dataclass(frozen=True, slots=True)
 class AnthropicProviderConfig:
     api_key: str | None = field(default=None, repr=False)
@@ -591,6 +593,7 @@ def _parse_openai_provider_config(payload: _OpenAIProviderConfigPayload) -> Open
         timeout_seconds=payload.timeout_seconds,
         api=payload.api,
     )
+
 
 def _parse_anthropic_provider_config(payload: _AnthropicProviderConfigPayload) -> AnthropicProviderConfig:
     return AnthropicProviderConfig(

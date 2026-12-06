@@ -82,8 +82,8 @@
 ### 优先级 P0：新一代主对话 `/plan` 与 Prompt Cache 保序（高收益收口）
 
 - [ ] **主对话 `/plan` 最佳架构重构（零历史兼容负担，详情见 [Core](core/TODO.md)、[SDK](sdk/TODO.md)、[插件](plugins/TODO.md) 与 [TUI](tui/TODO.md) TODO）。**
-  - Core/SDK 通过 Schema v7 泛化 `session_overlays` 支持会话级只读叠加附带经校验的 `model_override` / `reasoning_effort_override`（子会话 `birth.model` > 活跃 overlay > 默认配置模型，模型失效显式报错）。
-  - `plan` 插件实现 `/plan [focus]` 自动切入 `[model.roles].plan`（回落 `slow`）、结构化计划草案 + `PLAN` 状态栏标识、缓存友好动态提示以及确认交接回默认实现模型的闭环，并移除冗余 `plan.status`。
+  - `[x]` Core/SDK 通过 Schema v7 泛化 `session_overlays` 支持会话级只读叠加附带经校验的 `model_override` / `reasoning_effort_override`（子会话 `birth.model` > 活跃 overlay > 默认配置模型，模型失效显式报错）。
+  - `[ ]` `plan` 插件实现 `/plan [focus]` 自动切入 `[model.roles].plan`（回落 `slow`）、结构化计划草案 + `PLAN` 状态栏标识、缓存友好动态提示以及确认交接回默认实现模型的闭环，并移除冗余 `plan.status`。
 - [ ] **修复动态插件上下文击穿 Prompt Cache 前缀，并扩展 $0 成本多协议回放测试台。**
   - 重构 `ContextProjector.messages` 与 Provider 系统消息序列化（区分静态系统前缀与每轮动态上下文），补齐 OpenAI `prompt_cache_key` 与 Google trace 接线。
   - 扩展 `tests/provider_loopback.py` 支持 OpenAI Chat / Responses、Anthropic Messages 与 Google 协议回放，离线校验多轮工具与规则变化下的**系统前缀稳定性**、`LoopGuard`、动态输出上限与 `Compaction` 触发准确度（替代付费真人测评）。
@@ -99,8 +99,8 @@
 
 ### 优先级 P2：长会话性能、TUI 观测面板与外部工作流扩展
 
-- [ ] **万级事件 SQLite 性能治理与离线基准。**
-  - 借 Schema v7 补充 `sessions(workspace, updated_at)` 索引，消除 `session_meta` 的 N+1 查询，并将 `UsageProjector` / `TraceProjector` 优化为增量统计与区间 SQL 查询，建立 10k+ 事件压测基线。
+- [x] **万级事件 SQLite 性能治理与离线基准。**
+  - `[x]` 借 Schema v7 补充 `sessions(workspace, updated_at)` 索引（`sessions_workspace_updated_idx`），用 `session_metas` 批量索引探测消除 `session_meta` 的 `1 + 2N` N+1 查询（覆盖 `RPC`、`LocalCoreClient` 与 `cli.py sessions`），并将 `UsageProjector`（SQLite `json_extract` 轻量提取，跳过历史消息编解码）与 `TraceProjector`（区间 SQL `sequence > ? AND sequence <= ?` 下推）优化落地，建立 10,200 事件离线压测基准（`tests/unit/core/test_schema_v7_overlays_and_scale.py`）。
 - [ ] **TUI 日常体验与观测能力升级。**
   - 后端持久化 `compaction` 构成明细后在 TUI 推出 `/context`、`/cost` 与 `/trace` 面板；补齐历史/代码块/Diff 复制与导出、多工具实时进度、跨平台剪贴板图片兜底。
 - [ ] **外部自动化与 Remote MCP 接入。**

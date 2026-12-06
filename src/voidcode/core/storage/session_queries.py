@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from ...sdk.services import SessionInfo
 from ..events import EventType
@@ -11,41 +11,64 @@ from ._database import _ConnectionStore
 from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
+_META_BATCH_SIZE = 500
+
+
+def _extract_summary(raw_payload_json: object) -> str | None:
+    if not isinstance(raw_payload_json, str):
+        return None
+    try:
+        payload = json.loads(raw_payload_json)
+    except json.JSONDecodeError, TypeError, ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    content = payload.get("content")
+    if isinstance(content, str) and content.strip():
+        first_line = content.strip().splitlines()[0].strip()
+        return (first_line[:77] + "...") if len(first_line) > 80 else first_line
+    return None
+
 
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
 
-    def session_meta(self, session_id: str) -> tuple[str | None, int | None, int | None]:
-        """Project summary (first user message), created_at, and updated_at for one session."""
+    def session_metas(self, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int | None, int | None]]:
+        """Batch-project (summary, created_at, updated_at) for many sessions via index seek."""
+        ordered_unique = list(dict.fromkeys(session_ids))
+        if not ordered_unique:
+            return {}
+        results: dict[str, tuple[str | None, int | None, int | None]] = {}
         with self._lock:
             self._check_open()
-            row = self._connection.execute(
-                "SELECT created_at, updated_at FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                return None, None, None
-            created_at, updated_at = int(row[0]), int(row[1])
-            ev_row = self._connection.execute(
-                """
-                SELECT payload_json FROM session_events
-                WHERE session_id = ? AND event_type = ?
-                ORDER BY sequence ASC LIMIT 1
-                """,
-                (session_id, EventType.USER_MESSAGE),
-            ).fetchone()
-            summary: str | None = None
-            if ev_row and isinstance(ev_row[0], str):
-                try:
-                    payload = json.loads(ev_row[0])
-                    if isinstance(payload, dict):
-                        content = payload.get("content")
-                        if isinstance(content, str) and content.strip():
-                            first_line = content.strip().splitlines()[0].strip()
-                            summary = (first_line[:77] + "...") if len(first_line) > 80 else first_line
-                except json.JSONDecodeError, TypeError, ValueError:
-                    pass
-            return summary, created_at, updated_at
+            for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
+                chunk = ordered_unique[start : start + _META_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = self._connection.execute(
+                    f"""
+                    SELECT s.session_id,
+                           s.created_at,
+                           s.updated_at,
+                           (
+                               SELECT e.payload_json
+                               FROM session_events e
+                               WHERE e.session_id = s.session_id AND e.event_type = ?
+                               ORDER BY e.sequence ASC
+                               LIMIT 1
+                           ) AS first_user_payload
+                    FROM sessions s
+                    WHERE s.session_id IN ({placeholders})
+                    """,
+                    (EventType.USER_MESSAGE, *chunk),
+                ).fetchall()
+                for row in rows:
+                    sid, created_at, updated_at, raw_payload = row
+                    results[str(sid)] = (_extract_summary(raw_payload), int(created_at), int(updated_at))
+        return results
+
+    def session_meta(self, session_id: str) -> tuple[str | None, int | None, int | None]:
+        """Project summary (first user message), created_at, and updated_at for one session."""
+        return self.session_metas((session_id,)).get(session_id, (None, None, None))
 
     def latest_stop_payload(self, session_id: str, run_id: str | None) -> Mapping[str, object] | None:
         """Return the exact latest committed interruption payload for one run."""

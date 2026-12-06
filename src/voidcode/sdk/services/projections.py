@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..json_values import json_wire_object, own_json_object
 from .budgets import BudgetExhaustion, PluginBudget
+from .common import ProviderReasoningEffort, validate_reasoning_effort
 
 if TYPE_CHECKING:
     from ..hooks import StopCause
@@ -406,3 +407,41 @@ class SessionInfo:
         if self.result_schema is not None:
             payload["result_schema"] = json_wire_object(self.result_schema)
         return payload
+
+
+@dataclass(frozen=True, slots=True)
+class OverlayState:
+    """One owner's active restrictive session overlay and optional model overrides."""
+
+    tier: Literal["read-only"] = "read-only"
+    model: str | None = None
+    reasoning_effort: ProviderReasoningEffort | None = None
+
+    def __post_init__(self) -> None:
+        if self.tier != "read-only":
+            raise ValueError(f"unsupported overlay tier: {self.tier!r}")
+        if self.model is not None:
+            if not isinstance(self.model, str) or self.model != self.model.strip() or not self.model or "\0" in self.model:
+                raise ValueError("overlay model must be a non-empty '<provider>/<model>' string")
+            provider_name, separator, model_name = self.model.partition("/")
+            if (
+                not separator
+                or not provider_name.strip()
+                or not model_name.strip()
+                or provider_name != provider_name.strip()
+                or model_name != model_name.strip()
+            ):
+                raise ValueError("overlay model must use '<provider>/<model>' format")
+        if self.reasoning_effort is not None:
+            object.__setattr__(
+                self,
+                "reasoning_effort",
+                validate_reasoning_effort(self.reasoning_effort, field_name="overlay reasoning_effort"),
+            )
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "tier": self.tier,
+            "model": self.model,
+            "reasoning_effort": self.reasoning_effort,
+        }

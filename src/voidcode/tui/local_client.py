@@ -114,8 +114,13 @@ class CoreLocalClient(SessionClient):
         except ValueError as exc:
             raise CoreClientError(str(exc), status_code=400, code="invalid_params") from None
 
-    def _session_row(self, record: SessionRecord) -> SessionRow:
-        summary, created_at, updated_at = self._core.store.session_meta(record.session_id)
+    def _session_row(
+        self,
+        record: SessionRecord,
+        *,
+        meta: tuple[str | None, int | None, int | None] | None = None,
+    ) -> SessionRow:
+        summary, created_at, updated_at = self._core.store.session_meta(record.session_id) if meta is None else meta
         raw_status = record.status.value if isinstance(record.status, SessionStatus) else str(record.status)
         return SessionRow(
             session_id=record.session_id,
@@ -184,7 +189,8 @@ class CoreLocalClient(SessionClient):
 
     def list_sessions(self, limit: int = 100) -> list[SessionRow]:
         records = self._call(lambda: self._core.sessions(limit=limit))
-        return [self._session_row(record) for record in records]
+        metas = self._call(lambda: self._core.store.session_metas([record.session_id for record in records]))
+        return [self._session_row(record, meta=metas.get(record.session_id, (None, None, None))) for record in records]
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
         if session_id is not None:

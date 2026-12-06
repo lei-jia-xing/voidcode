@@ -208,9 +208,7 @@ def test_non_streaming_response_preserves_reasoning_summary_and_usage(provider: 
     assert saved_reasoning["summary"] == reasoning["summary"]
 
 
-def test_tool_call_continuation_uses_prior_response_id_and_keeps_opaque_items(
-    provider: RegisteredProvider, server: _ResponsesLoopback
-) -> None:
+def test_tool_call_continuation_uses_prior_response_id_and_keeps_opaque_items(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
     reasoning = _summary("use the file tool")
     call = _function_call()
     server.replies.extend(
@@ -359,9 +357,7 @@ def test_stream_cancellation_stops_after_the_observed_summary_delta(provider: Re
     assert server.paths == ["/v1/responses"]
 
 
-def test_responses_http_errors_are_reported_without_chat_completions_fallback(
-    provider: RegisteredProvider, server: _ResponsesLoopback
-) -> None:
+def test_responses_http_errors_are_reported_without_chat_completions_fallback(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
     server.status = 400
     server.replies.append({"error": {"message": "unknown model", "type": "invalid_request_error", "code": "model_not_found"}})
 

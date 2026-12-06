@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Sequence
 from uuid import uuid4
 
 from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call
-from ...sdk.provider import ProviderExecutionError, ProviderTurnRequest
+from ...sdk.provider import ProviderExecutionError, ProviderReasoningEffort, ProviderTurnRequest
 from ...sdk.tools import ToolFailure, extract_diff_preview
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
-from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionStatus
+from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionOverlayRecord, SessionStatus
 from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
 from ._provider_turn import TurnStreamMixin
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult
@@ -21,6 +22,24 @@ from ._turn_policy import ToolApprovalAction, ToolApprovalState, TurnPolicyMixin
 from .governance import request_window, tool_schema_characters
 
 MAX_PAUSED_TURN_CONTINUATIONS = 4
+
+
+def _resolve_overlay_overrides(
+    overlays: Sequence[SessionOverlayRecord],
+) -> tuple[str | None, ProviderReasoningEffort | None]:
+    model_owners = [row for row in overlays if row.model_override is not None]
+    effort_owners = [row for row in overlays if row.reasoning_effort_override is not None]
+    unique_models = {row.model_override for row in model_owners}
+    unique_efforts = {row.reasoning_effort_override for row in effort_owners}
+    if len(unique_models) > 1:
+        owners = ", ".join(row.owner for row in model_owners)
+        raise ValueError(f"conflicting active overlay model overrides from owners: {owners}")
+    if len(unique_efforts) > 1:
+        owners = ", ".join(row.owner for row in effort_owners)
+        raise ValueError(f"conflicting active overlay reasoning_effort overrides from owners: {owners}")
+    model_override = model_owners[0].model_override if model_owners else None
+    effort_override = effort_owners[0].reasoning_effort_override if effort_owners else None
+    return model_override, effort_override
 
 
 class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
@@ -138,12 +157,23 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     if not execution.lifecycle_started:
                         self._host.lifecycle_events(execution, dispatch_snapshot, "session_start")
                         execution.lifecycle_started = True
-                    model = execution.cursor.model_override or dispatch_snapshot.config.model
+                    try:
+                        overlays = self._host.session_overlay_records(execution.session.session_id)
+                        overlay_model, overlay_effort = _resolve_overlay_overrides(overlays)
+                    except ValueError as exc:
+                        return self.fail(execution, str(exc))
+                    if execution.cursor.model_override is not None:
+                        model = execution.cursor.model_override
+                        reasoning_effort = dispatch_snapshot.config.reasoning_effort
+                    else:
+                        model = overlay_model or dispatch_snapshot.config.model
+                        reasoning_effort = overlay_effort if overlay_effort is not None else dispatch_snapshot.config.reasoning_effort
                     if model is None:
                         return self.fail(execution, MODEL_CONFIGURATION_GUIDANCE)
-                    provider_name, separator, model_name = model.partition("/")
-                    if not separator or not model_name or provider_name not in dispatch_snapshot.plugin_runtime.providers:
-                        return self.fail(execution, "model must name a configured provider/model")
+                    try:
+                        provider_name, model_name = self._host.validate_model_target(model, snapshot=dispatch_snapshot)
+                    except ValueError as exc:
+                        return self.fail(execution, str(exc))
                     # Settle any earlier dispatch of this run that never completed BEFORE
                     # context assembly: observers see unknown usage exactly once, and any
                     # budget they set (even a zero cap) or cancellation they raise is
@@ -200,7 +230,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         raw_model=model,
                         provider_name=provider_name,
                         model_name=model_name,
-                        reasoning_effort=dispatch_snapshot.config.reasoning_effort,
+                        reasoning_effort=reasoning_effort,
                         abort_signal=effective_abort,
                         max_output_tokens=fitted_max_output,
                     )

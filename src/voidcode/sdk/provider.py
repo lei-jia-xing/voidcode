@@ -12,6 +12,15 @@ from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
 from .json_values import own_json_object
+from .services.common import (
+    ProviderEffortLevel as ProviderEffortLevel,
+)
+from .services.common import (
+    ProviderReasoningEffort as ProviderReasoningEffort,
+)
+from .services.common import (
+    validate_reasoning_effort as validate_reasoning_effort,
+)
 from .tools import ToolCall, ToolDefinition
 
 type ProviderStreamEventKind = Literal["delta", "content", "tool_call_start", "tool_call_delta", "tool_call_end", "error", "done"]
@@ -47,10 +56,6 @@ type ProviderErrorKind = Literal[
     "stream_tool_feedback_shape",
     "cancelled",
 ]
-#: The canonical reasoning ladder. ``off`` is a request state, not a ladder member.
-type ProviderEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-#: ``none`` is accepted at ingress as an alias for ``off``; an integer is a token budget.
-type ProviderReasoningEffort = ProviderEffortLevel | Literal["off", "none"] | int
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,16 +8,15 @@ only durable state, so the core can rebuild it per turn without owning the arith
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from ..sdk.codec import decode_provider_result
 from ..sdk.provider import ProviderTokenUsage
 from ..sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from .events import EventType
-from .execution import wire_object
-from .storage.store import SessionRecord, SqliteStore, StoredEvent
+from .storage.store import ProviderUsageEventRow, SessionRecord, SqliteStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,34 +154,50 @@ class UsageProjector:
     ) -> SessionUsageReport:
         """Calculate truthful token usage metrics strictly from immutable core facts."""
         session_id = session.session_id
-        all_events = self._store.events_by_types(
+        effective_until = session.last_event_sequence
+        if until_sequence is not None and until_sequence < effective_until:
+            effective_until = until_sequence
+        if session.last_event_sequence <= since_sequence or effective_until <= since_sequence:
+            return SessionUsageReport(
+                session_id=session_id,
+                input_tokens=0,
+                output_tokens=0,
+                cache_read_tokens=0,
+                uncached_input_tokens=0,
+                total_cost_usd=0.0,
+                has_unknown_usage=False,
+                turn_count=0,
+                elapsed_seconds=0.0,
+                since_sequence=since_sequence,
+                until_sequence=until_sequence,
+                through_sequence=session.last_event_sequence,
+            )
+
+        rows = self._store.provider_usage_rows(
             session_id,
-            (EventType.PROVIDER_INTENT, EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED, EventType.MODEL_QUERY),
+            after_sequence=since_sequence,
+            until_sequence=session.last_event_sequence,
         )
         dispatches_in_window: list[int] = []
-        queries_in_window: list[StoredEvent] = []
-        completions_by_dispatch: dict[int, StoredEvent] = {}
+        queries_in_window: list[ProviderUsageEventRow] = []
+        completions_by_dispatch: dict[int, ProviderUsageEventRow] = {}
 
-        for ev in all_events:
-            if ev.sequence > session.last_event_sequence:
-                # Only events already inside the captured session tip are reported,
-                # so through_sequence never claims less than what was included.
-                break
-            if ev.event_type == EventType.PROVIDER_INTENT:
-                seq = ev.sequence
+        for row in rows:
+            if row.event_type == EventType.PROVIDER_INTENT:
+                seq = row.sequence
                 if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
                     dispatches_in_window.append(seq)
-            elif ev.event_type == EventType.MODEL_QUERY:
-                seq = ev.sequence
+            elif row.event_type == EventType.MODEL_QUERY:
+                seq = row.sequence
                 if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
-                    queries_in_window.append(ev)
-            elif ev.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
-                disp_seq = ev.payload.get("dispatch_sequence")
-                if disp_seq is not None and isinstance(disp_seq, (int, float)):
-                    completions_by_dispatch[int(disp_seq)] = ev
+                    queries_in_window.append(row)
+            elif row.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
+                disp_seq = row.dispatch_sequence
+                if disp_seq is not None and isinstance(disp_seq, (int, float)) and not isinstance(disp_seq, bool):
+                    completions_by_dispatch[int(disp_seq)] = row
 
         dispatches = [self._dispatch_usage(completions_by_dispatch.get(seq)) for seq in dispatches_in_window]
-        dispatches.extend(self._model_query_usage(ev) for ev in queries_in_window)
+        dispatches.extend(self._model_query_usage(row) for row in queries_in_window)
         if not dispatches:
             return SessionUsageReport(
                 session_id=session_id,
@@ -276,31 +291,36 @@ class UsageProjector:
         )
 
     @staticmethod
-    def _dispatch_usage(completion: StoredEvent | None) -> _DispatchUsage:
+    def _dispatch_usage(completion: ProviderUsageEventRow | None) -> _DispatchUsage:
         """The bill of one intent's completion, or an unknown bill when it never settled."""
         if completion is None or completion.event_type == EventType.PROVIDER_INTERRUPTED:
-            return _DispatchUsage(None, None, _elapsed_ms(completion), False)
-        turn = decode_provider_result(wire_object(completion.payload["result"], "model turn"))
-        usage = turn.usage
-        cost = _cost_usd(completion.payload.get("cost_usd"))
+            return _DispatchUsage(None, None, _row_elapsed_ms(completion), False)
+        if completion.result_type != "object":
+            raise ValueError("model turn result must be an object")
+        usage = _decode_usage_json(completion.usage_type, completion.usage_json, strict_keys=True)
+        cost = _cost_usd(completion.cost_usd)
         if cost is None and usage is not None:
             cost = usage.cost_usd
-        return _DispatchUsage(usage, cost, _elapsed_ms(completion), True)
+        return _DispatchUsage(usage, cost, _row_elapsed_ms(completion), True)
 
     @staticmethod
-    def _model_query_usage(event: StoredEvent) -> _DispatchUsage:
+    def _model_query_usage(row: ProviderUsageEventRow) -> _DispatchUsage:
         """The bill of one standalone model query, decoded from its own event."""
-        usage = _model_query_tokens(event.payload.get("usage"))
-        cost = _cost_usd(event.payload.get("cost_usd"))
+        usage = _decode_usage_json(row.usage_type, row.usage_json, strict_keys=False)
+        cost = _cost_usd(row.cost_usd)
         if cost is None and usage is not None:
             cost = usage.cost_usd
-        return _DispatchUsage(usage, cost, _elapsed_ms(event), True)
+        return _DispatchUsage(usage, cost, _row_elapsed_ms(row), True)
 
 
-def _elapsed_ms(event: StoredEvent | None) -> int | float | None:
-    if event is None:
+_TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "uncached_input_tokens")
+_ALLOWED_TURN_USAGE_KEYS = frozenset({*_TOKEN_FIELDS, "cost_usd"})
+
+
+def _row_elapsed_ms(row: ProviderUsageEventRow | None) -> int | float | None:
+    if row is None:
         return None
-    value = event.payload.get("elapsed_ms")
+    value = row.elapsed_ms
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
@@ -308,14 +328,29 @@ def _cost_usd(value: object) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def _model_query_tokens(value: object) -> ProviderTokenUsage | None:
-    """Decode one model query's recorded usage, keeping absent metrics unknown."""
+def _decode_usage_json(usage_type: str | None, usage_json: str | None, *, strict_keys: bool) -> ProviderTokenUsage | None:
+    if usage_type is None or usage_type == "null":
+        return None
+    if usage_type != "object" or usage_json is None:
+        raise ValueError("model usage must be an object or null")
+    raw = json.loads(usage_json)
+    if not isinstance(raw, Mapping):
+        raise ValueError("model usage must be an object or null")
+    return _model_query_tokens(raw, strict_keys=strict_keys)
+
+
+def _model_query_tokens(value: object, *, strict_keys: bool = False) -> ProviderTokenUsage | None:
+    """Decode one usage mapping cleanly, keeping absent metrics unknown."""
     if value is None:
         return None
     if not isinstance(value, Mapping):
         raise ValueError("model query usage must be an object or null")
+    if strict_keys:
+        unknown = set(value) - _ALLOWED_TURN_USAGE_KEYS
+        if unknown:
+            raise ValueError(f"unexpected model usage field(s): {sorted(unknown)}")
     tokens: dict[str, int | None] = {}
-    for field_name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "uncached_input_tokens"):
+    for field_name in _TOKEN_FIELDS:
         field_value = value.get(field_name)
         if field_value is not None and (type(field_value) is not int or field_value < 0):
             raise ValueError(f"model query usage {field_name} must be a non-negative integer or null")

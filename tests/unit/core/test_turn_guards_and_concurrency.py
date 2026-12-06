@@ -281,6 +281,7 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     snapshot = SimpleNamespace(
         revision_id="rev",
         config=SimpleNamespace(model="endpoint/m", reasoning_effort=None),
+        admission=None,
         native_tools={},
         plugin_runtime=SimpleNamespace(
             providers={"endpoint": object()},
@@ -303,6 +304,8 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
         active_abort=lambda _sid: None,
         snapshot=snapshot,
         dispatch=lambda _desc: _DispatchCtx(),
+        validate_model_target=lambda m, **_k: (m.partition("/")[0], m.partition("/")[2]),
+        session_overlay_records=lambda _sid: (),
         budget_admission=None,
         session_budgets=lambda _sid: (),
         get_session_usage=lambda *a, **k: None,

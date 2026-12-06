@@ -24,6 +24,7 @@ _HOOK_METHODS: frozenset[str] = frozenset(
         "read_artifact",
         "tool_definition",
         "overlay_active",
+        "overlay_state",
         "session_read_only",
     }
 )

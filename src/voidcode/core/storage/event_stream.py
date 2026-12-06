@@ -13,40 +13,43 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from ..events import EventType
 from ._database import _ConnectionStore
-from ._rows import _decode_checkpoint, _decode_event, _decode_waiting_ask
-from ._values import Checkpoint, StoredEvent, WaitingAskPark
+from ._rows import _decode_checkpoint, _decode_event, _decode_usage_event, _decode_waiting_ask
+from ._values import Checkpoint, ProviderUsageEventRow, StoredEvent, WaitingAskPark
 
 
 class _EventStreamMixin(_ConnectionStore):
     """Event-stream and checkpoint reads over the store's immutable append log."""
 
-    def events(self, session_id: str, after_sequence: int = 0, limit: int | None = None) -> tuple[StoredEvent, ...]:
-        """Fetch stored events for a session strictly after a given sequence number, optionally limited."""
+    def events(
+        self,
+        session_id: str,
+        after_sequence: int = 0,
+        limit: int | None = None,
+        *,
+        until_sequence: int | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        """Fetch stored events for a session in `(after_sequence, until_sequence]`, optionally limited."""
         with self._lock:
             self._check_open()
             self.session(session_id)
+            if until_sequence is not None and until_sequence <= after_sequence:
+                return ()
+            sql = """
+                SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
+                FROM session_events
+                WHERE session_id = ? AND sequence > ?
+            """
+            params: list[object] = [session_id, after_sequence]
+            if until_sequence is not None:
+                sql += " AND sequence <= ?"
+                params.append(until_sequence)
+            sql += " ORDER BY sequence ASC"
             if limit is not None:
-                cursor = self._connection.execute(
-                    """
-                    SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
-                    FROM session_events
-                    WHERE session_id = ? AND sequence > ?
-                    ORDER BY sequence ASC
-                    LIMIT ?
-                    """,
-                    (session_id, after_sequence, max(1, limit)),
-                )
-            else:
-                cursor = self._connection.execute(
-                    """
-                    SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
-                    FROM session_events
-                    WHERE session_id = ? AND sequence > ?
-                    ORDER BY sequence ASC
-                    """,
-                    (session_id, after_sequence),
-                )
+                sql += " LIMIT ?"
+                params.append(max(1, limit))
+            cursor = self._connection.execute(sql, tuple(params))
             return tuple(_decode_event(row) for row in cursor.fetchall())
 
     def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
@@ -84,26 +87,99 @@ class _EventStreamMixin(_ConnectionStore):
                 return None
             return _decode_event(row)
 
-    def events_by_types(self, session_id: str, types: Sequence[str], after_sequence: int = 0, limit: int | None = None) -> tuple[StoredEvent, ...]:
+    def events_by_types(
+        self,
+        session_id: str,
+        types: Sequence[str],
+        after_sequence: int = 0,
+        limit: int | None = None,
+        *,
+        until_sequence: int | None = None,
+    ) -> tuple[StoredEvent, ...]:
         """Events of the given types in ascending sequence order, optionally ranged."""
         if not types:
             return ()
         with self._lock:
             self._check_open()
             self.session(session_id)
+            if until_sequence is not None and until_sequence <= after_sequence:
+                return ()
             placeholders = ", ".join("?" for _ in types)
             sql = f"""
                 SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
                 FROM session_events
                 WHERE session_id = ? AND event_type IN ({placeholders}) AND sequence > ?
-                ORDER BY sequence ASC
                 """
             params: list[object] = [session_id, *types, after_sequence]
+            if until_sequence is not None:
+                sql += " AND sequence <= ?"
+                params.append(until_sequence)
+            sql += " ORDER BY sequence ASC"
             if limit is not None:
                 sql += " LIMIT ?"
                 params.append(max(1, limit))
             cursor = self._connection.execute(sql, tuple(params))
             return tuple(_decode_event(row) for row in cursor.fetchall())
+
+    def provider_usage_rows(
+        self,
+        session_id: str,
+        *,
+        after_sequence: int = 0,
+        until_sequence: int | None = None,
+    ) -> tuple[ProviderUsageEventRow, ...]:
+        """Project only token/cost/timing metadata from provider and model-query events."""
+        event_types = (
+            EventType.PROVIDER_INTENT,
+            EventType.MODEL_TURN,
+            EventType.PROVIDER_INTERRUPTED,
+            EventType.MODEL_QUERY,
+        )
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            if until_sequence is not None and until_sequence <= after_sequence:
+                return ()
+            placeholders = ", ".join("?" for _ in event_types)
+            sql = f"""
+                SELECT sequence,
+                       event_type,
+                       json_extract(payload_json, '$.dispatch_sequence'),
+                       json_extract(payload_json, '$.elapsed_ms'),
+                       json_extract(payload_json, '$.cost_usd'),
+                       CASE
+                           WHEN event_type = ? THEN json_type(payload_json, '$.result.usage')
+                           WHEN event_type = ? THEN json_type(payload_json, '$.usage')
+                           ELSE NULL
+                       END AS usage_type,
+                       CASE
+                           WHEN event_type = ? THEN json_extract(payload_json, '$.result.usage')
+                           WHEN event_type = ? THEN json_extract(payload_json, '$.usage')
+                           ELSE NULL
+                       END AS usage_json,
+                       CASE
+                           WHEN event_type = ? THEN json_type(payload_json, '$.result')
+                           ELSE NULL
+                       END AS result_type
+                FROM session_events
+                WHERE session_id = ? AND event_type IN ({placeholders}) AND sequence > ?
+            """
+            params: list[object] = [
+                EventType.MODEL_TURN,
+                EventType.MODEL_QUERY,
+                EventType.MODEL_TURN,
+                EventType.MODEL_QUERY,
+                EventType.MODEL_TURN,
+                session_id,
+                *event_types,
+                after_sequence,
+            ]
+            if until_sequence is not None:
+                sql += " AND sequence <= ?"
+                params.append(until_sequence)
+            sql += " ORDER BY sequence ASC"
+            cursor = self._connection.execute(sql, tuple(params))
+            return tuple(_decode_usage_event(row) for row in cursor.fetchall())
 
     def event_payload_bytes(self, session_id: str, after_sequence: int = 0, limit: int | None = None) -> dict[int, int]:
         """Stored canonical payload bytes by sequence for a range; no payload decode."""

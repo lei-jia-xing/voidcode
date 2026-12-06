@@ -18,6 +18,7 @@ from typing import Literal
 
 from ...sdk.json_values import json_wire_object, json_wire_value, own_json_object
 from ...sdk.plugin import StateScope
+from ...sdk.provider import ProviderReasoningEffort
 from ...sdk.services import PluginBudget
 from ...sdk.services import StateConflict as StateConflictBase
 
@@ -25,7 +26,7 @@ from ...sdk.services import StateConflict as StateConflictBase
 #: The store checks both PRAGMAs on its single connection before setting any write
 #: pragma; foreign or legacy files are refused without a single byte written.
 APPLICATION_ID = 0x564F4944
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 #: SQLite filename owned by the store, under the injected state directory.
 #: The engine and the CLI rescue read share this instead of re-spelling it.
@@ -470,6 +471,31 @@ class PluginStateRow:
     version: int
     schema_version: int
     revision_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionOverlayRecord:
+    """One owner's active restrictive overlay row on a session."""
+
+    owner: str
+    tier: Literal["read-only"]
+    model_override: str | None = None
+    reasoning_effort_override: ProviderReasoningEffort | None = None
+    updated_at: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderUsageEventRow:
+    """Lightweight projection of one provider/model-query event for usage accounting."""
+
+    sequence: int
+    event_type: str
+    dispatch_sequence: int | float | None
+    elapsed_ms: int | float | None
+    cost_usd: int | float | None
+    usage_type: str | None
+    usage_json: str | None
+    result_type: str | None
 
 
 @dataclass(frozen=True, slots=True)

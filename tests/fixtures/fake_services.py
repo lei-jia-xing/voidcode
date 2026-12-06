@@ -20,6 +20,7 @@ from voidcode.sdk.ask import AskRequestDraft
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.hooks import FactPage
 from voidcode.sdk.json_values import json_wire_object, own_json_object
+from voidcode.sdk.provider import ProviderReasoningEffort
 from voidcode.sdk.resources import (
     ResourcePage,
     ResourceReadRequest,
@@ -34,6 +35,7 @@ from voidcode.sdk.services import (
     ChildSendReceipt,
     DescendantNode,
     EventView,
+    OverlayState,
     ParentSendReceipt,
     PluginBudget,
     PluginServices,
@@ -82,6 +84,7 @@ class FakeServices(PluginServices):
 
     budget: PluginBudget | None = None
     overlay: str | None = None
+    overlay_record: OverlayState | None = None
     read_only: bool = False
 
     model_answer: str | None = None
@@ -522,16 +525,32 @@ class FakeServices(PluginServices):
 
     # --- Overlays ---
 
-    def set_overlay(self, tier: Literal["read-only"] = "read-only") -> None:
-        self.overlay = tier
+    def set_overlay(
+        self,
+        tier: Literal["read-only"] = "read-only",
+        *,
+        model: str | None = None,
+        reasoning_effort: ProviderReasoningEffort | None = None,
+    ) -> None:
+        state = OverlayState(tier=tier, model=model, reasoning_effort=reasoning_effort)
+        self.overlay = state.tier
+        self.overlay_record = state
 
     def clear_overlay(self) -> bool:
-        had = self.overlay is not None
+        had = self.overlay is not None or self.overlay_record is not None
         self.overlay = None
+        self.overlay_record = None
         return had
 
     def overlay_active(self) -> bool:
-        return self.overlay is not None
+        return self.overlay is not None or self.overlay_record is not None
+
+    def overlay_state(self) -> OverlayState | None:
+        if self.overlay_record is not None:
+            return self.overlay_record
+        if self.overlay == "read-only":
+            return OverlayState(tier="read-only")
+        return None
 
     def session_read_only(self) -> bool:
         return self.read_only or self.overlay is not None

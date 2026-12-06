@@ -1,4 +1,4 @@
--- Core schema v6. Identity lives in the SQLite file header itself
+-- Core schema v7. Identity lives in the SQLite file header itself
 -- (PRAGMA application_id + user_version), checked on the single connection
 -- before any write pragma; foreign files are never changed.
 -- This build opens exactly version 6; anything else is refused.
@@ -36,6 +36,7 @@ CREATE TABLE sessions (
     depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
     tool_allowlist_json TEXT CHECK (tool_allowlist_json IS NULL OR json_valid(tool_allowlist_json))
 ) STRICT;
+CREATE INDEX sessions_workspace_updated_idx ON sessions (workspace, updated_at DESC);
 
 CREATE TABLE session_events (
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
@@ -215,6 +216,8 @@ CREATE TABLE session_overlays (
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
     owner TEXT NOT NULL,
     tier TEXT NOT NULL CHECK (tier IN ('read-only')),
+    model_override TEXT CHECK (model_override IS NULL OR length(trim(model_override)) > 0),
+    reasoning_effort_override TEXT CHECK (reasoning_effort_override IS NULL OR json_valid(reasoning_effort_override)),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (session_id, owner)

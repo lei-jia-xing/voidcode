@@ -607,7 +607,18 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         return 0
     if args.command == "sessions":
         records = core.sessions(limit=args.limit)
-        print(json.dumps({"sessions": [session_payload(record) for record in records]}, ensure_ascii=False, allow_nan=False))
+        metas = core.store.session_metas([record.session_id for record in records])
+        payloads = [
+            session_payload(
+                record,
+                summary=meta[0],
+                created_at=meta[1],
+                updated_at=meta[2],
+            )
+            for record in records
+            for meta in (metas.get(record.session_id, (None, None, None)),)
+        ]
+        print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "catalog":
         catalog = core.command_catalog()

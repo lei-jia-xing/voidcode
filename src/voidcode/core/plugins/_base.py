@@ -83,6 +83,7 @@ class PluginRuntimeState:
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
     tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None
     session_read_only_callback: Callable[[str], bool] | None
+    validate_model_callback: Callable[[str], object] | None
     background_action_notify_callback: Callable[[], None] | None
     background_claim_live_callback: Callable[[ContinuationRecord], bool] | None
 

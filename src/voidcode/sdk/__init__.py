@@ -150,6 +150,7 @@ from .provider import (
     ProviderTurnResult,
     StreamableTurnProvider,
     TurnProvider,
+    validate_reasoning_effort,
 )
 from .resources import (
     ResourceContractError,
@@ -202,6 +203,7 @@ from .services import (
     ModelQueryPromptTooLong,
     ModelQueryToolCalls,
     ModelQueryUnavailable,
+    OverlayState,
     PluginBudget,
     PluginServices,
     ProcessFailure,
@@ -489,6 +491,7 @@ __all__ = [
     "ModelQueryPromptTooLong",
     "ModelQueryToolCalls",
     "ModelQueryUnavailable",
+    "OverlayState",
     "ProcessFailure",
     "ProcessFailureKind",
     "RawStreamCapture",
@@ -504,6 +507,7 @@ __all__ = [
     "ProviderExecutionError",
     "ProviderMessage",
     "ProviderReasoningEffort",
+    "validate_reasoning_effort",
     "ProviderStreamChannel",
     "ProviderStreamEvent",
     "ProviderStreamEventKind",

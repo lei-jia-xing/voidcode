@@ -60,9 +60,19 @@ class RpcMethod:
     invoke: Callable[[Core, Any], object]
 
 
-def _project_session(core: Core, record: SessionRecord) -> dict[str, object]:
-    summary, created_at, updated_at = core.store.session_meta(record.session_id)
+def _project_session(
+    core: Core,
+    record: SessionRecord,
+    *,
+    meta: tuple[str | None, int | None, int | None] | None = None,
+) -> dict[str, object]:
+    summary, created_at, updated_at = core.store.session_meta(record.session_id) if meta is None else meta
     return session_payload(record, summary=summary, created_at=created_at, updated_at=updated_at)
+
+
+def _project_sessions(core: Core, records: tuple[SessionRecord, ...]) -> list[dict[str, object]]:
+    metas = core.store.session_metas([record.session_id for record in records])
+    return [_project_session(core, record, meta=metas.get(record.session_id, (None, None, None))) for record in records]
 
 
 METHODS: dict[str, RpcMethod] = {
@@ -72,9 +82,7 @@ METHODS: dict[str, RpcMethod] = {
         lambda c, p: ArtifactPageWire.from_page(c.read_artifact(p.sha256, offset=p.offset, limit=p.limit)).model_dump(mode="json"),
     ),
     "command.catalog": RpcMethod(m.EmptyParams, CommandCatalog, lambda c, _p: c.command_catalog().as_payload()),
-    "session.list": RpcMethod(
-        m.ListSessionsParams, m.SessionsBody, lambda c, p: {"sessions": [_project_session(c, s) for s in c.sessions(limit=p.limit)]}
-    ),
+    "session.list": RpcMethod(m.ListSessionsParams, m.SessionsBody, lambda c, p: {"sessions": _project_sessions(c, c.sessions(limit=p.limit))}),
     "session.create": RpcMethod(m.CreateSessionRequest, SessionRow, lambda c, p: _project_session(c, c.create_session(p.session_id))),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: _project_session(c, c.session(p.session_id))),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: c.show(p.session_id, events=p.events)),

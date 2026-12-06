@@ -2,7 +2,35 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
+
+#: The canonical reasoning ladder. ``off`` is a request state, not a ladder member.
+type ProviderEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+#: ``none`` is accepted at ingress as an alias for ``off``; an integer is a token budget.
+type ProviderReasoningEffort = ProviderEffortLevel | Literal["off", "none"] | int
+
+_REASONING_EFFORT_NAMES: dict[str, ProviderReasoningEffort] = {
+    "minimal": "minimal",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": "max",
+    "off": "off",
+    "none": "none",
+}
+
+
+def validate_reasoning_effort(value: object, *, field_name: str = "reasoning_effort") -> ProviderReasoningEffort:
+    """Validate and narrow a raw reasoning effort level or non-negative integer budget."""
+    if type(value) is int:
+        if value < 0:
+            raise ValueError(f"{field_name} budget must be >= 0")
+        return value
+    if isinstance(value, str) and value in _REASONING_EFFORT_NAMES:
+        return _REASONING_EFFORT_NAMES[value]
+    raise ValueError(f"unsupported {field_name}: {value!r}")
+
 
 #: Rendered-text budget for one history page. Defined here because the SDK
 #: service default and core's renderer must agree, and the SDK cannot import core.

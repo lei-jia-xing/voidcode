@@ -101,6 +101,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
+        validate_model_callback: Callable[[str], object] | None = None,
         artifacts_dir: Path | None = None,
         sandbox_backend: SandboxBackend | None = None,
         process_host: ProcessHost | None = None,
@@ -132,6 +133,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.progress_callback = progress_callback
         self.tool_definition_callback = tool_definition_callback
         self.session_read_only_callback = session_read_only_callback
+        self.validate_model_callback = validate_model_callback
         #: Core-owned background wiring: the claim loop's wakeup and the claim liveness check.
         self.background_action_notify_callback: Callable[[], None] | None = None
         self.background_claim_live_callback = None

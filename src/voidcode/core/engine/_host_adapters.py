@@ -21,6 +21,7 @@ from ..plugins import EffectiveTool
 from ..storage.store import (
     EventDraft,
     ObserverReceiptRecord,
+    SessionOverlayRecord,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
@@ -80,6 +81,10 @@ class CoreHostAdapters(CoreLifecycle):
 
     def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
         return self._governance.visible_tool_names_for_session(session_id, snapshot)
+
+    def session_overlay_records(self, session_id: str) -> tuple[SessionOverlayRecord, ...]:
+        """Typed active overlay rows for one session."""
+        return self.store.session_overlay_records(session_id)
 
     def session_read_only(self, session_id: str) -> bool:
         """Effective read-only for one session: the frozen core policy OR owner overlays."""

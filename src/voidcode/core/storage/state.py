@@ -18,13 +18,15 @@ from uuid import uuid4
 
 from ...sdk.json_values import own_json_object
 from ...sdk.plugin import StateScope
-from ...sdk.services import PluginBudget
+from ...sdk.provider import ProviderReasoningEffort
+from ...sdk.services import OverlayState, PluginBudget
 from ._database import _ConnectionStore
-from ._rows import _decode_budget, _decode_confirmation, _decode_plugin_state, _decode_projection
+from ._rows import _decode_budget, _decode_confirmation, _decode_overlay, _decode_plugin_state, _decode_projection
 from ._values import (
     ActionConfirmationRecord,
     ConfirmationStatus,
     PluginStateRow,
+    SessionOverlayRecord,
     UnknownConfirmation,
     WindowProjectionRecord,
     canonical_json,
@@ -78,21 +80,57 @@ class _StateMixin(_ConnectionStore):
             (payload_json,) = row
             return own_json_object(json.loads(payload_json))
 
-    def set_session_overlay(self, session_id: str, owner: str, tier: str = "read-only") -> None:
-        """Add (or keep) one owner's restrictive overlay on a session; tiers can only tighten."""
+    def set_session_overlay(
+        self,
+        session_id: str,
+        owner: str,
+        tier: str = "read-only",
+        *,
+        model: str | None = None,
+        reasoning_effort: ProviderReasoningEffort | None = None,
+    ) -> None:
+        """Add or update one owner's restrictive overlay (and optional model overrides) on a session."""
         if tier != "read-only":
             raise ValueError(f"unsupported overlay tier: {tier!r}")
+        validated = OverlayState(tier="read-only", model=model, reasoning_effort=reasoning_effort)
+        reasoning_json = None if validated.reasoning_effort is None else json.dumps(validated.reasoning_effort)
         now = int(time.time() * 1000)
         with self._lock:
             self._check_open()
             read_session(self._connection, session_id)
+            other_rows = self._connection.execute(
+                """
+                SELECT owner, tier, model_override, reasoning_effort_override, updated_at
+                FROM session_overlays
+                WHERE session_id = ? AND owner != ?
+                """,
+                (session_id, owner),
+            ).fetchall()
+            for other_row in other_rows:
+                other = _decode_overlay(other_row)
+                if validated.model is not None and other.model_override is not None and other.model_override != validated.model:
+                    raise ValueError(
+                        f"overlay model {validated.model!r} conflicts with active overlay from {other.owner!r} ({other.model_override!r})"
+                    )
+                if (
+                    validated.reasoning_effort is not None
+                    and other.reasoning_effort_override is not None
+                    and other.reasoning_effort_override != validated.reasoning_effort
+                ):
+                    raise ValueError(f"overlay reasoning_effort {validated.reasoning_effort!r} conflicts with active overlay from {other.owner!r}")
             self._connection.execute(
                 """
-                INSERT INTO session_overlays (session_id, owner, tier, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (session_id, owner) DO UPDATE SET updated_at = excluded.updated_at
+                INSERT INTO session_overlays (
+                    session_id, owner, tier, model_override, reasoning_effort_override, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (session_id, owner) DO UPDATE SET
+                    tier = excluded.tier,
+                    model_override = excluded.model_override,
+                    reasoning_effort_override = excluded.reasoning_effort_override,
+                    updated_at = excluded.updated_at
                 """,
-                (session_id, owner, tier, now, now),
+                (session_id, owner, validated.tier, validated.model, reasoning_json, now, now),
             )
 
     def clear_session_overlay(self, session_id: str, owner: str) -> bool:
@@ -124,6 +162,35 @@ class _StateMixin(_ConnectionStore):
                 (session_id, owner),
             ).fetchone()
             return None if row is None else str(row[0])
+
+    def session_overlay_records(self, session_id: str) -> tuple[SessionOverlayRecord, ...]:
+        """Typed active overlay rows for one session (one row per owner)."""
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                SELECT owner, tier, model_override, reasoning_effort_override, updated_at
+                FROM session_overlays
+                WHERE session_id = ?
+                ORDER BY owner ASC
+                """,
+                (session_id,),
+            ).fetchall()
+            return tuple(_decode_overlay(row) for row in rows)
+
+    def session_overlay_record(self, session_id: str, owner: str) -> SessionOverlayRecord | None:
+        """One owner's typed overlay record on this session, or None when absent."""
+        with self._lock:
+            self._check_open()
+            row = self._connection.execute(
+                """
+                SELECT owner, tier, model_override, reasoning_effort_override, updated_at
+                FROM session_overlays
+                WHERE session_id = ? AND owner = ?
+                """,
+                (session_id, owner),
+            ).fetchone()
+            return None if row is None else _decode_overlay(row)
 
     def set_window_projection(
         self,

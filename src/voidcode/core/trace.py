@@ -241,13 +241,20 @@ class TraceProjector:
         acc: _TruncationAccumulator,
     ) -> list[_MutableSpan]:
         session_id = session.session_id
-        events = [
-            ev
-            for ev in self._store.events(session_id)
-            if ev.sequence <= session.last_event_sequence
-            and ev.sequence > since_sequence
-            and (until_sequence is None or ev.sequence <= until_sequence)
-        ]
+        effective_until = session.last_event_sequence
+        if until_sequence is not None and until_sequence < effective_until:
+            effective_until = until_sequence
+        events = (
+            list(
+                self._store.events(
+                    session_id,
+                    after_sequence=since_sequence,
+                    until_sequence=effective_until,
+                )
+            )
+            if effective_until > since_sequence
+            else []
+        )
 
         roots: list[_MutableSpan] = []
         run_spans: dict[str, _MutableSpan] = {}

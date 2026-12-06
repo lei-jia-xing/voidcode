@@ -16,8 +16,11 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from ._turn_contracts import TurnExecutionSnapshot
 
 from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import encode_tool_result
@@ -604,6 +607,29 @@ class CoreLifecycle(ABC):
     @property
     def reasoning_effort(self) -> ProviderReasoningEffort | None:
         return self.config.reasoning_effort
+
+    def validate_model_target(self, model: str, *, snapshot: _Snapshot | TurnExecutionSnapshot | None = None) -> tuple[str, str]:
+        """Validate `<provider>/<model>` against registered plugins and admitted provider config."""
+        if not isinstance(model, str) or model != model.strip() or not model or "\0" in model:
+            raise ValueError("model must name a configured provider/model")
+        provider_name, separator, model_name = model.partition("/")
+        if (
+            not separator
+            or not provider_name.strip()
+            or not model_name.strip()
+            or provider_name != provider_name.strip()
+            or model_name != model_name.strip()
+        ):
+            raise ValueError("model must name a configured provider/model")
+        active = self._snapshot if snapshot is None else snapshot
+        if provider_name not in active.plugin_runtime.providers:
+            raise ValueError("model must name a configured provider/model")
+        admission = active.admission
+        if admission is not None:
+            configured = admission.private_snapshot.get("providers")
+            if isinstance(configured, Mapping) and provider_name not in configured:
+                raise ValueError("model must name a configured provider/model")
+        return provider_name, model_name
 
     @property
     def abort_signal(self) -> Cancellation:

@@ -25,7 +25,8 @@ from typing import Any, NamedTuple
 
 from ...sdk.json_values import own_json_object
 from ...sdk.plugin import StateScope
-from ...sdk.services import PluginBudget, SessionInfo
+from ...sdk.provider import ProviderReasoningEffort, validate_reasoning_effort
+from ...sdk.services import OverlayState, PluginBudget, SessionInfo
 from ._values import (
     ActionConfirmationRecord,
     Checkpoint,
@@ -35,6 +36,8 @@ from ._values import (
     ContinuationStatus,
     MessageRole,
     PluginStateRow,
+    ProviderUsageEventRow,
+    SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
     StorageError,
@@ -252,6 +255,29 @@ class _RootBudgetColumns(NamedTuple):
 
     budget: int
     reserved: int
+
+
+class _OverlayColumns(NamedTuple):
+    """One `session_overlays` row."""
+
+    owner: str
+    tier: str
+    model_override: str | None
+    reasoning_effort_override: str | None
+    updated_at: int
+
+
+class _UsageEventColumns(NamedTuple):
+    """Minimal `session_events` projection for `UsageProjector`."""
+
+    sequence: int
+    event_type: str
+    dispatch_sequence: int | float | None
+    elapsed_ms: int | float | None
+    cost_usd: int | float | None
+    usage_type: str | None
+    usage_json: object
+    result_type: str | None
 
 
 def _decode_tool_allowlist(raw: str | None) -> tuple[str, ...] | None:
@@ -493,6 +519,40 @@ def _decode_budget(row: Sequence[Any]) -> PluginBudget:
         max_total_tokens=cols.max_total_tokens,
         max_cost_usd=cols.max_cost_usd,
         max_elapsed_seconds=cols.max_elapsed_seconds,
+    )
+
+
+def _decode_overlay(row: Sequence[Any]) -> SessionOverlayRecord:
+    """Map one session_overlays row."""
+    cols = _OverlayColumns(*row)
+    if cols.tier != "read-only":
+        raise StoredValueError(f"unsupported overlay tier {cols.tier!r}", field="tier", value=cols.tier)
+    effort: ProviderReasoningEffort | None = None
+    if cols.reasoning_effort_override is not None:
+        effort = validate_reasoning_effort(json.loads(cols.reasoning_effort_override), field_name="reasoning_effort_override")
+    validated = OverlayState(tier="read-only", model=cols.model_override, reasoning_effort=effort)
+    return SessionOverlayRecord(
+        owner=cols.owner,
+        tier=validated.tier,
+        model_override=validated.model,
+        reasoning_effort_override=validated.reasoning_effort,
+        updated_at=cols.updated_at,
+    )
+
+
+def _decode_usage_event(row: Sequence[Any]) -> ProviderUsageEventRow:
+    """Map one projected provider usage event row without full payload decoding."""
+    cols = _UsageEventColumns(*row)
+    usage_json = cols.usage_json if isinstance(cols.usage_json, str) else None
+    return ProviderUsageEventRow(
+        sequence=cols.sequence,
+        event_type=cols.event_type,
+        dispatch_sequence=cols.dispatch_sequence,
+        elapsed_ms=cols.elapsed_ms,
+        cost_usd=cols.cost_usd,
+        usage_type=cols.usage_type,
+        usage_json=usage_json,
+        result_type=cols.result_type,
     )
 
 

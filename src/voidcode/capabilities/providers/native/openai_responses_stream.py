@@ -67,14 +67,7 @@ def _call_from_item(
     model_name: str,
 ) -> _FunctionCall:
     item_id, call_id, name = item.get("id"), item.get("call_id"), item.get("name")
-    if (
-        not isinstance(item_id, str)
-        or not item_id
-        or not isinstance(call_id, str)
-        or not call_id
-        or not isinstance(name, str)
-        or not name
-    ):
+    if not isinstance(item_id, str) or not item_id or not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
         raise _stream_error(
             "provider stream function call was malformed",
             provider_name=provider_name,

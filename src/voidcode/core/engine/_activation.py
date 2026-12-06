@@ -120,6 +120,7 @@ class CoreActivation(CoreLifecycle):
             progress_callback=self._report_progress,
             tool_definition_callback=self._governance.visible_tool_definition,
             session_read_only_callback=self.session_read_only,
+            validate_model_callback=self.validate_model_target,
             artifacts_dir=self._state_dir / "artifacts",
             sandbox_backend=sandbox_backend,
             process_host=self._process_host,
