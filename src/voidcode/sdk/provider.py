@@ -19,7 +19,18 @@ type ProviderStreamChannel = Literal["text", "tool", "reasoning", "error"]
 type ProviderCacheRetention = Literal["none", "short", "long"]
 # Provider-native finish reasons are preserved at the adapter boundary.
 # ``unknown`` means the upstream omitted or used an unrecognized reason.
-type ProviderDoneReason = Literal["stop", "tool_calls", "length", "content_filter", "function_call", "cancelled", "error", "unknown", "completed"]
+type ProviderDoneReason = Literal[
+    "stop",
+    "tool_calls",
+    "length",
+    "content_filter",
+    "function_call",
+    "pause_turn",
+    "cancelled",
+    "error",
+    "unknown",
+    "completed",
+]
 type ProviderErrorKind = Literal[
     "missing_auth",
     "invalid_model",
@@ -120,9 +131,12 @@ class ProviderTurnRequest:
     attempt: int = 0
     abort_signal: ProviderAbortSignal | None = None
     metadata: Mapping[str, object] = field(default_factory=dict)
+    max_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", own_json_object(self.metadata))
+        if self.max_output_tokens is not None and (type(self.max_output_tokens) is not int or self.max_output_tokens <= 0):
+            raise ValueError("max_output_tokens must be a positive integer or None")
 
 
 @dataclass(frozen=True, slots=True)

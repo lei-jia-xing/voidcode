@@ -219,6 +219,7 @@ class AnthropicWireCodec:
         "stop_sequence": "stop",
         "stop": "stop",
         "tool_use": "tool_calls",
+        "pause_turn": "pause_turn",
         "max_tokens": "length",
         "length": "length",
         "refusal": "content_filter",
@@ -451,7 +452,9 @@ class AnthropicMessagesProvider:
         # The Anthropic Messages API requires ``max_tokens``, so the cap is the
         # model's own maximum (OMP's ``maxAllowedTokens``); 64000 is only the
         # unknown-model fallback, never a ceiling over a larger known model.
-        max_tokens = metadata.max_output_tokens if metadata is not None and metadata.max_output_tokens else OUTPUT_CAP_WHEN_UNKNOWN
+        # When core already fitted an output cap to remaining context room, clamp to it.
+        base_cap = metadata.max_output_tokens if metadata is not None and metadata.max_output_tokens else OUTPUT_CAP_WHEN_UNKNOWN
+        max_tokens = min(base_cap, request.max_output_tokens) if request.max_output_tokens is not None else base_cap
         payload: dict[str, object] = {"model": request.model_name, "max_tokens": max_tokens, "messages": messages, "stream": stream}
         if system:
             payload["system"] = system

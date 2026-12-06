@@ -11,13 +11,14 @@ caller-owned scratch.
 from __future__ import annotations
 
 import json
+import re
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Protocol
 
 from ..sdk.codec import decode_provider_result, decode_tool_result, encode_tool_call
 from ..sdk.json_values import json_wire_object
-from ..sdk.provider import ImageAttachment, ProviderMessage
+from ..sdk.provider import ImageAttachment, ProviderMessage, ProviderTurnResult
 from ..sdk.services import ArtifactPage
 from ..sdk.tools import TOOL_OUTPUT_BYTES, ToolCall, ToolFailure, ToolResult
 from .coverage import allocate_tool_text_budget, measured_tokens_per_character, project_tool_result
@@ -25,6 +26,40 @@ from .events import EventType
 from .execution import _Execution, committed_event, wire_object
 from .plugins import PluginRuntime
 from .storage.store import SqliteStore
+
+_REFUSAL_BOILERPLATE_PATTERNS = (
+    re.compile(r"^\s*Refusal\s*\([^)]+\)\s*:\s*.*$", re.IGNORECASE | re.DOTALL),
+    re.compile(
+        r"^\s*(?:I(?:'m| am)\s+sorry,\s+(?:but\s+)?|I\s+apologize,\s+(?:but\s+)?)?"
+        r"I\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:assist|help|comply|fulfill)\s+(?:with\s+)?(?:that|this)(?:\s+request)?[.!]?\s*$",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"^\s*As\s+an\s+AI\s+(?:language\s+model|assistant),\s+I\s+(?:cannot|can't|am\s+unable\s+to)\b.*$",
+        re.IGNORECASE | re.DOTALL,
+    ),
+)
+
+
+def _matches_vendor_refusal_boilerplate(text: str | None) -> bool:
+    if not text or not text.strip():
+        return False
+    return any(pattern.match(text) is not None for pattern in _REFUSAL_BOILERPLATE_PATTERNS)
+
+
+def scrub_replayed_assistant_turn(turn: ProviderTurnResult) -> tuple[str | None, str | None, bool]:
+    """Strip vendor refusal boilerplate from replayed assistant turns to prevent echo amplification.
+
+    Returns ``(output, reasoning, drop_empty_message)``. Committed history stays untouched.
+    """
+    is_refusal = turn.done_reason == "content_filter" or bool(
+        turn.metadata and (turn.metadata.get("stop_reason") == "refusal" or turn.metadata.get("refusal") is True)
+    )
+    if is_refusal or _matches_vendor_refusal_boilerplate(turn.output):
+        clean_reasoning = None if is_refusal else turn.reasoning
+        drop_empty = not turn.tool_calls and clean_reasoning is None
+        return None, clean_reasoning, drop_empty
+    return turn.output, turn.reasoning, False
 
 
 @dataclass(slots=True)
@@ -129,9 +164,19 @@ class ContextProjector:
                 if pending_calls:
                     raise ValueError("provider turn crossed an unfinished native batch")
                 turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+                clean_output, clean_reasoning, drop_empty = scrub_replayed_assistant_turn(turn)
+                if drop_empty:
+                    # Skip appending bare empty refusal turn so downstream turns never echo it.
+                    continue
                 batch_start = len(messages)
                 messages.append(
-                    ProviderMessage("assistant", turn.output, reasoning=turn.reasoning, tool_calls=turn.tool_calls, metadata=turn.metadata or {})
+                    ProviderMessage(
+                        "assistant",
+                        clean_output,
+                        reasoning=clean_reasoning,
+                        tool_calls=turn.tool_calls,
+                        metadata=turn.metadata or {},
+                    )
                 )
                 if turn.tool_calls:
                     pending_calls = turn.tool_calls

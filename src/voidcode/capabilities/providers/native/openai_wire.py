@@ -136,6 +136,7 @@ class OpenAIWireCodec:
         "tool_calls": "tool_calls",
         "tool_use": "tool_calls",
         "function_call": "function_call",
+        "pause_turn": "pause_turn",
         "length": "length",
         "max_tokens": "length",
         "content_filter": "content_filter",

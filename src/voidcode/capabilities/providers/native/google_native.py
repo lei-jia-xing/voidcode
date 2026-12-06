@@ -382,7 +382,13 @@ class GoogleGenAIProvider:
             else []
         )
         tools = [types.Tool(function_declarations=declarations)] if declarations else None
-        max_output_tokens = metadata.max_output_tokens if metadata is not None else None
+        catalog_cap = metadata.max_output_tokens if metadata is not None else None
+        if request.max_output_tokens is not None and catalog_cap is not None:
+            max_output_tokens: int | None = min(catalog_cap, request.max_output_tokens)
+        elif request.max_output_tokens is not None:
+            max_output_tokens = request.max_output_tokens
+        else:
+            max_output_tokens = catalog_cap
         # ``{session_id}`` placeholders resolve per request from the request's own
         # mapping; the client that carries them is reused across conversations.
         session_id = request.metadata.get("session_id")

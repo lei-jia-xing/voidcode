@@ -546,6 +546,36 @@ def allocate_tool_text_budget(
     )
 
 
+MIN_FITTED_OUTPUT_TOKENS = 1024
+OUTPUT_FIT_HEADWAY_TOKENS = 64
+
+
+def fit_output_tokens_to_context_window(
+    *,
+    limits: ModelContextLimits | None,
+    prompt_tokens_estimate: int | None,
+    requested_max_tokens: int | None = None,
+) -> int | None:
+    """Clamp requested output cap to remaining context window room minus safety headway.
+
+    Returns ``requested_max_tokens`` unchanged when inputs are unknown or the requested cap
+    already fits; otherwise shrinks down toward the remaining room (floored at
+    ``MIN_FITTED_OUTPUT_TOKENS``) so prompt + max_output_tokens stays within the window.
+    """
+    if requested_max_tokens is not None and (type(requested_max_tokens) is not int or requested_max_tokens <= 0):
+        raise ValueError("requested_max_tokens must be a positive integer or None")
+    if limits is None or prompt_tokens_estimate is None or type(prompt_tokens_estimate) is not int or prompt_tokens_estimate <= 0:
+        return requested_max_tokens
+    requested = requested_max_tokens if requested_max_tokens is not None else limits.max_output_tokens
+    window = limits.context_window
+    if requested is None or requested <= 0 or window is None or window <= 0:
+        return requested_max_tokens
+    room = window - prompt_tokens_estimate - OUTPUT_FIT_HEADWAY_TOKENS
+    if room >= requested:
+        return requested_max_tokens
+    return max(MIN_FITTED_OUTPUT_TOKENS, room)
+
+
 def canonical_path(workspace: Path, path: str) -> str:
     """Preserve a resource URI; resolve a filesystem path absolutely against ``workspace``.
 

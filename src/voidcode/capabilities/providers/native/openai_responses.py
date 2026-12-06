@@ -278,7 +278,7 @@ def build_responses_payload(
         payload["reasoning"] = reasoning
     if preserve_reasoning:
         payload["include"] = ["reasoning.encrypted_content"]
-    max_output_tokens = request.metadata.get("max_output_tokens")
+    max_output_tokens = request.max_output_tokens if request.max_output_tokens is not None else request.metadata.get("max_output_tokens")
     if isinstance(max_output_tokens, int) and not isinstance(max_output_tokens, bool) and max_output_tokens > 0:
         payload["max_output_tokens"] = max_output_tokens
     extra_headers = resolve_extra_request_headers(extra_request_headers, session_id(request))
@@ -346,6 +346,10 @@ def _done_reason(payload: Mapping[str, object], *, has_tool_calls: bool) -> Prov
             return "length"
         if reason == "content_filter":
             return "content_filter"
+        if reason == "pause_turn":
+            return "pause_turn"
+    if status == "paused":
+        return "pause_turn"
     return "unknown"
 
 

@@ -85,37 +85,67 @@ class TurnPolicyMixin(TurnTerminalMixin):
         )
         return None if pending is None else pending.event
 
+    def _is_concurrent_readonly_call(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        *,
+        scope: frozenset[str] | set[str] | tuple[str, ...] | None,
+        effective_read_only: bool,
+    ) -> bool:
+        if scope is not None and call.tool_name not in scope:
+            return False
+        if execution.cursor.deferred_origin_tools is not None and call.tool_name not in execution.cursor.deferred_origin_tools:
+            return False
+        effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
+        if effective is None:
+            return False
+        definition = effective.definition
+        if not frozenset(definition.effects).issubset({ToolEffect.READ}):
+            return False
+        if call.tool_name in snapshot.native_tools:
+            return False
+        if self._host.denial(call, definition, read_only=effective_read_only) is not None:
+            return False
+        if self._host.gate_denial(execution, snapshot, call, readonly=effective_read_only) is not None:
+            return False
+        if self._host.needs_approval(definition) and not self._host.has_approval_policy(
+            execution.session.session_id,
+            call.tool_name,
+            call.arguments,
+            definition_digest=effective.digest,
+            target_id=effective.target_id,
+        ):
+            return False
+        return True
+
+    def _concurrent_readonly_prefix(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        calls: Sequence[ToolCall],
+    ) -> tuple[ToolCall, ...]:
+        """Return the contiguous leading prefix of approval-free ``READ`` calls before any barrier."""
+        scope = execution.session.tool_allowlist
+        effective_read_only = self._host.session_read_only(execution.session.session_id) or execution.cursor.deferred_origin_readonly is True
+        prefix: list[ToolCall] = []
+        for call in calls:
+            if not self._is_concurrent_readonly_call(
+                execution,
+                snapshot,
+                call,
+                scope=scope,
+                effective_read_only=effective_read_only,
+            ):
+                break
+            prefix.append(call)
+        return tuple(prefix)
+
     def _can_run_concurrent_readonly(
         self,
         execution: _Execution,
         snapshot: TurnExecutionSnapshot,
         calls: Sequence[ToolCall],
     ) -> bool:
-        scope = execution.session.tool_allowlist
-        effective_read_only = self._host.session_read_only(execution.session.session_id) or execution.cursor.deferred_origin_readonly is True
-        for call in calls:
-            if scope is not None and call.tool_name not in scope:
-                return False
-            if execution.cursor.deferred_origin_tools is not None and call.tool_name not in execution.cursor.deferred_origin_tools:
-                return False
-            effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
-            if effective is None:
-                return False
-            definition = effective.definition
-            if not frozenset(definition.effects).issubset({ToolEffect.READ}):
-                return False
-            if call.tool_name in snapshot.native_tools:
-                return False
-            if self._host.denial(call, definition, read_only=effective_read_only) is not None:
-                return False
-            if self._host.gate_denial(execution, snapshot, call, readonly=effective_read_only) is not None:
-                return False
-            if self._host.needs_approval(definition) and not self._host.has_approval_policy(
-                execution.session.session_id,
-                call.tool_name,
-                call.arguments,
-                definition_digest=effective.digest,
-                target_id=effective.target_id,
-            ):
-                return False
-        return True
+        return len(self._concurrent_readonly_prefix(execution, snapshot, calls)) == len(calls)

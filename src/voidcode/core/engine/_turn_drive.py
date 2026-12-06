@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from uuid import uuid4
 
@@ -9,13 +10,17 @@ from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call
 from ...sdk.provider import ProviderExecutionError, ProviderTurnRequest
 from ...sdk.tools import ToolFailure
+from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
 from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionStatus
+from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
 from ._provider_turn import TurnStreamMixin
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult
 from ._turn_policy import ToolApprovalAction, ToolApprovalState, TurnPolicyMixin, decide_tool_approval
 from .governance import request_window, tool_schema_characters
+
+MAX_PAUSED_TURN_CONTINUATIONS = 4
 
 
 class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
@@ -144,12 +149,26 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     # budget they set (even a zero cap) or cancellation they raise is
                     # already durable when the admission checks below read it.
                     self._host.settle_unsettled_dispatches(execution)
+                    guard = execution.loop_guard
+                    if not isinstance(guard, ToolCallLoopGuard):
+                        guard = ToolCallLoopGuard()
+                        execution.loop_guard = guard
+                    completed_batch = last_completed_native_batch(execution.events)
+                    if completed_batch is not None and completed_batch[0] != execution.last_guarded_batch_sequence:
+                        b_seq, b_calls, b_results, b_interrupted = completed_batch
+                        execution.last_guarded_batch_sequence = b_seq
+                        guard_action = guard.record_batch(b_calls, b_results, interrupted_count=b_interrupted)
+                        if guard_action is not None:
+                            if guard_action.kind == "abort":
+                                return self.fail(execution, guard_action.message)
+                            execution.ephemeral_steering.append(guard_action.message)
                     try:
                         visible_tools = self._host.visible_tools(execution, dispatch_snapshot, refresh=True)
+                        schema_chars = tool_schema_characters(visible_tools)
                         messages = self._host.project_messages(
                             execution,
                             model=model,
-                            tool_schema_characters=tool_schema_characters(visible_tools),
+                            tool_schema_characters=schema_chars,
                         )
                     except ValueError as exc:
                         return self.fail(execution, str(exc))
@@ -157,6 +176,22 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         # Critical context/admission failure: the run finishes durably
                         # failed before any intent is committed or provider is billed.
                         return self.fail(execution, f"context assembly failed: {type(exc).__name__}: {exc}")
+
+                    limits = dispatch_snapshot.plugin_runtime.provider_model_limits(provider_name, model_name)
+                    allocation = execution.projection_allocation
+                    prompt_tokens_est: int | None = None
+                    if (
+                        allocation is not None
+                        and allocation.rate_tokens_per_char is not None
+                        and allocation.rate_tokens_per_char > 0
+                        and not any(m.images for m in messages)
+                    ):
+                        wire_chars = sum(len(m.content or "") + len(m.reasoning or "") for m in messages) + schema_chars
+                        prompt_tokens_est = max(1, math.ceil(wire_chars * allocation.rate_tokens_per_char))
+                    fitted_max_output = fit_output_tokens_to_context_window(
+                        limits=limits,
+                        prompt_tokens_estimate=prompt_tokens_est,
+                    )
 
                     effective_abort = session_abort or default_abort
                     request = ProviderTurnRequest(
@@ -167,6 +202,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         model_name=model_name,
                         reasoning_effort=dispatch_snapshot.config.reasoning_effort,
                         abort_signal=effective_abort,
+                        max_output_tokens=fitted_max_output,
                     )
 
                     dispatch_id = uuid4().hex
@@ -300,7 +336,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
 
                     ids = [call.tool_call_id for call in turn.tool_calls]
                     has_duplicate_or_missing_ids = any(not identity for identity in ids) or len(ids) != len(set(ids))
-                    invalid_done_reason = turn.done_reason not in {"stop", "tool_calls", "completed"}
+                    invalid_done_reason = turn.done_reason not in {"stop", "tool_calls", "completed", "pause_turn"}
 
                     model_turn_payload: dict[str, object] = {
                         "result": encode_provider_result(turn),
@@ -353,6 +389,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         # A native batch starts at its first member, and the checkpoint
                         # references this exact appended turn in the same transaction:
                         # a crash can never leave a batch event without its checkpoint ref.
+                        execution.paused_turn_continuations = 0
                         cursor.next_call = 0
                         self._host.commit(
                             execution,
@@ -361,7 +398,27 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                             EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
                             checkpoint_bindings=(("batch_sequence", EventType.MODEL_TURN),),
                         )
+                    elif turn.done_reason == "pause_turn":
+                        execution.paused_turn_continuations += 1
+                        if execution.paused_turn_continuations > MAX_PAUSED_TURN_CONTINUATIONS:
+                            self._host.commit(
+                                execution,
+                                SessionStatus.FAILED,
+                                CheckpointKind.TERMINAL,
+                                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
+                                completed_continuation_id=execution.cursor.continuation_id,
+                                completed_continuation_status=ContinuationStatus.FAILED,
+                            )
+                            return self.fail(execution, "provider exceeded pause_turn continuation limit")
+                        self._host.commit(
+                            execution,
+                            SessionStatus.RUNNING,
+                            CheckpointKind.READY,
+                            EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
+                        )
+                        continue
                     else:
+                        execution.paused_turn_continuations = 0
                         self._host.commit(
                             execution,
                             SessionStatus.COMPLETED,
@@ -397,12 +454,13 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             if cursor.deferred_sequence is None and cursor.intent_sequence is None and cursor.batch_sequence is not None:
                 batch_turn = decode_provider_result(wire_object(batch.payload["result"], "model turn"))
                 remaining_calls = batch_turn.tool_calls[cursor.next_call :]
-                if len(remaining_calls) > 1 and self._can_run_concurrent_readonly(execution, snapshot, remaining_calls):
-                    bindings = tuple(self._host.catalog_tool(execution, snapshot, c.tool_name) for c in remaining_calls)
+                readonly_prefix = self._concurrent_readonly_prefix(execution, snapshot, remaining_calls)
+                if len(readonly_prefix) > 1:
+                    bindings = tuple(self._host.catalog_tool(execution, snapshot, c.tool_name) for c in readonly_prefix)
                     assert all(binding is not None for binding in bindings)
                     stopped = self._host.invoke_readonly_batch(
                         execution,
-                        remaining_calls,
+                        readonly_prefix,
                         tuple(binding for binding in bindings if binding is not None),
                     )
                     if stopped is not None:

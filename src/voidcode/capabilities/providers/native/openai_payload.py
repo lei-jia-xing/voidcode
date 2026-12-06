@@ -204,7 +204,10 @@ def build_payload(
         payload["tools"] = build_tools(request, provider_name=provider_name, model_name=model_name)
         if not rule.requires_reasoning_content_for_tool_calls:
             payload["tool_choice"] = "auto"
-    if rule.sends_output_cap_by_default:
+    if request.max_output_tokens is not None:
+        base_cap = output_cap(metadata) if rule.sends_output_cap_by_default else request.max_output_tokens
+        payload[rule.max_tokens_field_or_default()] = min(base_cap, request.max_output_tokens)
+    elif rule.sends_output_cap_by_default:
         # OMP sends no output cap unless the caller asks for one; the kimi
         # family is the one exception, and it sends the model's own maximum
         # (``resolveOpenAIOutputTokenParam``, openai-shared.ts:630-647).

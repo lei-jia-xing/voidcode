@@ -102,6 +102,12 @@ class _Execution:
     #: park-commit site with a typed ToolFailure and continue. Ephemeral:
     #: never checkpointed, re-declared by every run/resume entry.
     interaction: Literal["interactive", "unattended"] | None = None
+    #: Ephemeral single-drive continuation counter for non-terminal ``pause_turn`` responses.
+    paused_turn_continuations: int = 0
+    #: Sequence of the newest completed native batch already inspected by ``ToolCallLoopGuard``.
+    last_guarded_batch_sequence: int | None = None
+    #: Ephemeral in-memory consecutive failing-call streak tracker (never persisted).
+    loop_guard: object | None = None
 
 
 def committed_event(execution: _Execution, sequence: int, kind: str) -> StoredEvent:
