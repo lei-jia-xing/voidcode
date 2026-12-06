@@ -92,7 +92,10 @@ def decode_tool_call(payload: Mapping[str, object]) -> ToolCall:
 
 
 def encode_tool_definition(definition: ToolDefinition | Mapping[str, object]) -> dict[str, object]:
-    return _encode(definition)
+    payload = _encode(definition)
+    if payload.get("approval_preview") is None:
+        payload.pop("approval_preview", None)
+    return payload
 
 
 def decode_tool_definition(payload: Mapping[str, object]) -> ToolDefinition:

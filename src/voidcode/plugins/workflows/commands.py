@@ -297,7 +297,7 @@ class WorkflowPauseCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInpu
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.pause",
         description="Park a workflow driver; running children keep running.",
-        entry=SlashEntry(argument="run_id", hint=""),
+        entry=None,
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
@@ -336,7 +336,7 @@ class WorkflowResumeCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInp
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.resume",
         description="Resume a paused or parked run with the same script, input, and node keys.",
-        entry=SlashEntry(argument="run_id", hint=""),
+        entry=None,
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,
@@ -395,7 +395,7 @@ class WorkflowCancelCommand(PydanticCommand[_WorkflowRunIdArgs], _WorkflowRunInp
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.cancel",
         description="Stop a workflow driver and every child it owns; no new node is accepted afterward.",
-        entry=SlashEntry(argument="run_id", hint=""),
+        entry=None,
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
         retry_state_conflict=True,

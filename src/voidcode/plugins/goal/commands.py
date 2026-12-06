@@ -385,7 +385,7 @@ class GoalPauseCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.pause",
-        entry=SlashEntry(hint=""),
+        entry=None,
         description="Pause the active goal.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
@@ -434,7 +434,7 @@ class GoalResumeCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.resume",
-        entry=SlashEntry(hint=""),
+        entry=None,
         description="Resume paused, blocked, or limited goal.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
@@ -512,7 +512,7 @@ class GoalClearCommand(PydanticCommand[_GoalActionArgs]):
 
     definition = CommandDefinition(
         name="goal.clear",
-        entry=SlashEntry(hint=""),
+        entry=None,
         description="Clear current goal.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,

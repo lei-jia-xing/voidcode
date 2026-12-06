@@ -146,8 +146,9 @@ def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import FormViewData
 
-    for command_type in (WorkflowStatusCommand, WorkflowPauseCommand, WorkflowResumeCommand, WorkflowCancelCommand):
-        assert command_type.definition.entry == SlashEntry(argument="run_id", hint="")
+    assert WorkflowStatusCommand.definition.entry == SlashEntry(argument="run_id", hint="")
+    for command_type in (WorkflowPauseCommand, WorkflowResumeCommand, WorkflowCancelCommand):
+        assert command_type.definition.entry is None
 
     runs = {
         status: WorkflowRun(

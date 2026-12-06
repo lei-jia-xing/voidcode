@@ -17,6 +17,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    ApprovalPreviewSpec,
     ConfirmedStop,
     PydanticTool,
     TextOutput,
@@ -153,6 +154,11 @@ class WriteTool(PydanticTool[_WriteArgs]):
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path",),
         replay_policy="never",
+        approval_preview=ApprovalPreviewSpec(
+            path_key="path",
+            before_key=None,
+            after_key="content",
+        ),
     )
 
     @expected_failures

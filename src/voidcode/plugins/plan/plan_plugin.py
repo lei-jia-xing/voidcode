@@ -85,6 +85,7 @@ class PlanStatusCommand(PydanticCommand[NoArguments]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan.status",
+        entry=None,
         description="Show whether plan mode is active.",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,

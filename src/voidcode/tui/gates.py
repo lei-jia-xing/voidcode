@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from voidcode.sdk.ask import AskRequest
 from voidcode.sdk.codec import decode_tool_call
 from voidcode.sdk.commands import ConfirmationRequest
-from voidcode.sdk.tools import ToolCall
+from voidcode.sdk.tools import ApprovalDiffPreview, ToolCall
 from voidcode.sdk.views import ConfirmationViewData, parse_view_data
 
 
@@ -26,6 +26,7 @@ class ApprovalGate:
     request_id: str
     run_id: str
     revision_id: str = ""
+    preview: ApprovalDiffPreview | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.call, ToolCall):
@@ -251,7 +252,8 @@ def approval_gate_from_payload(payload: Mapping[str, object], *, run_id: str, re
     if not isinstance(raw_call, Mapping):
         raise ValueError("approval payload requires a call object")
     call = decode_tool_call(raw_call)
-    return ApprovalGate(call=call, request_id=request_id, run_id=run_id, revision_id=revision_id)
+    preview = ApprovalDiffPreview.from_payload(payload.get("approval_preview"))
+    return ApprovalGate(call=call, request_id=request_id, run_id=run_id, revision_id=revision_id, preview=preview)
 
 
 def pending_gates(state: GateState) -> tuple[PendingGate, ...]:

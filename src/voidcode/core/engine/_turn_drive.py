@@ -9,7 +9,7 @@ from uuid import uuid4
 from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call
 from ...sdk.provider import ProviderExecutionError, ProviderTurnRequest
-from ...sdk.tools import ToolFailure
+from ...sdk.tools import ToolFailure, extract_diff_preview
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
@@ -555,6 +555,10 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     "definition_digest": effective.digest,
                     "target_id": effective.target_id,
                 }
+                if definition.approval_preview is not None:
+                    preview = extract_diff_preview(call.arguments, spec=definition.approval_preview)
+                    if preview is not None:
+                        payload["approval_preview"] = preview.as_payload()
                 if call.tool_name in snapshot.native_tools:
                     # Pin the exact candidate this approval is about, before the user is asked:
                     # admission imports nothing, and after approval the already-pinned artifact

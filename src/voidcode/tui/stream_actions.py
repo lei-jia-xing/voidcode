@@ -7,7 +7,6 @@ terminal_app.py and owns composition, not these responsibilities.
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING
 
 from voidcode.sdk.tools import (
@@ -20,7 +19,6 @@ from voidcode.sdk.transcript import (
 from . import events
 from .artifact_viewer import (
     InteractiveArtifactViewer,
-    artifact_sources,
 )
 from .formatting import NoticeTone
 from .rendering import run_notice_rows
@@ -36,75 +34,35 @@ class StreamActions:
         self.composer._push_history(prompt)
 
     def _record_model_turn(self: CoreTuiApp, input_tokens: int | None, output_tokens: int | None) -> None:
-        if input_tokens is not None:
-            self.latest_input_tokens = input_tokens
-            self.cumulative_input_tokens += input_tokens
-        else:
-            self.latest_input_tokens = None
-        if output_tokens is not None:
-            self.cumulative_output_tokens += output_tokens
+        self._stream_controller.record_model_turn(input_tokens, output_tokens)
 
     def _record_tool_artifact(self: CoreTuiApp, target: TranscriptTool | ToolResult) -> None:
-        if isinstance(target, TranscriptTool):
-            tool_name = target.call.tool_name or "tool"
-            result = target.result
-        else:
-            tool_name = target.tool_name or "tool"
-            result = target
-        sources = artifact_sources(result)
-        if sources:
-            self._latest_tool_artifacts = (tool_name, sources)
+        self._stream_controller.record_tool_artifact(target)
 
     def _mark_run_active(self: CoreTuiApp) -> None:
-        if not self._run_active or self._run_started_at is None:
-            self._run_started_at = time.monotonic()
-        self._run_active = True
+        self._stream_controller.mark_run_active()
 
     def _mark_run_inactive(self: CoreTuiApp) -> None:
-        self._run_active = False
-        if not self._active_tools:
-            self._run_started_at = None
+        self._stream_controller.mark_run_inactive()
 
     def _mark_command_active(self: CoreTuiApp) -> None:
-        self._commands_in_flight += 1
+        self._stream_controller.mark_command_active()
 
     def _mark_command_finished(self: CoreTuiApp) -> None:
-        self._commands_in_flight = max(0, self._commands_in_flight - 1)
-        if not self._commands_in_flight and not self._run_active:
-            self._cancel_pending = False
+        self._stream_controller.mark_command_finished()
 
     def _render_run_notice(self: CoreTuiApp, status: str, detail: object, rows: list[str], *, stop_cause: object = None) -> None:
         rows.extend(run_notice_rows(status, detail, self.styles, stop_cause=stop_cause))
 
     def _settle_stream(self: CoreTuiApp, dispatch_id: str | None = None) -> None:
         """Drop the live buffer the committed turn replaces; the rows settle, never replay."""
-        if dispatch_id:
-            self._stream_buffers.pop(dispatch_id, None)
-            self._stream_reasoning.pop(dispatch_id, None)
-            if self._stream_dispatch == dispatch_id:
-                self._stream_dispatch = None
-        else:
-            self._stream_buffers.clear()
-            self._stream_reasoning.clear()
-            self._stream_dispatch = None
+        self._stream_controller.settle_stream(dispatch_id)
 
     def _clear_run_tools(self: CoreTuiApp, session_id: str, run_id: str | None = None) -> None:
-        to_remove = [
-            inv_id
-            for inv_id, tool in self._active_tools.items()
-            if tool.session_id == session_id and (run_id is None or tool.run_id is None or tool.run_id == run_id)
-        ]
-        for inv_id in to_remove:
-            self._active_tools.pop(inv_id, None)
+        self._stream_controller.clear_run_tools(session_id, run_id)
 
     def _clear_stream(self: CoreTuiApp) -> None:
-        self._stream_buffers.clear()
-        self._stream_reasoning.clear()
-        self._stream_dispatch = None
-        if not self._active_tools:
-            self._mark_run_inactive()
-        self._cancel_pending = False
-        self.status_line = ""
+        self._stream_controller.clear_stream()
 
     def _close_live_input(self: CoreTuiApp) -> None:
         """Stop polling; the open overlay (if any) is the caller's to clear."""

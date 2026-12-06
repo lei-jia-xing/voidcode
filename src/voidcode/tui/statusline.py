@@ -133,12 +133,45 @@ def _render_segment(
     return None
 
 
+def _shrink_elastic_segment(
+    name: str,
+    rendered: str,
+    *,
+    snap: StatuslineSnapshot,
+    styles: Styles,
+    workspace_full: str,
+    room: int,
+) -> str | None:
+    """Try elastically compacting a segment before dropping it on narrow terminals."""
+    model = snap.upgrade.model if snap.upgrade is not None else None
+    if name == "workspace" and workspace_full and room >= 8 and visible_width(rendered) > room:
+        return styles.fg("statusline_muted", crop_row_right(workspace_full, room))
+    if name == "model" and model is not None:
+        full_text = model_segment(model)
+        if "/" in full_text:
+            short_model = full_text.split("/", 1)[1]
+            if visible_width(short_model) < visible_width(full_text):
+                return styles.fg("statusline", short_model)
+    if name == "context" and snap.latest_input_tokens is not None:
+        compact_ctx = f"{snap.latest_input_tokens // 1000}k" if snap.latest_input_tokens >= 1000 else f"{snap.latest_input_tokens}"
+        window = model.context_window if model is not None else None
+        slot = "statusline_muted"
+        if window is not None and window > 0:
+            ratio = snap.latest_input_tokens / window
+            slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
+        candidate = styles.fg(slot, compact_ctx)
+        if visible_width(candidate) < visible_width(rendered):
+            return candidate
+    return None
+
+
 def _fit_segments(
     items: list[tuple[str, str, int]],
     *,
     separator: str,
     width: int,
     workspace_full: str,
+    snap: StatuslineSnapshot,
     styles: Styles,
 ) -> str:
     sep = styles.fg("statusline_muted", separator)
@@ -152,19 +185,34 @@ def _fit_segments(
     if visible_width(joined) <= width:
         return joined
 
-    # Drop highest priority items one by one, cropping workspace once if present.
-    cropped_ws = False
-    while len(active) > 1 and visible_width(join_text(active)) > width:
+    compacted: set[str] = set()
+    while visible_width(join_text(active)) > width:
         highest = max(active, key=lambda entry: entry[2])
-        if highest[0] == "workspace" and not cropped_ws and workspace_full:
-            cropped_ws = True
-            other_w = sum(visible_width(item[1]) for item in active if item[0] != "workspace") + sep_w * max(0, len(active) - 1)
+        target: tuple[str, str, int] | None = None
+        if highest[0] in ("workspace", "context", "model") and highest[0] not in compacted:
+            target = highest
+        elif highest[2] < 20 and "context" not in compacted and any(entry[0] == "context" for entry in active):
+            target = next(entry for entry in active if entry[0] == "context")
+        elif len(active) <= 2 and highest[2] <= 10 and "model" not in compacted and any(entry[0] == "model" for entry in active):
+            target = next(entry for entry in active if entry[0] == "model")
+        if target is not None:
+            seg_name = target[0]
+            other_w = sum(visible_width(item[1]) for item in active if item[0] != seg_name) + sep_w * max(0, len(active) - 1)
             room = width - other_w
-            if room >= 8:
-                ws_text = styles.fg("statusline_muted", crop_row_right(workspace_full, room))
-                active = [(n, ws_text if n == "workspace" else r, p) for n, r, p in active]
-                if visible_width(join_text(active)) <= width:
-                    break
+            smaller = _shrink_elastic_segment(
+                seg_name,
+                target[1],
+                snap=snap,
+                styles=styles,
+                workspace_full=workspace_full,
+                room=room,
+            )
+            compacted.add(seg_name)
+            if smaller is not None and visible_width(smaller) < visible_width(target[1]):
+                active = [(n, smaller if n == seg_name else r, p) for n, r, p in active]
+                continue
+        if len(active) <= 1:
+            break
         active.remove(highest)
     return clamp_row(join_text(active), width)
 
@@ -228,5 +276,6 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
         separator=snap.chrome.statusline_separator,
         width=width,
         workspace_full=workspace,
+        snap=snap,
         styles=styles,
     )

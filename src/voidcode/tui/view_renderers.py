@@ -8,6 +8,7 @@ import re
 from collections.abc import Sequence
 
 from rich.markdown import Markdown
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
@@ -40,7 +41,7 @@ from voidcode.sdk.views import (
 
 from .formatting import tone_prefix, tone_slot
 from .styles import Styles, render_icon, resolve_component
-from .term import escape_terminal_controls, render_lines
+from .term import escape_terminal_controls, render_lines, visible_width
 
 
 def _styles_arg(styles: Styles | None) -> Styles:
@@ -279,6 +280,123 @@ def _bounded_line_number(number: int | None, width: int) -> str:
     return text.rjust(width)
 
 
+_WORD_TOKENS_RE = re.compile(r"\S+|\s+")
+
+
+def _append_word_diff_line(
+    target: Text,
+    *,
+    prefix: str,
+    tokens: list[str],
+    emphasized_ranges: set[int],
+    base_style: Style,
+    emph_style: Style,
+) -> None:
+    if not emphasized_ranges:
+        target.append(prefix + escape_terminal_controls("".join(tokens)), style=base_style)
+        return
+    target.append(prefix, style=base_style)
+    for idx, token in enumerate(tokens):
+        clean = escape_terminal_controls(token)
+        target.append(clean, style=emph_style if idx in emphasized_ranges else base_style)
+
+
+def _append_unified_diff(
+    target: Text,
+    diff_lines: Sequence[str],
+    *,
+    styles: Styles,
+    context_style: Style,
+) -> None:
+    """Append hunk/line-numbered diff rows with word-level emphasis on paired changes."""
+    layout = _diff_line_layout(diff_lines)
+    removed_base = styles.style("diff_removed")
+    added_base = styles.style("diff_added")
+    removed_emph = styles.style("diff_removed", bold=True, underline=True)
+    added_emph = styles.style("diff_added", bold=True, underline=True)
+    lineno_style = styles.style("diff_lineno")
+    hunk_style = styles.style("diff_hunk")
+
+    idx = 0
+    total = len(diff_lines)
+    while idx < total:
+        gutter, kind = layout[idx]
+        line = diff_lines[idx]
+        if kind == "removed":
+            rem_end = idx
+            while rem_end < total and layout[rem_end][1] == "removed":
+                rem_end += 1
+            add_start = rem_end
+            add_end = add_start
+            while add_end < total and layout[add_end][1] == "added":
+                add_end += 1
+            rem_count = rem_end - idx
+            add_count = add_end - add_start
+            if rem_count > 0 and rem_count == add_count:
+                paired_added_tokens: list[tuple[list[str], set[int]]] = []
+                for offset in range(rem_count):
+                    old_raw = diff_lines[idx + offset][1:]
+                    new_raw = diff_lines[add_start + offset][1:]
+                    old_toks = _WORD_TOKENS_RE.findall(old_raw)
+                    new_toks = _WORD_TOKENS_RE.findall(new_raw)
+                    matcher = difflib.SequenceMatcher(None, old_toks, new_toks)
+                    old_hi: set[int] = set()
+                    new_hi: set[int] = set()
+                    has_equal = False
+                    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+                        if tag == "equal":
+                            has_equal = True
+                        if tag in ("replace", "delete"):
+                            old_hi.update(range(i1, i2))
+                        if tag in ("replace", "insert"):
+                            new_hi.update(range(j1, j2))
+                    if not has_equal:
+                        old_hi.clear()
+                        new_hi.clear()
+                    rem_gutter = layout[idx + offset][0]
+                    target.append("\n")
+                    if rem_gutter:
+                        target.append(rem_gutter, style=lineno_style)
+                    _append_word_diff_line(
+                        target,
+                        prefix="-",
+                        tokens=old_toks,
+                        emphasized_ranges=old_hi,
+                        base_style=removed_base,
+                        emph_style=removed_emph,
+                    )
+                    paired_added_tokens.append((new_toks, new_hi))
+                for offset, (new_toks, new_hi) in enumerate(paired_added_tokens):
+                    add_gutter = layout[add_start + offset][0]
+                    target.append("\n")
+                    if add_gutter:
+                        target.append(add_gutter, style=lineno_style)
+                    _append_word_diff_line(
+                        target,
+                        prefix="+",
+                        tokens=new_toks,
+                        emphasized_ranges=new_hi,
+                        base_style=added_base,
+                        emph_style=added_emph,
+                    )
+                idx = add_end
+                continue
+
+        target.append("\n")
+        if gutter:
+            target.append(gutter, style=lineno_style)
+        clean = escape_terminal_controls(line)
+        if kind == "added":
+            target.append(clean, style=added_base)
+        elif kind == "removed":
+            target.append(clean, style=removed_base)
+        elif kind == "hunk":
+            target.append(clean, style=hunk_style)
+        else:
+            target.append(clean, style=context_style)
+        idx += 1
+
+
 def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list[str] | None:
     """Single-file edit semantics as a diff card, or None without complete shape.
 
@@ -306,20 +424,7 @@ def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list
         return None
     card = Text()
     card.append(f"Diff: {escape_terminal_controls(path)} (+{additions} -{deletions})", style=styles.style("text", bold=True))
-    diff_lines = diff_text.splitlines()
-    for (gutter, kind), line in zip(_diff_line_layout(diff_lines), diff_lines, strict=True):
-        card.append("\n")
-        if gutter:
-            card.append(gutter, style=styles.style("diff_lineno"))
-        clean = escape_terminal_controls(line)
-        if kind == "added":
-            card.append(clean, style=styles.style("diff_added"))
-        elif kind == "removed":
-            card.append(clean, style=styles.style("diff_removed"))
-        elif kind == "hunk":
-            card.append(clean, style=styles.style("diff_hunk"))
-        else:
-            card.append(clean, style=styles.style("diff_context"))
+    _append_unified_diff(card, diff_text.splitlines(), styles=styles, context_style=styles.style("diff_context"))
     return render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
 
 
@@ -444,19 +549,12 @@ def render_diff(data: DiffViewData, width: int, styles: Styles | None = None) ->
     diff_text = Text()
     heading = f"Diff: {escape_terminal_controls(str(data.path))}" if data.path else "Diff"
     diff_text.append(heading, style=resolved.style(tone_slot or "title", color=fg, background=bg, bold=True))
-    for (gutter, kind), line in zip(_diff_line_layout(diff_lines), diff_lines, strict=True):
-        diff_text.append("\n")
-        if gutter:
-            diff_text.append(gutter, style=resolved.style("diff_lineno"))
-        clean = escape_terminal_controls(line)
-        if kind == "added":
-            diff_text.append(clean, style=resolved.style("diff_added"))
-        elif kind == "removed":
-            diff_text.append(clean, style=resolved.style("diff_removed"))
-        elif kind == "hunk":
-            diff_text.append(clean, style=resolved.style("diff_hunk"))
-        else:
-            diff_text.append(clean, style=resolved.style(tone_slot or "diff_context", color=fg, background=bg))
+    _append_unified_diff(
+        diff_text,
+        diff_lines,
+        styles=resolved,
+        context_style=resolved.style(tone_slot or "diff_context", color=fg, background=bg),
+    )
     return render_lines(diff_text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
@@ -471,14 +569,54 @@ def render_status(data: StatusViewData, width: int, styles: Styles | None = None
     return render_lines(text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
+def fit_table_column_widths(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    max_width: int,
+    min_col_width: int = 6,
+    padding: int = 4,
+) -> list[int] | None:
+    """Allocate priority-ordered column widths so narrow tables never crush lead identifier columns."""
+    ncols = len(headers)
+    if ncols <= 1 or max_width <= 0:
+        return None
+    ideal = [max(visible_width(escape_terminal_controls(h)), 1) for h in headers]
+    for row in rows:
+        for idx, cell in enumerate(row[:ncols]):
+            ideal[idx] = max(ideal[idx], visible_width(escape_terminal_controls(cell)))
+    pad_total = padding * max(0, ncols - 1)
+    if sum(ideal) + pad_total <= max_width:
+        return None
+
+    available = max(ncols * 3, max_width - pad_total)
+    floor = min(min_col_width, max(3, available // ncols))
+    widths = list(ideal)
+    # Shrink rightmost lower-priority columns first while protecting lead columns above floor.
+    while sum(widths) > available:
+        shrinkable = [i for i, w in enumerate(widths) if w > floor]
+        if not shrinkable:
+            widest = max(range(ncols), key=lambda i: (widths[i], i))
+            if widths[widest] <= 3:
+                break
+            widths[widest] -= 1
+            continue
+        target = max(shrinkable, key=lambda i: (widths[i] - floor, i))
+        widths[target] -= 1
+    return widths
+
+
 def render_table(data: TableViewData, width: int, styles: Styles | None = None) -> list[str]:
     resolved = _styles_arg(styles)
     fg, bg, tone_slot = resolve_component(data.style)
+    fitted = fit_table_column_widths(data.columns, data.rows, max_width=width)
     table = Table(show_header=True, box=None, padding=(0, 2), expand=False)
-    for column in data.columns:
+    for idx, column in enumerate(data.columns):
+        col_width = fitted[idx] if fitted is not None and idx < len(fitted) else None
         table.add_column(
             Text(escape_terminal_controls(column)),
             style=resolved.style(tone_slot or "link", color=fg, background=bg, bold=True),
+            max_width=col_width,
             overflow="fold",
         )
     value_style = resolved.style(tone_slot or "text", color=fg, background=bg)

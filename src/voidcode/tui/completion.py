@@ -9,7 +9,7 @@ into app fields and the async/stale/draft/caret contract stays in one place.
 from __future__ import annotations
 
 import queue
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
@@ -131,6 +131,7 @@ class CompletionController:
         ensure_catalog: Callable[[], InputCatalog],
         session_id: str,
         generation: int,
+        local_choices: (Callable[[], Mapping[str, Sequence[tuple[str, str]]]] | Mapping[str, Sequence[tuple[str, str]]] | None) = None,
     ) -> None:
         """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
         if dismissed:
@@ -157,6 +158,14 @@ class CompletionController:
             # report once (no forced retry) and keep the typed draft untouched.
             catalog = ensure_catalog()
         suggestions = catalog.complete(prefix)
+        target_range = (slash_idx, token_end)
+        if not suggestions and any(ch.isspace() for ch in prefix) and not self._composer.value[:slash_idx].strip():
+            resolved_choices = local_choices if local_choices is None or isinstance(local_choices, Mapping) else local_choices()
+            arg_match = catalog.complete_arguments(prefix, local_choices=resolved_choices)
+            if arg_match is not None:
+                suggestions, partial = arg_match
+                arg_start = slash_idx + 1 + len(prefix) - len(partial)
+                target_range = (arg_start, token_end)
         if not suggestions:
             self._close_slash()
             return
@@ -167,7 +176,7 @@ class CompletionController:
         self._composer.set_completion(
             candidates,
             index=candidates.index(selected) if selected in candidates else 0,
-            target_range=(slash_idx, token_end),
+            target_range=target_range,
         )
         self._replacements = {}
         self._composer.completion_descriptions = {suggestion.path: suggestion.detail for suggestion in suggestions}
@@ -269,8 +278,12 @@ class CompletionController:
         if "\n" in prefix:
             return None
         token_end = cursor
-        while token_end < len(text) and (text[token_end].isalnum() or text[token_end] in "_-"):
-            token_end += 1
+        if any(ch.isspace() for ch in prefix):
+            while token_end < len(text) and not text[token_end].isspace():
+                token_end += 1
+        else:
+            while token_end < len(text) and (text[token_end].isalnum() or text[token_end] in "_-"):
+                token_end += 1
         return slash_idx, token_end, prefix
 
     def request_shell_path_completion(

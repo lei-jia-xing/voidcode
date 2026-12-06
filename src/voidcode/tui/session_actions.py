@@ -32,14 +32,12 @@ from voidcode.sdk.views import (
     is_read_only_load,
     parse_view_data,
 )
-from voidcode.tui.gates import (
-    GateState,
-)
 
 from . import catalog, events, operations
 from .artifact_viewer import (
     InteractiveArtifactViewer,
 )
+from .controllers import build_hotkeys_view
 from .formatting import (
     model_segment as _model_segment,
 )
@@ -77,31 +75,9 @@ class SessionActions:
                 self.event_queue.get_nowait()
             except queue.Empty:
                 break
-        if self.session_id:
-            self._session_histories[self.session_id] = self.composer.history
-        self.session_id = session_id
         self._close_live_input()
-        self._overlays.reset_session()
-        self.composer.load_history(self._session_histories.get(session_id, ()))
-        self._pending_images.clear()
-        self._attachment_path = None
-        self._gates = GateState()
-        self._active_tools.clear()
-        self._queued_followups = ()
-        self._followup_withdrawing = False
-        self._live_views = ()
-        self._live_views_error = None
-        self._live_views_inflight = False
-        self._live_views_refresh_at = 0.0
-        self._commands_in_flight = 0
-        self._clear_stream()
-        self.latest_input_tokens = None
-        self.cumulative_input_tokens = 0
-        self.cumulative_output_tokens = 0
-        self._latest_tool_artifacts = None
-        # A new stream is about to start: its first frame reconciles.
-        self._stream_ready = False
-        self.status_line = ""
+        restored_history = self._session_controller.reset_for_switch(session_id, current_history=self.composer.history)
+        self.composer.load_history(restored_history)
         self._maybe_welcome()
         self._start_event_stream()
 
@@ -126,6 +102,16 @@ class SessionActions:
             "CorePermissions",
             lambda: self.event_queue.put(operations.load_permissions(client, session_id=session_id, generation=generation)),
         )
+
+    def _show_hotkeys(self: CoreTuiApp) -> None:
+        """Open the interactive keyboard shortcut palette overlay."""
+        catalog.get(self)
+        view_data = build_hotkeys_view(
+            client_bindings=self._client_key_bindings,
+            shortcut_bindings=self._shortcut_bindings,
+            shortcut_conflicts=self._shortcut_conflicts,
+        )
+        self._overlays.show(InteractiveUiOverlay(view_data, revision_id=catalog.displayed_revision(self), title="Keyboard Shortcuts (/hotkeys)"))
 
     def _revoke_permission(self: CoreTuiApp, rule_id: str) -> None:
         session_id, generation = self.session_id, self._generation

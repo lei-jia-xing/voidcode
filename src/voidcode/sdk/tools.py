@@ -267,6 +267,77 @@ class Change:
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovalPreviewSpec:
+    """Declarative rule extracting a structured diff preview from tool arguments."""
+
+    kind: Literal["diff"] = "diff"
+    path_key: str = "path"
+    before_key: str | None = None
+    after_key: str | None = None
+    batch_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalDiffPreview:
+    """Typed diff preview attached to an approval gate (no tool-name guessing)."""
+
+    path: str
+    before: str
+    after: str
+    kind: Literal["diff"] = "diff"
+
+    def as_payload(self) -> dict[str, object]:
+        return {"kind": self.kind, "path": self.path, "before": self.before, "after": self.after}
+
+    @staticmethod
+    def from_payload(payload: object) -> ApprovalDiffPreview | None:
+        if not isinstance(payload, Mapping) or payload.get("kind") != "diff":
+            return None
+        path = payload.get("path")
+        before = payload.get("before")
+        after = payload.get("after")
+        if not isinstance(path, str) or not path or not isinstance(before, str) or not isinstance(after, str):
+            return None
+        return ApprovalDiffPreview(path=path, before=before, after=after)
+
+
+def extract_diff_preview(
+    arguments: Mapping[str, object],
+    *,
+    spec: ApprovalPreviewSpec | None = None,
+) -> ApprovalDiffPreview | None:
+    """Extract a structured diff preview from declared spec keys or canonical shape (never by tool name)."""
+    path_key = spec.path_key if spec is not None else "path"
+    before_key = spec.before_key if spec is not None else "oldString"
+    after_key = spec.after_key if spec is not None else "newString"
+    batch_key = spec.batch_key if spec is not None else "edits"
+
+    path = arguments.get(path_key)
+    if not isinstance(path, str) or not path:
+        return None
+    if batch_key:
+        edits = arguments.get(batch_key)
+        if isinstance(edits, (list, tuple)) and edits:
+            before_parts: list[str] = []
+            after_parts: list[str] = []
+            for item in edits:
+                if not isinstance(item, Mapping):
+                    return None
+                before_val = "" if before_key is None else item.get(before_key)
+                after_val = "" if after_key is None else item.get(after_key)
+                if not isinstance(before_val, str) or not isinstance(after_val, str):
+                    return None
+                before_parts.append(before_val)
+                after_parts.append(after_val)
+            return ApprovalDiffPreview(path=path, before="\n".join(before_parts), after="\n".join(after_parts))
+    before_val = "" if before_key is None else arguments.get(before_key)
+    after_val = "" if after_key is None else arguments.get(after_key)
+    if isinstance(before_val, str) and isinstance(after_val, str):
+        return ApprovalDiffPreview(path=path, before=before_val, after=after_val)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str
     description: str
@@ -282,6 +353,8 @@ class ToolDefinition:
     #: declares no contract — unknown, never "any shape is valid". Failure bodies
     #: are diagnostics, not data, and are never validated against this schema.
     output_schema: Mapping[str, object] | None = None
+    #: Declarative rule allowing approvals to project structured previews cleanly.
+    approval_preview: ApprovalPreviewSpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_schema", own_json_object(self.input_schema))

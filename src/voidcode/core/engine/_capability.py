@@ -82,7 +82,7 @@ def _core_command_descriptors(*, with_reload: bool) -> tuple[CommandDescriptor, 
             argument_schema=dict(schema),
             effects=effects,
             busy_gate=busy_gate,
-            entry=SlashEntry(argument="prompt") if name == "run" else None if name == "help" else SlashEntry(),
+            entry=None if name in ("help", "run", "resume") else SlashEntry(),
         )
         for name, description, schema, effects, busy_gate in specs
     )

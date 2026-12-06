@@ -217,7 +217,15 @@ class InputActions:
                 self.composer.accept_completion_with(replacement)
                 self._sync_input_completion()
                 return
-        if name == "enter" and self.composer.completion and self.composer.value == self.composer.completion[self.composer.completion_index]:
+        selected_match = False
+        if name == "enter" and self.composer.completion:
+            selected = self.composer.completion[self.composer.completion_index]
+            crange = self.composer.completion_range
+            if crange is not None:
+                selected_match = self.composer.value[crange[0] : crange[1]] == selected
+            else:
+                selected_match = self.composer.value == selected
+        if selected_match:
             self.composer.set_completion(())
         elif name in ("enter", "tab", "up", "down", "escape") and (self.composer.completion or name in ("tab", "up", "down", "escape")):
             was_open = bool(self.composer.completion)

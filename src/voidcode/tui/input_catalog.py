@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from voidcode.sdk.command_help import command_usage, public_command_parts
@@ -24,6 +25,7 @@ _TUI_CONTROLS = (
     TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
     TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
+    TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords."),
     TuiControl("quit", "quit", "Exit the TUI."),
 )
 
@@ -143,10 +145,50 @@ class InputCatalog:
 
     def expand(self, candidate: str, *, tab: bool) -> str | None:
         """Tab enters a branch; Enter only does so for a namespace without a command."""
+        if not candidate.startswith("/"):
+            return None
         path = tuple(candidate[1:].split())
         if path in self._branches and (tab or path not in self._details):
             return f"{candidate} "
         return None
+
+    def complete_arguments(
+        self,
+        prefix: str,
+        *,
+        local_choices: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    ) -> tuple[list[SlashSuggestion], str] | None:
+        """Complete first-argument options from local client state or command schema."""
+        if not prefix or not any(ch.isspace() for ch in prefix):
+            return None
+        match = self.resolve(prefix)
+        if match is None or match.target is None:
+            return None
+        tail = match.arguments
+        if not tail or tail[-1].isspace():
+            preceding: tuple[str, ...] = tuple(tail.split())
+            partial = ""
+        else:
+            words = tail.split()
+            preceding = tuple(words[:-1])
+            partial = words[-1]
+        if preceding:
+            return None
+
+        target = match.target
+        raw_options: list[tuple[str, str]] = []
+        if isinstance(target, TuiControl):
+            raw_options.extend((local_choices or {}).get(target.name, ()))
+        elif isinstance(target, CommandDescriptor) and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
+            raw_options.extend(_schema_argument_choices(target.argument_schema, target.entry.argument))
+
+        if not raw_options:
+            return None
+        lowered = partial.casefold()
+        suggestions = [SlashSuggestion(value, detail, False) for value, detail in raw_options if value.casefold().startswith(lowered)]
+        if not suggestions:
+            return None
+        return suggestions, partial
 
     def namespace_hint(self, text: str) -> str | None:
         words = tuple(text.split(maxsplit=self._depth))
@@ -155,3 +197,47 @@ class InputCatalog:
             if children := self._branches.get(path):
                 return f"/{' '.join(path)} subcommands: {', '.join(children)}"
         return None
+
+
+def _schema_argument_choices(schema: Mapping[str, object], arg_name: str) -> list[tuple[str, str]]:
+    """Extract literal/enum/boolean suggestions for a named schema property."""
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return []
+    prop = properties.get(arg_name)
+    if not isinstance(prop, Mapping):
+        return []
+    detail = str(prop.get("description") or f"{arg_name} option")
+    seen: set[str] = set()
+    choices: list[tuple[str, str]] = []
+
+    def _collect(node: Mapping[str, object]) -> None:
+        enum_vals = node.get("enum")
+        if isinstance(enum_vals, (list, tuple)):
+            for item in enum_vals:
+                if item is None or isinstance(item, (dict, list)):
+                    continue
+                token = str(item).lower() if isinstance(item, bool) else str(item)
+                if token and token not in seen:
+                    seen.add(token)
+                    choices.append((token, detail))
+        if "const" in node and node["const"] is not None and not isinstance(node["const"], (dict, list)):
+            const_val = node["const"]
+            token = str(const_val).lower() if isinstance(const_val, bool) else str(const_val)
+            if token and token not in seen:
+                seen.add(token)
+                choices.append((token, detail))
+        if node.get("type") == "boolean":
+            for token in ("true", "false"):
+                if token not in seen:
+                    seen.add(token)
+                    choices.append((token, detail))
+        for branch_key in ("anyOf", "oneOf"):
+            branches = node.get(branch_key)
+            if isinstance(branches, (list, tuple)):
+                for branch in branches:
+                    if isinstance(branch, Mapping):
+                        _collect(branch)
+
+    _collect(prop)
+    return choices

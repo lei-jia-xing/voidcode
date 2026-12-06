@@ -386,9 +386,9 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert GoalCommand.definition.entry == SlashEntry()
     assert GoalSetCommand.definition.entry == SlashEntry(argument="objective", hint="[objective]")
     assert GoalEditCommand.definition.entry == SlashEntry(argument="objective", hint="[objective]")
-    assert GoalPauseCommand.definition.entry == SlashEntry(hint="")
-    assert GoalResumeCommand.definition.entry == SlashEntry(hint="")
-    assert GoalClearCommand.definition.entry == SlashEntry(hint="")
+    assert GoalPauseCommand.definition.entry is None
+    assert GoalResumeCommand.definition.entry is None
+    assert GoalClearCommand.definition.entry is None
     assert GoalLoadObjectiveCommand.definition.entry is None
 
     services = FakeServices(through_sequence=5)

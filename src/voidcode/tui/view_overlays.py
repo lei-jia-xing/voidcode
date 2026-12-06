@@ -13,6 +13,7 @@ from rich.text import Text
 
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.json_values import json_wire_value
+from voidcode.sdk.tools import ApprovalDiffPreview, extract_diff_preview
 from voidcode.sdk.views import (
     ChoiceOption,
     ChoicesViewData,
@@ -480,29 +481,12 @@ class InteractiveApproval:
             return ApprovalDecided(request_id=self.request_id, decision="deny")
         return None
 
-    def _edit_preview(self) -> tuple[str, str, str] | None:
-        """(path, before, after) for a file edit, else None."""
-        if self.tool_name != "edit":
-            return None
-        path = self.arguments.get("path")
-        if not isinstance(path, str) or not path:
-            return None
-        edits = self.arguments.get("edits")
-        if isinstance(edits, (list, tuple)) and edits:
-            before_parts: list[str] = []
-            after_parts: list[str] = []
-            for edit in edits:
-                if not isinstance(edit, Mapping):
-                    return None
-                old, new = edit.get("oldString"), edit.get("newString")
-                if not isinstance(old, str) or not isinstance(new, str):
-                    return None
-                before_parts.append(old)
-                after_parts.append(new)
-            return path, "\n".join(before_parts), "\n".join(after_parts)
-        old, new = self.arguments.get("oldString"), self.arguments.get("newString")
-        if isinstance(old, str) and isinstance(new, str):
-            return path, old, new
+    def _structured_preview(self) -> ApprovalDiffPreview | None:
+        """Structured diff preview from gate contract or canonical shape (zero tool-name guessing)."""
+        if self.gate.preview is not None:
+            return self.gate.preview
+        if isinstance(self.arguments, Mapping):
+            return extract_diff_preview(self.arguments)
         return None
 
     def render_rows(self, width: int, styles: Styles | None = None) -> list[str]:
@@ -515,10 +499,9 @@ class InteractiveApproval:
         rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
         rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
         rows.append(resolved.fg("dim", f"  request: {escape_terminal_controls(self.request_id)}"))
-        preview = self._edit_preview()
+        preview = self._structured_preview()
         if preview is not None:
-            path, before, after = preview
-            rows.extend(render_diff(DiffViewData(before=before, after=after, path=path), width, resolved))
+            rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))
         pretty = json.dumps(json_wire_value(self.arguments), indent=2, ensure_ascii=False, default=str)
         if pretty and pretty != "{}":
             rows.append(resolved.fg("dim", "  arguments:"))

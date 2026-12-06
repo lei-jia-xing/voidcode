@@ -20,7 +20,6 @@ from .views import (
     InteractiveChoices,
     InteractiveMarkdown,
     InteractiveUiOverlay,
-    render_assistant_markdown,
 )
 
 logger = logging.getLogger(__name__)
@@ -281,20 +280,7 @@ class RuntimeActions:
 
     def _live_stream_rows(self: CoreTuiApp, width: int) -> list[str]:
         """Partial markdown and reasoning of the in-flight dispatch for the live region."""
-        dispatch = self._stream_dispatch
-        if dispatch is None:
-            return []
-        reasoning_chunks = self._stream_reasoning.get(dispatch, [])
-        reasoning_text = "".join(reasoning_chunks)
-        text = "".join(self._stream_buffers.get(dispatch, []))
-        if not text and not reasoning_text:
-            return []
-        rows: list[str] = []
-        if reasoning_text:
-            rows.append(self.styles.fg("dim", f"Thinking… ({len(reasoning_text)} chars)"))
-        if text:
-            rows.extend(render_assistant_markdown(text, width, self.styles))
-        return rows
+        return self._stream_controller.live_stream_rows(width, self.styles)
 
     def _drain_events(self: CoreTuiApp, timeout: float | None = None) -> int:
         """Drain typed frames through the one pump/router in ``event_pump``."""

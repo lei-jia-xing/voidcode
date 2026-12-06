@@ -1,0 +1,204 @@
+"""Focused single-responsibility TUI controllers over explicit ``TuiState``."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping
+
+from voidcode.sdk import ui
+from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.tools import ToolResult
+from voidcode.sdk.transcript import TranscriptTool
+
+from .artifact_viewer import artifact_sources
+from .formatting import StatusLineKind
+from .gates import GateState
+from .tui_state import TuiState
+
+#: Friendly labels for built-in client key actions displayed in /hotkeys.
+_CLIENT_ACTION_LABELS: Mapping[str, str] = {
+    "artifacts.open": "Inspect latest tool artifacts",
+    "followup.withdraw": "Withdraw last queued follow-up",
+    "image.attach_path": "Attach image by file path",
+    "image.attach_clipboard": "Paste image from clipboard",
+    "image.remove_last": "Remove last pending image",
+    "theme.picker": "Open theme picker",
+}
+
+
+class StreamController:
+    """Owns live stream text/reasoning buffers, Markdown caching, and active-tool tracking."""
+
+    def __init__(self, state: TuiState) -> None:
+        self._state = state
+
+    def record_model_turn(self, input_tokens: int | None, output_tokens: int | None) -> None:
+        if input_tokens is not None:
+            self._state.latest_input_tokens = input_tokens
+            self._state.cumulative_input_tokens += input_tokens
+        else:
+            self._state.latest_input_tokens = None
+        if output_tokens is not None:
+            self._state.cumulative_output_tokens += output_tokens
+
+    def record_tool_artifact(self, target: TranscriptTool | ToolResult) -> None:
+        if isinstance(target, TranscriptTool):
+            tool_name = target.call.tool_name or "tool"
+            result = target.result
+        else:
+            tool_name = target.tool_name or "tool"
+            result = target
+        sources = artifact_sources(result)
+        if sources:
+            self._state.latest_tool_artifacts = (tool_name, sources)
+
+    def mark_run_active(self) -> None:
+        working = self._state.working
+        if not working.run_active or working.run_started_at is None:
+            working.run_started_at = time.monotonic()
+        working.run_active = True
+
+    def mark_run_inactive(self) -> None:
+        working = self._state.working
+        working.run_active = False
+        if not working.active_tools:
+            working.run_started_at = None
+
+    def mark_command_active(self) -> None:
+        self._state.working.commands_in_flight += 1
+
+    def mark_command_finished(self) -> None:
+        working = self._state.working
+        working.commands_in_flight = max(0, working.commands_in_flight - 1)
+        if not working.commands_in_flight and not working.run_active:
+            working.cancel_pending = False
+
+    def settle_stream(self, dispatch_id: str | None = None) -> None:
+        working = self._state.working
+        if dispatch_id:
+            working.stream_buffers.pop(dispatch_id, None)
+            working.stream_reasoning.pop(dispatch_id, None)
+            if working.stream_dispatch == dispatch_id:
+                working.stream_dispatch = None
+                working.markdown_cache.reset()
+        else:
+            working.stream_buffers.clear()
+            working.stream_reasoning.clear()
+            working.stream_dispatch = None
+            working.markdown_cache.reset()
+
+    def clear_stream(self) -> None:
+        self.settle_stream(None)
+        working = self._state.working
+        if not working.active_tools:
+            self.mark_run_inactive()
+        working.cancel_pending = False
+        self._state.status_line = ""
+        self._state.status_line_kind = StatusLineKind.NOTICE
+
+    def clear_run_tools(self, session_id: str, run_id: str | None = None) -> None:
+        tools = self._state.working.active_tools
+        to_remove = [
+            inv_id
+            for inv_id, tool in tools.items()
+            if tool.session_id == session_id and (run_id is None or tool.run_id is None or tool.run_id == run_id)
+        ]
+        for inv_id in to_remove:
+            tools.pop(inv_id, None)
+
+    def live_stream_rows(self, width: int, styles) -> list[str]:
+        working = self._state.working
+        dispatch = working.stream_dispatch
+        if dispatch is None:
+            return []
+        reasoning_text = "".join(working.stream_reasoning.get(dispatch, []))
+        text = "".join(working.stream_buffers.get(dispatch, []))
+        if not text and not reasoning_text:
+            return []
+        rows: list[str] = []
+        if reasoning_text:
+            rows.append(styles.fg("dim", f"Thinking… ({len(reasoning_text)} chars)"))
+        if text:
+            rows.extend(working.markdown_cache.render(dispatch, text, width, styles))
+        return rows
+
+
+class SessionController:
+    """Resets session-scoped TUI state cleanly when switching sessions."""
+
+    def __init__(self, state: TuiState, stream: StreamController) -> None:
+        self._state = state
+        self._stream = stream
+
+    def reset_for_switch(self, new_session_id: str, *, current_history: tuple[str, ...]) -> tuple[str, ...]:
+        if self._state.session_id:
+            self._state.session_histories[self._state.session_id] = current_history
+        self._state.session_id = new_session_id
+        self._state.live_input = None
+        self._state.live_refresh_at = 0.0
+        self._state.overlays.reset_session()
+        self._state.pending_images.clear()
+        self._state.attachment_path = None
+        self._state.gates = GateState()
+        self._state.working.active_tools.clear()
+        self._state.working.queued_followups = ()
+        self._state.working.followup_withdrawing = False
+        self._state.live_views = ()
+        self._state.live_views_error = None
+        self._state.live_views_outage_status = False
+        self._state.live_views_inflight = False
+        self._state.live_views_refresh_at = 0.0
+        self._state.working.commands_in_flight = 0
+        self._stream.clear_stream()
+        self._state.latest_input_tokens = None
+        self._state.cumulative_input_tokens = 0
+        self._state.cumulative_output_tokens = 0
+        self._state.latest_tool_artifacts = None
+        self._state.working.stream_ready = False
+        return self._state.session_histories.get(new_session_id, ())
+
+
+def build_hotkeys_view(
+    *,
+    client_bindings: Mapping[str, str],
+    shortcut_bindings: Mapping[str, CommandDescriptor],
+    shortcut_conflicts: Mapping[str, tuple[str, ...]],
+) -> ui.UiViewData:
+    """Build declarative UI overlay documenting active composer, client, and catalog shortcuts."""
+    editor_rows = (
+        ("Enter", "Submit prompt or slash command"),
+        ("Shift+Enter / Ctrl+J", "Insert newline in composer"),
+        ("Tab", "Complete slash command, argument, or @path"),
+        ("Up / Down", "Navigate completion or prompt history"),
+        ("Ctrl+O", "Inspect latest tool artifacts"),
+        ("Ctrl+L", "Clear scrollback and redraw screen"),
+        ("Ctrl+C (x2)", "Clear draft / quit interactive TUI"),
+        ("Ctrl+D (empty)", "Exit interactive TUI"),
+    )
+    client_rows = tuple(
+        (chord, _CLIENT_ACTION_LABELS.get(action, action)) for chord, action in sorted(client_bindings.items(), key=lambda item: item[0])
+    )
+    catalog_rows = tuple(
+        (chord, f"/{descriptor.name.replace('.', ' ')} — {descriptor.description}")
+        for chord, descriptor in sorted(shortcut_bindings.items(), key=lambda item: item[0])
+    )
+
+    nodes: list[ui.UiNode] = [
+        ui.text("Active bindings including [tui.keys] overrides.", highlight="dim"),
+        ui.divider("Editor & Overlay Navigation"),
+        ui.table(("Chord", "Action"), editor_rows),
+    ]
+    if client_rows:
+        nodes.append(ui.divider("Client Shortcuts"))
+        nodes.append(ui.table(("Chord", "Action"), client_rows))
+    if catalog_rows:
+        nodes.append(ui.divider("Plugin & Catalog Chords"))
+        nodes.append(ui.table(("Chord", "Command"), catalog_rows))
+    if shortcut_conflicts:
+        conflict_rows = tuple(
+            (chord, f"Conflict: {', '.join(f'/{c.replace(chr(46), chr(32))}' for c in names)}") for chord, names in sorted(shortcut_conflicts.items())
+        )
+        nodes.append(ui.divider("Unbound Conflicts"))
+        nodes.append(ui.table(("Chord", "Claimants"), conflict_rows))
+    nodes.append(ui.row(ui.key_hint("up/down", "Scroll"), ui.key_hint("esc", "Close"), gap=2))
+    return ui.UiViewData(root=ui.col(*nodes))

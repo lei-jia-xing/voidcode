@@ -12,6 +12,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    ApprovalPreviewSpec,
     ConfirmedStop,
     PydanticTool,
     TextOutput,
@@ -155,6 +156,12 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
         input_schema={"type": "object", **_EDIT_ARGS.json_schema()},
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path", "edits[].path"),
+        approval_preview=ApprovalPreviewSpec(
+            path_key="path",
+            before_key="oldString",
+            after_key="newString",
+            batch_key="edits",
+        ),
     )
 
     @expected_failures

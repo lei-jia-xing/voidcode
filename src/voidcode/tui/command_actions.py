@@ -180,8 +180,26 @@ class CommandActions:
             self._show_permissions()
         elif name == "theme":
             self._tui_theme(arg_str.strip())
+        elif name == "hotkeys":
+            self._show_hotkeys()
         elif name == "quit":
             self.running = False
+
+    def _local_argument_choices(self: CoreTuiApp) -> dict[str, tuple[tuple[str, str], ...]]:
+        """Build local argument completion options only when typing a local command's argument."""
+        choices: dict[str, tuple[tuple[str, str], ...]] = {}
+        model = self.upgrade.model if self.upgrade is not None else None
+        if model is not None and model.reasoning_levels:
+            levels = [(lvl, "Reasoning effort level") for lvl in model.reasoning_levels]
+            levels.append(("off", "Disable reasoning"))
+            choices["effort"] = tuple(levels)
+        try:
+            raw_themes = theme_entries(self._tui_config, themes_dir=self._themes_dir)
+        except ValueError:
+            raw_themes = ()
+        if raw_themes:
+            choices["theme"] = tuple((theme_name, f"{bg} · {src}") for theme_name, bg, src in raw_themes)
+        return choices
 
     def _tui_theme_config_dir(self: CoreTuiApp) -> Path | None:
         if self._tui_config_dir is not None:
