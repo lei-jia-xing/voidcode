@@ -419,6 +419,25 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         continue
                     else:
                         execution.paused_turn_continuations = 0
+                        pending_awaits = [
+                            item
+                            for item in self._host.unresolved_parent_awaits(execution.session.session_id)
+                            if item[1] not in execution.reminded_parent_awaits
+                        ]
+                        if pending_awaits and (cursor.max_steps is None or cursor.step < cursor.max_steps):
+                            execution.reminded_parent_awaits.update(msg_id for _, msg_id, _ in pending_awaits)
+                            self._host.commit(
+                                execution,
+                                SessionStatus.RUNNING,
+                                CheckpointKind.READY,
+                                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
+                            )
+                            details = "; ".join(f"{child_id} ({preview})" for child_id, _msg_id, preview in pending_awaits)
+                            execution.ephemeral_steering.append(
+                                f"[Stalled child notice: delegated child session(s) awaiting your reply: {details}. "
+                                "Reply via task(operation='send', ...) or cancel them before ending your turn.]"
+                            )
+                            continue
                         self._host.commit(
                             execution,
                             SessionStatus.COMPLETED,
@@ -550,3 +569,29 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             stopped = self._host.invoke(execution, call, effective)
             if stopped is not None:
                 return stopped
+            if execution.accepted_yield_output is not None and cursor.batch_sequence is None and cursor.deferred_sequence is None:
+                yielded_output = execution.accepted_yield_output
+                execution.accepted_yield_output = None
+                execution.paused_turn_continuations = 0
+                with self._host.dispatch("session_end") as end_snapshot:
+                    end_events = self._host.lifecycle_events(execution, end_snapshot, "session_end", status="completed")
+                self._host.commit(
+                    execution,
+                    SessionStatus.COMPLETED,
+                    CheckpointKind.TERMINAL,
+                    EventDraft(
+                        EventType.RUN_COMPLETED,
+                        "core",
+                        "core",
+                        {
+                            "output": yielded_output,
+                            "accepted_yield": True,
+                            "logical_turn": execution.cursor.logical_turn,
+                            **self._host.measured_run_elapsed_fields(execution),
+                        },
+                    ),
+                    *end_events,
+                    completed_continuation_id=execution.cursor.continuation_id,
+                    completed_continuation_status=ContinuationStatus.COMPLETED,
+                )
+                return self.result(execution, output=yielded_output, stop_cause="completed")

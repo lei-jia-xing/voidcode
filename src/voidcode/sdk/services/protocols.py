@@ -21,9 +21,11 @@ from .processes import ProcessHandle, ProcessOutput, ProcessResult, ProcessStrea
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
+    ChildPublicationDraft,
     ChildSendReceipt,
     DescendantNode,
     EventView,
+    ParentSendReceipt,
     SessionInfo,
 )
 
@@ -179,6 +181,8 @@ class ToolSourceServices(Protocol):
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
 
+    def session_info(self) -> SessionInfo: ...
+
 
 @runtime_checkable
 class ChildServices(Protocol):
@@ -228,6 +232,20 @@ class ChildServices(Protocol):
         notify_on_completion: bool = True,
     ) -> ChildSendReceipt:
         """Send a follow-up prompt to a spawned child session."""
+        ...
+
+    def send_parent(
+        self,
+        prompt: str,
+        *,
+        progress: bool = False,
+        await_reply: bool = False,
+    ) -> ParentSendReceipt:
+        """Send an attributed message from a delegated child session to its direct parent."""
+        ...
+
+    def publish_child_result(self, draft: ChildPublicationDraft) -> None:
+        """Stage a typed child deliverable for the active delegated run."""
         ...
 
     def join_child(self, child_session_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:

@@ -71,6 +71,7 @@ class TaskBody:
     next_after_sequence: int | None = None
     next_event_offset: int | None = None
     truncated: bool | None = None
+    accepted_yield: bool | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"operation": self.operation}
@@ -104,6 +105,7 @@ class TaskBody:
             "next_after_sequence",
             "next_event_offset",
             "truncated",
+            "accepted_yield",
         ):
             value = getattr(self, key)
             if value is not None:

@@ -15,6 +15,7 @@ from voidcode.sdk.provider import (
     ProviderAbortSignal,
 )
 from voidcode.sdk.services import (
+    ChildPublicationDraft,
     PluginBudget,
 )
 from voidcode.sdk.suspend import SuspendPark
@@ -65,6 +66,7 @@ class LeaseStaging:
     observer_receipts: list[ObserverReceiptRecord] = field(default_factory=list)
     budget: PluginBudget | None | Literal["clear"] = None
     observations: list[Change] = field(default_factory=list)
+    child_publication: ChildPublicationDraft | None = None
     #: Dedicated suspend-intent slot, never an EventDraft, so it is uncommittable by
     #: construction. Set by the suspend services immediately before raising SuspendPark;
     #: a normal return with this set is a swallowed suspension and fails visibly.
@@ -140,6 +142,7 @@ class ToolInvocationOutcome:
     staged_wakeups: tuple[StagedWakeup, ...] = ()
     staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
     staged_observations: tuple[Change, ...] = ()
+    child_publication: ChildPublicationDraft | None = None
 
 
 @dataclass(frozen=True, slots=True)

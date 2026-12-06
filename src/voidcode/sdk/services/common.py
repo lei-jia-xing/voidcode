@@ -32,6 +32,14 @@ class ChildSpawnIncomplete(RuntimeError):
         self.child_id = child_id
 
 
+class ChildWaitCycleError(RuntimeError):
+    """Raised when ``wait_children`` would block on a dependency cycle with an awaited child."""
+
+    def __init__(self, message: str, *, cycle: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.cycle: tuple[str, ...] = tuple(cycle)
+
+
 class QueryUnavailable(ValueError):
     """No admitted plugin in this runtime generation answers the named query."""
 

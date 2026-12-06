@@ -4,16 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+import jsonschema
+
+from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
+from voidcode.sdk.result_schema import validate_json_against_schema
 from voidcode.sdk.services import (
     CancelSubtreeReceipt,
     ChildOutcome,
+    ChildPublicationDraft,
     ChildSendReceipt,
     ChildSessionSnapshot,
     DescendantNode,
+    ParentSendReceipt,
 )
 
 from ..child_contracts import ChildSpawnRequest
-from ..events import CHILD_MESSAGE_OWNER, CHILD_OUTCOME_RECEIPT_OWNER
+from ..events import CHILD_MESSAGE_OWNER, CHILD_OUTCOME_RECEIPT_OWNER, EventType
 from ._lease import ServiceLease
 
 
@@ -122,6 +128,65 @@ class ChildServices(ServiceLease):
             notify_on_completion,
             self._runtime.admission_guard(lease),
         )
+
+    def send_parent(
+        self,
+        prompt: str,
+        *,
+        progress: bool = False,
+        await_reply: bool = False,
+    ) -> ParentSendReceipt:
+        lease = self._active_lease()
+        self._check_hook("send_parent")
+        if lease.identity.internal_restricted:
+            raise PermissionError("Cannot send parent messages from a read-only service lease")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > CHILD_PROMPT_MAX_BYTES:
+            raise ValueError(f"parent message prompt must be nonempty UTF-8 text within {CHILD_PROMPT_MAX_BYTES // 1024} KiB")
+        if type(progress) is not bool or type(await_reply) is not bool:
+            raise ValueError("progress and await_reply must be booleans")
+        if progress and await_reply:
+            raise ValueError("a progress update cannot await a parent reply")
+        store = self._runtime.require_store()
+        session = store.session(lease.identity.session_id)
+        if session.parent_session_id is None:
+            raise PermissionError("send_parent is only available inside a delegated child session")
+        callback = self._runtime.send_parent_callback
+        if callback is None:
+            raise RuntimeError("parent messaging is unavailable")
+        return callback(
+            lease.identity.session_id,
+            prompt,
+            progress,
+            await_reply,
+            self._runtime.admission_guard(lease),
+        )
+
+    def publish_child_result(self, draft: ChildPublicationDraft) -> None:
+        lease = self._active_lease()
+        self._check_hook("publish_child_result")
+        if lease.identity.internal_restricted:
+            raise PermissionError("Cannot publish a child result from a read-only service lease")
+        if not isinstance(draft, ChildPublicationDraft):
+            raise ValueError("draft must be a ChildPublicationDraft")
+        store = self._runtime.require_store()
+        session = store.session(lease.identity.session_id)
+        if session.parent_session_id is None:
+            raise PermissionError("publish_child_result is only available inside a delegated child session")
+        first = store.events(session.session_id, limit=1)
+        schema = (
+            first[0].payload.get("result_schema") if first and first[0].sequence == 1 and first[0].event_type == EventType.CHILD_RESERVED else None
+        )
+        if isinstance(schema, Mapping):
+            if draft.data is None:
+                raise ValueError("declared result_schema requires validated structured data")
+            try:
+                validate_json_against_schema(schema, draft.data)
+            except jsonschema.ValidationError as exc:
+                raise ValueError(f"child result violated declared result_schema ({exc.json_path}): {exc.message}") from exc
+        with self._runtime.lease_lock:
+            if lease.revoked:
+                raise PermissionError("Service lease was revoked")
+            lease.staging.child_publication = draft
 
     def acknowledge_child_completion(self, child_session_id: str, run_id: str) -> None:
         from ..storage.store import ObserverReceiptRecord, StagedCancellation

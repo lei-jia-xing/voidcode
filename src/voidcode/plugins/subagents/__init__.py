@@ -9,12 +9,20 @@ from .agent_reader import AGENT_READER
 from .constants import SCHEMA_VERSION
 from .monitor import MonitorCancelCommand, MonitorCommand, SubagentStatusView
 from .state import SUBAGENTS_STATE_SCHEMA
-from .subagents_plugin import TaskBatchTool, TaskTool, WaitTool, agent_definition, prepare_subagents_deactivation
+from .subagents_plugin import (
+    TaskBatchTool,
+    TaskTool,
+    WaitTool,
+    agent_definition,
+    prepare_subagents_deactivation,
+    subagents_tool_source,
+)
 
 
 def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         tools=(TaskTool(), TaskBatchTool(), WaitTool()),
+        tool_source=subagents_tool_source,
         commands=(MonitorCommand(), MonitorCancelCommand()),
         queries=(AGENT_DEFINITIONS.bind(agent_definition),),
         views=(SubagentStatusView(),),

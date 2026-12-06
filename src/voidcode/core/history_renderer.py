@@ -124,6 +124,8 @@ def render_event_block(event: HistoryEvent) -> str | None:
             return f"## progress from {payload.get('owner', event.source)} [{event.sequence}]\n{_json(payload.get('progress', payload))}"
         if event_type == "core.child_spawned":
             return f"## child started [{event.sequence}]\n{_json(payload)}"
+        if event_type == "core.child_yielded":
+            return f"## child yielded [{event.sequence}]\n{_json(payload)}"
         if event_type == "core.child_finished":
             return f"## child finished [{event.sequence}]\n{_json(payload)}"
     except TypeError, ValueError, KeyError:

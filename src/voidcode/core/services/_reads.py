@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from voidcode.sdk.hooks import FactPage
 from voidcode.sdk.services import EventView, SessionInfo, SessionUsageReport
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
+from ..events import EventType
 from ..history_renderer import PAGE_BYTES, HistoryPage, render_history_page
 from ..transcript import transcript_entry
 from ._lease import ServiceLease
@@ -61,7 +63,15 @@ class ReadServices(ServiceLease):
 
     def session_info(self) -> SessionInfo:
         lease = self._active_lease()
-        return self._runtime.require_store().session_info(lease.identity.session_id, lease.identity.owner)
+        store = self._runtime.require_store()
+        info = store.session_info(lease.identity.session_id, lease.identity.owner)
+        if info.parent_session_id is not None:
+            first = store.events(info.session_id, limit=1)
+            if first and first[0].sequence == 1 and first[0].event_type == EventType.CHILD_RESERVED:
+                schema = first[0].payload.get("result_schema")
+                if isinstance(schema, Mapping):
+                    info = replace(info, result_schema=schema)
+        return info
 
     def read_child_history(
         self,

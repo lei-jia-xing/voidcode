@@ -196,7 +196,10 @@ class _DelegationPublication(_DelegationDelivery):
         else:
             payload["output"] = None
         try:
-            run_type_events = self.core.store.events_by_types(child_id, (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED))
+            run_type_events = self.core.store.events_by_types(
+                child_id,
+                (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED, EventType.CHILD_YIELDED),
+            )
             # The snapshot ends exactly at this run's genuine terminal event (prior history
             # included). A late control/progress row tagged with the same run id must not extend
             # an immutable snapshot past the terminal commit.
@@ -204,6 +207,13 @@ class _DelegationPublication(_DelegationDelivery):
             terminal = self._terminal_child_event(run_events)
             if terminal is None:
                 raise ValueError(f"no genuine terminal event for child run {run_id!r}; refusing a whole-session snapshot")
+            has_yield_event = any(event.event_type == EventType.CHILD_YIELDED for event in run_events)
+            accepted_yield = terminal[0] == "completed" and (has_yield_event or terminal[1].payload.get("accepted_yield") is True)
+            if accepted_yield:
+                payload["accepted_yield"] = True
+                self._clear_parent_await(child_id)
+            elif status in ("failed", "cancelled"):
+                self._clear_parent_await(child_id)
             items = self.core.store.events(child_id, limit=terminal[1].sequence)
             header = (
                 f"# Child session {child_id}\n\n"

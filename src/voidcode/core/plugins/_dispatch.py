@@ -446,6 +446,7 @@ class PluginDispatch(PluginLeases):
                 staged_wakeups=staged_wakeups,
                 staged_wakeup_cancels=staged_wakeup_cancels,
                 staged_observations=tuple(lease.staging.observations),
+                child_publication=None if isinstance(result, ToolFailure) else lease.staging.child_publication,
             )
         self._revoke_lease(lease)
         return staged

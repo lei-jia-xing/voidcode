@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal
 
-from voidcode.sdk.services import ArtifactPage
+from voidcode.sdk.services import ArtifactPage, SessionInfo
 
 if TYPE_CHECKING:
     from ..plugins import LeaseContext, PluginRuntime
@@ -29,3 +29,6 @@ class ToolSourceServicesView:
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
         return self._services.read_artifact(sha256, offset=offset, limit=limit)
+
+    def session_info(self) -> SessionInfo:
+        return self._services.session_info()

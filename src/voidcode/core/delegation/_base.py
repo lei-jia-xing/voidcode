@@ -60,6 +60,12 @@ class DelegationBase:
     #: overlapping cancels of the same target never lift each other's fence.
     _lifecycle_lock: threading.Lock
     _cancel_fences: dict[str, int]
+    #: Active synchronous wait_children waiters: parent_id -> awaited child_ids (under _child_finished_lock).
+    _active_waits: dict[str, set[str]]
+    #: Unresolved child-to-parent reply waits: child_id -> (parent_id, message_id, preview).
+    _awaiting_parent: dict[str, tuple[str, str, str]]
+    #: Message ids explicitly resolved/cleared by send_child or cancellation in this process.
+    _cleared_await_messages: set[str]
     #: One bounded pool for child drivers and notice deliveries instead of bare
     #: threads. close() cancels queued work; in-flight drivers run to completion.
     _driver_executor: ThreadPoolExecutor
@@ -69,6 +75,17 @@ class DelegationBase:
         with self._child_finished_lock:
             self._child_finished_generation += 1
             self._child_finished_lock.notify_all()
+
+    def _clear_parent_await(self, child_id: str) -> None:
+        """Release any active child-to-parent reply hold for ``child_id`` and wake waiters."""
+        with self._child_finished_lock:
+            entry = self._awaiting_parent.pop(child_id, None)
+            if entry is not None:
+                self._cleared_await_messages.add(entry[1])
+                if len(self._cleared_await_messages) > 512:
+                    self._cleared_await_messages.pop()
+                self._child_finished_generation += 1
+                self._child_finished_lock.notify_all()
 
     def _fail_unstarted_child(
         self,

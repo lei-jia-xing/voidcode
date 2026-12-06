@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ChildSendReceipt,
         ChildSessionSnapshot,
         DescendantNode,
+        ParentSendReceipt,
         PluginBudget,
         PluginServices,
         SessionUsageReport,
@@ -67,6 +68,7 @@ class PluginRuntimeState:
     wait_children_callback: Callable[[str, str, tuple[str, ...], Callable[[], bool]], tuple[ChildWaitDelivery, ...]] | None
     acknowledge_child_completion_callback: Callable[[str, str, str, str], ChildCompletionReceipt | None] | None
     send_child_callback: Callable[[str, str, str, str, bool, Callable[[], bool]], ChildSendReceipt] | None
+    send_parent_callback: Callable[[str, str, bool, bool, Callable[[], bool]], ParentSendReceipt] | None
     cancel_child_callback: Callable[[str, str, str], bool] | None
     list_descendants_callback: Callable[[str], tuple[DescendantNode, ...]] | None
     read_child_snapshot_callback: Callable[[str, str], ChildSessionSnapshot | None] | None

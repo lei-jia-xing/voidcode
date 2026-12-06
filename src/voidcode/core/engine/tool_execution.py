@@ -27,6 +27,7 @@ from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_r
 from ...sdk.foreground import CompositionDraft
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
+from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import BudgetExhaustion, PluginBudget
 from ...sdk.suspend import SuspendPark
@@ -364,6 +365,7 @@ class ToolExecutionManager:
                 staged_wakeups = outcome.staged_wakeups
                 staged_wakeup_cancels = outcome.staged_wakeup_cancels
                 staged_observations = outcome.staged_observations
+                child_pub = None if isinstance(result, ToolFailure) else outcome.child_publication
             except ToolSuspension as suspension:
                 return self.park_suspended_tool(
                     execution,
@@ -389,6 +391,7 @@ class ToolExecutionManager:
                 staged_wakeups = ()
                 staged_wakeup_cancels = ()
                 staged_observations = ()
+                child_pub = None
 
             if result.tool_name != call.tool_name:
                 return self._host.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
@@ -420,6 +423,15 @@ class ToolExecutionManager:
             result = _merge_result_changes(result, staged_observations)
             result = self._host.post_tool_hooks(execution, snapshot, call, result)
 
+            if child_pub is not None and not isinstance(result, ToolFailure):
+                pub_payload: dict[str, object] = {
+                    "output": child_pub.output,
+                    "finish_run": child_pub.finish_run,
+                }
+                if child_pub.data is not None:
+                    pub_payload["data"] = json_wire_object(child_pub.data)
+                staged_events = (*staged_events, EventDraft(EventType.CHILD_YIELDED, "plugin", "plugin", pub_payload))
+
             self.report(
                 execution,
                 call,
@@ -433,6 +445,20 @@ class ToolExecutionManager:
                 staged_wakeups=staged_wakeups,
                 staged_wakeup_cancels=staged_wakeup_cancels,
             )
+            if child_pub is not None and child_pub.finish_run and not isinstance(result, ToolFailure):
+                execution.cursor.abandon_batch = True
+                while execution.cursor.batch_sequence is not None and execution.cursor.deferred_sequence is None:
+                    _, rem_call = pending_tool_call(execution)
+                    rem_effective = self._host.catalog_tool(execution, snapshot, rem_call.tool_name)
+                    if rem_effective is not None:
+                        self._commit_tool_intent(execution, rem_call, rem_effective, uuid4().hex)
+                    self.report(
+                        execution,
+                        rem_call,
+                        ToolFailure(rem_call.tool_name, "not executed: child run completed by accepted publication"),
+                    )
+                execution.accepted_yield_output = child_pub.output
+                return None
             claim_id = execution.cursor.continuation_id
             claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
             if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged_cancels):

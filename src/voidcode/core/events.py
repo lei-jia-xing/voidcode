@@ -39,6 +39,7 @@ class EventType(StrEnum):
     #: A keyed child's atomic birth record on its own session (sequence 1): core
     #: bookkeeping, never a public spawn fact, transcript entry, or observer notice.
     CHILD_RESERVED = "core.child_reserved"
+    CHILD_YIELDED = "core.child_yielded"
     CHILD_FINISHED = "core.child_finished"
     WINDOW_PROJECTED = "core.window_projected"
     ACTIVATION_REQUESTED = "core.activation_requested"

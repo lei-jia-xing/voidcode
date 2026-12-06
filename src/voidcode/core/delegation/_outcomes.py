@@ -154,20 +154,32 @@ class _DelegationOutcomes(_DelegationRecords):
         output: str | None = None
         output_error: str | None = None
         error: str | None = None
+        accepted_yield = False
         stop_cause: StopCause = "completed" if status == "completed" else "error"
         if status == "completed":
             for event in reversed(run_events):
-                if event.event_type != EventType.MODEL_TURN:
+                if event.event_type != EventType.CHILD_YIELDED:
                     continue
-                wire = event.payload.get("result")
-                if not isinstance(wire, Mapping):
-                    output_error = f"committed provider result for child run {run_id!r} is not an object: {type(wire).__name__}"
-                else:
-                    try:
-                        output = decode_provider_result(wire).output
-                    except (TypeError, ValueError) as exc:
-                        output_error = f"{type(exc).__name__}: {exc}"
+                raw_out = event.payload.get("output")
+                if isinstance(raw_out, str) and raw_out:
+                    output = raw_out
+                    accepted_yield = True
                 break
+            if not accepted_yield:
+                for event in reversed(run_events):
+                    if event.event_type != EventType.MODEL_TURN:
+                        continue
+                    wire = event.payload.get("result")
+                    if not isinstance(wire, Mapping):
+                        output_error = f"committed provider result for child run {run_id!r} is not an object: {type(wire).__name__}"
+                    else:
+                        try:
+                            output = decode_provider_result(wire).output
+                        except (TypeError, ValueError) as exc:
+                            output_error = f"{type(exc).__name__}: {exc}"
+                    break
+                if terminal.payload.get("accepted_yield") is True and isinstance(output, str) and output:
+                    accepted_yield = True
         elif status == "failed":
             error = str(terminal.payload.get("error") or "run failed")
         else:
@@ -187,6 +199,7 @@ class _DelegationOutcomes(_DelegationRecords):
             notify=self._notify_requested(session, events, run_id=run_id),
             budget_exhaustion=BudgetExhaustion.from_payload(terminal.payload.get("budget_exhaustion")),
             output_error=output_error,
+            accepted_yield=accepted_yield,
         )
 
     def _reconstruct_child_outcome(self, child: SessionRecord) -> _ChildRunFacts | None:
@@ -242,6 +255,7 @@ class _ChildRunFacts:
     notify: bool
     budget_exhaustion: BudgetExhaustion | None
     output_error: str | None = None
+    accepted_yield: bool = False
 
 
 type _TerminalChildStatus = Literal["completed", "failed", "interrupted", "cancelled"]
@@ -299,6 +313,9 @@ def _decode_child_outcome(child_id: str, payload: Mapping[str, object]) -> Child
     truncated = history.get("truncated", False)
     if type(truncated) is not bool:
         raise StoreConflict(f"{subject} has a non-boolean history truncation: {truncated!r}")
+    accepted_yield = payload.get("accepted_yield", False)
+    if type(accepted_yield) is not bool:
+        raise StoreConflict(f"{subject} has a non-boolean accepted_yield: {accepted_yield!r}")
     return ChildOutcome(
         child_session_id=child_id,
         status=status,
@@ -315,6 +332,7 @@ def _decode_child_outcome(child_id: str, payload: Mapping[str, object]) -> Child
         output_error=_optional_fact_str(payload, "output_error", subject),
         history_error=_optional_fact_str(payload, "history_error", subject),
         budget_exhaustion=BudgetExhaustion.from_payload(payload.get("budget_exhaustion")),
+        accepted_yield=accepted_yield,
     )
 
 
@@ -359,6 +377,9 @@ def _decode_terminal_run_capture(child_id: str, event: StoredEvent) -> TerminalR
     output_sha256 = _optional_fact_str(payload, "output_sha256", subject) or None
     output_error = _optional_fact_str(payload, "output_error", subject) or None
     history_error = _optional_fact_str(payload, "history_error", subject) or None
+    accepted_yield = payload.get("accepted_yield", False)
+    if type(accepted_yield) is not bool:
+        raise StoreConflict(f"{subject} has a non-boolean accepted_yield: {accepted_yield!r}")
     return TerminalRunCapture(
         run_id=run_id,
         terminal_sequence=event.sequence,
@@ -376,4 +397,5 @@ def _decode_terminal_run_capture(child_id: str, event: StoredEvent) -> TerminalR
         output_preview=output_preview,
         output_error=output_error,
         history_error=history_error,
+        accepted_yield=accepted_yield,
     )

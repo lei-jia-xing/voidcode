@@ -100,6 +100,13 @@ class CoreActivation(CoreLifecycle):
                 notify_on_completion=notify,
                 admission_guard=guard,
             ),
+            send_parent_callback=lambda child, prompt, progress, await_reply, guard: self._delegation.send_parent(
+                child,
+                prompt,
+                progress=progress,
+                await_reply=await_reply,
+                admission_guard=guard,
+            ),
             cancel_child_callback=self.cancel_child,
             list_descendants_callback=self.list_descendants,
             read_child_snapshot_callback=self._delegation.read_child_snapshot,

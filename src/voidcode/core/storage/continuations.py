@@ -116,7 +116,7 @@ class _ContinuationsMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             guard = self._cancel_fence_guard
-            if guard is not None and owner == CHILD_MESSAGE_OWNER and payload.get("kind") == "child_followup":
+            if guard is not None and owner == CHILD_MESSAGE_OWNER and payload.get("kind") in ("child_followup", "child_parent_message"):
                 chain = caller_chain
                 if chain is None:
                     ancestors = self._connection.execute(

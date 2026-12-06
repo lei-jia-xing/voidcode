@@ -83,6 +83,7 @@ class _DelegationCancellation(_DelegationSpawn):
                     # only on the pristine state, so a racing first run either
                     # claims first (claim is moot) or loses its own CAS.
                     if self._claim_reserved_child(node_id, reason):
+                        self._clear_parent_await(node_id)
                         claimed.append(node_id)
                         continue
                     if (self.core.store.session(node_id).run_id or None) != observed_run:
@@ -100,6 +101,8 @@ class _DelegationCancellation(_DelegationSpawn):
                     cancelled.append(node_id)
                 else:
                     already_terminal.append(node_id)
+                if stopped or pending:
+                    self._clear_parent_await(node_id)
                 child = self.core.store.session(node_id)
                 if child.parent_session_id is not None and record.run_id and child.run_id == record.run_id:
                     facts = self._reconstruct_child_outcome(child)

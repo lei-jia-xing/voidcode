@@ -82,7 +82,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     SELECT continuation_id, source, payload_json, role
                     FROM continuations
                     WHERE session_id = ? AND status = 'pending' AND owner = ?
-                      AND kind IN ('child_followup', 'child_finished')
+                      AND kind IN ('child_followup', 'child_finished', 'child_parent_message')
                     ORDER BY created_at ASC, rowid ASC
                     LIMIT ?
                     """,
@@ -207,7 +207,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     WHERE session_id = ? AND status = 'pending'
                       AND owner <> 'core'
                       AND (? IS NULL OR continuation_id = ?)
-                      AND NOT (? AND owner = ? AND COALESCE(kind, '') = 'child_finished')
+                      AND NOT (? AND owner = ? AND COALESCE(kind, '') IN ('child_finished', 'child_parent_message'))
                     ORDER BY created_at ASC
                     LIMIT 1
                     """,

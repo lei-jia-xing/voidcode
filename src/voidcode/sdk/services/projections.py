@@ -70,6 +70,7 @@ class ChildOutcome:
     #: Committed capture cause when the exact run's history snapshot could not be spilled; None is no committed failure.
     history_error: str | None = None
     budget_exhaustion: BudgetExhaustion | None = None
+    accepted_yield: bool = False
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -96,6 +97,54 @@ class ChildOutcome:
             payload["history_error"] = self.history_error
         if self.budget_exhaustion is not None:
             payload["budget_exhaustion"] = self.budget_exhaustion.as_payload()
+        if self.accepted_yield:
+            payload["accepted_yield"] = True
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class ChildPublicationDraft:
+    """Typed child deliverable staged by a plugin inside an active delegated run."""
+
+    output: str
+    data: Mapping[str, object] | None = None
+    finish_run: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.output, str) or not self.output.strip():
+            raise ValueError("child publication output must be a non-empty string")
+        if self.data is not None:
+            object.__setattr__(self, "data", own_json_object(self.data))
+        if type(self.finish_run) is not bool:
+            raise ValueError("finish_run must be a boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class ParentSendReceipt:
+    """Durable acceptance receipt for one message sent by a child to its direct parent."""
+
+    parent_session_id: str
+    child_session_id: str
+    delivery: Literal["started", "queued", "parked"]
+    parent_status: str
+    kind: Literal["question", "progress", "note"]
+    await_reply: bool = False
+    run_id: str | None = None
+    message_id: str | None = None
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "parent_session_id": self.parent_session_id,
+            "child_session_id": self.child_session_id,
+            "delivery": self.delivery,
+            "parent_status": self.parent_status,
+            "kind": self.kind,
+            "await_reply": self.await_reply,
+        }
+        if self.run_id is not None:
+            payload["run_id"] = self.run_id
+        if self.message_id is not None:
+            payload["message_id"] = self.message_id
         return payload
 
 
@@ -207,6 +256,7 @@ class TerminalRunCapture:
     output_preview: str | None = None
     output_error: str | None = None
     history_error: str | None = None
+    accepted_yield: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_id, str) or not self.run_id:
@@ -251,6 +301,8 @@ class TerminalRunCapture:
             payload["output_error"] = self.output_error
         if self.history_error is not None:
             payload["history_error"] = self.history_error
+        if self.accepted_yield:
+            payload["accepted_yield"] = True
         return payload
 
 
@@ -324,15 +376,18 @@ class SessionInfo:
     chain_budget: int | None = None
     chain_reserved: int | None = None
     budget: PluginBudget | None = None
+    result_schema: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if self.pending_approval is not None:
             object.__setattr__(self, "pending_approval", own_json_object(self.pending_approval))
         if self.tool_allowlist is not None:
             object.__setattr__(self, "tool_allowlist", tuple(self.tool_allowlist))
+        if self.result_schema is not None:
+            object.__setattr__(self, "result_schema", own_json_object(self.result_schema))
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "session_id": self.session_id,
             "status": self.status,
             "run_id": self.run_id,
@@ -348,3 +403,6 @@ class SessionInfo:
             "chain_reserved": self.chain_reserved,
             "budget": None if self.budget is None else self.budget.as_payload(),
         }
+        if self.result_schema is not None:
+            payload["result_schema"] = json_wire_object(self.result_schema)
+        return payload

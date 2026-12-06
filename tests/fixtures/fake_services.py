@@ -30,9 +30,11 @@ from voidcode.sdk.services import (
     ArtifactReference,
     CancelSubtreeReceipt,
     ChildOutcome,
+    ChildPublicationDraft,
     ChildSendReceipt,
     DescendantNode,
     EventView,
+    ParentSendReceipt,
     PluginBudget,
     PluginServices,
     ProcessHandle,
@@ -97,6 +99,10 @@ class FakeServices(PluginServices):
     spawn_failures: dict[int, str | Exception] = field(default_factory=dict)
     join_calls: list[tuple[str, float]] = field(default_factory=list)
     wait_calls: list[tuple[str, ...]] = field(default_factory=list)
+    parent_session_id: str | None = None
+    result_schema: Mapping[str, object] | None = None
+    published_results: list[ChildPublicationDraft] = field(default_factory=list)
+    parent_send_calls: list[dict[str, object]] = field(default_factory=list)
     join_status: Literal["completed", "failed", "interrupted", "cancelled", "running", "waiting"] = "completed"
     join_output: str | None = None
     join_error: str | None = None
@@ -284,12 +290,13 @@ class FakeServices(PluginServices):
             status="active",
             run_id="run-1",
             revision_id="rev-1",
-            parent_session_id=None,
-            root_session_id=self.session_id,
-            depth=0,
+            parent_session_id=self.parent_session_id,
+            root_session_id=self.parent_session_id or self.session_id,
+            depth=0 if self.parent_session_id is None else 1,
             turn=0,
             last_event_sequence=last_event_sequence,
             tool_allowlist=None,
+            result_schema=self.result_schema,
         )
 
     # --- Child Sessions ---
@@ -365,6 +372,41 @@ class FakeServices(PluginServices):
             run_id=self.send_result.run_id,
             message_id=self.send_result.message_id,
         )
+
+    def send_parent(
+        self,
+        prompt: str,
+        *,
+        progress: bool = False,
+        await_reply: bool = False,
+    ) -> ParentSendReceipt:
+        if self.parent_session_id is None:
+            raise PermissionError("send_parent is only available inside a delegated child session")
+        if progress and await_reply:
+            raise ValueError("a progress update cannot await a parent reply")
+        self.parent_send_calls.append({"prompt": prompt, "progress": progress, "await_reply": await_reply})
+        kind: Literal["question", "progress", "note"] = "progress" if progress else ("question" if await_reply else "note")
+        return ParentSendReceipt(
+            parent_session_id=self.parent_session_id,
+            child_session_id=self.session_id,
+            delivery="queued",
+            parent_status="running",
+            kind=kind,
+            await_reply=await_reply,
+            message_id=f"msg-parent-{len(self.parent_send_calls)}",
+        )
+
+    def publish_child_result(self, draft: ChildPublicationDraft) -> None:
+        if self.parent_session_id is None:
+            raise PermissionError("publish_child_result is only available inside a delegated child session")
+        if self.result_schema is not None:
+            if draft.data is None:
+                raise ValueError("declared result_schema requires validated structured data")
+            try:
+                jsonschema.Draft202012Validator(json_wire_object(self.result_schema)).validate(json_wire_object(draft.data))
+            except jsonschema.ValidationError as exc:
+                raise ValueError(f"child result violated declared result_schema ({exc.json_path}): {exc.message}") from exc
+        self.published_results.append(draft)
 
     def join_child(self, child_session_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
         self.join_calls.append((child_session_id, timeout_seconds))

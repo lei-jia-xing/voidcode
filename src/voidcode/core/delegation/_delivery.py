@@ -80,7 +80,7 @@ class _DelegationDelivery(_DelegationOutcomes):
         ):
             for record in records:
                 if record.owner == CHILD_MESSAGE_OWNER:
-                    if interrupted and record.payload.get("kind") == "child_finished":
+                    if interrupted and record.payload.get("kind") in ("child_finished", "child_parent_message"):
                         continue
                     return record
         return None

@@ -11,7 +11,7 @@ from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.services import ChildOutcome, ChildServices, ChildSpawnIncomplete, HistoryServices, PluginServices
+from voidcode.sdk.services import ChildOutcome, ChildServices, ChildSpawnIncomplete, ChildWaitCycleError, HistoryServices, PluginServices
 from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
@@ -865,7 +865,10 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                 current.append(outcome)
 
         fresh_delivery = not current
-        outcomes = tuple(current) if current else services.wait_children(members)
+        try:
+            outcomes = tuple(current) if current else services.wait_children(members)
+        except ChildWaitCycleError as exc:
+            return _failure(self.definition.name, str(exc))
         children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context))
         if not fresh_delivery:
             for outcome in outcomes:
@@ -907,9 +910,9 @@ class WaitTool(PydanticTool[NoArguments]):
         context.require_session_id()
         try:
             state, _version = _store(services).load()
-        except ValueError as exc:
+            outcomes = services.wait_children(tuple(state.children))
+        except (ValueError, ChildWaitCycleError) as exc:
             return _failure(self.definition.name, str(exc))
-        outcomes = services.wait_children(tuple(state.children))
         children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context))
         descendants = services.list_descendants()
         pending = _pending_entries(state, descendants, set(state.children))

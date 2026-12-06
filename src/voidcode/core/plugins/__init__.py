@@ -20,6 +20,7 @@ from voidcode.sdk.services import (
     ChildSendReceipt,
     ChildSessionSnapshot,
     DescendantNode,
+    ParentSendReceipt,
     PluginBudget,
     SessionUsageReport,
     StructuredModelResult,
@@ -83,6 +84,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         wait_children_callback: Callable[[str, str, tuple[str, ...], Callable[[], bool]], tuple[ChildWaitDelivery, ...]] | None = None,
         acknowledge_child_completion_callback: Callable[[str, str, str, str], ChildCompletionReceipt | None] | None = None,
         send_child_callback: Callable[[str, str, str, str, bool, Callable[[], bool]], ChildSendReceipt] | None = None,
+        send_parent_callback: Callable[[str, str, bool, bool, Callable[[], bool]], ParentSendReceipt] | None = None,
         cancel_child_callback: Callable[[str, str, str], bool] | None = None,
         list_descendants_callback: Callable[[str], tuple[DescendantNode, ...]] | None = None,
         read_child_snapshot_callback: Callable[[str, str], ChildSessionSnapshot | None] | None = None,
@@ -119,6 +121,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.wait_children_callback = wait_children_callback
         self.acknowledge_child_completion_callback = acknowledge_child_completion_callback
         self.send_child_callback = send_child_callback
+        self.send_parent_callback = send_parent_callback
         self.cancel_child_callback = cancel_child_callback
         self.list_descendants_callback = list_descendants_callback
         self.read_child_snapshot_callback = read_child_snapshot_callback

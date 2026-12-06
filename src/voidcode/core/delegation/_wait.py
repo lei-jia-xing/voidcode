@@ -9,6 +9,7 @@ from concurrent.futures import CancelledError
 from ...sdk.services import (
     BudgetExhaustion,
     ChildOutcome,
+    ChildWaitCycleError,
 )
 from ..child_contracts import ChildCompletionReceipt, ChildWaitDelivery
 from ..events import CHILD_OUTCOME_RECEIPT_OWNER, EventType, child_completion_notice_id
@@ -31,6 +32,47 @@ class _DelegationWait(_DelegationCancellation):
             raise CancelledError("child wait was cancelled")
         if self.core.store.has_pending_user_message(parent_session_id):
             raise InterruptedError("child wait was interrupted by queued user input")
+
+    def _detect_wait_cycle(self, parent_session_id: str, selected: Sequence[str]) -> tuple[str, ...] | None:
+        """Detect blocking dependency cycles between ``wait_children`` waiters and ``await_reply`` children."""
+        with self._child_finished_lock:
+            edges: dict[str, set[str]] = {waiter: set(targets) for waiter, targets in self._active_waits.items()}
+            edges[parent_session_id] = set(selected)
+            awaiting_snapshot = dict(self._awaiting_parent)
+            cleared = set(self._cleared_await_messages)
+        for child_id, (target_parent, message_id, _preview) in awaiting_snapshot.items():
+            if message_id not in cleared:
+                edges.setdefault(child_id, set()).add(target_parent)
+        for waiter in tuple(edges):
+            for cont in self.core.store.pending_continuations(waiter, limit=100):
+                if cont.payload.get("kind") != "child_parent_message" or cont.payload.get("await_reply") is not True:
+                    continue
+                if cont.continuation_id in cleared:
+                    continue
+                child_id = cont.payload.get("child_session_id")
+                if isinstance(child_id, str) and child_id:
+                    edges.setdefault(child_id, set()).add(waiter)
+
+        path: list[str] = []
+        on_path: set[str] = set()
+        visited: set[str] = set()
+
+        def _dfs(node: str) -> tuple[str, ...] | None:
+            visited.add(node)
+            path.append(node)
+            on_path.add(node)
+            for nxt in sorted(edges.get(node, ())):
+                if nxt in on_path:
+                    return (*path[path.index(nxt) :], nxt)
+                if nxt not in visited:
+                    found = _dfs(nxt)
+                    if found is not None:
+                        return found
+            on_path.remove(node)
+            path.pop()
+            return None
+
+        return _dfs(parent_session_id)
 
     def wait_children(
         self,
@@ -131,198 +173,213 @@ class _DelegationWait(_DelegationCancellation):
             )
 
         with self._child_finished_lock:
+            self._active_waits[parent_session_id] = set(selected)
             generation = self._child_finished_generation
         selected_set = set(selected)
-        while True:
-            self._check_child_wait_interrupt(parent_session_id, admission_guard)
-            for child_id in selected:
-                new_events = self.core.store.events(child_id, after_sequence=child_seen_sequences[child_id])
-                if new_events:
-                    child_seen_sequences[child_id] = max(event.sequence for event in new_events)
-                    started_messages.update((child_id, message_id) for message_id in bind_child_events(child_id, new_events))
-            new_parent_events = self.core.store.events(parent_session_id, after_sequence=parent_seen_sequence)
-            if new_parent_events:
-                parent_events.extend(new_parent_events)
-                parent_seen_sequence = max(event.sequence for event in new_parent_events)
-
-            started_notice_ids = {
-                notice_id
-                for event in parent_events
-                if event.event_type == EventType.CONTINUATION_STARTED and isinstance((notice_id := event.payload.get("continuation_id")), str)
-            }
-            deliveries: list[ChildWaitDelivery] = []
-            for event in parent_events:
-                if event.event_type != EventType.CHILD_FINISHED:
-                    continue
-                child_id = event.payload.get("child_session_id")
-                run_id = event.payload.get("run_id")
-                if child_id not in selected_set:
-                    continue
-                if not isinstance(child_id, str) or not isinstance(run_id, str) or not run_id:
-                    raise StoreConflict("committed child completion fact has no exact child/run identity")
-                if self.core.store.has_observer_receipt(parent_session_id, event.sequence, CHILD_OUTCOME_RECEIPT_OWNER):
-                    continue
-                notice_id = event.payload.get("notice_id")
-                if notice_id is None and event.payload.get("notify_on_completion") is True:
-                    notice_id = child_completion_notice_id(parent_session_id, child_id, run_id)
-                if notice_id is not None and (not isinstance(notice_id, str) or not notice_id):
-                    raise StoreConflict("committed child completion fact has an invalid notice identity")
-                if notice_id is not None and (notice_id in started_notice_ids or self.core.store.continuation_started(parent_session_id, notice_id)):
-                    continue
-                status = event.payload.get("status")
-                if status not in ("completed", "failed", "interrupted", "cancelled"):
-                    raise StoreConflict(f"committed child completion fact has an unknown status: {status!r}")
-                outcome = self._child_outcome(child_id, event.payload)
-                if outcome.run_id != run_id:
-                    raise StoreConflict("committed child completion fact changed its run identity")
-                deliveries.append(
-                    ChildWaitDelivery(
-                        outcome=outcome,
-                        source_session_id=parent_session_id,
-                        event_sequence=event.sequence,
-                        notice_id=notice_id,
-                    )
-                )
-
-            for child_id in selected:
-                child = self.core.store.session(child_id)
-                run_id = child.run_id
-                if child.status is not SessionStatus.INTERRUPTED or not isinstance(run_id, str) or not run_id:
-                    continue
-                if (child_id, run_id) not in bound_runs:
-                    continue
-                stop_event = self.core.store.latest_stop_event(child_id, run_id)
-                if stop_event is None:
-                    continue
-                stop_cause = stop_event.payload.get("stop_cause")
-                if stop_cause in ("owner_cancel", "user_stop"):
-                    continue
-                if self.core.store.has_observer_receipt(child_id, stop_event.sequence, CHILD_OUTCOME_RECEIPT_OWNER):
-                    continue
-                budget_payload = stop_event.payload.get("budget_exhaustion")
-                budget_exhaustion = BudgetExhaustion.from_payload(budget_payload)
-                if budget_payload is not None and budget_exhaustion is None:
-                    raise StoreConflict("committed child stop has malformed budget exhaustion facts")
-                reason = stop_event.payload.get("reason")
-                outcome = ChildOutcome(
-                    child_session_id=child_id,
-                    status="interrupted",
-                    error=reason if isinstance(reason, str) else None,
-                    stop_cause=stop_cause if isinstance(stop_cause, str) else None,
-                    run_id=run_id,
-                    budget_exhaustion=budget_exhaustion,
-                )
-                deliveries.append(
-                    ChildWaitDelivery(
-                        outcome=outcome,
-                        source_session_id=child_id,
-                        event_sequence=stop_event.sequence,
-                        notice_id=None,
-                    )
-                )
-            if deliveries:
+        try:
+            while True:
                 self._check_child_wait_interrupt(parent_session_id, admission_guard)
-                return tuple(deliveries)
+                cycle = self._detect_wait_cycle(parent_session_id, selected)
+                if cycle is not None:
+                    raise ChildWaitCycleError(
+                        f"cannot wait on child work: blocking wait cycle detected ({' -> '.join(cycle)}); "
+                        "reply to awaiting child(ren) or cancel them",
+                        cycle=cycle,
+                    )
+                for child_id in selected:
+                    new_events = self.core.store.events(child_id, after_sequence=child_seen_sequences[child_id])
+                    if new_events:
+                        child_seen_sequences[child_id] = max(event.sequence for event in new_events)
+                        started_messages.update((child_id, message_id) for message_id in bind_child_events(child_id, new_events))
+                new_parent_events = self.core.store.events(parent_session_id, after_sequence=parent_seen_sequence)
+                if new_parent_events:
+                    parent_events.extend(new_parent_events)
+                    parent_seen_sequence = max(event.sequence for event in new_parent_events)
 
-            pending = False
-            for child_id, run_id in bound_runs:
-                child = self.core.store.session(child_id)
-                if child.run_id != run_id:
-                    continue
-                if child.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
-                    pending = True
-                    break
-                if child.status in (SessionStatus.COMPLETED, SessionStatus.FAILED):
-                    if self._child_fact(parent_session_id, child_id, run_id) is None:
-                        pending = True
-                        break
-                elif child.status is SessionStatus.INTERRUPTED:
+                started_notice_ids = {
+                    notice_id
+                    for event in parent_events
+                    if event.event_type == EventType.CONTINUATION_STARTED and isinstance((notice_id := event.payload.get("continuation_id")), str)
+                }
+                deliveries: list[ChildWaitDelivery] = []
+                for event in parent_events:
+                    if event.event_type != EventType.CHILD_FINISHED:
+                        continue
+                    child_id = event.payload.get("child_session_id")
+                    run_id = event.payload.get("run_id")
+                    if child_id not in selected_set:
+                        continue
+                    if not isinstance(child_id, str) or not isinstance(run_id, str) or not run_id:
+                        raise StoreConflict("committed child completion fact has no exact child/run identity")
+                    if self.core.store.has_observer_receipt(parent_session_id, event.sequence, CHILD_OUTCOME_RECEIPT_OWNER):
+                        continue
+                    notice_id = event.payload.get("notice_id")
+                    if notice_id is None and event.payload.get("notify_on_completion") is True:
+                        notice_id = child_completion_notice_id(parent_session_id, child_id, run_id)
+                    if notice_id is not None and (not isinstance(notice_id, str) or not notice_id):
+                        raise StoreConflict("committed child completion fact has an invalid notice identity")
+                    if notice_id is not None and (
+                        notice_id in started_notice_ids or self.core.store.continuation_started(parent_session_id, notice_id)
+                    ):
+                        continue
+                    status = event.payload.get("status")
+                    if status not in ("completed", "failed", "interrupted", "cancelled"):
+                        raise StoreConflict(f"committed child completion fact has an unknown status: {status!r}")
+                    outcome = self._child_outcome(child_id, event.payload)
+                    if outcome.run_id != run_id:
+                        raise StoreConflict("committed child completion fact changed its run identity")
+                    deliveries.append(
+                        ChildWaitDelivery(
+                            outcome=outcome,
+                            source_session_id=parent_session_id,
+                            event_sequence=event.sequence,
+                            notice_id=notice_id,
+                        )
+                    )
+
+                for child_id in selected:
+                    child = self.core.store.session(child_id)
+                    run_id = child.run_id
+                    if child.status is not SessionStatus.INTERRUPTED or not isinstance(run_id, str) or not run_id:
+                        continue
+                    if (child_id, run_id) not in bound_runs:
+                        continue
                     stop_event = self.core.store.latest_stop_event(child_id, run_id)
                     if stop_event is None:
-                        pending = True
-                        break
+                        continue
                     stop_cause = stop_event.payload.get("stop_cause")
-                    if stop_cause in ("owner_cancel", "user_stop") and self._child_fact(parent_session_id, child_id, run_id) is None:
+                    if stop_cause in ("owner_cancel", "user_stop"):
+                        continue
+                    if self.core.store.has_observer_receipt(child_id, stop_event.sequence, CHILD_OUTCOME_RECEIPT_OWNER):
+                        continue
+                    budget_payload = stop_event.payload.get("budget_exhaustion")
+                    budget_exhaustion = BudgetExhaustion.from_payload(budget_payload)
+                    if budget_payload is not None and budget_exhaustion is None:
+                        raise StoreConflict("committed child stop has malformed budget exhaustion facts")
+                    reason = stop_event.payload.get("reason")
+                    outcome = ChildOutcome(
+                        child_session_id=child_id,
+                        status="interrupted",
+                        error=reason if isinstance(reason, str) else None,
+                        stop_cause=stop_cause if isinstance(stop_cause, str) else None,
+                        run_id=run_id,
+                        budget_exhaustion=budget_exhaustion,
+                    )
+                    deliveries.append(
+                        ChildWaitDelivery(
+                            outcome=outcome,
+                            source_session_id=child_id,
+                            event_sequence=stop_event.sequence,
+                            notice_id=None,
+                        )
+                    )
+                if deliveries:
+                    self._check_child_wait_interrupt(parent_session_id, admission_guard)
+                    return tuple(deliveries)
+
+                pending = False
+                for child_id, run_id in bound_runs:
+                    child = self.core.store.session(child_id)
+                    if child.run_id != run_id:
+                        continue
+                    if child.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                         pending = True
                         break
-                elif child.status is not SessionStatus.IDLE:
-                    raise StoreConflict(f"child session has an unknown wait status: {child.status.value!r}")
-            if not pending:
-                for child_id, message_ids in captured_messages.items():
-                    child = self.core.store.session(child_id)
-                    # A recoverably interrupted child cannot claim a follow-up until an
-                    # explicit resume. Its durable message remains visible through the
-                    # descendant projection, but it is not waitable current work; counting
-                    # it would block every later wait with no legal boundary to claim it.
-                    nonclaimable = child.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(child)
-                    for message_id in message_ids:
-                        if (child_id, message_id) in started_messages:
-                            continue
-                        status = self.core.store.continuation_status(message_id)
-                        if status in (ContinuationStatus.PENDING, ContinuationStatus.CLAIMED):
-                            if nonclaimable:
-                                continue
+                    if child.status in (SessionStatus.COMPLETED, SessionStatus.FAILED):
+                        if self._child_fact(parent_session_id, child_id, run_id) is None:
                             pending = True
                             break
-                        if status not in (
-                            None,
-                            ContinuationStatus.COMPLETED,
-                            ContinuationStatus.FAILED,
-                            ContinuationStatus.CANCELLED,
+                    elif child.status is SessionStatus.INTERRUPTED:
+                        stop_event = self.core.store.latest_stop_event(child_id, run_id)
+                        if stop_event is None:
+                            pending = True
+                            break
+                        stop_cause = stop_event.payload.get("stop_cause")
+                        if stop_cause in ("owner_cancel", "user_stop") and self._child_fact(parent_session_id, child_id, run_id) is None:
+                            pending = True
+                            break
+                    elif child.status is not SessionStatus.IDLE:
+                        raise StoreConflict(f"child session has an unknown wait status: {child.status.value!r}")
+                if not pending:
+                    for child_id, message_ids in captured_messages.items():
+                        child = self.core.store.session(child_id)
+                        # A recoverably interrupted child cannot claim a follow-up until an
+                        # explicit resume. Its durable message remains visible through the
+                        # descendant projection, but it is not waitable current work; counting
+                        # it would block every later wait with no legal boundary to claim it.
+                        nonclaimable = child.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(child)
+                        for message_id in message_ids:
+                            if (child_id, message_id) in started_messages:
+                                continue
+                            status = self.core.store.continuation_status(message_id)
+                            if status in (ContinuationStatus.PENDING, ContinuationStatus.CLAIMED):
+                                if nonclaimable:
+                                    continue
+                                pending = True
+                                break
+                            if status not in (
+                                None,
+                                ContinuationStatus.COMPLETED,
+                                ContinuationStatus.FAILED,
+                                ContinuationStatus.CANCELLED,
+                            ):
+                                raise StoreConflict(f"child message has an unknown continuation state: {status.value!r}")
+                        if pending:
+                            break
+                if not pending:
+                    for child_id in initial_spawn_thresholds:
+                        child = self.core.store.session(child_id)
+                        if child.run_id is None and child.status not in (
+                            SessionStatus.COMPLETED,
+                            SessionStatus.FAILED,
+                            SessionStatus.INTERRUPTED,
                         ):
-                            raise StoreConflict(f"child message has an unknown continuation state: {status.value!r}")
-                    if pending:
-                        break
-            if not pending:
-                for child_id in initial_spawn_thresholds:
-                    child = self.core.store.session(child_id)
-                    if child.run_id is None and child.status not in (
-                        SessionStatus.COMPLETED,
-                        SessionStatus.FAILED,
-                        SessionStatus.INTERRUPTED,
-                    ):
-                        pending = True
-                        break
-                    if (
-                        child.status in (SessionStatus.COMPLETED, SessionStatus.FAILED)
-                        and child.run_id
-                        and self._child_fact(parent_session_id, child_id, child.run_id) is None
-                    ):
-                        pending = True
-                        break
-            self._check_child_wait_interrupt(parent_session_id, admission_guard)
-            if not pending:
-                # Rebind child-side reservations, starts, resumes, and stop events that
-                # raced the live-state check before making an empty-work decision.
-                child_events_changed = False
-                for child_id in selected:
-                    new_child_events = self.core.store.events(child_id, after_sequence=child_seen_sequences[child_id])
-                    if new_child_events:
-                        child_seen_sequences[child_id] = max(event.sequence for event in new_child_events)
-                        started_messages.update((child_id, message_id) for message_id in bind_child_events(child_id, new_child_events))
-                        child_events_changed = True
-                if child_events_changed:
-                    continue
-                # A completion may commit after the first parent-event scan but before the
-                # live-child check observes its terminal fact. Recheck the durable cursor
-                # before deciding that no work is ready; notifications follow the commit.
-                newer_parent_events = self.core.store.events(parent_session_id, after_sequence=parent_seen_sequence)
-                if newer_parent_events:
-                    parent_events.extend(newer_parent_events)
-                    parent_seen_sequence = max(event.sequence for event in newer_parent_events)
-                    continue
+                            pending = True
+                            break
+                        if (
+                            child.status in (SessionStatus.COMPLETED, SessionStatus.FAILED)
+                            and child.run_id
+                            and self._child_fact(parent_session_id, child_id, child.run_id) is None
+                        ):
+                            pending = True
+                            break
+                self._check_child_wait_interrupt(parent_session_id, admission_guard)
+                if not pending:
+                    # Rebind child-side reservations, starts, resumes, and stop events that
+                    # raced the live-state check before making an empty-work decision.
+                    child_events_changed = False
+                    for child_id in selected:
+                        new_child_events = self.core.store.events(child_id, after_sequence=child_seen_sequences[child_id])
+                        if new_child_events:
+                            child_seen_sequences[child_id] = max(event.sequence for event in new_child_events)
+                            started_messages.update((child_id, message_id) for message_id in bind_child_events(child_id, new_child_events))
+                            child_events_changed = True
+                    if child_events_changed:
+                        continue
+                    # A completion may commit after the first parent-event scan but before the
+                    # live-child check observes its terminal fact. Recheck the durable cursor
+                    # before deciding that no work is ready; notifications follow the commit.
+                    newer_parent_events = self.core.store.events(parent_session_id, after_sequence=parent_seen_sequence)
+                    if newer_parent_events:
+                        parent_events.extend(newer_parent_events)
+                        parent_seen_sequence = max(event.sequence for event in newer_parent_events)
+                        continue
+                    with self._child_finished_lock:
+                        self._check_child_wait_interrupt(parent_session_id, admission_guard)
+                        if generation != self._child_finished_generation:
+                            generation = self._child_finished_generation
+                            continue
+                        return ()
                 with self._child_finished_lock:
-                    self._check_child_wait_interrupt(parent_session_id, admission_guard)
                     if generation != self._child_finished_generation:
                         generation = self._child_finished_generation
                         continue
-                    return ()
-            with self._child_finished_lock:
-                if generation != self._child_finished_generation:
+                    self._child_finished_lock.wait()
                     generation = self._child_finished_generation
-                    continue
-                self._child_finished_lock.wait()
-                generation = self._child_finished_generation
+        finally:
+            with self._child_finished_lock:
+                self._active_waits.pop(parent_session_id, None)
+                self._child_finished_lock.notify_all()
 
     def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
         """Wait for the child's CURRENT run; never satisfy a newer join with an older fact."""

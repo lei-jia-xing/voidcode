@@ -307,6 +307,7 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
         session_budgets=lambda _sid: (),
         get_session_usage=lambda *a, **k: None,
         merge_child_messages=lambda _ex: None,
+        unresolved_parent_awaits=lambda _sid: (),
         lifecycle_events=lambda *a, **k: (),
         settle_unsettled_dispatches=lambda _ex: None,
         visible_tools=lambda *_a, **_k: (ToolDefinition(name="bad_tool", description="bad", effects=frozenset({ToolEffect.WRITE})),),

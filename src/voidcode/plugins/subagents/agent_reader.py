@@ -1,8 +1,10 @@
-"""The subagents plugin's ``agent://<session_id>`` latest-result reader."""
+"""The subagents plugin's ``agent://<session_id>[/<json-path>]`` latest-result reader."""
 
 from __future__ import annotations
 
-from voidcode.capabilities.resource_pages import render_stored_artifact_page
+import json
+
+from voidcode.capabilities.resource_pages import render_stored_artifact_page, render_text_resource_page
 from voidcode.sdk.resources import (
     ResourcePage,
     ResourceReadCaller,
@@ -12,6 +14,9 @@ from voidcode.sdk.resources import (
 )
 from voidcode.sdk.services import ChildSessionSnapshot
 from voidcode.sdk.tools import TextOutput
+
+from .child_tools import parse_agent_uri, traverse_json_path
+from .output import _full_output_text
 
 
 def _current_lines(snapshot: ChildSessionSnapshot) -> list[str]:
@@ -60,12 +65,8 @@ def read_agent_resource(
     caller: ResourceReadCaller,
     services: ResourceReaderServices,
 ) -> ResourcePage | None:
-    """Resolve the latest committed nonempty completed output, or current descendant status."""
-    target = request.uri.partition("://")[2]
-    if not target:
-        raise ValueError("agent://<child_session_id> requires a child session id")
-    if target.strip() != target or any(char in target for char in "/?#"):
-        raise ValueError("agent:// accepts one child session id; paths and queries are unsupported")
+    """Resolve the latest committed deliverable or JSON subpath, or current descendant status."""
+    target, path_segments, raw_path = parse_agent_uri(request.uri)
 
     snapshot = services.read_child_snapshot(target)
     if snapshot is None:
@@ -73,6 +74,32 @@ def read_agent_resource(
     descendant = snapshot.descendant
     outcome = snapshot.latest_outcome
     terminal_run = None if snapshot.terminal_run is None else snapshot.terminal_run.as_payload()
+    if path_segments is not None:
+        if outcome is None or outcome.output_sha256 is None:
+            raise ValueError(f"agent://{target} has no committed output artifact to traverse at /{raw_path}")
+        full = _full_output_text(services, outcome)
+        if full.error is not None or full.text is None:
+            raise RuntimeError(full.error or "published child output artifact could not be read")
+        try:
+            parsed = json.loads(full.text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"agent://{target} published output is not valid JSON: {exc.msg}") from exc
+        selected = traverse_json_path(parsed, path_segments)
+        rendered = selected if isinstance(selected, str) else json.dumps(selected, ensure_ascii=False, indent=2)
+        return render_text_resource_page(
+            uri=request.uri,
+            text=rendered,
+            resource_type="agent",
+            offset=request.offset,
+            limit=request.limit,
+            extra_body={
+                "session_id": target,
+                "json_path": raw_path,
+                "accepted_yield": outcome.accepted_yield,
+                "value": selected if isinstance(selected, (dict, list, str, int, float, bool)) or selected is None else rendered,
+                "history_uri": f"transcript://{target}",
+            },
+        )
     if outcome is None:
         lines = _current_lines(snapshot)
         lines.extend(_terminal_run_lines(snapshot))
@@ -100,6 +127,8 @@ def read_agent_resource(
     lines = _current_lines(snapshot)
     lines.extend(_terminal_run_lines(snapshot))
     lines.append(f"Latest published output run_id: {outcome.run_id or 'unknown'} (status={outcome.status}).")
+    if outcome.accepted_yield:
+        lines.append("Accepted yield: yes.")
     if descendant.run_id != outcome.run_id:
         if superseded:
             lines.append("This previous output is superseded while the current run is active.")
@@ -120,6 +149,7 @@ def read_agent_resource(
     latest: dict[str, object] = {
         "run_id": outcome.run_id,
         "status": outcome.status,
+        "accepted_yield": outcome.accepted_yield,
         "output_bytes": outcome.output_bytes,
         "history_sha256": outcome.history_sha256,
         "history_bytes": outcome.history_bytes,

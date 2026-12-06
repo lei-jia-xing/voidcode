@@ -22,7 +22,7 @@ from .budgets import (
     PluginBudget,
     SessionUsageReport,
 )
-from .common import PAGE_BYTES, ChildSpawnIncomplete, QueryContractError, QueryUnavailable, StateConflict
+from .common import PAGE_BYTES, ChildSpawnIncomplete, ChildWaitCycleError, QueryContractError, QueryUnavailable, StateConflict
 from .model_query import (
     ContextContributionFailed,
     ModelQueryBudgetExhausted,
@@ -51,11 +51,13 @@ from .processes import (
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
+    ChildPublicationDraft,
     ChildSendReceipt,
     ChildSessionSnapshot,
     ChildStatus,
     DescendantNode,
     EventView,
+    ParentSendReceipt,
     SessionInfo,
     TerminalCaptureKind,
     TerminalRunCapture,
@@ -84,6 +86,7 @@ __all__ = [
     "StructuredChildResult",
     "StateConflict",
     "ChildSpawnIncomplete",
+    "ChildWaitCycleError",
     "QueryUnavailable",
     "QueryContractError",
     "ContextContributionFailed",
@@ -105,7 +108,9 @@ __all__ = [
     "ContinuationResult",
     "EventView",
     "ChildOutcome",
+    "ChildPublicationDraft",
     "ChildSendReceipt",
+    "ParentSendReceipt",
     "ChildStatus",
     "DescendantNode",
     "TerminalCaptureKind",

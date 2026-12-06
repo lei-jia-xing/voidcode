@@ -29,6 +29,7 @@ from .args import (
 )
 from .bodies import BatchBody, TaskBody, WaitBody, _batch_body, _BatchChild, _failure, _spawn_body, _stopped_failure
 from .child import _is_reportable_current, _join_child_abortable, _parent_stopped, _spawn_child
+from .child_tools import SendParentTool, SubmitResultTool, subagents_tool_source
 from .constants import (
     _BATCH_KEYS,
     _BATCH_OPERATIONS,
@@ -97,6 +98,8 @@ __all__ = [
     "BatchBody",
     "ChildRecord",
     "DelegationState",
+    "SendParentTool",
+    "SubmitResultTool",
     "TaskArgsModel",
     "TaskBatchTool",
     "TaskBody",
@@ -108,4 +111,5 @@ __all__ = [
     "prepare_subagents_deactivation",
     "stage_batch_spawned",
     "stage_task_spawned",
+    "subagents_tool_source",
 ]

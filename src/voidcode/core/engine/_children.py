@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
-from ...sdk.services import CancelSubtreeReceipt, ChildOutcome, ChildSendReceipt, DescendantNode
+from ...sdk.services import CancelSubtreeReceipt, ChildOutcome, ChildSendReceipt, DescendantNode, ParentSendReceipt
 from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..execution import _Execution
 from ..fact_delivery import BirthAuthorization
@@ -173,6 +173,26 @@ class CoreChildren(CoreLifecycle):
             notify_on_completion=notify_on_completion,
             admission_guard=admission_guard,
         )
+
+    def send_parent(
+        self,
+        child_session_id: str,
+        prompt: str,
+        *,
+        progress: bool = False,
+        await_reply: bool = False,
+        admission_guard: Callable[[], bool] | None = None,
+    ) -> ParentSendReceipt:
+        return self._delegation.send_parent(
+            child_session_id,
+            prompt,
+            progress=progress,
+            await_reply=await_reply,
+            admission_guard=admission_guard,
+        )
+
+    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
+        return self._delegation.unresolved_parent_awaits(parent_session_id)
 
     def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool:
         return self._delegation.cancel_child(parent_session_id, child_id, reason=reason)

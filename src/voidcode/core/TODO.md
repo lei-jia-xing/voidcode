@@ -47,11 +47,11 @@
   - `[x]` 一次性进程原始捕获已接通：spawn 前创建 stdout/stderr artifact spill，reader 直接写字节，store 失败转为 `RawStreamCapture.capture_error`，文本默认路径不变。
   - `[x]` generation-owned `live_stdio` 原语已接通：stdout 同时原样写 spool/live buffer，stderr 保留，transport 支持有界 write、EOF、close 解锁与当前 lease cancellation rebind；foreign session 和非 live service 均拒绝。
   - `[x]` MCP stdio 已迁移到 Core service transport；manager 连接、descriptor 缓存与清理身份按 `(session, server)` 隔离，stderr 进入 private spool，reload/close/cancellation 停止 exact process group。
-- [ ] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
+- [x] **按需接通 SDK 已声明但 Core 尚无接线的通用契约。**
   - [x] `sdk/resources.py` 的 `ResourceSchemeCaps` discovery、枚举和搜索已接入 Core 与 `PluginServices`；typed callbacks 在只读 provider-owner sub-lease 下派发并复用 caller-session 隔离，`read_resource` 按声明限制 line/byte paging；区分未知 scheme、不支持的能力、scope absence、contract violation 与后端失败。
   - [x] `sdk/foreground.py` is implemented and dispatched through Core: durable owner/revision/idempotency, generation-fenced cancellable leases, governed nested tool scope, pending/settled projections, cancellation, bounded-page recovery, and no source replay.
   - [x] 为 `sdk/hooks.py` 的 `ToolOutcome` 补充只读 `changes: tuple[Change, ...] = ()`，供 `post_tool` hook 无猜测感知变更路径（用于 LSP 写通诊断等场景）。
-  - [ ] 增加类型化子成果发布契约（`accepted-yield` + 正常结束信号）与受血缘/作用域约束的 `send_parent` 通道，以及 `wait_children` 阻塞环快失败检查。
+  - [x] 增加类型化子成果发布契约（`accepted-yield` + 正常结束信号）与受血缘/作用域约束的 `send_parent` 通道，以及 `wait_children` 阻塞环快失败检查。
 - [x] **Provider 流式护栏、混合只读前缀并发与重放投影净化（借鉴 OMP）。**
   - [x] 扩展 `sdk/provider.py` `ProviderErrorKind`（区分可压缩上下文溢出、HTTP 413 `payload_rejected`、`cache_control_unsupported`、`thinking_loop`、`empty_output`），`_provider_turn.py` 延迟 `bytes_flowed` 至实质 delta 到来（裸 `tool_call_start` 不禁首包重试），`retry.py` 尊重 `x-should-retry` 请求头。
   - [x] `_turn_drive.py` 增加单轮内存态重复失败工具调用守卫（`ToolCallLoopGuard`）、`fitOutputTokensToContextWindow` 动态输出上限及 `pause_turn` 非终态续跑支持。

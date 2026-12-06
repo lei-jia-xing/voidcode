@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from voidcode.capabilities.resource_pages import render_stored_artifact_page
+from voidcode.capabilities.resource_pages import ArtifactPageReader, render_stored_artifact_page
 from voidcode.sdk.child_schema import validate_child_text
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadCaller
@@ -131,7 +131,7 @@ class _FullOutput:
     error: str | None = None
 
 
-def _full_output_text(services: ArtifactServices, outcome: ChildOutcome) -> _FullOutput:
+def _full_output_text(services: ArtifactPageReader, outcome: ChildOutcome) -> _FullOutput:
     """Full terminal text for structured validation, bounded by the output cap.
 
     Artifact-backed output is joined as bytes and decoded once as strict UTF-8; inline
@@ -228,6 +228,7 @@ def _outcome_projection(
             agent_uri=_agent_uri(task_id),
             history_uri=_transcript_uri(task_id),
             history_sha256=outcome.history_sha256,
+            accepted_yield=True if outcome.accepted_yield else None,
         ),
         facts=facts,
         structured=structured,
