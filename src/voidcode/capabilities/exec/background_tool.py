@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar, final
+from typing import ClassVar, Literal, final
 from uuid import uuid4
 
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
+from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import PluginServices, ProcessAlreadyRunningError, ProcessHandle
+from voidcode.sdk.services import EvictedJob, PluginServices, ProcessAlreadyRunningError, ProcessHandle
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
@@ -50,8 +51,16 @@ from .background_render import (
     _start_guidance,
     _write_message,
 )
-from .background_scan import _scan_stream, _wait_for_exit, _wait_for_ready
-from .background_state import _identity_record, _live_handle, _ProcessRecord, _read_records, _with_exit, _write_records
+from .background_scan import _scan_stream, _wait_for_exit, _wait_for_ready, detect_restart_orphan, scan_notify_lines
+from .background_state import (
+    _evicted_jobs_map,
+    _identity_record,
+    _live_handle,
+    _ProcessRecord,
+    _read_records,
+    _with_exit,
+    _write_records,
+)
 from .shell_exec import shell_argv
 
 
@@ -156,6 +165,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
             command=args.command,
             description=args.description or "",
             origin_session_id=context.session_id,
+            notify_pattern=args.notify_pattern,
         )
         records[handle.process_id] = record
         version = _write_records(services, records, version)
@@ -230,6 +240,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                 ready_pattern=args.ready_pattern,
                 exit_code=current.exit_code,
                 guidance=guidance,
+                notify_pattern=args.notify_pattern,
             ),
         )
 
@@ -323,18 +334,20 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
     def _wait(self, args: _WaitArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
         records, version = _read_records(services)
         record = records.get(args.process_id)
-        if (
-            record is not None
-            and record.origin_session_id is not None
-            and record.origin_session_id != context.session_id
-        ):
+        if record is not None and record.origin_session_id is not None and record.origin_session_id != context.session_id:
             return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
-        wait = _wait_for_exit(services, handle, timeout=float(args.timeout_seconds), context=context)
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
+        wait = _wait_for_exit(
+            services,
+            handle,
+            timeout=float(args.timeout_seconds),
+            context=context,
+            notify_pattern=record.notify_pattern if record is not None else None,
+        )
         if wait is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
 
         handle = wait.handle
         if wait.status == "completed" and record is not None and record.origin_session_id == context.session_id:
@@ -343,7 +356,19 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                 records[args.process_id] = updated
                 _write_records(services, records, version)
 
-        body = BackgroundProcessWaitBody(process_id=args.process_id, status=wait.status, exit_code=handle.exit_code)
+        body = BackgroundProcessWaitBody(
+            process_id=args.process_id,
+            status=wait.status,
+            exit_code=handle.exit_code,
+            matched_lines=wait.matched_lines,
+        )
+        if wait.status == "pattern_matched":
+            joined = "\n".join(wait.matched_lines)
+            return ToolSuccess(
+                tool_name=self.definition.name,
+                output=TextOutput(f"Background process {args.process_id} matched notify_pattern:\n{joined}"),
+                body=body,
+            )
         if wait.status == "cancelled":
             message = f"background_process wait was cancelled for {args.process_id}; the process was not stopped."
             return ToolFailure(
@@ -391,14 +416,36 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                     exit_code=handle.exit_code,
                 )
             )
+        evicted_map: dict[str, EvictedJob] = _evicted_jobs_map(services) if any(pid not in live for pid in visible_records) else {}
         for process_id, record in visible_records.items():
             if process_id in live:
                 continue
+            evicted = evicted_map.get(process_id)
+            if evicted is not None:
+                rows.append(
+                    BackgroundProcessRow(
+                        process_id=process_id,
+                        pid=evicted.pid,
+                        state="evicted",
+                        description=record.description,
+                        command=record.command,
+                        stdout_path=evicted.stdout_path,
+                        stderr_path=evicted.stderr_path,
+                        started_at=record.started_at,
+                        exit_code=evicted.exit_code,
+                        tail_preview=evicted.tail_preview,
+                        evicted_at=evicted.evicted_at,
+                    )
+                )
+                continue
+            row_state: Literal["externally managed", "orphan (post-restart)"] = (
+                "orphan (post-restart)" if detect_restart_orphan(record.pid, record.start_time, context.session_id) else "externally managed"
+            )
             rows.append(
                 BackgroundProcessRow(
                     process_id=process_id,
                     pid=record.pid,
-                    state="externally managed",
+                    state=row_state,
                     description=record.description,
                     command=record.command,
                     stdout_path=record.stdout_path,
@@ -443,7 +490,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
         records, _ = _read_records(services)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
         selected: tuple[_StreamName, ...] = ("stdout", "stderr") if args.stream == "both" else (args.stream,)
         pages: dict[_StreamName, list[str]] = {"stdout": [], "stderr": []}
         next_offsets: dict[_StreamName, int] = {}
@@ -627,7 +674,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
         records, version = _read_records(services)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
         if not services.cancel_process(args.process_id, reason="background_process stop"):
             message = _STOP_MESSAGE.format(process_id=args.process_id)
             raise_tool_diagnostic(
@@ -654,7 +701,14 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
             ),
         )
 
-    def _unsupervised(self, *, records: Mapping[str, _ProcessRecord], process_id: str, session_id: str) -> ToolResult:
+    def _unsupervised(
+        self,
+        *,
+        records: Mapping[str, _ProcessRecord],
+        process_id: str,
+        session_id: str,
+        services: object | None = None,
+    ) -> ToolResult:
         """Refuse an id this host does not supervise, naming an unknown or foreign one as unknown."""
         record = records.get(process_id)
         if record is None or record.origin_session_id != session_id:
@@ -670,4 +724,40 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                     guidance="Use ps to list the processes visible to this session.",
                 ),
             )
-        return _external_failure(tool_name=self.definition.name, process_id=process_id, record=record)
+        evicted = _evicted_jobs_map(services).get(process_id) if services is not None else None
+        orphan = False if evicted is not None else detect_restart_orphan(record.pid, record.start_time, session_id)
+        return _external_failure(
+            tool_name=self.definition.name,
+            process_id=process_id,
+            record=record,
+            evicted=evicted,
+            restart_orphan=orphan,
+        )
+
+
+def exec_context_contributor(context: ToolContext, services: PluginServices) -> ContextContribution | None:
+    """Emit incremental lines matching ``notify_pattern`` from supervised session processes."""
+    session_id = context.session_id
+    if not session_id:
+        return None
+    try:
+        records, _ = _read_records(services)
+    except Exception:
+        return None
+    notify_records = {pid: record for pid, record in records.items() if record.origin_session_id == session_id and record.notify_pattern}
+    if not notify_records:
+        return None
+    supervised = {handle.process_id for handle in services.list_processes()}
+    alerts: list[str] = []
+    for pid, record in sorted(notify_records.items()):
+        if pid not in supervised or not record.notify_pattern:
+            continue
+        matched = scan_notify_lines(services, pid, session_id=session_id, pattern=record.notify_pattern)
+        if matched:
+            alerts.append(f"[{pid} notify_pattern={record.notify_pattern!r}]\n" + "\n".join(matched))
+    if not alerts:
+        return None
+    return ContextContribution(
+        content="Background process pattern notifications:\n" + "\n\n".join(alerts),
+        role="user",
+    )

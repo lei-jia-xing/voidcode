@@ -408,9 +408,51 @@ class BatchArgsModel(BaseModel):
 
 
 class WaitArgsModel(BaseModel):
-    """``wait`` takes no arguments; any supplied key fails closed."""
+    """Strict arguments for unified ``wait`` over child subagents and/or background processes."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    process_ids: tuple[str, ...] = Field(
+        default=(),
+        description="Optional background process IDs or proc://<id> URIs to wait on alongside child subagents.",
+    )
+    timeout_seconds: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=600.0,
+        description="Optional timeout in seconds when waiting on process_ids (defaults to 30.0s).",
+    )
+
+    @field_validator("process_ids", mode="before")
+    @classmethod
+    def _normalize_process_ids(cls, value: object) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise ValueError("wait process_ids must be a list of non-empty process IDs or proc:// URIs")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("wait process_ids must contain non-empty strings")
+            pid = item.strip()
+            if pid.startswith("proc://"):
+                pid = pid.removeprefix("proc://").rstrip("/")
+            if not pid or any(ch in pid for ch in "?#:@%/\\[]") or any(ch.isspace() for ch in pid):
+                raise ValueError(f"invalid process id for wait: {item!r}")
+            if pid not in seen:
+                seen.add(pid)
+                cleaned.append(pid)
+        return tuple(cleaned)
+
+    @field_validator("timeout_seconds", mode="before")
+    @classmethod
+    def _check_timeout(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("wait timeout_seconds must be a positive number")
+        return float(value)
 
 
 def _model_args[T: BaseModel](

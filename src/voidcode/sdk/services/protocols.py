@@ -17,7 +17,7 @@ from .artifacts import (
 from .budgets import PluginBudget, SessionUsageReport
 from .common import PAGE_BYTES
 from .model_query import StructuredModelResult
-from .processes import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
+from .processes import EvictedJob, ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
@@ -787,6 +787,10 @@ class ProcessServices(Protocol):
 
     def list_processes(self) -> tuple[ProcessHandle, ...]:
         """Every process this runtime supervises for this session, running or already exited."""
+        ...
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        """Tombstone summaries for exited session jobs evicted beyond LRU retention."""
         ...
 
 

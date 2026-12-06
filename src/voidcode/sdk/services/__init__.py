@@ -38,6 +38,7 @@ from .model_query import (
     StructuredQueryParseError,
 )
 from .processes import (
+    EvictedJob,
     ProcessAlreadyRunningError,
     ProcessFailure,
     ProcessFailureKind,
@@ -121,6 +122,7 @@ __all__ = [
     "ArtifactReference",
     "ArtifactPage",
     "ProcessHandle",
+    "EvictedJob",
     "ProcessOutput",
     "RawStreamCapture",
     "ServiceProcessTransport",

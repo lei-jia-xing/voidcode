@@ -14,7 +14,7 @@ from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOut
 
 if TYPE_CHECKING:
     from .provider import ProviderAbortSignal
-    from .services import ArtifactPage, ChildSessionSnapshot, HistoryPageView, ProcessOutput
+    from .services import ArtifactPage, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
     from .tools import ToolDefinition
 
 
@@ -372,6 +372,10 @@ class ResourceReaderServices(Protocol):
 
     def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
         """List only this reader owner's supervised processes in the caller session; paths are omitted."""
+        ...
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        """List bounded LRU tombstones for exited processes evicted from host buffers."""
         ...
 
     def read_process_output(

@@ -11,9 +11,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
-from voidcode.sdk.services import ProcessAlreadyRunningError, ProcessHandle, ProcessResult, ProcessStream
+from voidcode.sdk.services import EvictedJob, ProcessAlreadyRunningError, ProcessHandle, ProcessResult, ProcessStream
 
-from ..sandbox import SandboxBackend, build_plan, scratch_dir
+from ..sandbox import SandboxBackend, build_plan, sandbox_stage_dir, scratch_dir
 from ._background import (
     _Background,
     _cancel_entry,
@@ -182,6 +182,7 @@ class ProcessRegistry:
             effects_path=effects_path,
             query_service=query_service,
             live_stdio=live_stdio,
+            stage_env=child_env if sandbox is not None else None,
         )
 
     def _ensure_identifier_available(self, identifier: str, *, owner: str, session_id: str) -> None:
@@ -212,6 +213,7 @@ class ProcessRegistry:
         effects_path: Path | None = None,
         query_service: bool = False,
         live_stdio: bool = False,
+        stage_env: dict[str, str] | None = None,
     ) -> ProcessHandle:
         """Start one service child in its own session."""
         out = None
@@ -248,6 +250,7 @@ class ProcessRegistry:
                 if live_stdio:
                     out.close()
                 raise
+        stage_dir = sandbox_stage_dir(server.pid, stage_env) if stage_env is not None else None
         entry = _Background(
             process_id=identifier,
             owner=owner,
@@ -260,6 +263,7 @@ class ProcessRegistry:
             own_group=True,
             query_service=bool(query_service),
             effects_path=effects_path,
+            sandbox_stage_dir=stage_dir,
         )
         if live_stdio:
             assert out is not None
@@ -323,6 +327,9 @@ class ProcessRegistry:
         with self._lock:
             services = [entry for entry in self._services.values() if entry.owner == owner and entry.session_id == session_id]
         return (*self._host.list_background(owner=owner, session_id=session_id), *(entry.handle() for entry in services))
+
+    def evicted_background(self, *, owner: str, session_id: str) -> tuple[EvictedJob, ...]:
+        return self._host.evicted_background(owner=owner, session_id=session_id)
 
     def write(
         self,

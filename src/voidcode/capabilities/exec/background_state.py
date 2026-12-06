@@ -11,7 +11,7 @@ from voidcode.capabilities.tool_errors import raise_tool_diagnostic
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.resources import ResourceReaderServices
-from voidcode.sdk.services import ProcessHandle, ProcessServices, StateServices
+from voidcode.sdk.services import EvictedJob, ProcessHandle, ProcessServices, StateServices
 
 from .args import NonEmptyCommand, NonEmptyProcessId
 from .background_models import ProcessLiveness
@@ -34,6 +34,7 @@ class _ProcessRecord(BaseModel):
     started_at: str = Field(min_length=1)
     state: ProcessLiveness
     exit_code: int | None = None
+    notify_pattern: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class _ProcessState(BaseModel):
@@ -108,7 +109,14 @@ def _with_exit(record: _ProcessRecord, *, exit_code: int | None) -> _ProcessReco
     return record.model_copy(update={"state": "exited", "exit_code": exit_code})
 
 
-def _identity_record(*, handle: ProcessHandle, command: str, description: str, origin_session_id: str) -> _ProcessRecord:
+def _identity_record(
+    *,
+    handle: ProcessHandle,
+    command: str,
+    description: str,
+    origin_session_id: str,
+    notify_pattern: str | None = None,
+) -> _ProcessRecord:
     record = _ProcessRecord(
         process_id=handle.process_id,
         origin_session_id=origin_session_id,
@@ -123,7 +131,20 @@ def _identity_record(*, handle: ProcessHandle, command: str, description: str, o
     )
     if handle.exit_code is not None:
         record.exit_code = handle.exit_code
+    if notify_pattern is not None:
+        record.notify_pattern = notify_pattern
     return record
+
+
+def _evicted_jobs_map(services: object) -> dict[str, EvictedJob]:
+    """Query host LRU eviction tombstones only when the runtime exposes them."""
+    getter = getattr(services, "list_evicted_processes", None)
+    if not callable(getter):
+        return {}
+    result = getter()
+    if not isinstance(result, tuple):
+        return {}
+    return {item.process_id: item for item in result if isinstance(item, EvictedJob)}
 
 
 def _live_handle(services: ProcessServices, process_id: str) -> ProcessHandle | None:

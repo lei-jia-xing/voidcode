@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -15,7 +13,7 @@ from pathlib import Path
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.services import ProcessFailure, ProcessResult, ProcessStream, RawStreamCapture
 
-from ..sandbox import SandboxBackend, build_plan, native_backend, read_effects_file, scratch_dir
+from ..sandbox import SandboxBackend, build_plan, native_backend, read_sandbox_report, sandbox_stage_dir, scratch_dir
 from ._capture import MAX_CAPTURE_BYTES, _RawCapturePair, _RawCaptureSpec, _RawStreamCapture, _read_stream, _StreamCapture, _write_stdin
 from ._procfs import _kill_group
 from ._timing import _CANCEL_RESPONSE_SECONDS, _POLL_SECONDS, _READER_GRACE_SECONDS
@@ -405,43 +403,12 @@ def _read_exec_report(helper_pid: int, helper_env: dict[str, str], scratch: str,
     scratch/effects.json instead, so fall back there. The exit code then comes from the
     helper process itself.
     """
-    # The helper stages under ITS temp dir (its own TMPDIR from the plan env), not ours.
-    temp_base = Path(helper_env.get("TMPDIR") or helper_env.get("TEMP") or tempfile.gettempdir())
-    stage = temp_base / f"voidcode-sandbox-{helper_pid}"
-    report_path = stage / "report.json"
-    try:
-        text = report_path.read_text(encoding="utf-8")
-    except OSError:
-        _reap_stage(stage)
-        return read_effects_file(Path(scratch) / "effects.json", backend=backend), None
-    _reap_stage(stage)
-    try:
-        payload = json.loads(text)
-    except ValueError:
-        return None, None
-    exit_code = payload.get("exit_code")
-    if exit_code is not None and type(exit_code) is not int:
-        exit_code = None
-    raw_effects = payload.get("effects", {})
-    if isinstance(raw_effects, dict) and not raw_effects.get("backend"):
-        raw_effects = {**raw_effects, "backend": backend}
-    try:
-        effects = ObservedEffects.from_payload(raw_effects)
-    except ValueError:
-        return None, exit_code
-    return effects, exit_code
-
-
-def _reap_stage(stage: Path) -> None:
-    try:
-        for child in stage.iterdir():
-            try:
-                child.unlink()
-            except OSError:
-                pass
-        stage.rmdir()
-    except OSError:
-        pass
+    return read_sandbox_report(
+        sandbox_stage_dir(helper_pid, helper_env),
+        fallback_effects=Path(scratch) / "effects.json",
+        backend=backend,
+        reap=True,
+    )
 
 
 def stop_process(process: subprocess.Popen[bytes], *, drain_until: float) -> None:

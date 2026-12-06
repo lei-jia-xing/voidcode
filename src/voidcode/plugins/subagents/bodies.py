@@ -13,11 +13,12 @@ from .uris import _agent_uri, _transcript_uri
 
 @dataclass(frozen=True, slots=True)
 class WaitBody:
-    """Freshly delivered child outcomes plus the selected children still pending."""
+    """Freshly delivered child outcomes, awaited process snapshots, plus pending children."""
 
     children: tuple[Mapping[str, object], ...] = ()
     pending: tuple[Mapping[str, object], ...] = ()
     worktrees: tuple[Mapping[str, object], ...] = ()
+    processes: tuple[Mapping[str, object], ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -27,6 +28,8 @@ class WaitBody:
         }
         if self.worktrees:
             payload["worktrees"] = [dict(wt) for wt in self.worktrees]
+        if self.processes:
+            payload["processes"] = [dict(proc) for proc in self.processes]
         return payload
 
 

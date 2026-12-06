@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.resources import ResourceProcessStatus
-from voidcode.sdk.services import ArtifactPage, ChildSessionSnapshot, ProcessOutput, ProcessStream
+from voidcode.sdk.services import ArtifactPage, ChildSessionSnapshot, EvictedJob, ProcessOutput, ProcessStream
 
 from ..history_renderer import HistoryPage
 
@@ -52,6 +52,9 @@ class ResourceReaderServicesView:
 
     def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
         return self._services._list_resource_processes()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return self._services.list_evicted_processes()
 
     def read_process_output(
         self,

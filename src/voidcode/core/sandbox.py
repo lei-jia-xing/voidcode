@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -130,6 +132,59 @@ def read_effects_file(path: Path, *, backend: str) -> ObservedEffects | None:
         return ObservedEffects.from_payload(raw)
     except ValueError:
         return None
+
+
+def sandbox_stage_dir(helper_pid: int, helper_env: Mapping[str, str] | None) -> Path:
+    """Resolve the pid-keyed sandbox helper staging directory for a confined helper."""
+    env = helper_env or {}
+    temp_base = Path(env.get("TMPDIR") or env.get("TEMP") or tempfile.gettempdir())
+    return temp_base / f"voidcode-sandbox-{helper_pid}"
+
+
+def _reap_sandbox_stage(stage: Path) -> None:
+    try:
+        for child in stage.iterdir():
+            try:
+                child.unlink()
+            except OSError:
+                pass
+        stage.rmdir()
+    except OSError:
+        pass
+
+
+def read_sandbox_report(
+    stage: Path,
+    *,
+    fallback_effects: Path | None,
+    backend: str,
+    reap: bool = True,
+) -> tuple[ObservedEffects | None, int | None]:
+    """Read a settled sandbox stage ``report.json``; reap stage if requested and fall back cleanly."""
+    report_path = stage / "report.json"
+    try:
+        text = report_path.read_text(encoding="utf-8")
+    except OSError:
+        if reap:
+            _reap_sandbox_stage(stage)
+        return (None if fallback_effects is None else read_effects_file(fallback_effects, backend=backend)), None
+    if reap:
+        _reap_sandbox_stage(stage)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None, None
+    exit_code = payload.get("exit_code")
+    if exit_code is not None and type(exit_code) is not int:
+        exit_code = None
+    raw_effects = payload.get("effects", {})
+    if isinstance(raw_effects, dict) and not raw_effects.get("backend"):
+        raw_effects = {**raw_effects, "backend": backend}
+    try:
+        effects = ObservedEffects.from_payload(raw_effects)
+    except ValueError:
+        return None, exit_code
+    return effects, exit_code
 
 
 def _child_env(baseline: dict[str, str], overrides: dict[str, str], *, scratch: str, cwd: str) -> dict[str, str]:

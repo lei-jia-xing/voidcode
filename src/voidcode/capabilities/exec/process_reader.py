@@ -16,21 +16,26 @@ from voidcode.sdk.resources import (
     ResourceReaderServices,
     ResourceReadRequest,
 )
-from voidcode.sdk.services import ProcessOutput, ProcessStream
+from voidcode.sdk.services import EvictedJob, ProcessOutput, ProcessStream
 from voidcode.sdk.tools import OutputBounds, TextOutput
 
 from .background_process import MAX_PROCESS_ROWS, ProcessLiveness, _ProcessRecord, _read_records
+from .background_scan import detect_restart_orphan
+from .background_state import _evicted_jobs_map
 
 
 class _ProcessRow(TypedDict):
     process_id: str
     uri: str
-    status: ProcessLiveness | Literal["unknown_not_supervised"]
+    status: ProcessLiveness | Literal["evicted", "unknown_not_supervised"]
     running: bool | None
     logs_available: bool
     exit_code: NotRequired[int | None]
     last_recorded_state: NotRequired[ProcessLiveness]
     last_recorded_exit_code: NotRequired[int | None]
+    restart_orphan: NotRequired[bool]
+    tail_preview: NotRequired[str]
+    evicted_at: NotRequired[str]
 
 
 def _check_cancelled(caller: ResourceReadCaller) -> None:
@@ -67,6 +72,7 @@ def _inventory_page(
     if request.byte_offset is not None or request.byte_limit is not None:
         raise ValueError("proc inventory uses line paging, not byte offsets")
     statuses = {status.process_id: status for status in services.list_processes()}
+    evicted_map = _evicted_jobs_map(services)
     records, _ = _read_records(services)
     visible_records = {process_id: record for process_id, record in records.items() if record.origin_session_id == caller.session_id}
 
@@ -75,7 +81,7 @@ def _inventory_page(
         rows.append(_active_row(status))
     for process_id, record in sorted(visible_records.items()):
         if process_id not in statuses:
-            rows.append(_unavailable_row(record))
+            rows.append(_unavailable_row(record, session_id=caller.session_id, evicted=evicted_map.get(process_id)))
     rows.sort(key=lambda row: row["process_id"])
 
     start = request.offset - 1
@@ -112,8 +118,28 @@ def _active_row(status: ResourceProcessStatus) -> _ProcessRow:
     }
 
 
-def _unavailable_row(record: _ProcessRecord) -> _ProcessRow:
-    return {
+def _unavailable_row(
+    record: _ProcessRecord,
+    *,
+    session_id: str = "",
+    evicted: EvictedJob | None = None,
+) -> _ProcessRow:
+    if evicted is not None:
+        evicted_row: _ProcessRow = {
+            "process_id": record.process_id,
+            "uri": f"proc://{record.process_id}",
+            "status": "evicted",
+            "running": False,
+            "logs_available": False,
+            "exit_code": evicted.exit_code,
+            "last_recorded_state": record.state,
+            "last_recorded_exit_code": record.exit_code,
+            "tail_preview": evicted.tail_preview,
+            "evicted_at": evicted.evicted_at,
+        }
+        return evicted_row
+    orphan = detect_restart_orphan(record.pid, record.start_time, session_id)
+    row: _ProcessRow = {
         "process_id": record.process_id,
         "uri": f"proc://{record.process_id}",
         "status": "unknown_not_supervised",
@@ -122,13 +148,21 @@ def _unavailable_row(record: _ProcessRecord) -> _ProcessRow:
         "last_recorded_state": record.state,
         "last_recorded_exit_code": record.exit_code,
     }
+    if orphan:
+        row["restart_orphan"] = True
+    return row
 
 
 def _inventory_line(row: _ProcessRow) -> str:
+    if row["status"] == "evicted":
+        exit_note = f"exit={row.get('exit_code')}"
+        tail = row.get("tail_preview") or "(no tail captured)"
+        return f"{row['uri']}: evicted tombstone ({exit_note}, evicted_at={row.get('evicted_at')}); tail preview: {tail}"
     if row["status"] == "unknown_not_supervised":
+        orphan_note = " [VOIDCODE_SESSION_EXEC restart orphan]" if row.get("restart_orphan") else ""
         return (
             f"{row['uri']}: current liveness unknown; not supervised by this Core; "
-            f"logs unavailable (last recorded state: {row.get('last_recorded_state')})."
+            f"logs unavailable (last recorded state: {row.get('last_recorded_state')}).{orphan_note}"
         )
     line = f"{row['uri']}: {row['status']}"
     exit_code = row.get("exit_code")
@@ -137,25 +171,55 @@ def _inventory_line(row: _ProcessRow) -> str:
     return line
 
 
-def _unavailable_page(request: ResourceReadRequest, process_id: str, stream: ProcessStream, record: _ProcessRecord) -> ResourcePage:
-    content = (
-        f"{request.uri}: this process is not supervised by this Core. Current liveness is unknown and "
-        f"{stream} logs are unavailable. The stored state is historical only; control is not restored. "
-        f"Last recorded state: {record.state}."
-    )
-    return ResourcePage(
-        output=TextOutput(content),
-        body={
+def _unavailable_page(
+    request: ResourceReadRequest,
+    process_id: str,
+    stream: ProcessStream,
+    record: _ProcessRecord,
+    *,
+    session_id: str = "",
+    evicted: EvictedJob | None = None,
+) -> ResourcePage:
+    if evicted is not None:
+        content = (
+            f"{request.uri}: this exited process was evicted from host output retention at {evicted.evicted_at} "
+            f"(exit_code={evicted.exit_code}); full {stream} logs are no longer buffered.\n"
+            f"Retained tail preview:\n{evicted.tail_preview or '(empty)'}"
+        )
+        evicted_body: dict[str, object] = {
             "type": "process_status",
             "path": request.uri,
             "process_id": process_id,
-            "status": "unknown_not_supervised",
-            "running": None,
+            "status": "evicted",
+            "running": False,
+            "exit_code": evicted.exit_code,
             "last_recorded_state": record.state,
             "last_recorded_exit_code": record.exit_code,
             "logs_available": False,
-        },
+            "tail_preview": evicted.tail_preview,
+            "evicted_at": evicted.evicted_at,
+        }
+        return ResourcePage(output=TextOutput(content), body=evicted_body)
+    orphan = detect_restart_orphan(record.pid, record.start_time, session_id)
+    orphan_note = " Live VOIDCODE_SESSION_EXEC restart orphan detected." if orphan else ""
+    content = (
+        f"{request.uri}: this process is not supervised by this Core. Current liveness is unknown and "
+        f"{stream} logs are unavailable. The stored state is historical only; control is not restored. "
+        f"Last recorded state: {record.state}.{orphan_note}"
     )
+    body: dict[str, object] = {
+        "type": "process_status",
+        "path": request.uri,
+        "process_id": process_id,
+        "status": "unknown_not_supervised",
+        "running": None,
+        "last_recorded_state": record.state,
+        "last_recorded_exit_code": record.exit_code,
+        "logs_available": False,
+    }
+    if orphan:
+        body["restart_orphan"] = True
+    return ResourcePage(output=TextOutput(content), body=body)
 
 
 def _decode_page(data: bytes, *, final: bool) -> tuple[Literal["utf-8", "hex"], str, int, int]:
@@ -266,7 +330,15 @@ def read_process_resource(
     if status is None:
         if record is None or record.origin_session_id != caller.session_id:
             return None
-        return _unavailable_page(request, process_id, stream, record)
+        evicted_map = _evicted_jobs_map(services)
+        return _unavailable_page(
+            request,
+            process_id,
+            stream,
+            record,
+            session_id=caller.session_id,
+            evicted=evicted_map.get(process_id),
+        )
 
     _check_cancelled(caller)
     byte_offset = request.byte_offset if request.byte_offset is not None else 0

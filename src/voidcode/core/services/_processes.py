@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
 from voidcode.sdk.resources import ResourceProcessStatus
-from voidcode.sdk.services import ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
+from voidcode.sdk.services import EvictedJob, ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
 
 from ..artifacts import normalize_media_type
 from ..processes._capture import _RawCaptureSpec
@@ -344,9 +344,13 @@ class ProcessServices(ServiceLease):
             owner=lease.identity.owner,
             session_id=lease.identity.session_id,
         )
-        # User jobs stage their current cumulative effects; service reads never stage
-        # (long-lived helper noise is not tool-observed change).
-        if self._runtime.processes.service_entry(str(process_id), owner=lease.identity.owner, session_id=lease.identity.session_id) is None:
+        # User jobs stage their current cumulative effects; service reads and read-only/hook
+        # leases never stage (long-lived helper noise is not tool-observed change).
+        if (
+            not lease.identity.readonly
+            and not lease.identity.hook
+            and self._runtime.processes.service_entry(str(process_id), owner=lease.identity.owner, session_id=lease.identity.session_id) is None
+        ):
             self._stage_observations(
                 lease,
                 self._runtime.processes.process_effects(str(process_id), owner=lease.identity.owner, session_id=lease.identity.session_id),
@@ -377,6 +381,10 @@ class ProcessServices(ServiceLease):
     def list_processes(self) -> tuple[ProcessHandle, ...]:
         lease = self._active_lease()
         return self._runtime.processes.list_background(owner=lease.identity.owner, session_id=lease.identity.session_id)
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        lease = self._active_lease()
+        return self._runtime.processes.evicted_background(owner=lease.identity.owner, session_id=lease.identity.session_id)
 
     def _list_resource_processes(self) -> tuple[ResourceProcessStatus, ...]:
         """Path-free process status for the current reader owner and caller session."""

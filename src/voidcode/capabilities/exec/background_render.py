@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.services import EvictedJob
 from voidcode.sdk.tools import TextOutput, ToolDiagnostics, ToolFailure
 
 from . import background_limits as _limits
@@ -57,6 +58,9 @@ def _ps_line(row: BackgroundProcessRow) -> str:
     if row.exit_code is not None:
         line += f", exit code {row.exit_code}"
     line += f"; description={row.description!r}; command={row.command!r}"
+    if row.tail_preview:
+        compact = " ".join(row.tail_preview.splitlines())[:160]
+        line += f"; tail={compact!r}"
     return line
 
 
@@ -68,7 +72,70 @@ def _write_message(written: int, *, requested: int, process_id: str) -> str:
     return f"Wrote {written} of {requested} UTF-8 bytes to background process {process_id}."
 
 
-def _external_failure(*, tool_name: str, process_id: str, record: _ProcessRecord) -> ToolFailure[BackgroundProcessExternalBody]:
+def _external_failure(
+    *,
+    tool_name: str,
+    process_id: str,
+    record: _ProcessRecord,
+    evicted: EvictedJob | None = None,
+    restart_orphan: bool = False,
+) -> ToolFailure[BackgroundProcessExternalBody]:
+    if evicted is not None:
+        tail_note = f"; tail preview: {evicted.tail_preview!r}" if evicted.tail_preview else ""
+        message = (
+            f"background process {process_id} was evicted after exit (exit_code={evicted.exit_code}, evicted_at={evicted.evicted_at}){tail_note}"
+        )
+        return ToolFailure(
+            tool_name=tool_name,
+            error=message,
+            output=TextOutput(message),
+            body=BackgroundProcessExternalBody(
+                process_id=process_id,
+                pid=evicted.pid,
+                start_time=evicted.start_time,
+                command=record.command,
+                description=record.description,
+                stdout_path=evicted.stdout_path,
+                stderr_path=evicted.stderr_path,
+                state="evicted",
+                reason=message,
+                evicted_job=evicted.as_payload(),
+            ),
+            diagnostics=ToolDiagnostics(
+                kind="tool_execution_error",
+                summary=message,
+                details={"reason": "process_not_supervised", "process_id": process_id, "evicted": True},
+                guidance="This job finished earlier and left live retention; start a new process if needed.",
+            ),
+        )
+    if restart_orphan:
+        message = (
+            _EXTERNAL_MESSAGE.format(process_id=process_id)
+            + " [VOIDCODE_SESSION_EXEC restart orphan detected still running at original pid/start_time]"
+        )
+        return ToolFailure(
+            tool_name=tool_name,
+            error=message,
+            output=TextOutput(message),
+            body=BackgroundProcessExternalBody(
+                process_id=process_id,
+                pid=record.pid,
+                start_time=record.start_time,
+                command=record.command,
+                description=record.description,
+                stdout_path=record.stdout_path,
+                stderr_path=record.stderr_path,
+                state="orphan (post-restart)",
+                reason=message,
+                restart_orphan=True,
+            ),
+            diagnostics=ToolDiagnostics(
+                kind="tool_execution_error",
+                summary=message,
+                details={"reason": "process_not_supervised", "process_id": process_id, "restart_orphan": True},
+                guidance="This VOIDCODE_SESSION_EXEC process survived a host restart; its pipes are no longer attached to this Core.",
+            ),
+        )
     message = _EXTERNAL_MESSAGE.format(process_id=process_id)
     return ToolFailure(
         tool_name=tool_name,

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, field_validator
 
 from voidcode.sdk.arguments import Arguments
 
@@ -24,6 +25,22 @@ class _StartArgs(_StrictArgs):
         default=None, min_length=1, max_length=512, description="Text to wait for in the process output before returning."
     )
     ready_timeout: int = Field(default=10, ge=1, le=30, description="Seconds to wait for ready_pattern (1-30, default 10).")
+    notify_pattern: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="Optional continuous line regex pattern; matching output lines surface automatically during turns and wait.",
+    )
+
+    @field_validator("notify_pattern", mode="after")
+    @classmethod
+    def _validate_notify_pattern(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"notify_pattern must be a valid regex pattern: {exc}") from exc
+        return value
 
 
 class _PsArgs(_StrictArgs):
@@ -32,7 +49,6 @@ class _PsArgs(_StrictArgs):
 
 class _ProcessIdArgs(_StrictArgs):
     process_id: NonEmptyProcessId = Field(description="Process id returned by op=start.")
-
 
 
 class _WaitArgs(_ProcessIdArgs):

@@ -71,6 +71,32 @@ class ProcessHandle:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class EvictedJob:
+    """Tombstone summary retained after an exited background job leaves host LRU retention."""
+
+    process_id: str
+    pid: int
+    start_time: str
+    exit_code: int | None
+    stdout_path: str
+    stderr_path: str
+    tail_preview: str
+    evicted_at: str
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "process_id": self.process_id,
+            "pid": self.pid,
+            "start_time": self.start_time,
+            "exit_code": self.exit_code,
+            "stdout_path": self.stdout_path,
+            "stderr_path": self.stderr_path,
+            "tail_preview": self.tail_preview,
+            "evicted_at": self.evicted_at,
+        }
+
+
 class ServiceProcessTransport(Protocol):
     """Live stdio for one Core-owned service process.
 

@@ -9,7 +9,7 @@ from typing import Literal
 #: The two streams the host serves; `both` is a selection, not a stream.
 type _StreamName = Literal["stdout", "stderr"]
 type ProcessLiveness = Literal["running", "exited"]
-type ProcessRowState = ProcessLiveness | Literal["externally managed"]
+type ProcessRowState = ProcessLiveness | Literal["externally managed", "evicted", "orphan (post-restart)"]
 type LogStreamSelection = Literal["stdout", "stderr", "both"]
 
 
@@ -26,9 +26,11 @@ class BackgroundProcessRow:
     stderr_path: str
     started_at: str | None = None
     exit_code: int | None = None
+    tail_preview: str | None = None
+    evicted_at: str | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "process_id": self.process_id,
             "pid": self.pid,
             "state": self.state,
@@ -39,6 +41,11 @@ class BackgroundProcessRow:
             "started_at": self.started_at,
             "exit_code": self.exit_code,
         }
+        if self.tail_preview is not None:
+            payload["tail_preview"] = self.tail_preview
+        if self.evicted_at is not None:
+            payload["evicted_at"] = self.evicted_at
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +79,10 @@ class BackgroundProcessStartBody:
     ready_pattern: str | None
     exit_code: int | None
     guidance: str
+    notify_pattern: str | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "process_id": self.process_id,
             "resource_uri": self.resource_uri,
             "pid": self.pid,
@@ -91,6 +99,9 @@ class BackgroundProcessStartBody:
             "exit_code": self.exit_code,
             "guidance": self.guidance,
         }
+        if self.notify_pattern is not None:
+            payload["notify_pattern"] = self.notify_pattern
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,15 +181,19 @@ class BackgroundProcessStopBody:
 @dataclass(frozen=True, slots=True)
 class BackgroundProcessWaitBody:
     process_id: str
-    status: Literal["completed", "timed_out", "cancelled"]
+    status: Literal["completed", "timed_out", "cancelled", "pattern_matched"]
     exit_code: int | None
+    matched_lines: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "process_id": self.process_id,
             "status": self.status,
             "exit_code": self.exit_code,
         }
+        if self.matched_lines:
+            payload["matched_lines"] = list(self.matched_lines)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,10 +208,12 @@ class BackgroundProcessExternalBody:
     stdout_path: str
     stderr_path: str
     reason: str
-    state: Literal["externally managed"] = "externally managed"
+    state: Literal["externally managed", "evicted", "orphan (post-restart)"] = "externally managed"
+    restart_orphan: bool = False
+    evicted_job: Mapping[str, object] | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "process_id": self.process_id,
             "pid": self.pid,
             "start_time": self.start_time,
@@ -207,3 +224,8 @@ class BackgroundProcessExternalBody:
             "state": self.state,
             "reason": self.reason,
         }
+        if self.restart_orphan:
+            payload["restart_orphan"] = True
+        if self.evicted_job is not None:
+            payload["evicted_job"] = dict(self.evicted_job)
+        return payload

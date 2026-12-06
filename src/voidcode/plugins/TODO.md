@@ -18,8 +18,8 @@
   - [x] 接通基于核心契约的 `accepted-yield` 发布与 `agent://<child>/<json-path>` 读取、`send_parent`（含 `?progress` 与等待环/滞留检查），以及可选并行写 `git worktree` 隔离与父端合并（`capabilities/worktrees`）。
 - [x] **提供工作区路径补全查询。**
   - files 能力经 `workspace.path_completion` 回答路径前缀/模糊匹配，支持递归深度、默认/嵌套 `.gitignore` 与根 `.git/info/exclude` 忽略、隐藏项显式请求、确定排序与 64 KiB 结果上限；模糊模式匹配请求目录下的相对路径，便于递归命中嵌套文件；路径始终相对服务端工作区，越界符号链接不返回。插件禁用即 `QueryUnavailable`，客户端不再直接读本地文件系统。
-- [ ] **统一有限命令、后台任务与长期服务的使用和收尾体验。**
-  - [ ] `shell_exec` 长耗时超时或收到转向时平滑转入后台并返回 `proc://<id>` 与已有前缀；收敛进程与 subagent 的统一 `wait` 等待、LRU 淘汰后的 `EvictedJob` 墓碑摘要、`notify_pattern` 持续行触发通知及 `VOIDCODE_SESSION_EXEC` 重启孤儿标记（保留进程组归 `Core.close()` 管理，不引入脱离 Core 的 detached 守护进程）。
+- [x] **统一有限命令、后台任务与长期服务的使用和收尾体验。**
+  - [x] `shell_exec` 长耗时超时或收到转向时平滑转入后台并返回 `proc://<id>` 与已有前缀；收敛进程与 subagent 的统一 `wait` 等待、LRU 淘汰后的 `EvictedJob` 墓碑摘要、`notify_pattern` 持续行触发通知及 `VOIDCODE_SESSION_EXEC` 重启孤儿标记（保留进程组归 `Core.close()` 管理，不引入脱离 Core 的 detached 守护进程）。
 - [x] **增加模型可调用的结构化问答，而不滥用确认门。**
   - The bundled `ask` tool exposes the existing `AskRequestDraft` / `suspend_for_ask` contract, checks supplied artifact references before parking, and resumes with the typed answer body instead of creating a confirmation gate.
 - [x] **保持默认 `read` 简洁，扩展 URI 作为插件 `ResourceReader`。**

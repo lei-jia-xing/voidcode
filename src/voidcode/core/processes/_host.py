@@ -8,13 +8,14 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
-from voidcode.sdk.services import ProcessAlreadyRunningError, ProcessHandle
+from voidcode.sdk.services import EvictedJob, ProcessAlreadyRunningError, ProcessHandle
 
-from ..sandbox import SandboxBackend, build_plan, scratch_dir
+from ..sandbox import SandboxBackend, build_plan, sandbox_stage_dir, scratch_dir
 from ._background import (
     MAX_EXITED_BACKGROUND_PER_SESSION,
     _Background,
@@ -48,6 +49,7 @@ class ProcessHost:
         max_exited_per_session: int = MAX_EXITED_BACKGROUND_PER_SESSION,
     ) -> None:
         self._jobs: dict[str, _Background] = {}
+        self._evicted: dict[tuple[str, str], dict[str, EvictedJob]] = {}
         self._lock = threading.Lock()
         self._spool_dir = None if spool_dir is None else Path(spool_dir)
         self._max_exited_per_session = max_exited_per_session
@@ -106,6 +108,10 @@ class ProcessHost:
             path.parent.mkdir(parents=True, exist_ok=True)
         frame: bytes | None = None
         effects_path: Path | None = None
+        stage_dir: Path | None = None
+        helper_env_for_stage: dict[str, str] | None = None
+        session_env = {"VOIDCODE_SESSION_EXEC": session_id}
+        merged_env = {**session_env, **{str(key): str(value) for key, value in dict(env or {}).items()}}
         if sandbox is not None:
             anchor = str(workspace.resolve()) if workspace is not None else str((cwd or Path.cwd()).resolve())
             child_cwd = str(cwd.resolve()) if cwd is not None else anchor
@@ -115,16 +121,17 @@ class ProcessHost:
                 sandbox,
                 argv=tuple(command),
                 cwd=child_cwd,
-                env_overrides={str(key): str(value) for key, value in dict(env or {}).items()},
+                env_overrides=merged_env,
                 workspace=anchor,
                 scratch=scratch_dir(anchor),
                 effects_path=str(effects_path),
             )
             command = list(helper_argv)
             child_env: dict[str, str] | None = helper_env
+            helper_env_for_stage = helper_env
             cwd = Path(helper_cwd)
         else:
-            child_env = None if env is None else {**os.environ, **{str(key): str(value) for key, value in env.items()}}
+            child_env = {**os.environ, **merged_env}
         try:
             # Logs are appended, never truncated: restarting the same process id keeps one history,
             # which is what makes a readable log id useful across attempts.
@@ -141,6 +148,8 @@ class ProcessHost:
                 )
         except OSError as exc:
             raise ValueError(f"failed to start background process: {exc}") from exc
+        if helper_env_for_stage is not None:
+            stage_dir = sandbox_stage_dir(process.pid, helper_env_for_stage)
         if frame is not None:
             _feed_frame(process, frame)
             if not stdin:
@@ -162,9 +171,13 @@ class ProcessHost:
             process=process,
             own_group=True,
             effects_path=effects_path,
+            sandbox_stage_dir=stage_dir,
         )
         with self._lock:
             self._jobs.pop(identifier, None)
+            bucket = self._evicted.get((owner, session_id))
+            if bucket is not None:
+                bucket.pop(identifier, None)
             self._jobs[identifier] = entry
             self._evict_exited(owner, session_id)
         return entry.handle()
@@ -207,6 +220,13 @@ class ProcessHost:
             entries = [entry for entry in self._jobs.values() if entry.owner == owner and entry.session_id == session_id]
         return tuple(entry.handle() for entry in entries)
 
+    def evicted_background(self, *, owner: str, session_id: str) -> tuple[EvictedJob, ...]:
+        """Tombstone summaries retained for exited jobs evicted past LRU retention."""
+        with self._lock:
+            self._evict_exited(owner, session_id)
+            bucket = self._evicted.get((owner, session_id))
+            return () if bucket is None else tuple(bucket.values())
+
     def process_effects(self, process_id: str, *, owner: str, session_id: str) -> ObservedEffects | None:
         """Cumulative supervisor sidecar for one owner- and session-scoped job; None when unconfined."""
         return _entry_effects(self.background(process_id, owner=owner, session_id=session_id))
@@ -219,6 +239,21 @@ class ProcessHost:
             # consume the whole window and turns a later job's TERM into an immediate SIGKILL.
             _stop_owned_group(entry, time.monotonic() + _READER_GRACE_SECONDS)
 
+    @staticmethod
+    def _tail_preview(entry: _Background, *, limit_bytes: int = 512) -> str:
+        for path in (entry.stdout_path, entry.stderr_path):
+            try:
+                size = path.stat().st_size
+                if size <= 0:
+                    continue
+                with path.open("rb") as handle:
+                    if size > limit_bytes:
+                        handle.seek(size - limit_bytes)
+                    return handle.read(limit_bytes).decode("utf-8", errors="replace").strip()
+            except OSError:
+                continue
+        return ""
+
     def _evict_exited(self, owner: str, session_id: str) -> None:
         """Drop the oldest exited identities beyond the per-owner/session cap (caller holds lock)."""
         exited = [
@@ -227,5 +262,22 @@ class ProcessHost:
             if entry.owner == owner and entry.session_id == session_id and _entry_settled(entry)
         ]
         overflow = len(exited) - self._max_exited_per_session
-        for process_id in exited[: max(0, overflow)]:
-            del self._jobs[process_id]
+        if overflow <= 0:
+            return
+        bucket = self._evicted.setdefault((owner, session_id), {})
+        evicted_at = datetime.now(UTC).isoformat()
+        for process_id in exited[:overflow]:
+            entry = self._jobs.pop(process_id)
+            bucket[process_id] = EvictedJob(
+                process_id=entry.process_id,
+                pid=entry.pid,
+                start_time=entry.start_time,
+                exit_code=entry.process.returncode,
+                stdout_path=str(entry.stdout_path),
+                stderr_path=str(entry.stderr_path),
+                tail_preview=self._tail_preview(entry),
+                evicted_at=evicted_at,
+            )
+        while len(bucket) > 256:
+            oldest = next(iter(bucket))
+            del bucket[oldest]

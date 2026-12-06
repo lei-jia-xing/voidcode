@@ -1,28 +1,26 @@
-"""Procfs inspection and process-group signaling used by every supervisor."""
+"""Cross-platform process inspection and process-group signaling via ``psutil``."""
 
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
-from pathlib import Path
+
+import psutil
 
 
 def process_start_identity(pid: int) -> str:
     """The core's own start stamp for a pid, so a reused pid can never impersonate a process.
 
-    Linux procfs exposes it (field 22 of `/proc/<pid>/stat`, the clock-tick start time). Where it
-    is unavailable this returns an empty string and callers fall back to no identity rather than a
-    guessed one.
+    Uses ``psutil.Process(pid).create_time()`` so process identity validation works across
+    Linux, macOS, and Windows without OS-specific ``/proc`` parsing.
     """
+    if pid <= 0:
+        return ""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except OSError:
+        return f"{psutil.Process(pid).create_time():.6f}"
+    except psutil.Error, OSError:
         return ""
-    marker = stat.rfind(")")
-    if marker < 0:
-        return ""
-    fields = stat[marker + 2 :].split()
-    return fields[19] if len(fields) > 19 else ""
 
 
 def _kill_group(process: subprocess.Popen[bytes], sig: int) -> None:
@@ -30,76 +28,50 @@ def _kill_group(process: subprocess.Popen[bytes], sig: int) -> None:
     if os.name == "posix":
         try:
             os.killpg(os.getpgid(process.pid), sig)
-        except ProcessLookupError, PermissionError:
+        except ProcessLookupError, PermissionError, OSError:
             pass
+    else:
+        for child_pid in _descendant_pids(process.pid):
+            _signal_pid(child_pid, sig)
     try:
         process.send_signal(sig)
     except ProcessLookupError, PermissionError, OSError:
         pass
 
 
-def _proc_ppid(pid: int) -> int | None:
-    """The parent pid of one process, read from procfs; None when it is unavailable."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    marker = stat.rfind(")")
-    if marker < 0:
-        return None
-    fields = stat[marker + 2 :].split()
-    try:
-        return int(fields[1]) if len(fields) > 1 else None
-    except ValueError:
-        return None
-
-
-def _proc_pgrp(pid: int) -> int | None:
-    """The process group of one pid, read from procfs; None when it is unavailable."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    marker = stat.rfind(")")
-    if marker < 0:
-        return None
-    fields = stat[marker + 2 :].split()
-    try:
-        return int(fields[2]) if len(fields) > 2 else None
-    except ValueError:
-        return None
-
-
 def _pid_alive(pid: int) -> bool:
-    """Whether one pid still names a live process this registry may signal (zombies are gone)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    """Whether one pid still names a live non-zombie process this registry may signal."""
+    if pid <= 0:
         return False
-    except PermissionError, OSError:
-        return True
-    return True
+    try:
+        proc = psutil.Process(pid)
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error, OSError:
+        return False
 
 
 def _group_pids(leader_pid: int) -> tuple[int, ...]:
-    """Live members of one leader's process group, as far as procfs can tell.
+    """Live members of one leader's process group (POSIX) or tree (non-POSIX).
 
     Used only for owned groups this registry itself created, never for the shared core group.
-    Without procfs only the leader is known; group sweeps then degrade to leader signals.
     """
-    if os.name != "posix" or not Path("/proc").is_dir():
-        return (leader_pid,) if _pid_alive(leader_pid) else ()
+    if leader_pid <= 0:
+        return ()
+    if os.name != "posix":
+        root = (leader_pid,) if _pid_alive(leader_pid) else ()
+        return (*root, *_descendant_pids(leader_pid))
     try:
         own_pgid = os.getpgrp()
     except OSError:
         own_pgid = -1
     members: list[int] = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
+    for proc in psutil.process_iter(attrs=("pid",)):
+        pid = proc.pid
+        try:
+            pgrp = os.getpgid(pid)
+        except ProcessLookupError, PermissionError, OSError:
             continue
-        pid = int(entry.name)
-        pgrp = _proc_pgrp(pid)
-        if pgrp is None or pgrp != leader_pid:
+        if pgrp != leader_pid:
             continue
         # Every group this helper serves was opened with the leader as its pgid, so that id still
         # names live members after the leader was reaped. Refuse the core's own group outright.
@@ -110,33 +82,31 @@ def _group_pids(leader_pid: int) -> tuple[int, ...]:
 
 
 def _descendant_pids(pid: int) -> tuple[int, ...]:
-    """Every live descendant of one pid, deepest last, as far as procfs can tell.
-
-    Without procfs nothing is known, and callers signal the pid only.
-    """
-    if os.name != "posix" or not Path("/proc").is_dir():
+    """Every live descendant of one pid, deepest last, cross-platform via ``psutil``."""
+    if pid <= 0:
         return ()
-    children: dict[int, list[int]] = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        child = int(entry.name)
-        parent = _proc_ppid(child)
-        if parent is not None:
-            children.setdefault(parent, []).append(child)
-    ordered: list[int] = []
-    stack = [pid]
-    while stack:
-        current = stack.pop()
-        for child in children.get(current, ()):
-            ordered.append(child)
-            stack.append(child)
-    ordered.reverse()
-    return tuple(ordered)
+    try:
+        children = psutil.Process(pid).children(recursive=True)
+    except psutil.Error, OSError:
+        return ()
+    return tuple(child.pid for child in reversed(children))
 
 
 def _signal_pid(pid: int, sig: int) -> None:
+    if pid <= 0:
+        return
+    if os.name == "posix":
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError, PermissionError, OSError:
+            pass
+        return
     try:
-        os.kill(pid, sig)
-    except ProcessLookupError, PermissionError, OSError:
+        proc = psutil.Process(pid)
+        kill_sig = getattr(signal, "SIGKILL", None)
+        if kill_sig is not None and sig == kill_sig:
+            proc.kill()
+        else:
+            proc.terminate()
+    except psutil.Error, OSError:
         pass
