@@ -93,12 +93,12 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [ ] **精简 Slash Commands，减少命令堆叠。**
   - [x] 本地交互去掉 `/tui` 前缀；`/session` 合并列表和切换，`/model` 专用于选模型，只读目录放在 `/providers models`。
   - [x] `/goal` 回车打开统一面板，Tab 展开子命令和用法，两条路径复用表单；TUI 命令发现只走内联补全，CLI/RPC ID 不变。
-  - [ ] 审计剩余插件斜杠命令，合并重复或低频入口。
+  - [ ] 审计剩余插件斜杠命令，合并重复或低频入口：将已被交互面板动作覆盖的子命令（`goal.{pause,resume,clear}`、`workflow.{pause,resume,cancel}`、`plan.status`、`core.{run,resume}` 交互态暴露）收敛为 `entry=None`，并在 `InputCatalog`/`CompletionController` 中基于 `argument_schema` 与本地状态补充参数级补全。
 - [ ] **建设定制交互式 TUI 面板与向导。**
   - [x] 会话浏览切换：`/session` 可按会话摘要或 ID 筛选后切换。
   - [x] 模型选择：`/model` 浏览配置 Provider 的内置模型目录；自定义模型仍可直接输入 ID。
   - [x] 插件与权限状态面板：`/permissions` 通过声明式 UI（`InteractiveUiOverlay`）按 owner 汇总展示已接纳能力与效应，并提供会话审批策略规则（`ApprovalPolicyRule`）列表与 `Revoke` 一键撤销交互。
-  - [ ] 首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）。
+  - [ ] 首次运行配置向导 `/setup`（仅在 `EMBEDDED` 且无配置模型时启用，写 `voidcode.toml` + `core.reload`）、环境与接入诊断 `/doctor`（只读汇总 Core/沙箱/Provider/MCP/LSP/剪贴板状态）及快捷键速查 `/hotkeys`。
 
 ## 主题、多样式与声明式 UI SDK
 
@@ -112,8 +112,11 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 
 ## 代码异味（待重构）
 
-- [ ] **`CoreTuiApp` 7-Mixin 双向紧耦合。** `terminal_app.py` 继承 7 个 `*Actions` mixin，各 mixin 用 `self: CoreTuiApp` 直接读写私有属性（`_active_tools`、`_live_views`、`_overlays` 等），应逐步收敛为显式上下文与独立子控制器。
+- [ ] **`CoreTuiApp` 7-Mixin 双向紧耦合。** `terminal_app.py` 继承 7 个 `*Actions` mixin，各 mixin 用 `self: CoreTuiApp` 直接读写私有属性（`_active_tools`、`_live_views`、`_overlays` 等）；应参考 OMP `InteractiveModeContext` 抽离显式 `TuiState`/`WorkingState` 与单一职责控制器。
 - [x] **渲染层反向读取 App 私有状态。** `rendering.py` 的 `footer_context` / `border_status` / `render_frame` / `_render_composer` 已改为读取 App 产出的冻结快照（`StatuslineSnapshot` / `BorderStatusSnapshot` / `FrameSnapshot` / `ComposerSnapshot`），消除 `rendering.py` 内所有 `app._*` 私有字段访问；`formatting.py` / `command_actions.py` 与 `InteractiveAsk.render_rows` 已收敛为静态 `HealthModel | None` 与 `AskMultiSelect` 窄化访问，消除 `getattr` 反射。
 - [x] **收敛浮层边框与列表/滚动导航样板。** `view_overlays.py` 抽出共享 `frame_overlay_panel`、`scroll_offset_for_key` 与 `move_list_index`，供 `view_forms.py`、`ui_layout.py` 与 `theme_picker.py` 复用（残留：`InteractiveApproval._edit_preview` 仍按工具名 `"edit"` 猜测参数结构）。
+- [ ] **流式渲染节流、排版增强与去工具名硬编码（借鉴 OMP）。**
+  - [ ] 将 `runtime.py:_live_stream_rows` 的 Markdown 解析与 30fps spinner 解耦（~100ms 节流 + 增量 fence 缓存 + 未闭表格行/链接投机闭合），补齐词级 diff 高亮、列优先级窄屏缩表（`fitColumns`）与 `statusline` 弹性缩窄。
+  - [ ] 用结构化审批预览契约替代 `InteractiveApproval._edit_preview` 对 `"edit"` 工具名的硬编码猜测。
 - [x] **统一快捷键修饰键序规范化。** `keys.py:_esc_pair`、`composer.py`、`formatting.py:normalize_chord` / `RESERVED_SHORTCUTS` 与 `config.py:_NON_REMAPPABLE_EDITOR_KEYS` 统一采用 `shift+ctrl+alt+super+<key>` 规范序，消除 Kitty 与 ESC+Shift 终端协议及 `[tui.keys]` 保留校验不一致。
 - [x] **事件负载未边界解码与通道/轮询重复。** `stream_handlers.py` 全量事件负载已在读取边界解码为类型化冻结数据类，`stream_actions.py:_record_model_turn` / `_settle_stream` 不再接收原始 dict；`operations.py` 已抽出共享 `_fetch_input_view` 合并 `command_input`/`live_input` 主体；`runtime.py` 使用 `_live_input_gate` 与 `_scheduled_deadlines` 收敛 deadline 轮询；`local_client.py` 与 `overlay_actions.py` 同步抽出 `_call` / `_submit_gate_resolution` 收敛重复调用包装。

@@ -8,7 +8,11 @@
   - `src/voidcode/plugins/find/` 已有完整实现、README 与单测，但 `BUNDLED_PLUGIN_IDS`（`bootstrap.py`）此前漏掉了 `"find"`；现已接入并验证。
 - [ ] **首次运行引导与诊断归入未来 TUI，CLI 不再新增 `init`、不保留 `doctor`。**
   - [x] bare CLI 交互式启动异常已改为向 stderr 打印明文错误，不再输出裸 JSON。
-  - 不再在 CLI 新增 `init` / `doctor`：首次运行配置引导与完整诊断属于未来 TUI 的能力，将在 TUI 中实现。
+  - [ ] TUI `/setup` 首跑引导（仅本地 `EMBEDDED` 且未配置模型时触发，写入 `voidcode.toml` 后走 `core.reload`）与只读 `/doctor` 诊断（Core/沙箱/Provider/MCP/LSP 就绪状态，详见 [tui/TODO.md](tui/TODO.md)）。
+- [ ] **支持声明式模型角色路由（`[model.roles]`：`smol`/`slow`/`plan`/`compaction`/`judge`）。**
+  - 在 `config.py` 严格解析可选 `[model.roles]` 映射并 Fail-closed 校验；经只读查询向 `compaction`/`btw`/`find`/`review` 暴露目标模型，不将产品配置漏入 `core/`。
+- [ ] **仅追加事件的纯投影观测（`session.trace` Span 树与截断重读率）。**
+  - 直接从现有 `session_events` 投影父子 Span/TTFT 与截断恢复频率并暴露只读 RPC 查询，不新增二级数据库。
 
 ## P1：整仓可维护性重构
 

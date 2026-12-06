@@ -15,15 +15,19 @@
 - [ ] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
   - [x] `subagents` 提供可供客户端渲染的实时子任务状态投影（`SubagentStatusView`，含运行/审批/排队/失败状态、最近活动、已用时间 `elapsed_ms` 及 `Alt+A monitor` 入口）。
   - [x] parent→child 的 `send`、当前 run 的 `wait`/`output`、durable completion notice 与 `agent://<child>` 已形成可寻址结果闭环；残留仅剩 child 主动发起的对话协议，当前没有 SDK/Core 契约。
+  - [ ] 接通基于核心契约的 `accepted-yield` 发布与 `agent://<child>/<json-path>` 读取、`send_parent`（含 `?progress` 与等待环/滞留检查），以及可选并行写 `git worktree` 隔离与父端合并（`capabilities/worktrees`）。
 - [x] **提供工作区路径补全查询。**
   - files 能力经 `workspace.path_completion` 回答路径前缀/模糊匹配，支持递归深度、默认/嵌套 `.gitignore` 与根 `.git/info/exclude` 忽略、隐藏项显式请求、确定排序与 64 KiB 结果上限；模糊模式匹配请求目录下的相对路径，便于递归命中嵌套文件；路径始终相对服务端工作区，越界符号链接不返回。插件禁用即 `QueryUnavailable`，客户端不再直接读本地文件系统。
 - [ ] **统一有限命令、后台任务与长期服务的使用和收尾体验。**
+  - [ ] `shell_exec` 长耗时超时或收到转向时平滑转入后台并返回 `proc://<id>` 与已有前缀；收敛进程与 subagent 的统一 `wait` 等待、LRU 淘汰后的 `EvictedJob` 墓碑摘要、`notify_pattern` 持续行触发通知及 `VOIDCODE_SESSION_EXEC` 重启孤儿标记（保留进程组归 `Core.close()` 管理，不引入脱离 Core 的 detached 守护进程）。
 - [x] **增加模型可调用的结构化问答，而不滥用确认门。**
   - The bundled `ask` tool exposes the existing `AskRequestDraft` / `suspend_for_ask` contract, checks supplied artifact references before parking, and resumes with the typed answer body instead of creating a confirmation gate.
 - [ ] **扩展统一读取入口，覆盖常见工作材料而不是一律退回 shell。**
+  - [ ] `capabilities/files/read_tool.py` 支持目录树列出、`ReadArgs.tail` 尾读、`.ipynb` cell 投影（stdlib `json`）、`.zip`/`.tar.*`/`.whl` 归档清单与防炸弹成员读取（stdlib `zipfile`/`tarfile`）、只读 SQLite 表与查询检查（stdlib `sqlite3` `mode=ro` + authorizer）、PDF/Office → Markdown（溢写 `artifact://` 分页）及复用 `review` 安全封装的 `git://` 只读 `ResourceReader`（参数均用 Pydantic 字段，不引入字符串后缀 DSL）。
 - [ ] **把 LSP 语义重构、安全编辑和诊断连成一次可靠操作（部分完成）。**
-  - `[x]` `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
-  - 残留：仍需补齐端到端重构编辑协同体验，避免大改动编辑链路割裂。
+  - [x] `lsp` 已迁移至 Core `spawn_query_service_process` 并声明纯 `ToolEffect.READ`，`plan`/只读模式与 `ask`/`write` 模式下均免审批可用（受只读沙箱与 generation 托管约束）。
+  - [ ] 完善闭环：`lsp_manager.py` 处理 `publishDiagnostics` 通知并支持多文档对账；`LspTool`（`rename`/`codeAction`/`willRenameFiles`）返回含全量 `expectedHash`/`document_state` 的机器可执行 `WorkspaceEdit`；新增 `WRITE` 治理 `lsp_apply` 实现 `planDocumentChanges`、`applyEditsThenRename` 原子回滚与漏改词法复核；经 `plugins/lsp` 的只读 `post_tool` hook 在 `edit`/`write`/`ast_grep_replace`/`lsp_apply` 后同步并经 `DiagnosticsLedger` 去重附注新增诊断（不做静默 `formatOnWrite`）。
+  - [ ] `EditTool` / `AstGrepReplaceTool` 增强：`range_edit.py` 支持整行区间替换与 `.ipynb` cell 往返编辑、可选 `tree-sitter` 解析退化告警（只告警不自动改写）、多文件 AST staged preflight。
 - [x] **继续收敛 `workflows`、`subagents`、`goal`、`todo` 的重复实现与历史包袱。**
   - 四者已完成包化拆分；`[x]` subagents 的 spawn/output/wait outcome 投影收敛到单一 `_outcome_projection`；`[x]` goal 的 open-window 关闭收敛到 `close_open_windows`；`[x]` todo clear 与普通 mutation 共用 `_commit_state` CAS，reminder policy 拒绝另一种状态机的字段。
   - `[x]` `todo.update` 保留稳定 `task_id` 直到 mutation 边界，重复内容不再误选；`todo.clear`/`add`/`update` 移除永远不会触发的 Core retry 声明，保留内部 CAS 重试并补 clear 冲突测试。
@@ -51,3 +55,7 @@
   - [x] 消除 `openai_native.py` 与 `anthropic_native.py` 重复的 `_tool_maps` 及重复 `_MAX_TOOL_NAME_LENGTH` 常量（已收敛至 `_wire_common.py` 的 `tool_name_maps` 与 `_MAX_TOOL_NAME_LENGTH`）。
   - [x] `anthropic_native.py` 现对 `tools[-1]`、`system` 与多轮历史消息前缀（保留最近上轮边界与当前尾块，跳过 `thinking`/`redacted_thinking` 及空 `text` 块，最多 4 处断点）设置 `cache_control`。
 - [x] 补齐 `openai_native.py` 的 OpenAI Responses API（推理摘要与状态化推理）：通过显式 `providers.openai.api = "responses"` 路由，保留 Chat Completions 默认行为。
+- [ ] **Provider 工具 Schema 适配、Compaction 零 LLM 预裁剪与静态 Prompt 契约（借鉴 OMP）。**
+  - [ ] 新增 `capabilities/providers/native/_schema.py`，按 Google / Moonshot / OpenAI Strict 模式做导出层 Schema 规范化（`$defs` 内联、`nullable`、`additionalProperties: false`、校验提示溢写 `description`），保留 SDK 层 Draft 2020-12 严校验不变。
+  - [ ] `compaction` 在调用 `model_query` 前增加缓存尾缀保护的过期 `read` 裁剪与机械大输出 `shake`（保护 `artifact` 恢复读取防死循环），并以 `max(wire_tokens, stored_estimate)` 防实时按需缩水延迟触发。
+  - [ ] 为长提示插件抽离静态 `.md` 模板并在 `capabilities/` 封装结构化 `judgment`（`choice`/`noul`/`score`）查询助手。
