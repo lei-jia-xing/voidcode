@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from rich import box as rich_box
 from rich.panel import Panel
 from rich.text import Text
 
@@ -12,7 +13,7 @@ from voidcode.sdk.ask import AskMultiSelect, AskRequest
 from voidcode.sdk.views import FormViewData, validate_form_submission
 
 from .keys import Key
-from .styles import Styles, markdown_theme, resolve_component
+from .styles import Styles, resolve_component
 from .term import escape_terminal_controls, render_lines
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
 from .view_renderers import _styles_arg
@@ -158,7 +159,13 @@ class InteractiveForm:
             return None
         return OverlayActionSelected(action=self.view.action, arguments=arguments)
 
-    def render_rows(self, width: int, styles: Styles | None = None) -> list[str]:
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        panel_box: rich_box.Box = rich_box.ROUNDED,
+    ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
         text = Text()
@@ -219,11 +226,12 @@ class InteractiveForm:
 
         panel = Panel(
             text,
-            title=escape_terminal_controls(self.title),
+            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
+            box=panel_box,
             border_style=resolved.style(tone_slot or "accent", color=fg, background=bg),
             expand=True,
         )
-        return render_lines(panel, width, theme=markdown_theme(), color_system=resolved.color_system)
+        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 class InteractiveAsk:
@@ -352,15 +360,22 @@ class InteractiveAsk:
                     return None
         return AskAnswered(request_id=self.request_id, values=self.values)
 
-    def render_rows(self, width: int, styles: Styles | None = None) -> list[str]:
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        panel_box: rich_box.Box = rich_box.ROUNDED,
+    ) -> list[str]:
         resolved = _styles_arg(styles)
+        cursor_glyph = resolved.symbol("nav.cursor") or "❯"
         text = Text()
         text.append(f"{escape_terminal_controls(self.title)}\n", style=resolved.style("accent", bold=True))
         text.append(f"Request: {escape_terminal_controls(self.request_id[:12])}\n\n", style=resolved.style("dim"))
 
         for i, q in enumerate(self.questions):
             is_active = i == self.active_index
-            prefix = "❯ " if is_active else "  "
+            prefix = f"{cursor_glyph} " if is_active else "  "
             cursor_style = resolved.style("accent", bold=True) if is_active else resolved.style("dim")
             label_style = resolved.style("text", bold=is_active)
             text.append(prefix, style=cursor_style)
@@ -398,8 +413,9 @@ class InteractiveAsk:
         text.append("\n[Enter] next/submit    [Space] toggle/select    [Esc] cancel\n", style=resolved.style("dim"))
         panel = Panel(
             text,
-            title="Interactive Ask",
+            title=Text("Interactive Ask", style=resolved.style("title")),
+            box=panel_box,
             border_style=resolved.style("accent"),
             expand=True,
         )
-        return render_lines(panel, width, theme=markdown_theme(), color_system=resolved.color_system)
+        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)

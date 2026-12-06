@@ -39,7 +39,7 @@ from voidcode.sdk.views import (
 )
 
 from .formatting import tone_prefix, tone_slot
-from .styles import Styles, markdown_theme, render_icon, resolve_component, syntax_theme
+from .styles import Styles, render_icon, resolve_component
 from .term import escape_terminal_controls, render_lines
 
 
@@ -58,7 +58,7 @@ def render_notice(data: NoticeViewData, width: int, styles: Styles | None = None
         (prefix, resolved.style(slot, color=fg, background=bg, bold=True)),
         (escape_terminal_controls(data.message), resolved.style(message_slot, color=fg, background=bg)),
     )
-    return render_lines(content, width, theme=markdown_theme(), color_system=resolved.color_system)
+    return render_lines(content, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 def render_assistant_markdown(text: str, width: int, styles: Styles | None = None) -> list[str]:
@@ -75,9 +75,9 @@ def render_user_message(text: str, width: int, styles: Styles | None = None) -> 
     resolved = _styles_arg(styles)
     clean = escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True)
     return render_lines(
-        Text(clean, style=resolved.style("text", bold=True)),
+        Text(clean, style=resolved.style("user", bold=True)),
         width,
-        theme=markdown_theme(),
+        theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )
 
@@ -90,12 +90,12 @@ def render_thinking(text: str, width: int, styles: Styles | None = None, *, coll
         first_line = clean.strip().splitlines()[0] if clean.strip() else ""
         if len(first_line) > 60:
             first_line = first_line[:57] + "…"
-        summary = f"💭 Thought ({len(clean)} chars) · {first_line}" if first_line else f"💭 Thought ({len(clean)} chars)"
+        summary = f"Thought ({len(clean)} chars) · {first_line}" if first_line else f"Thought ({len(clean)} chars)"
         return [resolved.fg("dim", summary)]
     return render_lines(
-        Text(clean, style=resolved.style("muted", italic=True)),
+        Text(clean, style=resolved.style("thinking")),
         width,
-        theme=markdown_theme(),
+        theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )
 
@@ -106,15 +106,15 @@ def render_tool_call(name: str, arguments: object, width: int, styles: Styles | 
     pretty = json.dumps(json_wire_value(arguments), ensure_ascii=False, default=str)
     glyph = render_icon(icon)
     header = Text.assemble(
-        ((f"{glyph} " if glyph else ""), resolved.style("dim")),
-        (escape_terminal_controls(name), resolved.style("text", bold=True)),
+        ((f"{glyph} " if glyph else ""), resolved.style("tool_icon")),
+        (escape_terminal_controls(name), resolved.style("tool", bold=True)),
     )
-    rows = render_lines(header, width, theme=markdown_theme(), color_system=resolved.color_system)
+    rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
     if pretty and pretty != "{}":
         preview = render_lines(
             Text(escape_terminal_controls(pretty), style=resolved.style("dim")),
             width,
-            theme=markdown_theme(),
+            theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
         rows.extend(preview[:2])
@@ -139,19 +139,19 @@ def render_active_tool(
     spin = f"{spinner} " if spinner else ""
     elapsed = f" [{elapsed_seconds:.1f}s]"
     header = Text.assemble(
-        (spin, resolved.style("accent")),
-        ((f"{glyph} " if glyph else ""), resolved.style("dim")),
-        (escape_terminal_controls(name), resolved.style("text", bold=True)),
+        (spin, resolved.style("spinner")),
+        ((f"{glyph} " if glyph else ""), resolved.style("tool_icon")),
+        (escape_terminal_controls(name), resolved.style("tool", bold=True)),
         (elapsed, resolved.style("dim")),
     )
-    header_lines = render_lines(header, width, theme=markdown_theme(), color_system=resolved.color_system)
+    header_lines = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
     rows = [header_lines[0]] if header_lines else []
 
     if max_tail_rows > 0 and output_tail:
         tail_display_rows: list[str] = []
         for line in output_tail:
             styled_line = Text(f"  │ {escape_terminal_controls(line)}", style=resolved.style("dim"))
-            wrapped = render_lines(styled_line, width, theme=markdown_theme(), color_system=resolved.color_system)
+            wrapped = render_lines(styled_line, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
             tail_display_rows.extend(wrapped)
         if tail_display_rows:
             rows.extend(tail_display_rows[-max_tail_rows:])
@@ -169,11 +169,11 @@ def render_active_tools_summary(
     spin = f"{spinner} " if spinner else ""
     names = ", ".join(f"{name} [{elapsed:.0f}s]" for name, elapsed in tools)
     text = Text.assemble(
-        (spin, resolved.style("accent")),
-        (f"running {len(tools)} tools: ", resolved.style("text", bold=True)),
+        (spin, resolved.style("spinner")),
+        (f"running {len(tools)} tools: ", resolved.style("tool", bold=True)),
         (escape_terminal_controls(names), resolved.style("dim")),
     )
-    lines = render_lines(text, width, theme=markdown_theme(), color_system=resolved.color_system)
+    lines = render_lines(text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
     return [lines[0]] if lines else []
 
 
@@ -310,17 +310,17 @@ def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list
     for (gutter, kind), line in zip(_diff_line_layout(diff_lines), diff_lines, strict=True):
         card.append("\n")
         if gutter:
-            card.append(gutter, style=styles.style("dim"))
+            card.append(gutter, style=styles.style("diff_lineno"))
         clean = escape_terminal_controls(line)
         if kind == "added":
             card.append(clean, style=styles.style("diff_added"))
         elif kind == "removed":
             card.append(clean, style=styles.style("diff_removed"))
         elif kind == "hunk":
-            card.append(clean, style=styles.style("accent"))
+            card.append(clean, style=styles.style("diff_hunk"))
         else:
             card.append(clean, style=styles.style("diff_context"))
-    return render_lines(card, width, theme=markdown_theme(), color_system=styles.color_system)
+    return render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
 
 
 def render_tool_result(
@@ -363,7 +363,7 @@ def render_tool_result(
                 render_lines(
                     Text(escape_terminal_controls(body, preserve_newlines=True, preserve_tabs=True), style=resolved.style("dim")),
                     width,
-                    theme=markdown_theme(),
+                    theme=resolved.rich_theme(),
                     color_system=resolved.color_system,
                 )
             )
@@ -377,7 +377,7 @@ def render_tool_result(
             render_lines(
                 Text(f"{label}: {detail}", style=resolved.style("dim" if interrupted else "error")),
                 width,
-                theme=markdown_theme(),
+                theme=resolved.rich_theme(),
                 color_system=resolved.color_system,
             )
         )
@@ -385,7 +385,7 @@ def render_tool_result(
         preview = render_lines(
             Text(escape_terminal_controls(body, preserve_newlines=True, preserve_tabs=True), style=resolved.style("dim")),
             width,
-            theme=markdown_theme(),
+            theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
         rows.extend(preview)
@@ -411,8 +411,8 @@ def render_markdown(data: MarkdownViewData, width: int, styles: Styles | None = 
     document = Markdown(content)
     # rich names ``code_theme`` str but hands it straight to ``Syntax(theme=...)``,
     # which takes a SyntaxTheme: set it post-construction instead of lying in the call.
-    document.__dict__["code_theme"] = syntax_theme()
-    return render_lines(document, width, theme=markdown_theme(), color_system=resolved.color_system)
+    document.__dict__["code_theme"] = resolved.syntax_theme()
+    return render_lines(document, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 def render_fields(data: FieldsViewData, width: int, styles: Styles | None = None) -> list[str]:
@@ -426,7 +426,7 @@ def render_fields(data: FieldsViewData, width: int, styles: Styles | None = None
             Text(escape_terminal_controls(row.label)),
             Text(escape_terminal_controls(row.value)),
         )
-    return render_lines(table, width, theme=markdown_theme(), color_system=resolved.color_system)
+    return render_lines(table, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 def render_diff(data: DiffViewData, width: int, styles: Styles | None = None) -> list[str]:
@@ -443,21 +443,21 @@ def render_diff(data: DiffViewData, width: int, styles: Styles | None = None) ->
     )
     diff_text = Text()
     heading = f"Diff: {escape_terminal_controls(str(data.path))}" if data.path else "Diff"
-    diff_text.append(heading, style=resolved.style(tone_slot or "text", color=fg, background=bg, bold=True))
+    diff_text.append(heading, style=resolved.style(tone_slot or "title", color=fg, background=bg, bold=True))
     for (gutter, kind), line in zip(_diff_line_layout(diff_lines), diff_lines, strict=True):
         diff_text.append("\n")
         if gutter:
-            diff_text.append(gutter, style=resolved.style("dim"))
+            diff_text.append(gutter, style=resolved.style("diff_lineno"))
         clean = escape_terminal_controls(line)
         if kind == "added":
             diff_text.append(clean, style=resolved.style("diff_added"))
         elif kind == "removed":
             diff_text.append(clean, style=resolved.style("diff_removed"))
         elif kind == "hunk":
-            diff_text.append(clean, style=resolved.style("accent"))
+            diff_text.append(clean, style=resolved.style("diff_hunk"))
         else:
             diff_text.append(clean, style=resolved.style(tone_slot or "diff_context", color=fg, background=bg))
-    return render_lines(diff_text, width, theme=markdown_theme(), color_system=resolved.color_system)
+    return render_lines(diff_text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 def render_status(data: StatusViewData, width: int, styles: Styles | None = None) -> list[str]:
@@ -468,7 +468,7 @@ def render_status(data: StatusViewData, width: int, styles: Styles | None = None
         (f"{escape_terminal_controls(data.label)}: ", resolved.style(tone_slot or "text", color=fg, background=bg, bold=True)),
         (escape_terminal_controls(data.value), resolved.style(tone_slot or "text", color=fg, background=bg)),
     )
-    return render_lines(text, width, theme=markdown_theme(), color_system=resolved.color_system)
+    return render_lines(text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 def render_table(data: TableViewData, width: int, styles: Styles | None = None) -> list[str]:
@@ -484,7 +484,7 @@ def render_table(data: TableViewData, width: int, styles: Styles | None = None) 
     value_style = resolved.style(tone_slot or "text", color=fg, background=bg)
     for row in data.rows:
         table.add_row(*[Text(escape_terminal_controls(cell), style=value_style) for cell in row])
-    rows = render_lines(table, width, theme=markdown_theme(), color_system=resolved.color_system)
+    rows = render_lines(table, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
     if data.total_rows is not None and data.total_rows > len(data.rows) and data.reference is not None:
         rows.append(resolved.fg("dim", f"[showing {len(data.rows)}/{data.total_rows} rows; full table: {data.reference.uri}]"))
     return rows
@@ -497,7 +497,7 @@ def render_json(data: JsonViewData, width: int, styles: Styles | None = None) ->
         escape_terminal_controls(data.preview, preserve_newlines=True, preserve_tabs=True),
         style=resolved.style(tone_slot or "text", color=fg, background=bg),
     )
-    rows = render_lines(preview, width, theme=markdown_theme(), color_system=resolved.color_system)
+    rows = render_lines(preview, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
     if data.reference is not None:
         rows.append(resolved.fg("dim", f"[full JSON: {data.reference.uri}]"))
     return rows
@@ -511,6 +511,6 @@ def render_media(data: MediaViewData, width: int, styles: Styles | None = None) 
     return render_lines(
         Text(line, style=resolved.style(tone_slot or "text", color=fg, background=bg)),
         width,
-        theme=markdown_theme(),
+        theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )

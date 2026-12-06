@@ -25,6 +25,7 @@ from voidcode.sdk.views import (
     FormViewData,
     MarkdownViewData,
     PluginViewDescriptor,
+    UiViewData,
     is_read_only_load,
     parse_view_data,
 )
@@ -44,6 +45,7 @@ from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveMarkdown,
+    InteractiveUiOverlay,
 )
 
 logger = logging.getLogger(__name__)
@@ -141,13 +143,17 @@ class SessionActions:
             lambda: self.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
         )
 
-    def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str) -> bool:
+    def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
         """Mount an interactive view returned by a command."""
         data = parse_view_data(view.view_type, view.data)
         if isinstance(data, MarkdownViewData):
             if not data.actions:
                 return False
             self._overlays.show(InteractiveMarkdown(data, revision_id=revision, title=view.title))
+        elif isinstance(data, UiViewData):
+            if not data.actions and not from_input:
+                return False
+            self._overlays.show(InteractiveUiOverlay(data, revision_id=revision, title=view.title))
         elif isinstance(data, ChoicesViewData):
             self._overlays.show(InteractiveChoices(data, revision_id=revision, title=view.title))
         elif isinstance(data, FormViewData):

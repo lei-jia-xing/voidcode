@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from .composer_text import _display_width, _wrap_display_line
 from .formatting import pad_visible_row
-from .styles import symbol
 from .term import clamp_row, escape_terminal_controls, visible_width
 
 if TYPE_CHECKING:
@@ -46,7 +45,7 @@ class ComposerRendering:
         if self.input_label:
             parts.append(self._styles.fg(self.input_label_slot, f"{self.input_label} "))
         if self._gutter == "prompt":
-            parts.append(f"{symbol('nav.cursor')} ")
+            parts.append(f"{self._styles.symbol('nav.cursor')} ")
         return "".join(parts)
 
     def _empty_content(self: Composer, layout_width: int) -> str:
@@ -54,7 +53,7 @@ class ComposerRendering:
 
     def _input_row(self: Composer, gutter: str, content: str, layout_width: int, width: int) -> str:
         frame = _FRAMES[self._style]
-        vertical = symbol("boxRound.vertical")
+        vertical = self._styles.symbol("boxRound.vertical")
         content = pad_visible_row(content, layout_width)
         parts = []
         if frame.sides or frame.sidebar:
@@ -71,22 +70,23 @@ class ComposerRendering:
         return clamp_row("".join(parts), width)
 
     def _horizontal_rule(self: Composer, *, corners: bool = False, overlay: str = "") -> str:
-        horizontal = symbol("boxRound.horizontal")
-        top_left = symbol("boxRound.topLeft")
-        top_right = symbol("boxRound.topRight")
+        horizontal = self._styles.symbol("boxRound.horizontal")
+        top_left = self._styles.symbol("boxRound.topLeft")
+        top_right = self._styles.symbol("boxRound.topRight")
         inner_width = max(0, self._width - 2 if corners else self._width)
         inner = horizontal * inner_width
         if overlay and visible_width(overlay) + 2 <= inner_width:
             inner = f" {overlay} " + inner[visible_width(overlay) + 2 :]
         line = f"{top_left}{inner}{top_right}" if corners and self._width >= 2 else inner
-        return clamp_row(self._styles.fg("border", line), self._width)
+        slot = "border_active" if overlay else "border"
+        return clamp_row(self._styles.fg(slot, line), self._width)
 
     def _status_row(self: Composer, status: str) -> str | None:
         if not status:
             return None
         frame = _FRAMES[self._style]
         width = self.status_width()
-        vertical = symbol("boxRound.vertical")
+        vertical = self._styles.symbol("boxRound.vertical")
         row = clamp_row(status, width)
         if frame.status_dock == "band":
             row = pad_visible_row(row, width)
@@ -102,7 +102,7 @@ class ComposerRendering:
         frame = _FRAMES[self._style]
         status_row = self._status_row(status)
         padded = self._padding == "normal"
-        vertical = symbol("boxRound.vertical")
+        vertical = self._styles.symbol("boxRound.vertical")
         padding_row = self._styles.fg("border", vertical + " " * max(0, self._width - 2) + vertical) if frame.sides else ""
         output: list[str] = []
         if frame.top_rule:
@@ -122,7 +122,9 @@ class ComposerRendering:
                 clamp_row(
                     self._styles.fg(
                         "border",
-                        symbol("boxRound.bottomLeft") + symbol("boxRound.horizontal") * max(0, self._width - 2) + symbol("boxRound.bottomRight"),
+                        self._styles.symbol("boxRound.bottomLeft")
+                        + self._styles.symbol("boxRound.horizontal") * max(0, self._width - 2)
+                        + self._styles.symbol("boxRound.bottomRight"),
                     ),
                     self._width,
                 )
@@ -207,7 +209,7 @@ class ComposerRendering:
             group = " ›" if candidate in self.completion_groups else ""
             label = escape_terminal_controls(candidate + group + (f" — {description}" if description else ""))
             if index == self._completion_index:
-                rows.append(self._styles.render("accent", f"{symbol('nav.cursor')} {label}", bold=True, reverse=True))
+                rows.append(self._styles.render("selection", f"{self._styles.symbol('nav.cursor')} {label}", bold=True))
             else:
                 rows.append(self._styles.fg("text", f"  {label}"))
         return [clamp_row(row, self._width) for row in rows]

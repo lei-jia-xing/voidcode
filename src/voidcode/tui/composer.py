@@ -115,6 +115,9 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
     def set_width(self, width: int) -> None:
         self._width = max(1, width)
 
+    def set_styles(self, styles: Styles) -> None:
+        self._styles = styles
+
     def status_width(self) -> int:
         """Width reserved for the single app-owned statusline row."""
         frame = _FRAMES[self._style]

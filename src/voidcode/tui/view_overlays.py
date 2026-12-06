@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import replace
 
+from rich import box as rich_box
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.text import Text
@@ -23,7 +24,7 @@ from voidcode.sdk.views import (
 from voidcode.tui.gates import ApprovalGate
 
 from .keys import Key
-from .styles import Styles, markdown_theme, render_icon, resolve_component, syntax_theme
+from .styles import Styles, render_icon, resolve_component
 from .term import clamp_row, escape_terminal_controls, grapheme_spans, render_lines, visible_width
 from .view_outcomes import ApprovalDecided, ConfirmationDecided, OverlayActionSelected, OverlayCancelled
 from .view_renderers import _styles_arg, render_diff, render_markdown
@@ -69,26 +70,43 @@ class InteractiveMarkdown:
             return OverlayActionSelected(action=action.action, arguments=action.arguments, prepare_input=action.prepare_input)
         return None
 
-    def render_rows(self, width: int, styles: Styles | None = None, *, max_rows: int = OVERLAY_MAX_ROWS) -> list[str]:
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        max_rows: int = OVERLAY_MAX_ROWS,
+        panel_box: rich_box.Box = rich_box.ROUNDED,
+    ) -> list[str]:
         resolved = _styles_arg(styles)
         body = render_markdown(self.view, max(1, width - 4), resolved)
         action_rows = min(3, max(1, max_rows - 5))
         body_rows = max(1, max_rows - action_rows - 4)
         self._max_scroll = max(0, len(body) - body_rows)
         self.scroll = min(self.scroll, self._max_scroll)
-        text = Text(clamp_row("↑/↓ scroll · Tab action · Enter · Esc", max(1, width - 4)) + "\n", style=resolved.style("text"))
+        text = Text(clamp_row("↑/↓ scroll · Tab action · Enter · Esc", max(1, width - 4)) + "\n", style=resolved.style("dim"))
         text.append_text(Text.from_ansi("\n".join(body[self.scroll : self.scroll + body_rows])))
         indicator = f"Lines {self.scroll + 1}–{min(self.scroll + body_rows, len(body))}/{len(body)}"
-        text.append("\n" + clamp_row(indicator, max(1, width - 4)), style=resolved.style("text"))
+        text.append("\n" + clamp_row(indicator, max(1, width - 4)), style=resolved.style("dim"))
+        cursor_glyph = resolved.symbol("nav.cursor") or "❯"
         start = max(0, self.selected_index - action_rows + 1)
         for index, action in enumerate(self.view.actions[start : start + action_rows], start=start):
             selected = index == self.selected_index
             text.append(
-                "\n" + clamp_row(f"{'❯' if selected else ' '} {escape_terminal_controls(action.label)}", max(1, width - 4)),
-                style=resolved.style("accent" if selected else "text", bold=selected),
+                "\n" + clamp_row(f"{cursor_glyph if selected else ' '} {escape_terminal_controls(action.label)}", max(1, width - 4)),
+                style=resolved.style("selection" if selected else "text", bold=selected),
             )
         return render_lines(
-            Panel(text, title=escape_terminal_controls(self.title), expand=True), width, theme=markdown_theme(), color_system=resolved.color_system
+            Panel(
+                text,
+                title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
+                box=panel_box,
+                border_style=resolved.style("border_active"),
+                expand=True,
+            ),
+            width,
+            theme=resolved.rich_theme(),
+            color_system=resolved.color_system,
         )
 
 
@@ -202,7 +220,14 @@ class InteractiveChoices:
             return None
         return None
 
-    def render_rows(self, width: int, styles: Styles | None = None, *, max_rows: int | None = None) -> list[str]:
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        max_rows: int | None = None,
+        panel_box: rich_box.Box = rich_box.ROUNDED,
+    ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
         filtered = self.filtered_options
@@ -270,11 +295,12 @@ class InteractiveChoices:
             text.append("Type to filter · ↑/↓ select · Enter · Esc\n", style=resolved.style("dim"))
         panel = Panel(
             text,
-            title=escape_terminal_controls(self.title),
+            title=Text(escape_terminal_controls(self.title), style=resolved.style("title")),
+            box=panel_box,
             border_style=resolved.style(tone_slot or "warning", color=fg, background=bg),
             expand=True,
         )
-        rows = render_lines(panel, width, theme=markdown_theme(), color_system=resolved.color_system)
+        rows = render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
         if max_rows is not None and len(rows) > max_rows:
             rows = rows[: max_rows - 1] + [rows[-1]]
         return rows
@@ -329,7 +355,13 @@ class InteractiveConfirmation:
             return ConfirmationDecided(request_id=self.view.request_id, decision="deny")
         return None
 
-    def render_rows(self, width: int, styles: Styles | None = None) -> list[str]:
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        panel_box: rich_box.Box = rich_box.ROUNDED,
+    ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
         text = Text()
@@ -348,8 +380,14 @@ class InteractiveConfirmation:
                 style = resolved.style("dim")
             text.append(f" [ {clean.upper()} ] ", style=style)
             text.append("  ")
-        panel = Panel(text, title="Action Confirmation", border_style=resolved.style(tone_slot or "error", color=fg, background=bg), expand=True)
-        return render_lines(panel, width, theme=markdown_theme(), color_system=resolved.color_system)
+        panel = Panel(
+            text,
+            title=Text("Action Confirmation", style=resolved.style("title")),
+            box=panel_box,
+            border_style=resolved.style(tone_slot or "error", color=fg, background=bg),
+            expand=True,
+        )
+        return render_lines(panel, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
 class InteractiveApproval:
@@ -435,7 +473,7 @@ class InteractiveApproval:
             ((f"{glyph} " if glyph else ""), resolved.style("warning")),
             ("Tool approval required", resolved.style("warning", bold=True)),
         )
-        rows = render_lines(header, width, theme=markdown_theme(), color_system=resolved.color_system)
+        rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
         rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
         rows.append(resolved.fg("dim", f"  request: {escape_terminal_controls(self.request_id)}"))
         preview = self._edit_preview()
@@ -450,11 +488,11 @@ class InteractiveApproval:
                     Syntax(
                         escape_terminal_controls(pretty, preserve_newlines=True, preserve_tabs=True),
                         "json",
-                        theme=syntax_theme(),
+                        theme=resolved.syntax_theme(),
                         word_wrap=True,
                     ),
                     width,
-                    theme=markdown_theme(),
+                    theme=resolved.rich_theme(),
                     color_system=resolved.color_system,
                 )
             )

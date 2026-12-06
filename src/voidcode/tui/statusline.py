@@ -1,0 +1,232 @@
+"""Lualine-style declarative statusline segments and narrow-width layout."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from voidcode.sdk.client import ClientCapability, HealthStatus, SessionClient
+from voidcode.sdk.views import (
+    FieldsViewData,
+    NoticeViewData,
+    PluginViewDescriptor,
+    StatusViewData,
+    UiViewData,
+    parse_view_data,
+)
+
+from .chrome import ChromeConfig
+from .formatting import (
+    effort_segment,
+    footer_row,
+    model_segment,
+    safe,
+    short_workspace,
+)
+from .styles import Styles
+from .term import clamp_row, crop_row_right, visible_width
+from .ui_layout import render_ui_view
+
+__all__ = ["StatuslineSnapshot", "render_statusline_row"]
+
+
+@dataclass(frozen=True, slots=True)
+class StatuslineSnapshot:
+    """Frozen inputs for rendering one statusline row without touching ``CoreTuiApp``."""
+
+    chrome: ChromeConfig
+    upgrade: HealthStatus | None
+    client: SessionClient
+    session_id: str
+    show_session: bool
+    catalog_revision: str
+    latest_input_tokens: int | None
+    cumulative_input_tokens: int
+    cumulative_output_tokens: int
+    run_active: bool
+    gate_open: bool
+    shell_input: bool
+    live_views: tuple[PluginViewDescriptor, ...] = ()
+    custom_configured: bool = False
+
+
+def _mode_label(snap: StatuslineSnapshot) -> tuple[str, str]:
+    if snap.upgrade is not None and snap.upgrade.fenced:
+        return "FENCED", "warning"
+    if snap.gate_open:
+        return "WAIT", "warning"
+    if snap.run_active:
+        return "RUN", "statusline_mode"
+    if snap.shell_input:
+        return "SHELL", "statusline_mode"
+    return "IDLE", "statusline_mode"
+
+
+def _plugin_segment_text(view: PluginViewDescriptor, styles: Styles, *, max_width: int) -> str:
+    try:
+        parsed = parse_view_data(view.view_type, view.data)
+    except ValueError:
+        return ""
+    if isinstance(parsed, StatusViewData):
+        return styles.fg("statusline_accent", clamp_row(f"{safe(parsed.label)}: {safe(parsed.value)}", max_width))
+    if isinstance(parsed, NoticeViewData):
+        return styles.fg("statusline_accent", clamp_row(safe(parsed.message), max_width))
+    if isinstance(parsed, FieldsViewData) and parsed.rows:
+        first = parsed.rows[0]
+        return styles.fg("statusline_accent", clamp_row(f"{safe(first.label)}: {safe(first.value)}", max_width))
+    if isinstance(parsed, UiViewData):
+        rows = render_ui_view(parsed, max_width, styles)
+        return clamp_row(rows[0], max_width) if rows else ""
+    return styles.fg("statusline_accent", clamp_row(safe(view.title), max_width))
+
+
+def _render_segment(
+    name: str,
+    snap: StatuslineSnapshot,
+    styles: Styles,
+    *,
+    width: int,
+    workspace_full: str,
+    plugin_views: dict[str, PluginViewDescriptor],
+) -> tuple[str, int] | None:
+    """Return ``(rendered_text, drop_priority)`` where higher drops first."""
+    model = snap.upgrade.model if snap.upgrade is not None else None
+    if name == "mode":
+        label, slot = _mode_label(snap)
+        return styles.render(slot, f" {label} ", bold=True), 50
+    if name == "workspace":
+        return (styles.fg("statusline_muted", workspace_full), 30) if workspace_full else None
+    if name == "session":
+        show = snap.show_session or snap.custom_configured
+        if show and snap.session_id:
+            return styles.fg("statusline_muted", snap.session_id[:8]), 40
+        return None
+    if name == "model":
+        return styles.fg("statusline", model_segment(model)), 0
+    if name == "effort":
+        effort = effort_segment(model)
+        return (styles.fg("statusline_accent", effort), 10) if effort else None
+    if name == "context":
+        if snap.latest_input_tokens is None:
+            return None
+        used_str = f"{snap.latest_input_tokens / 1000.0:.1f}k"
+        window = model.context_window if model is not None else None
+        if window is not None:
+            context_text = f"{used_str}/{window / 1000.0:.0f}k"
+            ratio = snap.latest_input_tokens / window if window > 0 else 0.0
+            slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
+            return styles.fg(slot, context_text), 20
+        return styles.fg("statusline_muted", f"{used_str} ctx"), 20
+    if name == "usage":
+        total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
+        return (styles.fg("statusline_muted", f"{total / 1000.0:.1f}k total"), 60) if total > 0 else None
+    if name == "theme":
+        return styles.fg("statusline_accent", f"thm:{styles.theme_name}"), 70
+    if name == "style":
+        return styles.fg("statusline_muted", f"ui:{snap.chrome.style}"), 80
+    if name == "revision":
+        return (styles.fg("statusline_muted", snap.catalog_revision[:8]), 85) if snap.catalog_revision else None
+    key = name.removeprefix("plugin:")
+    if key in plugin_views:
+        rendered = _plugin_segment_text(plugin_views[key], styles, max_width=max(8, width // 3))
+        return (rendered, 45) if rendered else None
+    return None
+
+
+def _fit_segments(
+    items: list[tuple[str, str, int]],
+    *,
+    separator: str,
+    width: int,
+    workspace_full: str,
+    styles: Styles,
+) -> str:
+    sep = styles.fg("statusline_muted", separator)
+    sep_w = visible_width(separator)
+
+    def join_text(entries: Sequence[tuple[str, str, int]]) -> str:
+        return sep.join(rendered for _name, rendered, _prio in entries)
+
+    active = list(items)
+    joined = join_text(active)
+    if visible_width(joined) <= width:
+        return joined
+
+    # Drop highest priority items one by one, cropping workspace once if present.
+    cropped_ws = False
+    while len(active) > 1 and visible_width(join_text(active)) > width:
+        highest = max(active, key=lambda entry: entry[2])
+        if highest[0] == "workspace" and not cropped_ws and workspace_full:
+            cropped_ws = True
+            other_w = sum(visible_width(item[1]) for item in active if item[0] != "workspace") + sep_w * max(0, len(active) - 1)
+            room = width - other_w
+            if room >= 8:
+                ws_text = styles.fg("statusline_muted", crop_row_right(workspace_full, room))
+                active = [(n, ws_text if n == "workspace" else r, p) for n, r, p in active]
+                if visible_width(join_text(active)) <= width:
+                    break
+        active.remove(highest)
+    return clamp_row(join_text(active), width)
+
+
+def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Styles) -> str:
+    """Render the active statusline row, preserving ``classic`` default output."""
+    if snap.chrome.footer == "off" or width <= 0:
+        return ""
+    model = snap.upgrade.model if snap.upgrade is not None else None
+    local = snap.client.capabilities.supports(ClientCapability.EMBEDDED)
+    workspace = short_workspace(snap.upgrade.workspace, local=local) if snap.upgrade is not None and snap.upgrade.workspace else ""
+
+    statusline_views = {f"{view.owner}.{view.name}": view for view in snap.live_views if view.placement == "statusline"}
+    # Keep classic default identical to footer_row unless customized or plugin statusline views exist.
+    if snap.chrome.style == "classic" and not snap.custom_configured and not statusline_views:
+        context_segment: str | None = None
+        if snap.latest_input_tokens is not None:
+            used_str = f"{snap.latest_input_tokens / 1000.0:.1f}k"
+            window = model.context_window if model is not None else None
+            if window is not None:
+                context_text = f"{used_str}/{window / 1000.0:.0f}k"
+                ratio = snap.latest_input_tokens / window if window > 0 else 0.0
+                if ratio >= 0.95:
+                    context_segment = styles.fg("error", context_text)
+                elif ratio >= 0.80:
+                    context_segment = styles.fg("warning", context_text)
+                else:
+                    context_segment = context_text
+            else:
+                context_segment = f"{used_str} ctx"
+        total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
+        usage_segment = f"{total / 1000.0:.1f}k total" if total > 0 else None
+        raw = footer_row(
+            workspace,
+            model_segment(model),
+            effort_segment(model),
+            context_segment,
+            usage_segment,
+            session=snap.session_id[:8] if snap.show_session and snap.session_id else None,
+            width=width,
+            compact=snap.chrome.footer == "compact",
+        )
+        return styles.fg("text", raw) if raw else ""
+
+    segment_names = list(snap.chrome.statusline_segments)
+    if snap.chrome.footer == "compact" and not snap.custom_configured:
+        segment_names = [name for name in segment_names if name in ("mode", "model", "effort")]
+    for key in statusline_views:
+        if key not in segment_names and f"plugin:{key}" not in segment_names:
+            segment_names.append(key)
+
+    rendered_items: list[tuple[str, str, int]] = []
+    for seg_name in segment_names:
+        item = _render_segment(seg_name, snap, styles, width=width, workspace_full=workspace, plugin_views=statusline_views)
+        if item is not None:
+            rendered_items.append((seg_name, item[0], item[1]))
+    if not rendered_items:
+        return ""
+    return _fit_segments(
+        rendered_items,
+        separator=snap.chrome.statusline_separator,
+        width=width,
+        workspace_full=workspace,
+        styles=styles,
+    )

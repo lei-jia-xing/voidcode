@@ -54,8 +54,13 @@ from .views import (
     InteractiveForm,
     InteractiveMarkdown,
     InteractiveModelPicker,
+    InteractiveThemePicker,
+    InteractiveUiOverlay,
     OverlayActionSelected,
     OverlayCancelled,
+    ThemeCancelled,
+    ThemePreviewChanged,
+    ThemeSelected,
 )
 
 logger = logging.getLogger(__name__)
@@ -230,12 +235,34 @@ class OverlayActions:
         if isinstance(outcome, AskCancelled) and isinstance(overlay, InteractiveAsk):
             self._cancel_ask()
             return
-        if isinstance(outcome, OverlayActionSelected) and isinstance(overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown)):
+        if isinstance(outcome, ThemePreviewChanged) and isinstance(overlay, InteractiveThemePicker):
+            try:
+                self._apply_theme(outcome.name)
+            except ValueError as exc:
+                self.status_line = f"Preview unavailable: {_safe(exc)}"
+            return
+        if isinstance(outcome, ThemeSelected) and isinstance(overlay, InteractiveThemePicker):
+            self._overlays.clear_active()
+            self._present_queued_confirmation()
+            self._commit_theme(outcome.name)
+            return
+        if isinstance(outcome, ThemeCancelled) and isinstance(overlay, InteractiveThemePicker):
+            self._overlays.clear_active()
+            try:
+                self._apply_theme(outcome.restore)
+            except ValueError:
+                pass
+            self.status_line = ""
+            self._present_queued_confirmation()
+            return
+        if isinstance(outcome, OverlayActionSelected) and isinstance(
+            overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown, InteractiveUiOverlay)
+        ):
             self._handle_overlay_action(overlay, outcome)
 
     def _handle_overlay_action(
         self: CoreTuiApp,
-        overlay: InteractiveChoices | InteractiveForm | InteractiveMarkdown,
+        overlay: InteractiveChoices | InteractiveForm | InteractiveMarkdown | InteractiveUiOverlay,
         outcome: OverlayActionSelected,
     ) -> None:
         """Dispatch one command action selected in a choices/form/markdown overlay."""

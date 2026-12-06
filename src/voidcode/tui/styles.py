@@ -1,9 +1,9 @@
-"""Fixed semantic rendering: native ANSI styles plus retained omp glyphs.
+"""Theme-backed semantic rendering: Neovim-style highlight groups + Unicode glyphs.
 
-No palettes, no names, no switching. Built-in slots use the terminal's own
-colors (default fg/bg + bright/dim SGR + the 16 ANSI names), so they stay
-legible on any dark/light background without probing it. Plugin style data
-(``ComponentStyle``) tints only its owning component; see ``tui/views.py``.
+Built-in ``native`` theme uses the terminal's own ANSI-16 colors and default
+foreground without probing, while named themes (``void``, ``tokyonight``,
+``catppuccin-mocha``, ``catppuccin-latte``, ``gruvbox``, ``nord``, ``mono``, or
+user/workspace definitions) drive every UI component through ``Styles``.
 """
 
 from __future__ import annotations
@@ -19,7 +19,9 @@ from rich.syntax import SyntaxTheme, TokenType
 from rich.theme import Theme as RichTheme
 
 from voidcode.sdk.icons import Icon
-from voidcode.sdk.views import ComponentStyle
+from voidcode.sdk.ui import ComponentStyle, HighlightGroup
+
+from .themes import HIGHLIGHT_GROUPS, ResolvedHighlight, ResolvedTheme
 
 __all__ = [
     "SPINNER_FRAMES",
@@ -54,8 +56,7 @@ def color_system_name(system: ColorSystem | None) -> ColorSystemName | None:
     return None if system is None else COLOR_SYSTEM_NAMES.get(system, "truecolor")
 
 
-#: Glyphs actually rendered (ported omp ``theme/symbols.ts``;
-#: attribution in ``LICENSE.oh-my-pi``). Dead presets/overrides removed.
+#: Default glyphs (ported omp ``theme/symbols.ts``; attribution in ``LICENSE.oh-my-pi``).
 SYMBOLS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "nav.cursor": "❯",
@@ -65,6 +66,10 @@ SYMBOLS: Final[Mapping[str, str]] = MappingProxyType(
         "boxRound.bottomRight": "╯",
         "boxRound.horizontal": "─",
         "boxRound.vertical": "│",
+        "bullet": "•",
+        "divider": "─",
+        "progress.fill": "█",
+        "progress.empty": "░",
     }
 )
 #: Braille spinner; the only animation advanced.
@@ -102,146 +107,177 @@ def _sgr(color: Color | None, *, background: bool, color_system: ColorSystem | N
     return f"\x1b[{';'.join(codes)}m" if codes else ""
 
 
-#: Built-in semantic slots. ``None`` = terminal default fg (never probed);
-#: ANSI names ride the user's own palette on dark and light backgrounds.
-_SLOT_COLORS: Final[Mapping[str, str | None]] = MappingProxyType(
-    {
-        "accent": "bright_blue",
-        "border": None,
-        "success": "green",
-        "error": "bright_red",
-        "warning": "yellow",
-        "muted": "bright_black",
-        "dim": "bright_black",
-        "text": None,
-        "link": "bright_blue",
-        "code": "bright_green",
-        "diff_added": "green",
-        "diff_removed": "bright_red",
-        "diff_context": "bright_black",
-        "syntax_comment": "bright_black",
-        "syntax_keyword": "bright_blue",
-        "syntax_function": "green",
-        "syntax_string": "yellow",
-        "syntax_number": "yellow",
-        "syntax_operator": "bright_blue",
-        "syntax_punctuation": "bright_black",
-    }
-)
-
-_TONE_SLOTS: Final[Mapping[str, str]] = MappingProxyType({"info": "accent", "success": "success", "warning": "warning", "error": "error"})
+#: Built-in default resolved theme (never touches disk).
 
 
-def resolve_component(style: ComponentStyle | None, *, level: str | None = None) -> tuple[str | None, str | None, str | None]:
-    """(fg, bg, tone-slot) for one component per the frozen precedence.
+def _default_native_theme() -> ResolvedTheme:
+    from .themes import _NATIVE_THEME
 
-    Explicit fg/bg win; then a non-default tone; then a notice level;
-    then the client's built-in slot default (``None`` here = caller slot).
-    Values come from validated ``ComponentStyle`` (SDK ingress rejects anything
-    else), so rich parses them directly — no renderer-side revalidation.
+    resolved_groups: dict[str, ResolvedHighlight] = {}
+    for group in HIGHLIGHT_GROUPS:
+        rule = _NATIVE_THEME.highlights.get(group)
+        if rule is None:
+            resolved_groups[group] = ResolvedHighlight()
+        else:
+            resolved_groups[group] = ResolvedHighlight(
+                fg=rule.fg,
+                bg=rule.bg,
+                bold=bool(rule.bold),
+                italic=bool(rule.italic),
+                underline=bool(rule.underline),
+                dim=bool(rule.dim),
+                strike=bool(rule.strike),
+                reverse=bool(rule.reverse),
+            )
+    return ResolvedTheme(
+        name="native",
+        background="dark",
+        palette=MappingProxyType({}),
+        groups=MappingProxyType(resolved_groups),
+    )
+
+
+_DEFAULT_THEME: Final[ResolvedTheme] = _default_native_theme()
+
+
+def resolve_component(style: ComponentStyle | None, *, level: str | None = None) -> tuple[str | None, str | None, HighlightGroup | None]:
+    """(fg, bg, highlight-group) for one component per the frozen precedence.
+
+    Explicit fg/bg win; then a declared highlight group; then a notice level;
+    then the client's built-in default (``None`` here = caller group).
     """
-    tone = style.tone if style is not None else "default"
+    highlight: HighlightGroup | None = style.highlight if style is not None else None
     fg = style.foreground if style is not None else None
     bg = style.background if style is not None else None
-    if tone == "default" and level in ("info", "warning", "error"):
-        tone = level
-    slot = _TONE_SLOTS.get(tone) if tone != "default" else None
-    return fg, bg, slot
+    if highlight is None and level in ("info", "warning", "error"):
+        highlight = level
+    return fg, bg, highlight
+
+
+def _build_style(
+    rule: ResolvedHighlight,
+    *,
+    bold: bool | None = None,
+    dim: bool | None = None,
+    italic: bool | None = None,
+    underline: bool | None = None,
+    strike: bool | None = None,
+    reverse: bool | None = None,
+    color: str | None = None,
+    background: str | None = None,
+) -> Style:
+    fg_name = color if color is not None else rule.fg
+    bg_name = background if background is not None else rule.bg
+    return Style(
+        color=None if fg_name is None else Color.parse(fg_name),
+        bgcolor=None if bg_name is None else Color.parse(bg_name),
+        bold=rule.bold if bold is None else bold,
+        dim=rule.dim if dim is None else dim,
+        italic=rule.italic if italic is None else italic,
+        underline=rule.underline if underline is None else underline,
+        strike=rule.strike if strike is None else strike,
+        reverse=rule.reverse if reverse is None else reverse,
+    )
 
 
 def style_for(
     slot: str,
     *,
-    bold: bool = False,
-    dim: bool = False,
-    italic: bool = False,
-    underline: bool = False,
-    strike: bool = False,
-    reverse: bool = False,
+    bold: bool | None = None,
+    dim: bool | None = None,
+    italic: bool | None = None,
+    underline: bool | None = None,
+    strike: bool | None = None,
+    reverse: bool | None = None,
     color: str | None = None,
     background: str | None = None,
+    theme: ResolvedTheme | None = None,
 ) -> Style:
-    """Rich style for a built-in slot, optionally overridden by explicit colors."""
-    name = color if color is not None else _SLOT_COLORS.get(slot)
-    return Style(
-        color=None if name is None else Color.parse(name),
-        bgcolor=None if background is None else Color.parse(background),
+    """Rich style for a highlight group, optionally overridden by explicit colors/attrs."""
+    active = _DEFAULT_THEME if theme is None else theme
+    return _build_style(
+        active.get(slot),
         bold=bold,
         dim=dim,
         italic=italic,
         underline=underline,
         strike=strike,
         reverse=reverse,
+        color=color,
+        background=background,
     )
 
 
-def _markdown_theme() -> RichTheme:
-    """Rich style table for ``rich.markdown`` element names (fixed slots)."""
+def _build_markdown_theme(theme: ResolvedTheme) -> RichTheme:
+    """Rich style table for ``rich.markdown`` element names derived from ``theme``."""
     return RichTheme(
         {
-            "markdown.paragraph": style_for("text"),
-            "markdown.text": style_for("text"),
-            "markdown.em": style_for("text", italic=True),
-            "markdown.emph": style_for("text", italic=True),
-            "markdown.strong": style_for("text", bold=True),
-            "markdown.code": style_for("code", bold=True),
-            "markdown.code_block": style_for("muted"),
-            "markdown.block_quote": style_for("muted"),
-            "markdown.list": style_for("accent"),
-            "markdown.item": style_for("text"),
-            "markdown.item.bullet": style_for("accent", bold=True),
-            "markdown.item.number": style_for("accent"),
-            "markdown.hr": style_for("border"),
-            "markdown.h1": style_for("accent", bold=True),
-            "markdown.h1.border": style_for("border"),
-            "markdown.h2": style_for("accent", underline=True),
-            "markdown.h3": style_for("accent", bold=True),
-            "markdown.h4": style_for("accent", italic=True),
-            "markdown.h5": style_for("muted", italic=True),
-            "markdown.h6": style_for("muted", dim=True),
-            "markdown.h7": style_for("muted", italic=True, dim=True),
-            "markdown.link": style_for("link"),
-            "markdown.link_url": style_for("muted", underline=True),
-            "markdown.s": style_for("text", strike=True),
-            "markdown.table.border": style_for("border"),
-            "markdown.table.header": style_for("accent", bold=True),
-            "markdown.kbd": style_for("text", bold=True),
+            "markdown.paragraph": style_for("text", theme=theme),
+            "markdown.text": style_for("text", theme=theme),
+            "markdown.em": style_for("text", italic=True, theme=theme),
+            "markdown.emph": style_for("text", italic=True, theme=theme),
+            "markdown.strong": style_for("text", bold=True, theme=theme),
+            "markdown.code": style_for("code", bold=True, theme=theme),
+            "markdown.code_block": style_for("muted", theme=theme),
+            "markdown.block_quote": style_for("muted", theme=theme),
+            "markdown.list": style_for("accent", theme=theme),
+            "markdown.item": style_for("text", theme=theme),
+            "markdown.item.bullet": style_for("accent", bold=True, theme=theme),
+            "markdown.item.number": style_for("accent", theme=theme),
+            "markdown.hr": style_for("border", theme=theme),
+            "markdown.h1": style_for("heading", bold=True, theme=theme),
+            "markdown.h1.border": style_for("border", theme=theme),
+            "markdown.h2": style_for("heading", underline=True, theme=theme),
+            "markdown.h3": style_for("heading", bold=True, theme=theme),
+            "markdown.h4": style_for("heading", italic=True, theme=theme),
+            "markdown.h5": style_for("muted", italic=True, theme=theme),
+            "markdown.h6": style_for("muted", dim=True, theme=theme),
+            "markdown.h7": style_for("muted", italic=True, dim=True, theme=theme),
+            "markdown.link": style_for("link", theme=theme),
+            "markdown.link_url": style_for("muted", underline=True, theme=theme),
+            "markdown.s": style_for("text", strike=True, theme=theme),
+            "markdown.table.border": style_for("border", theme=theme),
+            "markdown.table.header": style_for("title", bold=True, theme=theme),
+            "markdown.kbd": style_for("key_hint", bold=True, theme=theme),
         },
         inherit=True,
     )
 
 
-_MARKDOWN_THEME = _markdown_theme()
+_MARKDOWN_THEME = _build_markdown_theme(_DEFAULT_THEME)
 
 
 def markdown_theme() -> RichTheme:
-    """Shared fixed markdown style table (stateless, safe to reuse)."""
+    """Shared default ``native`` markdown style table (stateless, safe to reuse)."""
     return _MARKDOWN_THEME
 
 
-class _FixedSyntaxTheme(SyntaxTheme):
-    """``rich.syntax.SyntaxTheme`` backed by the fixed slots."""
+class _ThemeSyntaxTheme(SyntaxTheme):
+    """``rich.syntax.SyntaxTheme`` backed by a resolved theme's syntax groups."""
 
     __slots__ = ("_styles",)
 
-    def __init__(self) -> None:
+    def __init__(self, theme: ResolvedTheme) -> None:
         self._styles = {
-            "default": style_for("text"),
-            "comment": style_for("syntax_comment", italic=True),
-            "keyword": style_for("syntax_keyword"),
-            "function": style_for("syntax_function"),
-            "variable": style_for("text"),
-            "string": style_for("syntax_string"),
-            "number": style_for("syntax_number"),
-            "operator": style_for("syntax_operator"),
-            "punctuation": style_for("syntax_punctuation"),
-            "error": style_for("error"),
+            "default": style_for("text", theme=theme),
+            "comment": style_for("syntax_comment", theme=theme),
+            "keyword": style_for("syntax_keyword", theme=theme),
+            "function": style_for("syntax_function", theme=theme),
+            "type": style_for("syntax_type", theme=theme),
+            "variable": style_for("text", theme=theme),
+            "string": style_for("syntax_string", theme=theme),
+            "number": style_for("syntax_number", theme=theme),
+            "operator": style_for("syntax_operator", theme=theme),
+            "punctuation": style_for("syntax_punctuation", theme=theme),
+            "error": style_for("error", theme=theme),
         }
 
     def get_style_for_token(self, token_type: TokenType) -> Style:
-        """Map a pygments token type onto the closest fixed style."""
+        """Map a pygments token type onto the closest theme highlight group."""
         if token_type in Comment:
             return self._styles["comment"]
+        if token_type in Keyword.Type:
+            return self._styles["type"]
         if token_type in Keyword:
             return self._styles["keyword"]
         if token_type in Name.Function or token_type in Name.Class:
@@ -265,30 +301,58 @@ class _FixedSyntaxTheme(SyntaxTheme):
         return Style()
 
 
-_SYNTAX_THEME = _FixedSyntaxTheme()
+_SYNTAX_THEME = _ThemeSyntaxTheme(_DEFAULT_THEME)
 
 
 def syntax_theme() -> SyntaxTheme:
-    """Shared fixed syntax theme (stateless, safe to reuse)."""
+    """Shared default ``native`` syntax theme."""
     return _SYNTAX_THEME
 
 
 class Styles:
-    """Color-depth handle: fixed slots rendered under one ``color_system``.
+    """Color-depth + active-theme handle for rendering highlight groups.
 
-    ``None`` color system strips every SGR code (NO_COLOR / non-tty path).
+    ``None`` color system strips every SGR code (``NO_COLOR`` / non-tty path).
     """
 
-    __slots__ = ("color_system",)
+    __slots__ = ("_glyphs", "_rich_theme", "_syntax_theme", "color_system", "theme")
 
-    def __init__(self, color_system: ColorSystem | None = ColorSystem.TRUECOLOR) -> None:
+    def __init__(
+        self,
+        color_system: ColorSystem | None = ColorSystem.TRUECOLOR,
+        theme: ResolvedTheme | None = None,
+        glyphs: Mapping[str, str] | None = None,
+    ) -> None:
         self.color_system = color_system
+        self.theme = _DEFAULT_THEME if theme is None else theme
+        self._glyphs: Mapping[str, str] = SYMBOLS if glyphs is None else MappingProxyType({**SYMBOLS, **glyphs})
+        self._rich_theme = _MARKDOWN_THEME if self.theme is _DEFAULT_THEME else _build_markdown_theme(self.theme)
+        self._syntax_theme: SyntaxTheme = _SYNTAX_THEME if self.theme is _DEFAULT_THEME else _ThemeSyntaxTheme(self.theme)
+
+    @property
+    def theme_name(self) -> str:
+        return self.theme.name
+
+    def with_theme(self, theme: ResolvedTheme) -> Styles:
+        """Return a handle sharing color depth and glyphs with a new theme."""
+        return Styles(self.color_system, theme=theme, glyphs=self._glyphs)
+
+    def with_glyphs(self, glyphs: Mapping[str, str]) -> Styles:
+        """Return a handle sharing color depth and theme with updated glyphs."""
+        return Styles(self.color_system, theme=self.theme, glyphs=glyphs)
+
+    def symbol(self, key: str) -> str:
+        """Resolve a semantic glyph for the active style preset."""
+        return self._glyphs.get(key, "")
 
     def fg(self, slot: str, text: str, *, color: str | None = None) -> str:
-        """Wrap ``text`` in a foreground colour (fg-only reset)."""
+        """Wrap ``text`` in the highlight's foreground colour (fg-only reset)."""
         if self.color_system is None:
             return text
-        name = color if color is not None else _SLOT_COLORS.get(slot)
+        rule = self.theme.get(slot)
+        if color is None and rule.fg is None and any((rule.bold, rule.dim, rule.italic, rule.underline, rule.strike, rule.reverse)):
+            return self.style(slot).render(text, color_system=self.color_system)
+        name = color if color is not None else rule.fg
         parsed = None if name is None else Color.parse(name)
         return f"{_sgr(parsed, background=False, color_system=self.color_system)}{text}\x1b[39m"
 
@@ -298,39 +362,58 @@ class Styles:
         *,
         color: str | None = None,
         background: str | None = None,
-        bold: bool = False,
-        dim: bool = False,
-        italic: bool = False,
-        underline: bool = False,
-        strike: bool = False,
-        reverse: bool = False,
+        bold: bool | None = None,
+        dim: bool | None = None,
+        italic: bool | None = None,
+        underline: bool | None = None,
+        strike: bool | None = None,
+        reverse: bool | None = None,
     ) -> Style:
-        """Rich style for a slot, with optional explicit fg/bg override."""
+        """Rich style for a highlight group, with optional explicit overrides."""
         return style_for(
-            slot, color=color, background=background, bold=bold, dim=dim, italic=italic, underline=underline, strike=strike, reverse=reverse
+            slot,
+            color=color,
+            background=background,
+            bold=bold,
+            dim=dim,
+            italic=italic,
+            underline=underline,
+            strike=strike,
+            reverse=reverse,
+            theme=self.theme,
         )
 
     def rich_theme(self) -> RichTheme:
-        """Fixed markdown style table."""
-        return _MARKDOWN_THEME
+        """Markdown style table for the active theme."""
+        return self._rich_theme
 
     def syntax_theme(self) -> SyntaxTheme:
-        """Fixed syntax theme."""
-        return _SYNTAX_THEME
+        """Syntax theme for the active theme."""
+        return self._syntax_theme
 
     def render(
         self,
         slot: str,
         text: str,
         *,
-        bold: bool = False,
-        dim: bool = False,
-        italic: bool = False,
-        underline: bool = False,
-        strike: bool = False,
-        reverse: bool = False,
+        bold: bool | None = None,
+        dim: bool | None = None,
+        italic: bool | None = None,
+        underline: bool | None = None,
+        strike: bool | None = None,
+        reverse: bool | None = None,
+        color: str | None = None,
+        background: str | None = None,
     ) -> str:
-        """One styled row fragment (bold/reverse headings, statusline)."""
-        return self.style(slot, bold=bold, dim=dim, italic=italic, underline=underline, strike=strike, reverse=reverse).render(
-            text, color_system=self.color_system
-        )
+        """Render ``text`` with full highlight attributes under ``color_system``."""
+        return self.style(
+            slot,
+            color=color,
+            background=background,
+            bold=bold,
+            dim=dim,
+            italic=italic,
+            underline=underline,
+            strike=strike,
+            reverse=reverse,
+        ).render(text, color_system=self.color_system)

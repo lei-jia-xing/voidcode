@@ -15,10 +15,12 @@ from voidcode.sdk.views import (
     PluginViewDescriptor,
     StatusViewData,
     TableViewData,
+    UiViewData,
     parse_view_data,
 )
 
 from .styles import Styles
+from .ui_layout import render_ui_view
 from .view_forms import InteractiveForm
 from .view_overlays import InteractiveChoices, InteractiveConfirmation
 from .view_renderers import (
@@ -38,9 +40,9 @@ class UnsupportedViewError(ValueError):
 
 
 def render_plugin_view(descriptor: PluginViewDescriptor, width: int, styles: Styles | None = None) -> list[str]:
-    """Render any of the 11 finite view kinds into ANSI rows.
+    """Render any finite view kind into ANSI rows.
 
-    Raises UnsupportedViewError if the view_type is outside the 11 finite kinds.
+    Raises UnsupportedViewError if the view_type is outside the finite kinds.
     """
     data = parse_view_data(descriptor.view_type, descriptor.data)
 
@@ -60,6 +62,8 @@ def render_plugin_view(descriptor: PluginViewDescriptor, width: int, styles: Sty
         return render_json(data, width, styles)
     if isinstance(data, MediaViewData):
         return render_media(data, width, styles)
+    if isinstance(data, UiViewData):
+        return render_ui_view(data, width, styles)
     if isinstance(data, ChoicesViewData):
         return InteractiveChoices(data).render_rows(width, styles)
     if isinstance(data, ConfirmationViewData):

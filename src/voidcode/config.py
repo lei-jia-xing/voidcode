@@ -13,9 +13,10 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .capabilities.providers.registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
+from .sdk.commands import normalize_default_shortcut
 from .sdk.json_values import own_json_object
 from .sdk.provider import ProviderReasoningEffort
-from .sdk.views import StyleColor
+from .sdk.ui import ColorRef, HighlightGroup, StyleColor, ThemeBackground
 
 CONFIG_FILE_NAME = "voidcode.toml"
 CONFIG_SCHEMA_VERSION = 1
@@ -140,15 +141,114 @@ class BannerConfig(BaseModel):
         return tuple(value) if isinstance(value, list) else value
 
 
-class TuiConfig(BaseModel):
-    """Local TUI chrome prefs: display-only, never admitted, never snapshotted."""
+TuiStyleName = Literal["classic", "boxed", "minimal", "zen", "rail", "dense"]
+TuiBorderName = Literal["lines", "box", "borderless", "rail", "rule", "band", "pi", "field"]
+_THEME_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
+_PALETTE_KEY_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
+_SEGMENT_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")]
+_NON_REMAPPABLE_EDITOR_KEYS = frozenset(
+    {
+        "enter",
+        "tab",
+        "shift+tab",
+        "escape",
+        "esc",
+        "ctrl+c",
+        "ctrl+d",
+        "ctrl+j",
+        "ctrl+enter",
+        "shift+enter",
+        "alt+enter",
+        "ctrl+a",
+        "ctrl+e",
+        "ctrl+u",
+        "ctrl+k",
+        "ctrl+w",
+        "alt+left",
+        "alt+right",
+        "alt+b",
+        "alt+f",
+        "ctrl+left",
+        "ctrl+right",
+        "alt+backspace",
+        "ctrl+backspace",
+        "alt+delete",
+        "alt+d",
+        "alt+e",
+        "alt+shift+e",
+        "alt+c",
+        "alt+shift+c",
+        "alt+x",
+        "alt+shift+x",
+    }
+)
+
+
+class HighlightRuleConfig(BaseModel):
+    """One Neovim-style highlight group override or link."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    border: Literal["lines", "box", "borderless"] = "lines"
+    fg: ColorRef | None = None
+    bg: ColorRef | None = None
+    bold: bool | None = None
+    italic: bool | None = None
+    underline: bool | None = None
+    dim: bool | None = None
+    strike: bool | None = None
+    reverse: bool | None = None
+    link: HighlightGroup | None = None
+
+    @model_validator(mode="after")
+    def _validate_link_exclusivity(self) -> HighlightRuleConfig:
+        if self.link is not None and any(
+            getattr(self, attr) is not None for attr in ("fg", "bg", "bold", "italic", "underline", "dim", "strike", "reverse")
+        ):
+            raise ValueError("highlight 'link' cannot be combined with fg, bg, or style attributes")
+        return self
+
+
+class CustomThemeConfig(BaseModel):
+    """User-defined named theme inside ``voidcode.toml``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    background: ThemeBackground = "dark"
+    base: _THEME_NAME_FIELD | None = None
+    palette: Mapping[_PALETTE_KEY_FIELD, StyleColor] = Field(default_factory=dict)
+    highlights: Mapping[HighlightGroup, HighlightRuleConfig] = Field(default_factory=dict)
+
+
+class StatuslineConfig(BaseModel):
+    """Lualine-style declarative statusline configuration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    segments: tuple[_SEGMENT_NAME_FIELD, ...] | None = None
+    separator: Annotated[str, Field(min_length=1, max_length=12)] | None = None
+
+    @field_validator("segments", mode="before")
+    @classmethod
+    def _freeze_segments(cls, value: Any) -> Any:
+        return tuple(value) if isinstance(value, list) else value
+
+
+class TuiConfig(BaseModel):
+    """Local TUI chrome & theme prefs: display-only, never admitted, never snapshotted."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    theme: _THEME_NAME_FIELD = "native"
+    style: TuiStyleName = "classic"
+    border: TuiBorderName = "lines"
     footer: Literal["full", "compact", "off"] = "full"
     show_session: bool = False
     banner: BannerConfig | None = Field(default_factory=BannerConfig)
+    statusline: StatuslineConfig = Field(default_factory=StatuslineConfig)
+    palette: Mapping[_PALETTE_KEY_FIELD, StyleColor] = Field(default_factory=dict)
+    highlights: Mapping[HighlightGroup, HighlightRuleConfig] = Field(default_factory=dict)
+    themes: Mapping[_THEME_NAME_FIELD, CustomThemeConfig] = Field(default_factory=dict)
+    keys: Mapping[str, str | Literal[False]] = Field(default_factory=dict)
 
     @field_validator("banner", mode="before")
     @classmethod
@@ -158,6 +258,24 @@ class TuiConfig(BaseModel):
         if value is True:
             raise ValueError("tui.banner cannot be true; omit it or configure [tui.banner]")
         return value
+
+    @field_validator("keys")
+    @classmethod
+    def _validate_keys(cls, value: Mapping[str, str | Literal[False]]) -> dict[str, str | Literal[False]]:
+        normalized: dict[str, str | Literal[False]] = {}
+        for raw_chord, target in value.items():
+            chord = normalize_default_shortcut(raw_chord)
+            if chord in _NON_REMAPPABLE_EDITOR_KEYS:
+                raise ValueError(f"shortcut '{raw_chord}' is reserved for core editor navigation")
+            if chord in normalized:
+                raise ValueError(f"duplicate normalized shortcut in tui.keys: '{chord}'")
+            if target is not False:
+                if not isinstance(target, str) or not target.strip() or any(ch.isspace() for ch in target.strip()):
+                    raise ValueError(f"tui.keys target for '{chord}' must be a non-empty action/command id or false")
+                normalized[chord] = target.strip()
+            else:
+                normalized[chord] = False
+        return normalized
 
 
 class PolicyConfig(BaseModel):
@@ -359,18 +477,11 @@ def load_config(workspace: Path, *, allow_missing: bool = False) -> Config:
 
 
 type ModelField = Literal["model", "reasoning_effort"]
+type TuiField = Literal["theme", "style", "border", "footer", "show_session"]
 
 
-def update_model_section(workspace: Path, field: ModelField, value: object) -> Config:
-    """Validate and atomically rewrite one ``model`` field in ``voidcode.toml``.
-
-    The whole payload is revalidated before the compare-and-swap replace, so an
-    invalid value or an unknown/ill-typed section leaves the file untouched.
-    ``value`` is validated by the product schema (named effort levels or a
-    non-negative integer budget); callers never normalize it themselves.
-    """
-    if field not in ("model", "reasoning_effort"):
-        raise ValueError(f"unsupported model field: {field}")
+def _update_config_section(workspace: Path, section_name: str, field: str, value: object) -> Config:
+    """Validate and atomically rewrite one field in ``voidcode.toml``."""
     path = workspace / CONFIG_FILE_NAME
     payload: dict[str, object]
     if path.exists():
@@ -387,18 +498,38 @@ def update_model_section(workspace: Path, field: ModelField, value: object) -> C
     else:
         expected = None
         payload = {"schema_version": CONFIG_SCHEMA_VERSION}
-    raw_section = payload.get("model")
+    raw_section = payload.get(section_name)
     if raw_section is None:
         section: dict[str, object] = {}
     elif isinstance(raw_section, dict):
         section = dict(raw_section)
     else:
-        raise ValueError("model section must be a table")
+        raise ValueError(f"{section_name} section must be a table")
     section[field] = value
-    payload["model"] = section
+    payload[section_name] = section
     config = parse_config(payload)
     content = dumps_toml(payload).encode("utf-8")
     from .sdk.atomic_file import replace_file
 
     replace_file(path, content, expected_content=expected)
     return config
+
+
+def update_model_section(workspace: Path, field: ModelField, value: object) -> Config:
+    """Validate and atomically rewrite one ``model`` field in ``voidcode.toml``.
+
+    The whole payload is revalidated before the compare-and-swap replace, so an
+    invalid value or an unknown/ill-typed section leaves the file untouched.
+    ``value`` is validated by the product schema (named effort levels or a
+    non-negative integer budget); callers never normalize it themselves.
+    """
+    if field not in ("model", "reasoning_effort"):
+        raise ValueError(f"unsupported model field: {field}")
+    return _update_config_section(workspace, "model", field, value)
+
+
+def update_tui_section(workspace: Path, field: TuiField, value: object) -> Config:
+    """Validate and atomically rewrite one ``tui`` field in ``voidcode.toml``."""
+    if field not in ("theme", "style", "border", "footer", "show_session"):
+        raise ValueError(f"unsupported tui field: {field}")
+    return _update_config_section(workspace, "tui", field, value)

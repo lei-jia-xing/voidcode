@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING
 
 from voidcode.sdk.client import StreamEvent
-from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, PluginViewDescriptor, parse_view_data
+from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, PluginViewDescriptor, UiViewData, parse_view_data
 
 from . import catalog
 from .artifact_viewer import InteractiveArtifactViewer
@@ -65,12 +65,20 @@ from .events import (
     StreamErrorEvent,
     StreamEventEvent,
     StreamHeadEvent,
+    ThemeSavedEvent,
     WakeEvent,
 )
 from .formatting import command_result_rows, model_segment, notice_row, prefixed_rows, safe
 from .gates import ApprovalRequested, ConfirmationGate, ConfirmationRequested, GateDecided
 from .stream_handlers import handle_stream_event
-from .views import InteractiveChoices, InteractiveConfirmation, InteractiveForm, InteractiveMarkdown, render_plugin_view
+from .views import (
+    InteractiveChoices,
+    InteractiveConfirmation,
+    InteractiveForm,
+    InteractiveMarkdown,
+    InteractiveUiOverlay,
+    render_plugin_view,
+)
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
@@ -182,6 +190,8 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_model_choices_loaded(app, frame, rows_to_commit)
             case ModelSwitchDoneEvent():
                 _handle_model_switch_done(app, frame, rows_to_commit)
+            case ThemeSavedEvent():
+                _handle_theme_saved(app, frame, rows_to_commit)
             case ArtifactPageEvent():
                 _handle_artifact_page(app, frame)
             case ArtifactErrorEvent():
@@ -338,7 +348,7 @@ def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, 
         ):
             app._close_live_input()
             rows.append(app.styles.fg("warning", f"Live view {action or 'unavailable'} returned an unsupported type; refresh paused"))
-    elif not app._mount_interactive_view(view, app.catalog_revision):
+    elif not app._mount_interactive_view(view, app.catalog_revision, from_input=True):
         rows.extend(render_plugin_view(view, app.terminal.width, app.styles))
 
 
@@ -346,7 +356,7 @@ def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: 
     if frame.token.aborted:
         return
     live = app._live_input
-    if live is None or not isinstance(app.active_overlay, (InteractiveChoices, InteractiveMarkdown)):
+    if live is None or not isinstance(app.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
         return
     if live.source is not app.active_overlay:
         return
@@ -383,6 +393,15 @@ def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: 
         app.active_overlay.title = view.title
     elif view.view_type == "markdown" and isinstance(app.active_overlay, InteractiveMarkdown):
         if not isinstance(data, MarkdownViewData):
+            return
+        previous_scroll = app.active_overlay.scroll
+        app.active_overlay.view = data
+        app.active_overlay.revision_id = frame.revision_id
+        app.active_overlay.title = view.title
+        app.active_overlay.selected_index = min(app.active_overlay.selected_index, max(0, len(data.actions) - 1))
+        app.active_overlay.scroll = previous_scroll
+    elif view.view_type == "ui" and isinstance(app.active_overlay, InteractiveUiOverlay):
+        if not isinstance(data, UiViewData):
             return
         previous_scroll = app.active_overlay.scroll
         app.active_overlay.view = data
@@ -428,7 +447,7 @@ def _handle_invoke_accepted(app: CoreTuiApp, frame: InvokeAcceptedEvent, _rows: 
     overlay = app.active_overlay
     if (
         frame.request_id
-        and isinstance(overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown))
+        and isinstance(overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown, InteractiveUiOverlay))
         and frame.request_id == f"invoke:{frame.action}@{frame.revision_id}"
         and overlay.revision_id == frame.revision_id
         and overlay is frame.overlay
@@ -566,9 +585,10 @@ def _handle_session_create_failed(app: CoreTuiApp, frame: SessionCreateFailedEve
 
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:
     app._live_views_inflight = False
-    app._live_views = tuple(view for view in frame.views if view.live)
+    app._live_views = tuple(view for view in frame.views if view.live or view.placement == "statusline")
     app._live_views_error = None
-    if app.status_line.startswith("Live views unavailable"):
+    if app._live_views_outage_status:
+        app._live_views_outage_status = False
         app.status_line = ""
     if app._run_active or app._active_tools or app._live_views:
         app._live_views_refresh_at = time.monotonic() + 1.0
@@ -585,6 +605,7 @@ def _handle_live_views_failed(app: CoreTuiApp, frame: LiveViewsFailedEvent, rows
     if changed:
         next_action = "retrying while activity continues" if retrying else "will retry on next session activity"
         rows.extend(prefixed_rows("Warning: live views:", f"{frame.error} · {next_action}", app.styles, slot="warning"))
+    app._live_views_outage_status = True
     app.status_line = "Live views unavailable · " + ("retrying" if retrying else "retry on next activity")
     if retrying:
         app._live_views_refresh_at = time.monotonic() + 2.0
@@ -616,6 +637,14 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
         app.status_line = ""
     label = "Config rewrite refused" if frame.stage == "config" else "Model switch failed"
     rows.append(app.styles.fg("error", f"{label}: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_theme_saved(app: CoreTuiApp, frame: ThemeSavedEvent, rows: list[str]) -> None:
+    if frame.ok:
+        rows.append(app.styles.fg("success", f"[Theme saved: {safe(frame.theme)}]"))
+        return
+    rows.extend(prefixed_rows("Warning: theme save:", frame.error or "could not write voidcode.toml", app.styles, slot="warning"))
+    app.status_line = f"Theme {safe(frame.theme)} active for session (save failed)"
 
 
 def _artifact_viewer(app: CoreTuiApp, frame: ArtifactEvent) -> InteractiveArtifactViewer | None:

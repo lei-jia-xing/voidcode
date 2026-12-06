@@ -70,3 +70,24 @@ class AskCancelled:
     """The ask overlay asked to cancel its durable request."""
 
     request_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ThemePreviewChanged:
+    """Live theme selection moved to ``name``; app updates preview styles."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ThemeSelected:
+    """Confirmed theme choice from the interactive theme picker."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ThemeCancelled:
+    """Cancelled theme picker; restore ``restore`` theme."""
+
+    restore: str

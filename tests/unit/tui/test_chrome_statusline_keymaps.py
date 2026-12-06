@@ -1,0 +1,191 @@
+"""Chrome presets, declarative statusline segments, config revision neutrality, and keymaps."""
+
+from __future__ import annotations
+
+import re
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+from rich.color import ColorSystem
+
+from voidcode.bootstrap import admit_live, bundled_sources
+from voidcode.cli import _tui_prefs
+from voidcode.config import parse_config
+from voidcode.sdk import ui
+from voidcode.sdk.client import ClientCapabilities, CommandCatalog, HealthModel, HealthStatus
+from voidcode.sdk.commands import CommandDescriptor
+from voidcode.tui.chrome import CHROME_PRESETS, resolve_chrome
+from voidcode.tui.formatting import resolve_keymaps
+from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
+from voidcode.tui.styles import Styles
+from voidcode.tui.terminal_app import CoreTuiApp
+from voidcode.tui.themes import resolve_theme
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
+
+def test_chrome_presets_and_precedence() -> None:
+    for style_name in ("classic", "boxed", "minimal", "zen", "rail", "dense"):
+        assert style_name in CHROME_PRESETS
+    cfg = parse_config({"tui": {"style": "boxed", "footer": "compact"}})
+    chrome = resolve_chrome(cfg.tui)
+    assert chrome.style == "boxed"
+    assert chrome.border == "box"
+    assert chrome.composer_style == "box"
+    assert chrome.footer == "compact"  # explicit field beats preset default
+
+    cli_chrome = resolve_chrome(cfg.tui, border_override="borderless", footer_override="off")
+    assert cli_chrome.border == "borderless"
+    assert cli_chrome.footer == "off"
+
+
+def test_extended_tui_config_causes_zero_revision_churn(tmp_path: Path) -> None:
+    base = {"schema_version": 1, "plugins": {}}
+    extended = {
+        **base,
+        "tui": {
+            "theme": "tokyonight",
+            "style": "dense",
+            "statusline": {"segments": ["mode", "model", "theme"], "separator": " │ "},
+            "palette": {"brand": "#ff79c6"},
+            "highlights": {"accent": {"fg": "$brand", "bold": True}},
+            "keys": {"alt+t": "theme.picker", "alt+r": False},
+        },
+    }
+    first = admit_live(parse_config(base), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-1")
+    second = admit_live(parse_config(extended), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-1")
+    assert dict(first.revision_payload) == dict(second.revision_payload)
+    assert dict(first.private_snapshot) == dict(second.private_snapshot)
+    assert first.config == second.config
+
+
+def test_cli_tui_prefs_reject_unknown_theme_before_launch(tmp_path: Path) -> None:
+    (tmp_path / "voidcode.toml").write_text('schema_version = 1\n\n[tui]\ntheme = "missing-theme"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot resolve TUI theme"):
+        _tui_prefs(Namespace(server=None, no_border=False, footer=None, show_session=False), workspace=tmp_path)
+
+
+def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> None:
+    class _Client:
+        capabilities = ClientCapabilities()
+
+    health = HealthStatus(
+        status="ok",
+        stage="serving",
+        pid=1,
+        workspace="/srv/project",
+        revision_id="rev-1",
+        launch_protocol=1,
+        core_version="test",
+        generation=1,
+        active_upgrade=None,
+        model=HealthModel(
+            raw="openai/gpt-5.2",
+            provider="openai",
+            model="gpt-5.2",
+            reasoning_effort="high",
+            reasoning_levels=("low", "high"),
+            context_window=200000,
+        ),
+    )
+    cfg = parse_config(
+        {
+            "tui": {
+                "theme": "tokyonight",
+                "style": "dense",
+                "statusline": {"segments": ["mode", "workspace", "model", "effort", "theme"], "separator": " │ "},
+            }
+        }
+    )
+    chrome = resolve_chrome(cfg.tui)
+    styles = Styles(ColorSystem.TRUECOLOR, theme=resolve_theme("tokyonight", themes_dir=Path("/nonexistent")))
+    status_view = ui.ui_view(
+        owner="vcs",
+        name="branch",
+        title="Branch",
+        root=ui.text("git:main"),
+        placement="statusline",
+    )
+    snap = StatuslineSnapshot(
+        chrome=chrome,
+        upgrade=health,
+        client=_Client(),  # type: ignore[arg-type]
+        session_id="sess-1234",
+        show_session=False,
+        catalog_revision="rev-1234",
+        latest_input_tokens=4000,
+        cumulative_input_tokens=4000,
+        cumulative_output_tokens=1000,
+        run_active=True,
+        gate_open=False,
+        shell_input=False,
+        live_views=(status_view,),
+        custom_configured=True,
+    )
+    wide = _plain(render_statusline_row(snap, width=140, styles=styles))
+    assert "RUN" in wide
+    assert "/srv/project" in wide
+    assert "openai/gpt-5.2" in wide
+    assert "thm:tokyonight" in wide
+    assert "git:main" in wide
+
+    narrow = _plain(render_statusline_row(snap, width=28, styles=styles))
+    assert "openai/gpt-5.2" in narrow
+    assert len(narrow) <= 28
+
+
+def test_keymap_overrides_unbind_and_effective_hints() -> None:
+    descriptors = (CommandDescriptor(name="subagents.monitor", owner="subagents", description="Monitor", default_shortcut="alt+a"),)
+    bindings, conflicts, client_bindings, action_chords = resolve_keymaps(
+        descriptors,
+        overrides={
+            "alt+a": False,
+            "alt+m": "subagents.monitor",
+            "alt+t": "theme.picker",
+            "ctrl+o": False,
+        },
+    )
+    assert conflicts == {}
+    assert "alt+a" not in bindings
+    assert bindings["alt+m"].name == "subagents.monitor"
+    assert "ctrl+o" not in client_bindings
+    assert client_bindings["alt+t"] == "theme.picker"
+    assert action_chords["subagents.monitor"] == "alt+m"
+    assert action_chords["theme.picker"] == "alt+t"
+
+    with pytest.raises(ValueError, match="reserved for core editor navigation"):
+        parse_config({"tui": {"keys": {"ctrl+c": "theme.picker"}}})
+
+
+def test_app_remapped_shortcut_opens_theme_picker() -> None:
+    class _StubTerminal:
+        width = 80
+        content_width = 80
+        height = 24
+        eof = False
+        color_system = None
+
+        def commit_rows(self, rows):
+            pass
+
+        def paint_frame(self, frame):
+            pass
+
+    class _StubClient:
+        capabilities = ClientCapabilities()
+
+        def command_catalog(self):
+            return CommandCatalog(revision_id="rev-1", commands=())
+
+    from voidcode.tui.keys import Key
+    from voidcode.tui.theme_picker import InteractiveThemePicker
+
+    cfg = parse_config({"tui": {"keys": {"alt+t": "theme.picker"}}})
+    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=_StubTerminal(), tui_config=cfg.tui, themes_dir=Path("/nonexistent"))  # type: ignore[arg-type]
+    app._handle_composer_key(Key("alt+t"))
+    assert isinstance(app.active_overlay, InteractiveThemePicker)

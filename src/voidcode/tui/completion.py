@@ -104,6 +104,9 @@ class CompletionController:
         """The accepted-text replacement for one popup candidate, if it is a path."""
         return self._replacements.get(candidate)
 
+    def set_styles(self, styles: Styles) -> None:
+        self._styles = styles
+
     def cancel(self) -> None:
         """Supersede every pending/active path round; their replies become stale."""
         self._serial += 1

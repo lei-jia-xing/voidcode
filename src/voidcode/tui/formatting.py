@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Literal
+from typing import Final, Literal
 
 from voidcode.sdk.client import CommandResult
 from voidcode.sdk.commands import CommandDescriptor
@@ -193,18 +194,42 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
     return prefixed_rows(f"Warning: /{label} ({result.status or 'unknown'}):", text, styles, slot="warning")
 
 
+CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
+    {
+        "artifacts.open",
+        "followup.withdraw",
+        "image.attach_path",
+        "image.attach_clipboard",
+        "image.remove_last",
+        "theme.picker",
+    }
+)
+
+DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
+    "ctrl+o": "artifacts.open",
+    "alt+up": "followup.withdraw",
+    "alt+i": "image.attach_path",
+    "alt+v": "image.attach_clipboard",
+    "alt+r": "image.remove_last",
+}
+
+
 def normalize_chord(name: str) -> str:
     """Case-insensitive chord form so ``alt+pageUp`` matches ``alt+pageup``."""
     return name.strip().lower()
 
 
-def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[str, CommandDescriptor], dict[str, tuple[str, ...]]]:
-    """Map one chord to one descriptor; a chord with 2+ claimants binds nobody.
+def resolve_keymaps(
+    descriptors: tuple[CommandDescriptor, ...],
+    *,
+    overrides: Mapping[str, str | Literal[False]] | None = None,
+) -> tuple[dict[str, CommandDescriptor], dict[str, tuple[str, ...]], dict[str, str], dict[str, str]]:
+    """Resolve catalog shortcuts + client defaults + ``[tui.keys]`` overrides.
 
-    Reserved app/editor keys never bind. Returns ``(bindings, conflicts)`` where
-    conflicts names every claimant so the client can say so explicitly.
+    Returns ``(command_bindings, conflicts, client_bindings, action_to_chord)``.
     """
     claimants: dict[str, list[CommandDescriptor]] = {}
+    by_name = {descriptor.name: descriptor for descriptor in descriptors}
     for descriptor in descriptors:
         chord = descriptor.default_shortcut
         if not chord:
@@ -213,6 +238,7 @@ def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[
         if normalized in RESERVED_SHORTCUTS:
             continue
         claimants.setdefault(normalized, []).append(descriptor)
+
     bindings: dict[str, CommandDescriptor] = {}
     conflicts: dict[str, tuple[str, ...]] = {}
     for chord, entries in claimants.items():
@@ -220,6 +246,39 @@ def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[
             bindings[chord] = entries[0]
         else:
             conflicts[chord] = tuple(entry.name for entry in entries)
+
+    client_bindings = dict(DEFAULT_CLIENT_SHORTCUTS)
+    if overrides:
+        for raw_chord, target in overrides.items():
+            chord = normalize_chord(raw_chord)
+            if target is False:
+                client_bindings.pop(chord, None)
+                bindings.pop(chord, None)
+                conflicts.pop(chord, None)
+            elif target in CLIENT_ACTION_IDS:
+                bindings.pop(chord, None)
+                conflicts.pop(chord, None)
+                client_bindings[chord] = target
+            elif target in by_name:
+                client_bindings.pop(chord, None)
+                conflicts.pop(chord, None)
+                bindings[chord] = by_name[target]
+
+    action_to_chord: dict[str, str] = {}
+    for chord, action_id in client_bindings.items():
+        action_to_chord.setdefault(action_id, chord)
+    for chord, descriptor in bindings.items():
+        action_to_chord.setdefault(descriptor.name, chord)
+    return bindings, conflicts, client_bindings, action_to_chord
+
+
+def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[str, CommandDescriptor], dict[str, tuple[str, ...]]]:
+    """Map one chord to one descriptor; a chord with 2+ claimants binds nobody.
+
+    Reserved app/editor keys never bind. Returns ``(bindings, conflicts)`` where
+    conflicts names every claimant so the client can say so explicitly.
+    """
+    bindings, conflicts, _, _ = resolve_keymaps(descriptors)
     return bindings, conflicts
 
 

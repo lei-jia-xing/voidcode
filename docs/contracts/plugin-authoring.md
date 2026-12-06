@@ -364,14 +364,19 @@ Run these in order; each step's failure names the layer at fault.
    `ViewsSnapshot`, `CommandCatalog`, `CommandDescriptor`,
    `ConfirmationRequest`) or `parse_view_data(view_type,
    descriptor.data)`. Views style via an optional `style` object on the data
-   mapping — `{"tone": "success", "foreground": "#22c55e",
-   "background": null}` (`tone` optional, default `default`; colors
-   `#RRGGBB` or one of the 16 ANSI names, no raw CSS/ANSI/markup); absent
-   style renders the client's built-in default, and
+   mapping — `{"highlight": "success", "foreground": "#22c55e",
+   "background": null}` (`highlight` optional, maps to the active client theme's
+   `HighlightGroup`; explicit `#RRGGBB` / ANSI-16 colors override the group, no
+   raw CSS/ANSI/markup); absent style renders the client's built-in default, and
    `dataclasses.asdict(StatusViewData(label="Count", value="2",
    style=ComponentStyle(foreground="#12ab34")))` is the supported author
    pattern, as in the tally example (`style` is never a top-level
-   `PluginViewDescriptor` field). Dispatch semantics live in `choices_dispatch`,
+   `PluginViewDescriptor` field). For composable declarative layouts, use
+   `voidcode.sdk.ui` (`ui_view`, `ui_presentation`, `col`, `row`, `panel`, `text`,
+   `span`, `badge`, `key_hint`, `progress`, `spinner`, `kv`, `bullets`, `table`,
+   `markdown`, `code`, `diff`, `when`), which compiles to bounded, JSON-safe
+   `view_type="ui"` (`UiViewData`) trees; `PluginViewDescriptor(placement="statusline")`
+   targets the statusline. Dispatch semantics live in `choices_dispatch`,
    `validate_form_submission` (native numeric prefill accepted; typed strings validated strictly), and
    `is_read_only_load` (load runs only when the catalog command declares exactly the `read` effect).
 6. **Durable truth** — `show <sid> --events` (no config/runtime/revision

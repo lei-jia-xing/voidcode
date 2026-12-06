@@ -34,6 +34,7 @@ from voidcode.sdk.views import (
     NoticeViewData,
     StatusViewData,
     TableViewData,
+    UiViewData,
 )
 
 from .models import RPC_MAX_MESSAGE_BYTES, RPC_SUBPROTOCOL, AuthenticateParams, RpcRequest, SessionFrameParams, SubscriptionClosedParams
@@ -77,6 +78,7 @@ def rpc_schema_document() -> dict[str, Any]:
         TableViewData,
         JsonViewData,
         MediaViewData,
+        UiViewData,
     ]
     declarations: list[tuple[str, Any]] = [(HealthStatus.__name__, HealthStatus)]
     declarations.extend((cls.__name__, cls) for cls in view_classes)

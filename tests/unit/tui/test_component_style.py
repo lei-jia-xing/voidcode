@@ -1,4 +1,4 @@
-"""Component-local style + plaintext boundary regressions (no theme system)."""
+"""Component-local style + highlight-group + plaintext boundary regressions."""
 
 from __future__ import annotations
 
@@ -37,20 +37,20 @@ def test_explicit_foreground_tints_owning_component_content() -> None:
     assert "* T: 1" in _plain(rows)
 
 
-def test_tone_maps_to_fixed_slot_and_level_still_prefixes() -> None:
+def test_highlight_maps_to_theme_group_and_level_still_prefixes() -> None:
     rows = render_status(
-        StatusViewData(label="T", value="1", style=ComponentStyle(tone="warning")),
+        StatusViewData(label="T", value="1", style=ComponentStyle(highlight="warning")),
         40,
         Styles(ColorSystem.STANDARD),
     )
-    assert "33m" in "".join(rows)  # fixed yellow slot, not plugin bytes
+    assert "33m" in "".join(rows)  # theme warning slot under native
     notice = render_notice(NoticeViewData(message="boom", level="error"), 40, Styles(ColorSystem.STANDARD))
     assert "91m" in "".join(notice)
 
 
 def test_no_color_strips_all_sgr_but_keeps_text() -> None:
     rows = render_status(
-        StatusViewData(label="T", value="1", style=ComponentStyle(tone="error", foreground="#ff0000")),
+        StatusViewData(label="T", value="1", style=ComponentStyle(highlight="error", foreground="#ff0000")),
         40,
         Styles(None),
     )
@@ -96,15 +96,16 @@ def test_diff_view_numbers_both_sides() -> None:
 
 def test_style_ingress_accepts_bare_color_and_rejects_injection() -> None:
     data = StatusViewData.from_payload({"label": "t", "value": "v", "style": {"foreground": "#12ab34"}})
-    assert data.style == ComponentStyle(tone="default", foreground="#12ab34", background=None)
+    assert data.style == ComponentStyle(highlight=None, foreground="#12ab34", background=None)
     assert validate_view_data("status", {"label": "t", "value": "v"})["style"] is None
     for bad_style in (
-        {"tone": "bogus"},
+        {"highlight": "bogus"},
+        {"tone": "warning"},
         {"foreground": "\x1b[31m"},
         {"foreground": "red", "blink": True},
         {"foreground": "#12345"},
         {"foreground": "#12ab34\n"},
-        {"tone": None},
+        {"highlight": 123},
         "red",
     ):
         with pytest.raises(ValueError):
@@ -118,6 +119,6 @@ def test_confirmation_ui_data_shares_style_contract() -> None:
         command_name="c",
         arguments={},
         ui_type="confirmation",
-        ui_data={"request_id": "r", "message": "m", "style": {"tone": "warning"}},
+        ui_data={"request_id": "r", "message": "m", "style": {"highlight": "warning"}},
     )
-    assert req.ui_data["style"] == {"tone": "warning", "foreground": None, "background": None}
+    assert req.ui_data["style"] == {"highlight": "warning", "foreground": None, "background": None}

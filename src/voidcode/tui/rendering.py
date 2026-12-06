@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from voidcode.config import BannerConfig
-from voidcode.sdk.client import ClientCapability, QueuedFollowup
+from voidcode.sdk.client import QueuedFollowup
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.transcript import (
@@ -19,17 +19,23 @@ from voidcode.sdk.transcript import (
     TranscriptRun,
     TranscriptTool,
 )
-from voidcode.sdk.views import FieldsViewData, PluginViewDescriptor, StatusViewData, TableViewData, parse_view_data
+from voidcode.sdk.views import FieldsViewData, PluginViewDescriptor, StatusViewData, TableViewData, UiViewData, parse_view_data
 
 from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import MAX_PENDING_IMAGES, PendingImage, format_bytes
-from .formatting import effort_segment, footer_row, json_safe, model_segment, prefixed_rows, safe, short_workspace
+from .formatting import json_safe, prefixed_rows, safe
 from .region import TuiFrame
+from .statusline import StatuslineSnapshot, render_statusline_row
 from .styles import SPINNER_FRAMES, Styles
 from .term import clamp_row, escape_terminal_controls, visible_width, wrap_row
+from .ui_layout import render_ui_view
 from .views import (
     InteractiveChoices,
+    InteractiveConfirmation,
+    InteractiveForm,
     InteractiveMarkdown,
+    InteractiveThemePicker,
+    InteractiveUiOverlay,
     render_active_tool,
     render_active_tools_summary,
     render_assistant_markdown,
@@ -132,6 +138,7 @@ class LiveRegion:
     stream_rows: tuple[str, ...] = ()
     has_stream_dispatch: bool = False
     spinner: str = ""
+    key_resolver: Callable[[str], str] | None = None
 
 
 def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tuple[str, ...]:
@@ -143,7 +150,14 @@ def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tup
     remaining_live = max(0, region.remaining)
     has_other_live = bool(region.tools or region.has_stream_dispatch)
     view_budget = remaining_live if not has_other_live else max(0, remaining_live - 1)
-    view_rows = live_view_rows(region.views, width=width, max_rows=view_budget, styles=styles)
+    view_rows = live_view_rows(
+        region.views,
+        width=width,
+        max_rows=view_budget,
+        styles=styles,
+        spinner_char=region.spinner or SPINNER_FRAMES[0],
+        key_resolver=region.key_resolver,
+    )
     live_space = max(0, remaining_live - len(view_rows))
     live: list[str] = []
     if live_space > 0:
@@ -357,13 +371,21 @@ def attachment_path_cursor(prompt: str, width: int) -> int:
     return min(max(0, width - 1), visible_width(ATTACHMENT_PATH_PREFIX) + visible_width(typed))
 
 
-def live_view_rows(views: tuple[PluginViewDescriptor, ...], *, width: int, max_rows: int, styles: Styles) -> list[str]:
+def live_view_rows(
+    views: tuple[PluginViewDescriptor, ...],
+    *,
+    width: int,
+    max_rows: int,
+    styles: Styles,
+    spinner_char: str = SPINNER_FRAMES[0],
+    key_resolver: Callable[[str], str] | None = None,
+) -> list[str]:
     """Render live-enabled declarative plugin views above the composer."""
     if not views or width <= 0 or max_rows <= 0:
         return []
     rows: list[str] = []
     for view in views:
-        if not view.live or len(rows) >= max_rows:
+        if not view.live or view.placement == "statusline" or len(rows) >= max_rows:
             continue
         parsed = parse_view_data(view.view_type, view.data)
         action_hint = f" · {safe(view.live_action.label)}" if view.live_action is not None else ""
@@ -395,47 +417,40 @@ def live_view_rows(views: tuple[PluginViewDescriptor, ...], *, width: int, max_r
                 if len(rows) >= max_rows:
                     break
                 rows.append(styles.fg("text", clamp_row(f"  {safe(field_row.label)}: {safe(field_row.value)}", width)))
+        elif isinstance(parsed, UiViewData):
+            ui_rows = render_ui_view(
+                parsed,
+                max(1, width - 2),
+                styles,
+                spinner_char=spinner_char,
+                key_resolver=key_resolver,
+            )
+            for ui_row in ui_rows:
+                if len(rows) >= max_rows:
+                    break
+                rows.append(clamp_row(f"  {ui_row}", width))
     return rows[:max_rows]
 
 
 def footer_context(app: CoreTuiApp, width: int) -> str:
-    """Context row from health DTO and turn usage: workspace · model · effort · context · usage."""
-    if app.footer_mode == "off":
-        return ""
-    model = app.upgrade.model if app.upgrade is not None else None
-    local = app.client.capabilities.supports(ClientCapability.EMBEDDED)
-    workspace = short_workspace(app.upgrade.workspace, local=local) if app.upgrade is not None and app.upgrade.workspace else ""
-
-    context_segment: str | None = None
-    if app.latest_input_tokens is not None:
-        used_str = f"{app.latest_input_tokens / 1000.0:.1f}k"
-        window = model.context_window if model is not None else None
-        if window is not None:
-            context_text = f"{used_str}/{window / 1000.0:.0f}k"
-            ratio = app.latest_input_tokens / window if window > 0 else 0.0
-            if ratio >= 0.95:
-                context_segment = app.styles.fg("error", context_text)
-            elif ratio >= 0.80:
-                context_segment = app.styles.fg("warning", context_text)
-            else:
-                context_segment = context_text
-        else:
-            context_segment = f"{used_str} ctx"
-
-    usage_segment: str | None = None
-    total = app.cumulative_input_tokens + app.cumulative_output_tokens
-    if total > 0:
-        usage_segment = f"{total / 1000.0:.1f}k total"
-    return footer_row(
-        workspace,
-        model_segment(model),
-        effort_segment(model),
-        context_segment,
-        usage_segment,
-        session=app.session_id[:8] if app.show_session and app.session_id else None,
-        width=width,
-        compact=app.footer_mode == "compact",
+    """Statusline context row from health DTO, turn usage, and active chrome preset."""
+    snap = StatuslineSnapshot(
+        chrome=app.chrome,
+        upgrade=app.upgrade,
+        client=app.client,
+        session_id=app.session_id,
+        show_session=app.show_session,
+        catalog_revision=app.catalog_revision,
+        latest_input_tokens=app.latest_input_tokens,
+        cumulative_input_tokens=app.cumulative_input_tokens,
+        cumulative_output_tokens=app.cumulative_output_tokens,
+        run_active=app._run_active,
+        gate_open=app.pending_approval is not None or isinstance(app.active_overlay, InteractiveConfirmation),
+        shell_input=app.composer.value.startswith("!"),
+        live_views=app._live_views,
+        custom_configured=app._has_custom_statusline,
     )
+    return render_statusline_row(snap, width=width, styles=app.styles)
 
 
 def border_status(app: CoreTuiApp) -> str:
@@ -469,11 +484,12 @@ def render_frame(app: CoreTuiApp) -> None:
     if app._run_active or app._stream_dispatch is not None:
         app._spinner_tick += 1
     context = footer_context(app, width)
-    context_row = (app.styles.fg("text", context) if context else "",)
+    context_row = (context,) if context else ()
     notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
     notice_rows = tuple(wrap_row(notice, width)) if notice else ()
     quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if time.monotonic() - app._quit_armed_at < QUIT_ARM_SECONDS else ""
     footer_rows = tuple(row for row in (*context_row, *notice_rows, quit_hint) if row)
+    panel_box = app.chrome.rich_box
     if app.pending_approval is not None:
         rows = app.pending_approval.render_rows(width, app.styles)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*rows, *footer_rows), cursor=None))
@@ -481,11 +497,23 @@ def render_frame(app: CoreTuiApp) -> None:
         _render_artifact_viewer(app, width, footer_rows)
     elif app.active_overlay is not None:
         overlay = app.active_overlay
-        overlay_rows = (
-            overlay.render_rows(width, app.styles, max_rows=max(6, app.terminal.height - len(footer_rows)))
-            if isinstance(overlay, (InteractiveMarkdown, InteractiveChoices))
-            else overlay.render_rows(width, app.styles)
-        )
+        max_rows = max(6, app.terminal.height - len(footer_rows))
+        if isinstance(overlay, InteractiveUiOverlay):
+            overlay_rows = overlay.render_rows(
+                width,
+                app.styles,
+                max_rows=max_rows,
+                panel_box=panel_box,
+                key_resolver=app.effective_shortcut_for,
+            )
+        elif isinstance(overlay, InteractiveThemePicker):
+            overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
+        elif isinstance(overlay, (InteractiveMarkdown, InteractiveChoices)):
+            overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
+        elif isinstance(overlay, (InteractiveConfirmation, InteractiveForm)):
+            overlay_rows = overlay.render_rows(width, app.styles, panel_box=panel_box)
+        else:
+            overlay_rows = overlay.render_rows(width, app.styles)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*overlay_rows, *footer_rows), cursor=None))
     else:
         _render_composer(app, width, footer_rows)
@@ -523,11 +551,12 @@ def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...]) 
     app.composer.set_width(width)
     height = app.terminal.height
     available = max(1, height - len(footer_rows))
-    app.composer.set_max_height(app.composer.input_height(available, status_visible=app.border == "borderless" and app._run_active))
+    in_composer = app.chrome.status_in_composer
+    app.composer.set_max_height(app.composer.input_height(available, status_visible=in_composer and app._run_active))
 
     app._update_input_feedback()
     status = border_status(app)
-    composer_rows = app.composer.render(status if app.border == "borderless" else "", border_status=status)
+    composer_rows = app.composer.render(status if in_composer else "", border_status=status)
     cursor = app.composer.cursor_position
     popup = list(app.composer.completion_rows(max_rows=max(1, min(6, available - len(composer_rows)))))
     queued = queued_followup_rows(app._queued_followups, width=width, styles=app.styles) if available > len(composer_rows) else []
@@ -544,6 +573,7 @@ def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...]) 
         stream_rows=tuple(app._live_stream_rows(width)) if not tools and remaining_live > 0 else (),
         has_stream_dispatch=app._stream_dispatch is not None,
         spinner=spinner,
+        key_resolver=app.effective_shortcut_for,
     )
     combined_live = list(layout_live_region(region, width=width, styles=app.styles))
     if app._attachment_path is not None:

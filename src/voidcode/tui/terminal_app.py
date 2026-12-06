@@ -9,14 +9,14 @@ import threading
 from pathlib import Path
 from typing import Literal
 
-from voidcode.config import BannerConfig
+from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
 from voidcode.sdk.client import (
     HealthStatus,
     QueuedFollowup,
     SessionClient,
     StreamCancellation,
 )
-from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
+from voidcode.sdk.commands import PrefixEntry
 from voidcode.sdk.views import (
     PluginViewDescriptor,
 )
@@ -32,10 +32,11 @@ from .artifact_viewer import (
 from .attachments import (
     PendingAttachments,
 )
+from .chrome import ChromeConfig, resolve_chrome
 from .command_actions import CommandActions
 from .completion import CompletionController
 from .composer import SHELL_ESCAPE_PREFIX, Composer
-from .formatting import StatusLineKind, safe
+from .formatting import StatusLineKind, resolve_keymaps, safe
 from .input_actions import InputActions
 from .input_catalog import InputCatalog
 from .keys import KeyDecoder
@@ -48,6 +49,7 @@ from .session_follower import SessionFollower
 from .stream_actions import StreamActions
 from .styles import Styles
 from .term import Terminal
+from .themes import resolve_theme
 from .views import (
     InteractiveApproval,
 )
@@ -76,29 +78,60 @@ class CoreTuiApp(
         *,
         session_id: str | None = None,
         terminal: Terminal | None = None,
-        border: Literal["lines", "box", "borderless"] = "lines",
-        footer: Literal["full", "compact", "off"] = "full",
+        border: TuiBorderName | None = None,
+        footer: Literal["full", "compact", "off"] | None = None,
         show_session: bool = False,
         workspace_dir: object = None,
         banner: BannerConfig | None = _DEFAULT_BANNER,
+        theme: str | None = None,
+        style: TuiStyleName | None = None,
+        tui_config: TuiConfig | None = None,
+        tui_config_dir: Path | None = None,
+        themes_dir: Path | None = None,
     ) -> None:
         self.client = client
+        self._tui_config = tui_config
+        self._tui_config_dir = tui_config_dir
+        self._themes_dir = themes_dir
         self.banner = banner
         self.terminal = terminal or Terminal.open()
-        if border not in ("lines", "box", "borderless"):
-            raise ValueError("border must be 'lines', 'box', or 'borderless'")
-        if footer not in ("full", "compact", "off"):
+        if border is not None and border not in ("lines", "box", "borderless", "rail", "rule", "band", "pi", "field"):
+            raise ValueError("border must be one of lines, box, borderless, rail, rule, band, pi, field")
+        if footer is not None and footer not in ("full", "compact", "off"):
             raise ValueError("footer must be 'full', 'compact', or 'off'")
-        self.border: Literal["lines", "box", "borderless"] = border
-        self.footer_mode: Literal["full", "compact", "off"] = footer
-        self.show_session = bool(show_session)
+        self.chrome: ChromeConfig = resolve_chrome(
+            tui_config,
+            style_override=style,
+            border_override=border,
+            footer_override=footer,
+        )
+        self.border: TuiBorderName = self.chrome.border
+        self.footer_mode: Literal["full", "compact", "off"] = self.chrome.footer
+        self._has_custom_statusline = bool(
+            tui_config is not None and (tui_config.statusline.segments is not None or tui_config.statusline.separator is not None)
+        )
+        self.show_session = bool(show_session or (tui_config.show_session if tui_config is not None else False))
         self._workspace_dir = None if workspace_dir is None else str(workspace_dir)
         self.owns_terminal = terminal is None
         self.session_id = session_id or ""
         self.running = False
-        self.styles = Styles(self.terminal.color_system)
+        theme_name = theme if theme is not None else (tui_config.theme if tui_config is not None else "native")
+        resolved_theme = (
+            None
+            if (
+                theme_name == "native"
+                and themes_dir is None
+                and (tui_config is None or (not tui_config.palette and not tui_config.highlights and "native" not in tui_config.themes))
+            )
+            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=themes_dir)
+        )
+        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs)
         self.composer = Composer(
-            styles=self.styles, width=self.terminal.width, style="claude" if border == "lines" else border, gutter="none", padding="compact"
+            styles=self.styles,
+            width=self.terminal.width,
+            style=self.chrome.composer_style,
+            gutter=self.chrome.gutter,
+            padding=self.chrome.padding,
         )
         #: Validated images waiting for the next prompt; every add is bounded.
         self._pending_images = PendingAttachments()
@@ -125,9 +158,13 @@ class CoreTuiApp(
         #: Approval, active overlay, queued gates, and the suspended live view.
         self._overlays = OverlayStack()
         #: Chord -> descriptor for this catalog revision, rebuilt on every catalog load.
-        self._shortcut_bindings: dict[str, CommandDescriptor] = {}
-        #: Chord -> claimant names when 2+ descriptors claim one chord (binds nobody).
-        self._shortcut_conflicts: dict[str, tuple[str, ...]] = {}
+        self._tui_keys = tui_config.keys if tui_config is not None else {}
+        (
+            self._shortcut_bindings,
+            self._shortcut_conflicts,
+            self._client_key_bindings,
+            self._action_chords,
+        ) = resolve_keymaps((), overrides=self._tui_keys)
         #: Live read-only input source while a refreshable view is open; only this
         #: explicit metadata enables polling.
         self._live_input: events.LiveInput | None = None
@@ -136,6 +173,7 @@ class CoreTuiApp(
         #: Active plugin live views (`live=True`) projected above the composer.
         self._live_views: tuple[PluginViewDescriptor, ...] = ()
         self._live_views_error: str | None = None
+        self._live_views_outage_status: bool = False
         self._live_views_inflight: bool = False
         self._live_views_refresh_at: float = 0.0
         #: Typed pending gates (the reducer truth) plus decided-id tombstones.
@@ -312,22 +350,49 @@ class CoreTuiApp(
     def _render_frame(self) -> None:
         render_frame(self)
 
+    def effective_shortcut_for(self, action_id: str) -> str:
+        """Return active bound chord for a client action or command id."""
+        return self._action_chords.get(action_id, action_id)
+
+    def _apply_theme(self, name: str) -> str:
+        """Resolve and apply ``name`` across ``styles``, ``composer``, and ``completion``."""
+        resolved = resolve_theme(name, tui_config=self._tui_config, themes_dir=self._themes_dir)
+        self.styles = self.styles.with_theme(resolved)
+        self.composer.set_styles(self.styles)
+        self._completion.set_styles(self.styles)
+        return resolved.name
+
 
 def run_tui(
     server_url: str,
     *,
     token: str | None = None,
     session_id: str | None = None,
-    border: Literal["lines", "box", "borderless"] = "lines",
-    footer: Literal["full", "compact", "off"] = "full",
+    border: TuiBorderName | None = None,
+    footer: Literal["full", "compact", "off"] | None = None,
     show_session: bool = False,
     banner: BannerConfig | None = _DEFAULT_BANNER,
+    theme: str | None = None,
+    style: TuiStyleName | None = None,
+    tui_config: TuiConfig | None = None,
+    tui_config_dir: Path | None = None,
 ) -> int:
     """Launch the generic TUI connected to a running core."""
     from voidcode.bootstrap import open_session_client
 
     with open_session_client(server_url=server_url, token=token) as client:
-        app = CoreTuiApp(client, session_id=session_id, border=border, footer=footer, show_session=show_session, banner=banner)
+        app = CoreTuiApp(
+            client,
+            session_id=session_id,
+            border=border,
+            footer=footer,
+            show_session=show_session,
+            banner=banner,
+            theme=theme,
+            style=style,
+            tui_config=tui_config,
+            tui_config_dir=tui_config_dir,
+        )
         return app.run()
 
 
@@ -336,10 +401,14 @@ def run_embedded_tui(
     state_dir: object,
     *,
     session_id: str | None = None,
-    border: Literal["lines", "box", "borderless"] = "lines",
-    footer: Literal["full", "compact", "off"] = "full",
+    border: TuiBorderName | None = None,
+    footer: Literal["full", "compact", "off"] | None = None,
     show_session: bool = False,
     banner: BannerConfig | None = _DEFAULT_BANNER,
+    theme: str | None = None,
+    style: TuiStyleName | None = None,
+    tui_config: TuiConfig | None = None,
+    tui_config_dir: Path | None = None,
 ) -> int:
     """Launch the TUI against an in-process core: no socket, no HTTP framing."""
     import signal
@@ -357,6 +426,10 @@ def run_embedded_tui(
             show_session=show_session,
             workspace_dir=workspace_path,
             banner=banner,
+            theme=theme,
+            style=style,
+            tui_config=tui_config,
+            tui_config_dir=workspace_path if tui_config_dir is None else tui_config_dir,
         )
         active = app
 

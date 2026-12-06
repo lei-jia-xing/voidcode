@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from voidcode.sdk.commands import CommandDescriptor
 
-from .formatting import prefixed_rows, safe, shortcut_bindings
+from .formatting import prefixed_rows, resolve_keymaps, safe
 from .input_catalog import InputCatalog
 
 if TYPE_CHECKING:
@@ -26,7 +26,10 @@ def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: st
     if previous.revision == revision and previous.commands == commands:
         return
     app._input_catalog = InputCatalog(commands, revision=revision)
-    app._shortcut_bindings, app._shortcut_conflicts = shortcut_bindings(commands)
+    app._shortcut_bindings, app._shortcut_conflicts, app._client_key_bindings, app._action_chords = resolve_keymaps(
+        commands,
+        overrides=app._tui_keys,
+    )
     app._completion.cancel()
     if app.composer.completion:
         app._sync_input_completion()

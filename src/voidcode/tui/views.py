@@ -9,6 +9,8 @@ module re-exports the public surface used by ``CoreTuiApp``, plugins, and tests.
 
 from __future__ import annotations
 
+from .theme_picker import InteractiveThemePicker, ThemeEntry
+from .ui_layout import InteractiveUiOverlay, render_ui_view
 from .view_dispatch import UnsupportedViewError, render_plugin_view
 from .view_forms import InteractiveAsk, InteractiveForm
 from .view_outcomes import (
@@ -20,6 +22,9 @@ from .view_outcomes import (
     FormValue,
     OverlayActionSelected,
     OverlayCancelled,
+    ThemeCancelled,
+    ThemePreviewChanged,
+    ThemeSelected,
 )
 from .view_overlays import (
     OVERLAY_MAX_ROWS,
@@ -62,8 +67,14 @@ __all__ = [
     "InteractiveForm",
     "InteractiveMarkdown",
     "InteractiveModelPicker",
+    "InteractiveThemePicker",
+    "InteractiveUiOverlay",
     "OverlayActionSelected",
     "OverlayCancelled",
+    "ThemeCancelled",
+    "ThemeEntry",
+    "ThemePreviewChanged",
+    "ThemeSelected",
     "UnsupportedViewError",
     "render_active_tool",
     "render_active_tools_summary",
@@ -80,5 +91,6 @@ __all__ = [
     "render_thinking",
     "render_tool_call",
     "render_tool_result",
+    "render_ui_view",
     "render_user_message",
 ]

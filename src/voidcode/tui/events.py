@@ -28,7 +28,16 @@ from .attachments import PendingImage
 from .formatting import NoticeTone
 from .gates import ApprovalGate
 from .term import TerminalKittyReply
-from .views import InteractiveAsk, InteractiveChoices, InteractiveConfirmation, InteractiveForm, InteractiveMarkdown, InteractiveModelPicker
+from .views import (
+    InteractiveAsk,
+    InteractiveChoices,
+    InteractiveConfirmation,
+    InteractiveForm,
+    InteractiveMarkdown,
+    InteractiveModelPicker,
+    InteractiveThemePicker,
+    InteractiveUiOverlay,
+)
 
 
 class AbortToken:
@@ -45,7 +54,14 @@ class AbortToken:
 
 
 type InteractiveOverlay = (
-    InteractiveChoices | InteractiveConfirmation | InteractiveForm | InteractiveAsk | InteractiveMarkdown | InteractiveArtifactViewer
+    InteractiveChoices
+    | InteractiveConfirmation
+    | InteractiveForm
+    | InteractiveAsk
+    | InteractiveMarkdown
+    | InteractiveUiOverlay
+    | InteractiveThemePicker
+    | InteractiveArtifactViewer
 )
 
 
@@ -194,7 +210,7 @@ class InvokeAcceptedEvent(TuiEvent):
     request_id: str
     action: str
     revision_id: str
-    overlay: InteractiveChoices | InteractiveConfirmation | InteractiveForm | InteractiveAsk | InteractiveMarkdown | InteractiveArtifactViewer | None
+    overlay: InteractiveOverlay | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -332,6 +348,13 @@ class ModelSwitchDoneEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ThemeSavedEvent(TuiEvent):
+    theme: str
+    ok: bool
+    error: str = ""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ArtifactEvent(TuiEvent):
     """Base for one artifact-viewer reply; each operation carries only its fields."""
 
@@ -418,6 +441,7 @@ type TuiFrame = (
     | LiveViewsFailedEvent
     | ModelChoicesLoadedEvent
     | ModelSwitchDoneEvent
+    | ThemeSavedEvent
     | ArtifactPageEvent
     | ArtifactErrorEvent
     | ArtifactOpenEvent

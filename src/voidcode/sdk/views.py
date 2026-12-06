@@ -5,51 +5,37 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Annotated, Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import Field, TypeAdapter
+from pydantic import TypeAdapter
 
 from .commands import CommandCatalog, ConfirmationUIType
 from .json_values import json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices
 from .tools import ToolEffect
-
-StyleTone = Literal["default", "info", "success", "warning", "error"]
-StyleColorName = Literal[
-    "black",
-    "red",
-    "green",
-    "yellow",
-    "blue",
-    "magenta",
-    "cyan",
-    "white",
-    "bright_black",
-    "bright_red",
-    "bright_green",
-    "bright_yellow",
-    "bright_blue",
-    "bright_magenta",
-    "bright_cyan",
-    "bright_white",
-]
-#: Validated typed color: 16 ANSI names or #RRGGBB. The pattern rides the JSON
-#: Schema so OpenAPI carries the same constraint as SDK ingress.
-_STYLE_COLOR_NAMES = (
-    "black|red|green|yellow|blue|magenta|cyan|white"
-    "|bright_black|bright_red|bright_green|bright_yellow"
-    "|bright_blue|bright_magenta|bright_cyan|bright_white"
+from .ui import (
+    ComponentStyle as ComponentStyle,
 )
-StyleColor = Annotated[str, Field(pattern=rf"^(?:#(?:[0-9a-fA-F]{{6}})|{_STYLE_COLOR_NAMES})$")]
+from .ui import (
+    FieldRow as FieldRow,
+)
+from .ui import (
+    HighlightGroup as HighlightGroup,
+)
+from .ui import (
+    StyleColor as StyleColor,
+)
+from .ui import (
+    StyleColorName as StyleColorName,
+)
+from .ui import (
+    UiViewData as UiViewData,
+)
+from .ui import (
+    ViewAction as ViewAction,
+)
 
-
-@dataclass(frozen=True, slots=True)
-class ComponentStyle:
-    """View-local tint: semantic tone plus optional explicit colors (frozen contract)."""
-
-    tone: StyleTone = "default"
-    foreground: StyleColor | None = None
-    background: StyleColor | None = None
+ViewPlacement = Literal["auto", "live", "overlay", "statusline"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,20 +50,6 @@ class NoticeViewData:
 
 
 @dataclass(frozen=True, slots=True)
-class ViewAction:
-    """An explicit command action from a live, revision-bound presentation."""
-
-    label: str
-    action: str
-    arguments: Mapping[str, object] = field(default_factory=dict)
-    prepare_input: bool = False
-
-    def __post_init__(self) -> None:
-        if not self.label.strip() or not self.action.strip():
-            raise ValueError("view action label and command must be non-empty")
-
-
-@dataclass(frozen=True, slots=True)
 class MarkdownViewData:
     content: str
     style: ComponentStyle | None = None
@@ -86,12 +58,6 @@ class MarkdownViewData:
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> MarkdownViewData:
         return _decode_payload(_VIEW_ADAPTERS["markdown"], payload)
-
-
-@dataclass(frozen=True, slots=True)
-class FieldRow:
-    label: str
-    value: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +271,7 @@ _VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "table": TypeAdapter(TableViewData),
     "json": TypeAdapter(JsonViewData),
     "media": TypeAdapter(MediaViewData),
+    "ui": TypeAdapter(UiViewData),
 }
 
 
@@ -344,6 +311,7 @@ type ViewData = (
     | TableViewData
     | JsonViewData
     | MediaViewData
+    | UiViewData
 )
 
 
@@ -368,6 +336,7 @@ class PluginViewDescriptor:
     data: Mapping[str, object]
     live: bool = False
     live_action: ViewAction | None = None
+    placement: ViewPlacement = "auto"
 
     def __post_init__(self) -> None:
         if not self.owner or not isinstance(self.owner, str):
@@ -380,6 +349,8 @@ class PluginViewDescriptor:
             raise ValueError("live must be a boolean")
         if self.live_action is not None and not isinstance(self.live_action, ViewAction):
             raise ValueError("live_action must be a ViewAction or null")
+        if self.placement not in ("auto", "live", "overlay", "statusline"):
+            raise ValueError(f"unknown view placement: {self.placement!r}")
         validated = validate_view_data(self.view_type, self.data)
         object.__setattr__(self, "data", validated)
 
@@ -400,6 +371,8 @@ class PluginViewDescriptor:
                 "arguments": json_wire_object(self.live_action.arguments),
                 "prepare_input": self.live_action.prepare_input,
             }
+        if self.placement != "auto":
+            payload["placement"] = self.placement
         return payload
 
     @staticmethod

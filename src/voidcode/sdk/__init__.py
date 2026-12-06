@@ -7,6 +7,7 @@ still applies: this package imports only the standard library plus
 ``pydantic``/``jsonschema``.
 """
 
+from . import ui
 from .arguments import Arguments, NoArguments, validation_error_message
 from .ask import (
     AskAlreadyParked,
@@ -296,6 +297,14 @@ from .transcript import (
     encode_transcript_entry,
     encode_transcript_page,
 )
+from .ui import (
+    ColorRef,
+    HighlightGroup,
+    HighlightSpec,
+    ThemeBackground,
+    ThemeSpec,
+    UiViewData,
+)
 from .views import (
     MAX_VIEW_DATA_BYTES,
     ChoiceOption,
@@ -317,9 +326,9 @@ from .views import (
     StatusViewData,
     StyleColor,
     StyleColorName,
-    StyleTone,
     TableViewData,
     ViewAction,
+    ViewPlacement,
     ViewsSnapshot,
     validate_view_data,
 )
@@ -544,9 +553,16 @@ __all__ = [
     "StreamCancellation",
     "StreamEvent",
     "StreamableTurnProvider",
+    "ColorRef",
+    "HighlightGroup",
+    "HighlightSpec",
     "StyleColor",
     "StyleColorName",
-    "StyleTone",
+    "ThemeBackground",
+    "ThemeSpec",
+    "UiViewData",
+    "ViewPlacement",
+    "ui",
     "TextOutput",
     "TextPart",
     "TablePart",

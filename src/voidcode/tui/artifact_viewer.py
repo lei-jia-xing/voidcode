@@ -29,7 +29,7 @@ from voidcode.sdk.tools import CompositeOutput, JsonPart, MediaPart, TablePart, 
 
 from .keys import Key
 from .region import KittyImagePlacement
-from .styles import Styles, markdown_theme
+from .styles import Styles
 from .term import escape_terminal_controls, render_lines
 from .views import OVERLAY_MAX_ROWS, OverlayCancelled
 
@@ -459,13 +459,13 @@ class InteractiveArtifactViewer:
         title_rows = render_lines(
             Text(escape_terminal_controls(f"{self.title} · {source_label}"), style=resolved.style("accent")),
             row_width,
-            theme=markdown_theme(),
+            theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
         uri_rows = render_lines(
             Text(escape_terminal_controls(f"URI: {self.source.uri}"), style=resolved.style("text")),
             row_width,
-            theme=markdown_theme(),
+            theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
         rows = [*title_rows, *uri_rows, escape_terminal_controls(f"Media type: {self.media_type}")]
@@ -525,7 +525,7 @@ class InteractiveArtifactViewer:
             body = render_lines(
                 Text(escape_terminal_controls(f"{header}\n{content}", preserve_newlines=True, preserve_tabs=True), style=resolved.style("text")),
                 row_width,
-                theme=markdown_theme(),
+                theme=resolved.rich_theme(),
                 color_system=resolved.color_system,
             )
             available = max(0, max_rows - len(rows))

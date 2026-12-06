@@ -39,7 +39,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - `Alt+V` asynchronously reads the system clipboard: only image targets declared by `wl-paste`/`xclip` or one `text/uri-list` local image URI are read; ordinary text is never treated as a file path; unavailable clipboard reports `Clipboard image unavailable`. `Alt+R` removes the last pending image; pending items show name, type, size and the removal key.
   - 待发图片随 `RunSpec.images` 进入空闲运行与排队追问（core 已用 artifact 引用溢出/回填）；发送失败/升级拒绝会在草稿为空时恢复图片。`Alt+Up` 撤回已排队追问只能恢复文本，`image_count > 0` 时明确提示图片不能在 composer 中重新编辑。
 - [x] **修复流式思考输出丢失与落盘思考 trace 折叠。**
-  - `_live_stream_rows` 现将 `_stream_reasoning` 内容实时展示为 `Thinking… (N chars)`；落盘后 `render_thinking` 默认以 `💭 Thought (N chars) · <preview>` 紧凑单行折叠展示，避免输出刷屏。
+  - `_live_stream_rows` 现将 `_stream_reasoning` 内容实时展示为 `Thinking… (N chars)`；落盘后 `render_thinking` 默认以 `Thought (N chars) · <preview>` 紧凑单行折叠展示，避免输出刷屏。
 - [x] **会话列表可辨认。**
   - `_present_sessions` 现展示格式为 `{session_id[:8]} · turn {turn} · {summary or status}`，支持从首条用户消息持久投影会话主题。
 - [x] **输入历史跨重启可用。**
@@ -98,3 +98,21 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - [x] 会话浏览切换：`/session` 可按会话摘要或 ID 筛选后切换。
   - [x] 模型选择：`/model` 浏览配置 Provider 的内置模型目录；自定义模型仍可直接输入 ID。
   - [ ] 首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）、插件与权限状态面板。
+
+## 主题、多样式与声明式 UI SDK
+
+- [x] **Neovim 风格多主题与高亮组引擎（`themes.py` / `styles.py`）。**
+  - 支持 `native`（默认 ANSI-16 零探测）、`void`、`tokyonight`、`catppuccin-mocha`、`catppuccin-latte`、`gruvbox`、`nord`、`mono` 8 套内置主题，支持 `$palette` 引用、`link` 链接解析（含环检测）、`base` 继承、`[tui.highlights]` 局部覆盖、`[tui.themes.<name>]` 工作区主题及 `$XDG_CONFIG_HOME/voidcode/themes/*.toml`。
+  - 新增 `/theme [name]` 本地命令：不带参数打开带实时预览卡片（`InteractiveThemePicker`）的交互式选择器（上下实时切换预览、`Enter` 保存、`Esc` 还原）；带参数直接切换并持久化 `voidcode.toml`。
+- [x] **多 Chrome 样式预设、声明式状态栏与自定义键位（`chrome.py` / `statusline.py`）。**
+  - 提供 `classic` / `boxed` / `minimal` / `zen` / `rail` / `dense` 6 套预设（控制输入框轮廓、gutter、弹窗边框、`[tui.statusline]` 片段与字形），支持 `--theme` / `--style` CLI 参数与 `[tui.keys]` 重映射/解绑。
+- [x] **有界声明式 UI SDK（`sdk/ui.py` / `tui/ui_layout.py`）。**
+  - 新增 `view_type="ui"`（`UiViewData` + 17 种严格校验的节点原语与流式构建器，含深度与节点数上限、`WhenNode` 响应式分支、`KeyHintNode` 动态键位、OpenAPI schema 导出及 `InteractiveUiOverlay` / `live_view_rows` / `placement="statusline"` 渲染路径）。
+
+## 代码异味（待重构）
+
+- [ ] **`CoreTuiApp` 7-Mixin 双向紧耦合。** `terminal_app.py` 继承 7 个 `*Actions` mixin，各 mixin 用 `self: CoreTuiApp` 直接读写私有属性（`_active_tools`、`_live_views`、`_overlays` 等），应逐步收敛为显式上下文与独立子控制器。
+- [ ] **渲染层反向读取 App 私有状态与裸属性反射。** `rendering.py` 的 `border_status` / `render_frame` / `_render_composer` 直接读取 `app._*` 私有字段（应改为冻结渲染快照）；`formatting.py` 的 `model_segment` / `effort_segment` / `levels_text` 仍用 `getattr(model, ...)` 替代静态 `HealthModel | None`。
+- [ ] **浮层样板与按键循环分散。** `view_overlays.py`、`view_forms.py`、`ui_layout.py` 各自重复 `Panel(...) + render_lines(...)` 边框包装及 `up`/`down`/`pageUp`/`pageDown`/`esc` 分发；`InteractiveApproval._edit_preview` 仍按工具名 `"edit"` 猜测参数结构。
+- [ ] **快捷键修饰键序不一致。** `composer.py` 与 `formatting.py:RESERVED_SHORTCUTS` 使用 `"alt+shift+e"` 写法，而 `keys.py:_format_with_mods` 与 `sdk/commands.py:normalize_default_shortcut` 使用 `"shift+alt+e"`，且 `formatting.normalize_chord` 仅做 `.strip().lower()` 未规范化修饰键序。
+- [ ] **事件负载未边界解码与轮询/通道重复。** `stream_handlers.py` 多处用 `payload.get(...)` 拆 dict，`_record_model_turn` 在 `stream_actions.py` 内兜底 3 条 `usage` 读取路径；`CommandInputReadyEvent` 与 `LiveInputReadyEvent`（及 `operations.command_input` / `live_input`）高度重复；`runtime.py` 手工维护 4 组独立 deadline 轮询。

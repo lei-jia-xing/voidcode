@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from . import __version__
 from .bootstrap import open_core, state_directory
-from .config import CONFIG_FILE_NAME, BannerConfig, load_config
+from .config import CONFIG_FILE_NAME, BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from .core.storage.store import DATABASE_FILENAME, open_read_only
 from .sdk.arguments import validation_error_message
 from .sdk.client import ResumeRequest
@@ -100,6 +100,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     client.add_argument("--token", metavar="TOKEN", default=None, help="Bearer token for --server")
     client.add_argument(
         "--session-id", dest="tui_session_id", metavar="ID", default=None, help="Attach to an existing session (default: latest, or a new one)"
+    )
+    client.add_argument(
+        "--theme",
+        metavar="NAME",
+        default=None,
+        help="Color theme (native, void, tokyonight, catppuccin-mocha, catppuccin-latte, gruvbox, nord, mono, or custom)",
+    )
+    client.add_argument(
+        "--style",
+        choices=("classic", "boxed", "minimal", "zen", "rail", "dense"),
+        default=None,
+        help="Chrome style preset (classic, boxed, minimal, zen, rail, dense)",
     )
     client.add_argument(
         "--no-border",
@@ -282,12 +294,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.server is not None
         or args.token is not None
         or args.tui_session_id is not None
+        or args.theme is not None
+        or args.style is not None
         or args.no_border
         or args.footer is not None
         or args.show_session
     )
     if args.command is not None and bare_client:
-        parser.error("--server/--token/--session-id/--no-border/--footer/--show-session are bare-client options, not subcommand flags")
+        parser.error(
+            "--server/--token/--session-id/--theme/--style/--no-border/--footer/--show-session are bare-client options, not subcommand flags"
+        )
     try:
         workspace_option = root_args.workspace if root_args.workspace is not None else getattr(args, "workspace", None)
         state_dir_option = root_args.state_dir if root_args.state_dir is not None else getattr(args, "state_dir", None)
@@ -306,6 +322,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     footer=prefs.footer,
                     show_session=prefs.show_session,
                     banner=prefs.banner,
+                    theme=prefs.theme,
+                    style=prefs.style,
+                    tui_config=prefs.tui_config,
+                    tui_config_dir=prefs.config_dir,
                 )
             return _embedded_tui(
                 workspace,
@@ -315,6 +335,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 footer=prefs.footer,
                 show_session=prefs.show_session,
                 banner=prefs.banner,
+                theme=prefs.theme,
+                style=prefs.style,
+                tui_config=prefs.tui_config,
+                tui_config_dir=prefs.config_dir,
             )
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
@@ -435,10 +459,14 @@ def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) ->
 
 @dataclass(frozen=True, slots=True)
 class _TuiPrefs:
-    border: Literal["lines", "box", "borderless"]
+    border: TuiBorderName
     footer: Literal["full", "compact", "off"]
     show_session: bool
     banner: BannerConfig | None
+    theme: str
+    style: TuiStyleName
+    tui_config: TuiConfig
+    config_dir: Path
 
     def __getitem__(self, item: str) -> object:
         if hasattr(self, item):
@@ -453,19 +481,32 @@ def _tui_prefs(args: argparse.Namespace, *, workspace: Path) -> _TuiPrefs:
     the server owns its own. A missing file falls back to defaults, while a malformed or
     unreadable file fails visibly instead of silently dropping the user's preferences.
     """
+    from .tui.chrome import resolve_chrome
+    from .tui.themes import resolve_theme
+
     source = workspace if args.server is None else Path.cwd()
     try:
         parsed = load_config(source, allow_missing=True)
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read TUI preferences from {source / CONFIG_FILE_NAME}: {exc}") from exc
-    border = "borderless" if args.no_border else parsed.tui.border
-    footer = args.footer if args.footer is not None else parsed.tui.footer
+    theme = getattr(args, "theme", None) or parsed.tui.theme
+    style: TuiStyleName | None = getattr(args, "style", None)
+    border_override: TuiBorderName | None = "borderless" if args.no_border else None
+    chrome = resolve_chrome(parsed.tui, style_override=style, border_override=border_override, footer_override=args.footer)
+    try:
+        resolve_theme(theme, tui_config=parsed.tui)
+    except ValueError as exc:
+        raise ValueError(f"cannot resolve TUI theme from {source / CONFIG_FILE_NAME}: {exc}") from exc
     show_session = True if args.show_session else parsed.tui.show_session
     return _TuiPrefs(
-        border=border,
-        footer=footer,
+        border=chrome.border,
+        footer=chrome.footer,
         show_session=show_session,
         banner=parsed.tui.banner,
+        theme=theme,
+        style=chrome.style,
+        tui_config=parsed.tui,
+        config_dir=source,
     )
 
 
@@ -475,14 +516,30 @@ def _embedded_tui(
     *,
     session_id: str | None,
     banner: BannerConfig | None,
-    border: Literal["lines", "box", "borderless"] = "lines",
+    border: TuiBorderName = "lines",
     footer: Literal["full", "compact", "off"] = "full",
     show_session: bool = False,
+    theme: str | None = None,
+    style: TuiStyleName | None = None,
+    tui_config: TuiConfig | None = None,
+    tui_config_dir: Path | None = None,
 ) -> int:
     """Run the TUI directly against an in-process core: no socket, no HTTP framing."""
     from .tui import run_embedded_tui
 
-    return run_embedded_tui(workspace, directory, session_id=session_id, border=border, footer=footer, show_session=show_session, banner=banner)
+    return run_embedded_tui(
+        workspace,
+        directory,
+        session_id=session_id,
+        border=border,
+        footer=footer,
+        show_session=show_session,
+        banner=banner,
+        theme=theme,
+        style=style,
+        tui_config=tui_config,
+        tui_config_dir=tui_config_dir,
+    )
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:

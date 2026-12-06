@@ -136,24 +136,28 @@ class InputActions:
             claimants = ", ".join(f"/{_slash_display(entry)}" for entry in self._shortcut_conflicts[chord])
             self.terminal.commit_rows([self.styles.fg("warning", f"Shortcut {name} is claimed by {claimants}; no action bound")])
             return
-        if chord == "alt+i":
+        client_action = self._client_key_bindings.get(chord)
+        if client_action == "image.attach_path":
             self._begin_attachment_path()
             return
-        if chord == "alt+v":
+        if client_action == "image.attach_clipboard":
             self._attach_clipboard_image()
             return
-        if chord == "alt+r":
+        if client_action == "image.remove_last":
             self._remove_last_image()
             return
-        if not self.catalog_revision and "+" in chord and chord not in ("ctrl+o", "alt+up") and not self.composer.owns_key(chord):
+        if client_action == "theme.picker":
+            self._tui_theme("")
+            return
+        if not self.catalog_revision and "+" in chord and client_action is None and not self.composer.owns_key(chord):
             # A modified chord the composer does not own can only be a catalog
             # shortcut; with no catalog it must say so instead of doing nothing.
             catalog.get(self, retry=True)
             return
-        if chord == "ctrl+o":
+        if client_action == "artifacts.open":
             self._show_truncated_output()
             return
-        if chord == "alt+up":
+        if client_action == "followup.withdraw":
             self._withdraw_last_followup()
             return
         if name == "enter" and not self.composer.completion:

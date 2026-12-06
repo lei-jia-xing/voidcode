@@ -63,11 +63,13 @@ Do not replace the catalog with a client-side list of plugin command names.
 ## Local TUI controls
 
 The client-owned routes are exactly `/session [id]`, `/new`, `/model
-[provider/model]`, `/effort [level|off]`, and `/quit`. Artifact browsing stays
-on `Ctrl+O`; image attachment uses `Alt+I`/`Alt+V`, with `Alt+R` removing the
-last pending image. `Esc` cancels active work. These keyboard actions have no
-slash aliases. Live plugin views continue to refresh through admitted activity;
-they do not need an explicit `/views` request.
+[provider/model]`, `/effort [level|off]`, `/theme [name]`, and `/quit`. Bare
+`/theme` opens a live-preview colorscheme picker (`↑`/`↓` previews, `Enter`
+applies and saves to `voidcode.toml`, `Esc` reverts); `/theme <name>` switches
+directly. Artifact browsing stays on `Ctrl+O`; image attachment uses
+`Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image (customizable via
+`[tui.keys]`). `Esc` cancels active work. Live plugin views continue to refresh
+through admitted activity; they do not need an explicit `/views` request.
 
 ## Completion acceptance
 

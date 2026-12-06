@@ -13,7 +13,7 @@ from typing import Literal
 
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
-from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section
+from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.client import SessionClient
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
@@ -36,6 +36,7 @@ from .events import (
     SessionCreateFailedEvent,
     SessionsFailedEvent,
     SessionsLoadedEvent,
+    ThemeSavedEvent,
 )
 from .views import InteractiveModelPicker
 
@@ -280,3 +281,18 @@ def live_input(
         session_id=session_id,
         generation=generation,
     )
+
+
+def save_tui_theme(
+    config_dir: Path,
+    *,
+    theme: str,
+    session_id: str,
+    generation: int,
+) -> ThemeSavedEvent:
+    """Persist ``tui.theme`` in local ``voidcode.toml`` off the UI thread."""
+    try:
+        update_tui_section(config_dir, "theme", theme)
+    except Exception as exc:
+        return ThemeSavedEvent(theme=theme, ok=False, error=str(exc), session_id=session_id, generation=generation)
+    return ThemeSavedEvent(theme=theme, ok=True, session_id=session_id, generation=generation)

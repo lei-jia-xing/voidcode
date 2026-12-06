@@ -21,10 +21,17 @@ from dataclasses import dataclass
 from typing import Literal
 
 from . import events
-from .views import InteractiveApproval, InteractiveAsk, InteractiveChoices, InteractiveConfirmation, InteractiveMarkdown
+from .views import (
+    InteractiveApproval,
+    InteractiveAsk,
+    InteractiveChoices,
+    InteractiveConfirmation,
+    InteractiveMarkdown,
+    InteractiveUiOverlay,
+)
 
-#: The two overlay kinds that can be suspended by their own confirmation.
-type LiveOverlay = InteractiveChoices | InteractiveMarkdown
+#: The overlay kinds that can be suspended by their own confirmation.
+type LiveOverlay = InteractiveChoices | InteractiveMarkdown | InteractiveUiOverlay
 
 #: How one confirmation/ask request was handled.
 type RequestDisposition = Literal["ignored", "duplicate", "shown", "suspended", "queued"]
@@ -121,7 +128,11 @@ class OverlayStack:
         if self._active is None and self._approval is None:
             self._active = overlay
             return "shown"
-        if isinstance(self._active, (InteractiveChoices, InteractiveMarkdown)) and live_input is not None and self._suspended is None:
+        if (
+            isinstance(self._active, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay))
+            and live_input is not None
+            and self._suspended is None
+        ):
             self._suspended = SuspendedLive(overlay=self._active, live_input=live_input)
             self._active = overlay
             return "suspended"

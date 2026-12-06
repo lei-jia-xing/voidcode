@@ -17,6 +17,7 @@ from .rendering import banner_rows as _banner_rows
 from .views import (
     InteractiveChoices,
     InteractiveMarkdown,
+    InteractiveUiOverlay,
     render_assistant_markdown,
 )
 
@@ -178,7 +179,7 @@ class RuntimeActions:
         live = self._live_input
         if live is None or self._live_refresh_at <= 0.0:
             return False
-        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown)):
+        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
             return False
         return getattr(self.active_overlay, "revision_id", "") == live.revision
 
@@ -235,7 +236,7 @@ class RuntimeActions:
             return
         if time.monotonic() < self._live_refresh_at:
             return
-        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown)):
+        if self.pending_approval is not None or not isinstance(self.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
             return  # gate/editor owns focus: pause, keep the deadline so resume fires at once
         if getattr(self.active_overlay, "revision_id", "") != live.revision:
             self._live_input = None

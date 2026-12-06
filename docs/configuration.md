@@ -54,7 +54,7 @@ The `my-linter` entry illustrates an external plugin: the directory must exist a
 | `sandbox` | object | Optional transparent exec backend: `mode`, `network`, `writable_roots`. Absent means unconfined host exec. |
 | `providers` | object | Endpoint configuration for provider names declared by admitted plugins. |
 | `plugins` | object | Per-plugin entries: `enabled`, `path`, `config`. |
-| `tui` | object | Optional local TUI chrome prefs: `border`, `footer`, `show_session`, `banner`. Display-only: never admitted, never snapshotted, zero revision churn. |
+| `tui` | object | Optional local TUI theme, style, statusline, keymap, and banner prefs. Display-only: never admitted, never snapshotted, zero revision churn. |
 
 No other top-level field is accepted.
 
@@ -64,14 +64,36 @@ Optional. Read by the terminal client only (embedded: the workspace file; remote
 
 | Field | Type | Description |
 |---|---|---|
-| `border` | string | `lines` (default, horizontal rules), `box`, or `borderless` (`--no-border` forces borderless). |
-| `footer` | string | `full` (default: workspace · model · effort · context · usage), `compact` (model · effort), or `off` (context row hidden; gates/notices still show). `--footer` overrides. |
+| `theme` | string | Color theme (`native` default, `void`, `tokyonight`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox`, `nord`, `mono`, workspace `[tui.themes.<name>]`, or `$XDG_CONFIG_HOME/voidcode/themes/*.toml`). `--theme` overrides. |
+| `style` | string | Chrome preset: `classic` (default), `boxed`, `minimal`, `zen`, `rail`, or `dense`. Controls composer frame, gutter, overlay box style, glyphs, and default statusline. `--style` overrides. |
+| `border` | string | Optional explicit composer border override: `lines`, `box`, `borderless`, `rail`, `rule`, `band`, `pi`, or `field` (`--no-border` forces `borderless`). |
+| `footer` | string | `full`, `compact`, or `off` (preset sets the default; `--footer` overrides). |
 | `show_session` | boolean | Default `false`. `true` adds the short session id to the full footer. `--show-session` forces true. |
 | `banner` | table or `false` | Empty-session welcome artwork and palette; `false` disables it. Default: a Unicode V in blue-violet/cyan. |
+| `statusline` | table | Declarative statusline: `segments` (`mode`, `workspace`, `session`, `model`, `effort`, `context`, `usage`, `theme`, `style`, `revision`, or `<owner>.<view>`) and `separator`. |
+| `palette` | table | Named `#RRGGBB` or ANSI-16 color variables referenced as `$name` in `[tui.highlights]`. |
+| `highlights` | table | Neovim-style highlight overrides layered over the active theme (`fg`, `bg`, `bold`, `italic`, `underline`, `dim`, `strike`, `reverse`, or mutually exclusive `link = "<group>"`). |
+| `themes` | table | Named custom themes (`[tui.themes.<name>]` with `background`, optional `base`, `palette`, and `highlights`). |
+| `keys` | table | Keymap overrides (`"<chord>" = "subagents.monitor"`, a client action like `"artifacts.open"` / `"theme.picker"`, or `false` to unbind). |
 
 The banner uses a centered header layout inspired by [dashboard-nvim](https://github.com/nvimdev/dashboard-nvim), without a dashboard framework or theme dependency. It appears only on an empty session, never over replayed conversation.
 
 ```toml
+[tui]
+theme = "tokyonight"
+style = "boxed"
+
+[tui.statusline]
+segments = ["mode", "workspace", "model", "effort", "context", "theme"]
+separator = " │ "
+
+[tui.highlights]
+accent = { fg = "#bb9af7", bold = true }
+diff_added = { fg = "#9ece6a", bold = true }
+
+[tui.keys]
+"alt+t" = "theme.picker"
+
 [tui.banner]
 text = "██╗ ██╗\n╚███╔╝\n ╚═╝"
 colors = ["#8b5cf6", "#06b6d4"]

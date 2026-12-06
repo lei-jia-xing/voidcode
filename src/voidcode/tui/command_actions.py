@@ -43,10 +43,13 @@ from .formatting import (
     safe as _safe,
 )
 from .input_catalog import PrefixMatch, TuiControl
+from .themes import theme_entries
 from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveModelPicker,
+    InteractiveThemePicker,
+    ThemeEntry,
 )
 
 logger = logging.getLogger(__name__)
@@ -173,8 +176,48 @@ class CommandActions:
             self._tui_model(arg_str.strip())
         elif name == "effort":
             self._tui_effort(arg_str.strip())
+        elif name == "theme":
+            self._tui_theme(arg_str.strip())
         elif name == "quit":
             self.running = False
+
+    def _tui_theme_config_dir(self: CoreTuiApp) -> Path | None:
+        if self._tui_config_dir is not None:
+            return self._tui_config_dir
+        if self.client.capabilities.supports(ClientCapability.EMBEDDED) and self._workspace_dir is not None:
+            return Path(self._workspace_dir)
+        return None
+
+    def _tui_theme(self: CoreTuiApp, arg: str) -> None:
+        """Open the live theme picker or apply a named theme immediately."""
+        if not arg:
+            try:
+                raw_entries = theme_entries(self._tui_config, themes_dir=self._themes_dir)
+            except ValueError as exc:
+                self.terminal.commit_rows([self.styles.fg("error", f"Cannot load themes: {_safe(exc)}")])
+                return
+            entries = tuple(ThemeEntry(name=n, background=bg, source=src) for n, bg, src in raw_entries)
+            self._overlays.show(InteractiveThemePicker(entries, current_theme=self.styles.theme_name))
+            return
+        self._commit_theme(arg)
+
+    def _commit_theme(self: CoreTuiApp, name: str) -> None:
+        try:
+            applied = self._apply_theme(name)
+        except ValueError as exc:
+            self.terminal.commit_rows([self.styles.fg("error", f"Theme unavailable: {_safe(exc)}")])
+            return
+        config_dir = self._tui_theme_config_dir()
+        if config_dir is None:
+            self.status_line = f"Theme set to {applied} (session only)"
+            self.terminal.commit_rows([self.styles.fg("success", f"Theme set: {applied}")])
+            return
+        session_id, generation = self.session_id, self._generation
+        self.status_line = f"Theme set: {applied}"
+        self._work.submit(
+            "SaveTheme",
+            lambda: self.event_queue.put(operations.save_tui_theme(config_dir, theme=applied, session_id=session_id, generation=generation)),
+        )
 
     def _action_schema(self: CoreTuiApp, name: str) -> Mapping[str, object] | None:
         """The target command's declared argument schema, the form's field authority."""
