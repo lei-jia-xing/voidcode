@@ -314,6 +314,13 @@ class OverlayActions:
             if target_id and target_id != self.session_id:
                 self._switch_session(target_id)
             return
+        if isinstance(overlay, InteractiveUiOverlay) and action == "tui.revoke_approval_policy":
+            self._overlays.clear_active()
+            self._present_queued_confirmation()
+            rule_id = str(arguments.get("rule_id", ""))
+            if rule_id:
+                self._revoke_permission(rule_id)
+            return
         revision = overlay.revision_id
         if outcome.prepare_input:
             descriptors = catalog.get(self, retry=True)

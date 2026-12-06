@@ -53,6 +53,9 @@ from .events import (
     ModelSwitchDoneEvent,
     NoticeEvent,
     PathCompletionEvent,
+    PermissionRevokedEvent,
+    PermissionsFailedEvent,
+    PermissionsLoadedEvent,
     ReconciledEvent,
     RunRejectedEvent,
     RunStatusEvent,
@@ -178,6 +181,12 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_sessions_loaded(app, frame, rows_to_commit)
             case SessionsFailedEvent():
                 _handle_sessions_failed(app, frame, rows_to_commit)
+            case PermissionsLoadedEvent():
+                _handle_permissions_loaded(app, frame)
+            case PermissionsFailedEvent():
+                _handle_permissions_failed(app, frame, rows_to_commit)
+            case PermissionRevokedEvent():
+                _handle_permission_revoked(app, frame, rows_to_commit)
             case SessionCreatedEvent():
                 _handle_session_created(app, frame, rows_to_commit)
             case SessionCreateFailedEvent():
@@ -569,6 +578,29 @@ def _handle_sessions_loaded(app: CoreTuiApp, frame: SessionsLoadedEvent, _rows: 
 
 def _handle_sessions_failed(app: CoreTuiApp, frame: SessionsFailedEvent, rows: list[str]) -> None:
     rows.append(app.styles.fg("error", f"Failed to list sessions: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_permissions_loaded(app: CoreTuiApp, frame: PermissionsLoadedEvent) -> None:
+    app.status_line = ""
+    app._present_permissions(frame.rules)
+
+
+def _handle_permissions_failed(app: CoreTuiApp, frame: PermissionsFailedEvent, rows: list[str]) -> None:
+    app.status_line = ""
+    rows.append(app.styles.fg("error", f"Failed to load permissions: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_permission_revoked(app: CoreTuiApp, frame: PermissionRevokedEvent, rows: list[str]) -> None:
+    if frame.error:
+        app.status_line = ""
+        rows.append(app.styles.fg("error", f"Failed to revoke approval rule {safe(frame.rule_id)}: {safe(frame.error)}"))
+        return
+    if frame.revoked:
+        app.status_line = "Approval rule revoked"
+        rows.append(app.styles.fg("success", f"[Approval rule revoked: {safe(frame.rule_id)}]"))
+        return
+    app.status_line = ""
+    rows.append(app.styles.fg("warning", f"Approval rule not found or already revoked: {safe(frame.rule_id)}"))
 
 
 def _handle_session_created(app: CoreTuiApp, frame: SessionCreatedEvent, rows: list[str]) -> None:

@@ -9,10 +9,12 @@ from __future__ import annotations
 import logging
 import queue
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from voidcode.sdk import ui
 from voidcode.sdk.client import (
+    ApprovalPolicyRule,
     CommandCatalog,
     SessionRow,
 )
@@ -26,6 +28,7 @@ from voidcode.sdk.views import (
     MarkdownViewData,
     PluginViewDescriptor,
     UiViewData,
+    ViewAction,
     is_read_only_load,
     parse_view_data,
 )
@@ -36,6 +39,9 @@ from voidcode.tui.gates import (
 from . import catalog, events, operations
 from .artifact_viewer import (
     InteractiveArtifactViewer,
+)
+from .formatting import (
+    model_segment as _model_segment,
 )
 from .formatting import (
     safe as _safe,
@@ -109,6 +115,75 @@ class SessionActions:
             "CoreSessions",
             lambda: self.event_queue.put(operations.list_sessions(client, session_id=session_id, generation=generation)),
         )
+
+    def _show_permissions(self: CoreTuiApp) -> None:
+        """Load current session approval rules off the UI thread and show status panel."""
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Loading permissions...")
+        client = self.client
+
+        self._work.submit(
+            "CorePermissions",
+            lambda: self.event_queue.put(operations.load_permissions(client, session_id=session_id, generation=generation)),
+        )
+
+    def _revoke_permission(self: CoreTuiApp, rule_id: str) -> None:
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Revoking approval rule...")
+        client = self.client
+
+        self._work.submit(
+            "CoreRevokePermission",
+            lambda: self.event_queue.put(operations.revoke_permission(client, rule_id=rule_id, session_id=session_id, generation=generation)),
+        )
+
+    def _present_permissions(self: CoreTuiApp, rules: Sequence[ApprovalPolicyRule]) -> None:
+        commands = catalog.get(self)
+        revision = catalog.displayed_revision(self) or (self.upgrade.revision_id if self.upgrade is not None else "")
+        model_label = _model_segment(self.upgrade.model if self.upgrade is not None else None)
+        caps = ", ".join(sorted(cap.value for cap in self.client.capabilities.supported)) or "standard"
+        owner_effects: dict[str, set[str]] = {}
+        owner_counts: dict[str, int] = {}
+        for descriptor in commands:
+            owner_counts[descriptor.owner] = owner_counts.get(descriptor.owner, 0) + 1
+            owner_effects.setdefault(descriptor.owner, set()).update(effect.value for effect in descriptor.effects)
+
+        capability_rows = tuple(
+            (owner, str(owner_counts[owner]), ", ".join(sorted(owner_effects[owner])) or "read")
+            for owner in sorted(owner_counts, key=lambda name: "" if name == "core" else name)
+        )
+        nodes: list[ui.UiNode] = [
+            ui.row(
+                ui.badge("strict" if not rules else f"{len(rules)} allowed", highlight="info" if not rules else "warning"),
+                ui.text(f"Capabilities: {caps}", highlight="dim"),
+                justify="between",
+            ),
+            ui.kv(
+                ("Session", self.session_id[:12] or "unknown"),
+                ("Revision", revision[:12] if revision else "unknown"),
+                ("Model", model_label),
+            ),
+            ui.divider("Admitted Capabilities"),
+            ui.table(("Owner", "Commands", "Effects"), capability_rows)
+            if capability_rows
+            else ui.text("No catalog commands admitted yet.", highlight="dim"),
+            ui.divider("Session Approval Rules"),
+        ]
+        if rules:
+            rule_rows = tuple((rule.rule_id[:8], rule.tool_name, rule.pattern or "*") for rule in rules)
+            nodes.append(ui.table(("Rule", "Tool", "Scope"), rule_rows))
+        else:
+            nodes.append(ui.text("No session approval policies granted; mutating tools require confirmation.", highlight="dim"))
+        actions = tuple(
+            ViewAction(
+                label=f"Revoke {rule.tool_name} ({rule.pattern or '*'})",
+                action="tui.revoke_approval_policy",
+                arguments={"rule_id": rule.rule_id},
+            )
+            for rule in rules
+        )
+        view_data = UiViewData(root=ui.col(*nodes), actions=actions)
+        self._overlays.show(InteractiveUiOverlay(view_data, revision_id=revision, title="Permissions & Capabilities"))
 
     def _present_sessions(self: CoreTuiApp, sessions: list[SessionRow]) -> None:
         if not sessions:

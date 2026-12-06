@@ -97,7 +97,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [ ] **建设定制交互式 TUI 面板与向导。**
   - [x] 会话浏览切换：`/session` 可按会话摘要或 ID 筛选后切换。
   - [x] 模型选择：`/model` 浏览配置 Provider 的内置模型目录；自定义模型仍可直接输入 ID。
-  - [ ] 首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）、插件与权限状态面板。
+  - [x] 插件与权限状态面板：`/permissions` 通过声明式 UI（`InteractiveUiOverlay`）按 owner 汇总展示已接纳能力与效应，并提供会话审批策略规则（`ApprovalPolicyRule`）列表与 `Revoke` 一键撤销交互。
+  - [ ] 首次运行配置与环境诊断向导（对应 `src/voidcode/TODO.md`）。
 
 ## 主题、多样式与声明式 UI SDK
 

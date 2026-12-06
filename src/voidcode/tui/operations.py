@@ -32,6 +32,9 @@ from .events import (
     ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
     PathCompletionEvent,
+    PermissionRevokedEvent,
+    PermissionsFailedEvent,
+    PermissionsLoadedEvent,
     SessionCreatedEvent,
     SessionCreateFailedEvent,
     SessionsFailedEvent,
@@ -103,6 +106,22 @@ def list_sessions(client: SessionClient, *, session_id: str, generation: int) ->
     except Exception as exc:
         return SessionsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return SessionsLoadedEvent(sessions=sessions, session_id=session_id, generation=generation)
+
+
+def load_permissions(client: SessionClient, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:
+    try:
+        rules = tuple(client.list_approval_policies(session_id))
+    except Exception as exc:
+        return PermissionsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return PermissionsLoadedEvent(rules=rules, session_id=session_id, generation=generation)
+
+
+def revoke_permission(client: SessionClient, *, rule_id: str, session_id: str, generation: int) -> PermissionRevokedEvent:
+    try:
+        revoked = client.revoke_approval_policy(session_id, rule_id)
+    except Exception as exc:
+        return PermissionRevokedEvent(rule_id=rule_id, revoked=False, error=str(exc), session_id=session_id, generation=generation)
+    return PermissionRevokedEvent(rule_id=rule_id, revoked=bool(revoked), session_id=session_id, generation=generation)
 
 
 def create_session(client: SessionClient, *, session_id: str, generation: int) -> SessionCreatedEvent | SessionCreateFailedEvent:

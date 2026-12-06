@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from rich.color import ColorSystem
 
 from voidcode.sdk.client import (
+    ApprovalPolicyRule,
     CancelReceipt,
     ClientCapabilities,
     CommandCatalog,
@@ -167,3 +168,9 @@ class StubClient:
 
     def cancel(self, session_id: str) -> CancelReceipt:
         return CancelReceipt(session_id=session_id, cancellation_requested=True)
+
+    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+        return []
+
+    def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
+        return False

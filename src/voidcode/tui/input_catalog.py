@@ -22,6 +22,7 @@ _TUI_CONTROLS = (
     TuiControl("new", "new", "Create a new session."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),
     TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
+    TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
     TuiControl("quit", "quit", "Exit the TUI."),
 )

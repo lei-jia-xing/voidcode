@@ -9,6 +9,7 @@ from typing import Literal
 
 from voidcode.capabilities.files.path_queries import PathCompletionResult
 from voidcode.sdk.client import (
+    ApprovalPolicyRule,
     CommandCatalog,
     CommandResult,
     EventFrame,
@@ -312,6 +313,23 @@ class SessionsFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PermissionsLoadedEvent(TuiEvent):
+    rules: tuple[ApprovalPolicyRule, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PermissionsFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PermissionRevokedEvent(TuiEvent):
+    rule_id: str
+    revoked: bool
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SessionCreatedEvent(TuiEvent):
     new_session_id: str
 
@@ -435,6 +453,9 @@ type TuiFrame = (
     | FormLoadEvent
     | SessionsLoadedEvent
     | SessionsFailedEvent
+    | PermissionsLoadedEvent
+    | PermissionsFailedEvent
+    | PermissionRevokedEvent
     | SessionCreatedEvent
     | SessionCreateFailedEvent
     | LiveViewsLoadedEvent

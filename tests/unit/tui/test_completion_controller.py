@@ -114,7 +114,7 @@ def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) ->
     composer.set_text("/")
     controller.sync(catalog=EMPTY_CATALOG, ensure_catalog=ensure, session_id="s1", generation=0)
     assert ensured == ["ensure"]
-    assert composer.completion == ("/effort", "/model", "/new", "/quit", "/session", "/theme")
+    assert composer.completion == ("/effort", "/model", "/new", "/permissions", "/quit", "/session", "/theme")
 
 
 def test_dismissed_popup_clears_without_touching_the_draft(monkeypatch: Any) -> None:

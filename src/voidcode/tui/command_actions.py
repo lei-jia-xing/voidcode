@@ -176,6 +176,8 @@ class CommandActions:
             self._tui_model(arg_str.strip())
         elif name == "effort":
             self._tui_effort(arg_str.strip())
+        elif name == "permissions":
+            self._show_permissions()
         elif name == "theme":
             self._tui_theme(arg_str.strip())
         elif name == "quit":

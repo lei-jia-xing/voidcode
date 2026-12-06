@@ -196,3 +196,104 @@ def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
     app._render_frame()
     rendered = _plain(terminal.frames[-1])
     assert "┌" in rendered and "┐" in rendered
+
+
+def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
+    from voidcode.sdk.client import ApprovalPolicyRule, CommandCatalog
+    from voidcode.sdk.commands import CommandDescriptor
+    from voidcode.sdk.tools import ToolEffect
+
+    class _PermClient(StubClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rules = [
+                ApprovalPolicyRule(rule_id="rule-1111aaaa", tool_name="exec", pattern="git status"),
+                ApprovalPolicyRule(rule_id="rule-2222bbbb", tool_name="write", pattern=None),
+            ]
+            self.revoked_ids: list[str] = []
+            self.fail_list = False
+            self.fail_revoke = False
+
+        def command_catalog(self) -> CommandCatalog:
+            return CommandCatalog(
+                revision_id=self.revision_id,
+                commands=(
+                    CommandDescriptor(name="status", owner="core", description="Status", effects=frozenset({ToolEffect.READ})),
+                    CommandDescriptor(name="goal.set", owner="goal", description="Set goal", effects=frozenset({ToolEffect.SESSION})),
+                ),
+            )
+
+        def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+            assert session_id == "s1"
+            if self.fail_list:
+                raise RuntimeError("policy read refused")
+            return list(self.rules)
+
+        def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
+            assert session_id == "s1"
+            if self.fail_revoke:
+                raise RuntimeError("revoke refused")
+            self.revoked_ids.append(rule_id)
+            before = len(self.rules)
+            self.rules = [r for r in self.rules if r.rule_id != rule_id]
+            return len(self.rules) < before
+
+    client = _PermClient()
+    terminal = StubTerminal(width=90, height=32)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    from voidcode.tui.catalog import cache as cache_catalog
+
+    cat = client.command_catalog()
+    cache_catalog(app, cat.commands, cat.revision_id)
+
+    assert app._dispatch_slash_command("/permissions") is True
+    settle_app(app)
+    assert isinstance(app.active_overlay, InteractiveUiOverlay)
+    assert app.active_overlay.title == "Permissions & Capabilities"
+    app._render_frame()
+    panel_text = _plain(terminal.frames[-1])
+    assert "Admitted Capabilities" in panel_text
+    assert "goal" in panel_text
+    assert "git status" in panel_text
+    assert "2 allowed" in panel_text
+
+    # Select second rule via Tab and press Enter to revoke it.
+    app._handle_overlay_key(Key("tab"))
+    app._handle_overlay_key(Key("enter"))
+    settle_app(app)
+    assert app.active_overlay is None
+    assert client.revoked_ids == ["rule-2222bbbb"]
+    assert "[Approval rule revoked: rule-2222bbbb]" in _plain(terminal.committed)
+
+    # Revoke remaining rule directly via action dispatch, then inspect empty strict panel.
+    assert app._dispatch_slash_command("/permissions") is True
+    settle_app(app)
+    assert isinstance(app.active_overlay, InteractiveUiOverlay)
+    app._handle_overlay_key(Key("enter"))
+    settle_app(app)
+    assert client.revoked_ids == ["rule-2222bbbb", "rule-1111aaaa"]
+
+    assert app._dispatch_slash_command("/permissions") is True
+    settle_app(app)
+    assert isinstance(app.active_overlay, InteractiveUiOverlay)
+    app._render_frame()
+    strict_text = _plain(terminal.frames[-1])
+    assert "[strict]" in strict_text
+    assert "No session approval policies granted" in strict_text
+    app._handle_overlay_key(Key("esc"))
+    assert app.active_overlay is None
+
+    # Failure paths report clearly in committed rows without crashing.
+    client.fail_list = True
+    assert app._dispatch_slash_command("/permissions") is True
+    settle_app(app)
+    assert "Failed to load permissions: policy read refused" in _plain(terminal.committed)
+
+    app._revoke_permission("missing-rule")
+    settle_app(app)
+    assert "Approval rule not found or already revoked: missing-rule" in _plain(terminal.committed)
+
+    client.fail_revoke = True
+    app._revoke_permission("rule-err")
+    settle_app(app)
+    assert "Failed to revoke approval rule rule-err: revoke refused" in _plain(terminal.committed)
