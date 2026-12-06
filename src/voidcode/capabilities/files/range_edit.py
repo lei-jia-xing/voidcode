@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest, PositionEncoding
 from voidcode.sdk.arguments import Arguments
@@ -50,6 +50,8 @@ from .mutation import (
     raise_symlink_target,
     uniform_line_ending,
 )
+from .notebook import NotebookEditResultBody, _NotebookCellEdit, _NotebookEditArgs, apply_notebook_edits
+from .syntax_check import tree_sitter_warnings
 
 _TOOL_NAME = "edit"
 
@@ -57,12 +59,26 @@ _TOOL_NAME = "edit"
 class _RangeTextEdit(Arguments):
     path: str = Field(min_length=1, pattern=r"\S")
     startLine: int = Field(ge=1)
-    startCharacter: int = Field(ge=1)
+    startCharacter: int | None = Field(
+        default=None,
+        ge=1,
+        description="1-based character offset on startLine; omit together with endCharacter for whole-line replacement.",
+    )
     endLine: int = Field(ge=1)
-    endCharacter: int = Field(ge=1)
+    endCharacter: int | None = Field(
+        default=None,
+        ge=1,
+        description="1-based character offset on endLine; omit together with startCharacter for whole-line replacement.",
+    )
     newText: str
     expectedHash: str = Field(description="SHA-256 content hash of the target file from read or read(hash_only=true).")
     version: int | None = Field(default=None, description="Document-state provider version; must match the active provider's answer when supplied.")
+
+    @model_validator(mode="after")
+    def _validate_character_pair(self) -> _RangeTextEdit:
+        if (self.startCharacter is None) != (self.endCharacter is None):
+            raise ValueError("startCharacter and endCharacter must either both be supplied or both be omitted")
+        return self
 
 
 class _RangeEditArgs(Arguments):
@@ -71,7 +87,8 @@ class _RangeEditArgs(Arguments):
         default=None, description="Document-state provider position encoding; defaults to the active provider's negotiated encoding or UTF-16."
     )
     edits: list[_RangeTextEdit] = Field(
-        min_length=1, description="Multi-file text edits with 1-based line/character ranges, each checked against expectedHash."
+        min_length=1,
+        description="Multi-file range or whole-line edits checked against expectedHash.",
     )
 
 
@@ -83,25 +100,32 @@ class RangeEditFileResult:
     byte_count: int
     content_hash: str
     diff: str
+    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "path": self.path,
             "byte_count": self.byte_count,
             "content_hash": self.content_hash,
             "diff": self.diff,
         }
+        if self.warnings:
+            payload["warnings"] = list(self.warnings)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
 class RangeEditResultBody:
     paths: tuple[str, ...]
     files: tuple[RangeEditFileResult, ...] = ()
+    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"paths": list(self.paths)}
         if self.files:
             payload["files"] = [json_wire_object(item.as_payload()) for item in self.files]
+        if self.warnings:
+            payload["warnings"] = list(self.warnings)
         return payload
 
 
@@ -294,20 +318,24 @@ def apply_range_edits(
             )
 
         starts = line_starts[path]
-        start = starts[edit.startLine - 1] + _position_to_offset(
-            lines[edit.startLine - 1],
-            edit.startCharacter,
-            encoding=encoding,
-            file_path=edit.path,
-            line_number=edit.startLine,
-        )
-        end = starts[edit.endLine - 1] + _position_to_offset(
-            lines[edit.endLine - 1],
-            edit.endCharacter,
-            encoding=encoding,
-            file_path=edit.path,
-            line_number=edit.endLine,
-        )
+        if edit.startCharacter is None or edit.endCharacter is None:
+            start = starts[edit.startLine - 1]
+            end = starts[edit.endLine - 1] + len(lines[edit.endLine - 1])
+        else:
+            start = starts[edit.startLine - 1] + _position_to_offset(
+                lines[edit.startLine - 1],
+                edit.startCharacter,
+                encoding=encoding,
+                file_path=edit.path,
+                line_number=edit.startLine,
+            )
+            end = starts[edit.endLine - 1] + _position_to_offset(
+                lines[edit.endLine - 1],
+                edit.endCharacter,
+                encoding=encoding,
+                file_path=edit.path,
+                line_number=edit.endLine,
+            )
         if start < 0 or end < start or end > len(lf_texts[path]):
             raise_tool_diagnostic(
                 message=f"edit range is out of bounds: {edit.path}",
@@ -344,6 +372,7 @@ def apply_range_edits(
         final_text = encode_line_endings(final_lf, endings[path])
         final_bytes = final_text.encode("utf-8")
         display_path = display_by_path[path]
+        syntax_warnings = tree_sitter_warnings(display_path, final_text)
         prepared.append(
             _PreparedEdit(
                 path=path,
@@ -354,6 +383,7 @@ def apply_range_edits(
                     byte_count=len(final_bytes),
                     content_hash=hashlib.sha256(final_bytes).hexdigest(),
                     diff=summarize_diff(path=display_path, before=state.text, after=final_text)[0],
+                    warnings=syntax_warnings,
                 ),
             )
         )
@@ -391,8 +421,10 @@ def apply_range_edits(
 
     applied_files_by_path = {item.path: item for item in applied_files}
     ordered_paths = tuple(sorted(applied_files_by_path))
+    all_warnings = tuple(dict.fromkeys(warn for path in ordered_paths for warn in applied_files_by_path[path].warnings))
     content = [f"Applied {len(args.edits)} range edit(s) across {len(ordered_paths)} file(s)."]
     content.extend(f"SHA-256 content hash ({path}): {applied_files_by_path[path].content_hash}" for path in ordered_paths)
+    content.extend(f"Warning: {warn}" for warn in all_warnings)
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),
@@ -400,6 +432,7 @@ def apply_range_edits(
         body=RangeEditResultBody(
             paths=ordered_paths,
             files=tuple(applied_files_by_path[path] for path in ordered_paths),
+            warnings=all_warnings,
         ),
     )
 
@@ -484,4 +517,14 @@ def position_to_offset(
 _position_to_offset = position_to_offset
 
 
-__all__ = ["RangeEditFileResult", "RangeEditResultBody", "_RangeEditArgs", "apply_range_edits", "position_to_offset"]
+__all__ = [
+    "NotebookEditResultBody",
+    "RangeEditFileResult",
+    "RangeEditResultBody",
+    "_NotebookCellEdit",
+    "_NotebookEditArgs",
+    "_RangeEditArgs",
+    "apply_notebook_edits",
+    "apply_range_edits",
+    "position_to_offset",
+]

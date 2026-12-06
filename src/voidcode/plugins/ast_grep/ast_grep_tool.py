@@ -13,7 +13,7 @@ Monkeypatching a helper or constant should target its owning module.
 from __future__ import annotations
 
 # ruff: noqa: F401 - compatibility re-exports are the point of this facade.
-from .args import _DEFAULT_LIMIT, _SHA256_TEXT, AstGrepArgs, AstGrepReplaceArgs
+from .args import _DEFAULT_LIMIT, _SHA256_TEXT, AstGrepArgs, AstGrepReplaceArgs, AstGrepReplaceTarget
 from .language import (
     _below_search_root,
     _directory_globs,
@@ -68,6 +68,7 @@ from .targets import (
 __all__ = [
     "AstGrepArgs",
     "AstGrepReplaceArgs",
+    "AstGrepReplaceTarget",
     "AstGrepReplaceTool",
     "AstGrepTool",
 ]

@@ -41,7 +41,8 @@ from .mutation import (
     raise_symlink_target,
     uniform_line_ending,
 )
-from .range_edit import RangeEditResultBody, _RangeEditArgs, apply_range_edits
+from .range_edit import NotebookEditResultBody, RangeEditResultBody, _NotebookEditArgs, _RangeEditArgs, apply_notebook_edits, apply_range_edits
+from .syntax_check import tree_sitter_warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,7 @@ class EditResultBody:
     match_count: int
     diff: str
     content_hash: str | None = None
+    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -63,6 +65,8 @@ class EditResultBody:
         }
         if self.content_hash is not None:
             payload["content_hash"] = self.content_hash
+        if self.warnings:
+            payload["warnings"] = list(self.warnings)
         return payload
 
 
@@ -127,12 +131,13 @@ class _BatchEdit(Arguments):
     edits: list[_Replacement] = Field(min_length=1)
 
 
-_EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs)
+_EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs)
 
 _EDIT_DESCRIPTION = (
     "Edit files. Text mode replaces exact current file text (single replacement or ordered batch) and checks only expectedHash. "
-    "Range mode (mode='range') is the freshness-aware path: it applies 1-based line/character edits across one or more files, "
+    "Range mode (mode='range') applies 1-based line/character or whole-line edits (omit startCharacter and endCharacter) across one or more files, "
     "asks any active document-state provider, and refuses a document whose provider hash or requested version is stale. "
+    "Notebook mode (mode='notebook') edits .ipynb cells while round-tripping cell and notebook metadata. "
     "Every edit carries expectedHash; version optionally binds the provider's version answer. "
     "One call may supply at most 64 KiB of replacement text in total. Symlinks are refused. "
     "When constructing oldString from read output, omit any leading line-number prefix such as '42: ' and pass only the file's actual text. "
@@ -140,7 +145,7 @@ _EDIT_DESCRIPTION = (
 )
 
 
-class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
+class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs]):
     args_adapter = _EDIT_ARGS
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
@@ -155,13 +160,15 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
     @expected_failures
     def invoke_args(
         self,
-        args: _SingleEdit | _BatchEdit | _RangeEditArgs,
+        args: _SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs,
         *,
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
         if isinstance(args, _RangeEditArgs):
             return apply_range_edits(args, context=context, services=services)
+        if isinstance(args, _NotebookEditArgs):
+            return apply_notebook_edits(args, context=context, services=services)
         return self._invoke_replacements(args, context=context)
 
     def _invoke_replacements(self, args: _SingleEdit | _BatchEdit, *, context: ToolContext) -> ToolResult:
@@ -272,6 +279,8 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
             )
         replace_file(candidate, final_bytes, expected_content=state.raw)
 
+        syntax_warnings = tree_sitter_warnings(display_path, final_text)
+
         if batch:
             content = f"Applied {len(parsed_edits)} edits to {display_path}"
         else:
@@ -279,6 +288,8 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
             if match_count > 1:
                 content += f" ({match_count} occurrences replaced)"
         content += f"\nSHA-256 content hash: {final_disk_hash}"
+        for warn in syntax_warnings:
+            content += f"\nWarning: {warn}"
 
         return ToolSuccess(
             self.definition.name,
@@ -291,8 +302,9 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
                 match_count=total_matches,
                 diff=diff,
                 content_hash=final_disk_hash,
+                warnings=syntax_warnings,
             ),
         )
 
 
-__all__ = ["EditResultBody", "EditTool", "RangeEditResultBody", "summarize_diff"]
+__all__ = ["EditResultBody", "EditTool", "NotebookEditResultBody", "RangeEditResultBody", "summarize_diff"]
