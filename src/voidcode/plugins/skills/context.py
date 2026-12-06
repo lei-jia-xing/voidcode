@@ -56,4 +56,4 @@ class SkillsContextProvider:
             limit=MAX_SKILL_CONTEXT_BYTES,
             marker="\n[skills context truncated by runtime context policy]",
         )
-        return ContextContribution(content=content)
+        return ContextContribution(content=content, cache_scope="dynamic")

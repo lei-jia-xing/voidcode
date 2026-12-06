@@ -181,7 +181,7 @@ def context_contribution(manager: McpManager, context: ToolContext) -> ContextCo
     workspace = context.require_workspace()
     state = manager.current_state()
     if _disabled_with_servers(state):
-        return ContextContribution(content=f"{MCP_DISABLED_MESSAGE} Do not call MCP tools.")
+        return ContextContribution(content=f"{MCP_DISABLED_MESSAGE} Do not call MCP tools.", cache_scope="dynamic")
     surface = manager.cached_surface(workspace=workspace, session_id=context.require_session_id())
     servers = _inventory_servers(state, surface, include_details=False)
     if not servers:
@@ -205,7 +205,7 @@ def context_contribution(manager: McpManager, context: ToolContext) -> ContextCo
         if len("\n".join([*lines, line]).encode("utf-8")) > MAX_CONTEXT_BYTES:
             break
         lines.append(line)
-    return ContextContribution(content="\n".join(lines))
+    return ContextContribution(content="\n".join(lines), cache_scope="dynamic")
 
 
 def _disabled_with_servers(state: McpManagerState) -> bool:

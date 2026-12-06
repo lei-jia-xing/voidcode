@@ -9,6 +9,7 @@ from typing import Literal, TypeGuard
 from .json_values import own_json_object
 from .provider import ProviderTokenUsage
 from .services import BudgetExhaustion
+from .services.common import ContributionCacheScope
 from .tools import Change, ReadObservation, ToolEffect
 
 ObservedFactKind = Literal[
@@ -37,18 +38,25 @@ ContributionRole = Literal["system", "user"]
 class ContextContribution:
     """Governed prompt context contribution produced by a plugin.
 
-    The role is declarative: a `user` contribution is rendered verbatim as a user message
-    (e.g. a reminder block), never re-wrapped into core system prose.
+    ``cache_scope="dynamic"`` (the default) appends volatile per-turn context at
+    the tail after conversation history so top-level system prefixes stay cache-stable.
+    ``cache_scope="static"`` is reserved for immutable ``role="system"`` instructions
+    placed at the start of the prompt prefix.
     """
 
     content: str
     role: ContributionRole = "system"
+    cache_scope: ContributionCacheScope = "dynamic"
 
     def __post_init__(self) -> None:
         if not isinstance(self.content, str) or not self.content.strip():
             raise ValueError("context contribution content must be a non-empty string")
         if self.role not in ("system", "user"):
             raise ValueError("context contribution role must be 'system' or 'user'")
+        if self.cache_scope not in ("static", "dynamic"):
+            raise ValueError("context contribution cache_scope must be 'static' or 'dynamic'")
+        if self.role == "user" and self.cache_scope == "static":
+            raise ValueError("static cache_scope is only valid for system contributions")
 
 
 @dataclass(frozen=True, slots=True)

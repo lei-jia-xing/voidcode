@@ -232,6 +232,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                         model_name=model_name,
                         reasoning_effort=reasoning_effort,
                         abort_signal=effective_abort,
+                        metadata={"session_id": execution.session.session_id},
                         max_output_tokens=fitted_max_output,
                     )
 

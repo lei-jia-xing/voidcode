@@ -13,6 +13,9 @@ from typing import Literal, Protocol, runtime_checkable
 
 from .json_values import own_json_object
 from .services.common import (
+    ContributionCacheScope as ContributionCacheScope,
+)
+from .services.common import (
     ProviderEffortLevel as ProviderEffortLevel,
 )
 from .services.common import (
@@ -110,6 +113,7 @@ class ProviderMessage:
     reasoning: str | None = None
     metadata: Mapping[str, object] = field(default_factory=dict)
     images: tuple[ImageAttachment, ...] = ()
+    cache_scope: ContributionCacheScope | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.tool_calls, tuple):
@@ -122,6 +126,8 @@ class ProviderMessage:
         for img in self.images:
             if not isinstance(img, ImageAttachment):
                 raise ValueError(f"expected ImageAttachment, got {type(img).__name__}")
+        if self.cache_scope is not None and self.cache_scope not in ("static", "dynamic"):
+            raise ValueError("message cache_scope must be 'static', 'dynamic', or None")
 
 
 @dataclass(frozen=True, slots=True)

@@ -76,7 +76,7 @@
 - [x] **推进 Storage Schema v7（无历史版本兼容负担，统一收口主对话 `/plan` 底座与索引）。**
   - 扩展 `session_overlays` 支持可选 `model_override` 与 `reasoning_effort_override`；`TurnDriver` 按 `子会话 birth.model > 活跃 owner overlay 覆写 > 当前生效配置` 确定性解析模型与推理强度，并在写入及分派前严格校验目标 `provider/model` 存在于已接纳配置与注册表（失效即显式报错，不静默降级）。
   - 为 `sessions` 表增加 `(workspace, updated_at)` 索引（`sessions_workspace_updated_idx`），并用单次/批量 SQL 投影（`session_metas`）取代 `session_meta` 的 `1 + 2N` N+1 查询。
-- [ ] **修复 Prompt Cache 前缀失效链路，补齐 OpenAI / Google 适配器缺口。**
+- [x] **修复 Prompt Cache 前缀失效链路，补齐 OpenAI / Google 适配器缺口。**
   - 重构 `ContextProjector.messages` 与 `anthropic_native.py` / `openai_responses.py` / `openai_native.py` 的系统块拼接逻辑：保持基础系统指令前缀字节稳定，禁止将每轮可变插件上下文（如规则 `touched_paths`、`goal`/`todo`/`mcp` 状态、`Tool Guidance` 与 `/plan` 动态引导）提升至顶层 `system`/`instructions` 前缀之前。
   - 在 `openai_native.py` 接入 `prompt_cache_key`；在 `google_native.py` 接入 `write_provider_trace`。
 - [x] **消除长会话投影热点，建立 $0 成本离线性能压测基准。**

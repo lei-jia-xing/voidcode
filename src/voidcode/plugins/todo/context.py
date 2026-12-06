@@ -20,7 +20,7 @@ def todo_context(context: ToolContext, services: PluginServices) -> ContextContr
     _ = context
     state, _ = _store(services).load()
     contribution = render_phases(state.phases, format="provider")
-    return None if contribution is None else ContextContribution(content=contribution)
+    return None if contribution is None else ContextContribution(content=contribution, cache_scope="dynamic")
 
 
 def prepare_todo_deactivation(

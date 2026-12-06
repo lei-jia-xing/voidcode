@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Final, Literal
 
+#: Cache-placement tier for prompt system context and neutral provider messages.
+type ContributionCacheScope = Literal["static", "dynamic"]
+
 #: The canonical reasoning ladder. ``off`` is a request state, not a ladder member.
 type ProviderEffortLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
 #: ``none`` is accepted at ingress as an alias for ``off``; an integer is a token budget.

@@ -355,7 +355,10 @@ class AnthropicMessagesProvider:
 
         for message in request.messages:
             if message.role == "system":
-                if message.content:
+                if message.cache_scope == "dynamic":
+                    if message.content:
+                        append_message("user", {"type": "text", "text": message.content})
+                elif message.content:
                     system_parts.append(message.content)
                 continue
             if message.role == "assistant":

@@ -44,8 +44,10 @@ from .openai_wire import (
     api_error_payload,
     map_openai_exception,
     parse_chat_response,
+    session_id,
 )
 from .provider_config import openai_wire_default_base_url
+from .trace import write_provider_trace
 
 
 class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
@@ -304,8 +306,24 @@ class OpenAIChatCompletionsProvider:
             if response_payload.get("error") is not None or response_payload.get("type") == "error":
                 raise TransportError(response_payload)
             if self._uses_responses_api():
-                return parse_responses_response(response_payload, request, provider_name=provider_name, model_name=model_name)
-            return parse_chat_response(response_payload, request, provider_name=provider_name, model_name=model_name)
+                turn_result = parse_responses_response(response_payload, request, provider_name=provider_name, model_name=model_name)
+                transport_kind = "openai_responses"
+            else:
+                turn_result = parse_chat_response(response_payload, request, provider_name=provider_name, model_name=model_name)
+                transport_kind = "openai_chat"
+            write_provider_trace(
+                request=payload,
+                response=response_payload,
+                metadata={
+                    "session_id": session_id(request) or None,
+                    "provider": provider_name,
+                    "model": request.model_name,
+                    "attempt": request.attempt,
+                    "stream": False,
+                    "transport": transport_kind,
+                },
+            )
+            return turn_result
         except Exception as exc:
             raise map_openai_exception(exc, provider_name=provider_name, model_name=model_name, source="api") from exc
 

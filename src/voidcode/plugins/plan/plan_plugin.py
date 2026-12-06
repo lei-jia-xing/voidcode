@@ -106,4 +106,4 @@ class PlanStatusCommand(PydanticCommand[NoArguments]):
 def plan_context(context: ToolContext, services: PluginServices) -> ContextContribution | None:
     """Contribute the plan instruction while this owner's overlay is active."""
     _ = context
-    return ContextContribution(content=PLAN_MODE_INSTRUCTION) if services.overlay_active() else None
+    return ContextContribution(content=PLAN_MODE_INSTRUCTION, cache_scope="dynamic") if services.overlay_active() else None

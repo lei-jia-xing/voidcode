@@ -241,6 +241,9 @@ def build_payload(
         payload["extra_headers"] = extra_headers
     if stream:
         payload["stream_options"] = {"include_usage": True}
+    sid = session_id(request)
+    if provider_name == "openai" and sid:
+        payload["prompt_cache_key"] = sid
     return payload
 
 

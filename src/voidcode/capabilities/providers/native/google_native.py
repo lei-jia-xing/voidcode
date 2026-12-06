@@ -48,6 +48,7 @@ from .reasoning_effort import (
     normalize_reasoning_effort,
 )
 from .thinking_rules import thinking_rule_for
+from .trace import write_provider_trace
 
 # Gemini thinking is configured through ``types.ThinkingConfig``. The installed
 # SDK types document their own conventions: ``thinking_budget`` accepts ``0``
@@ -299,7 +300,10 @@ class GoogleGenAIProvider:
         while index < len(messages):
             message = messages[index]
             if message.role == "system":
-                if message.content:
+                if message.cache_scope == "dynamic":
+                    if message.content:
+                        contents.append({"role": "user", "parts": [{"text": message.content}]})
+                elif message.content:
                     system.append(message.content)
                 index += 1
                 continue
@@ -529,10 +533,11 @@ class GoogleGenAIProvider:
         model_name = request.model_name or "unknown"
         try:
             system, contents = self._contents(request)
+            config = self._config(request, system)
             response = self._client(provider_name=provider_name, model_name=model_name).models.generate_content(
                 model=model_name,
                 contents=contents,
-                config=self._config(request, system),
+                config=config,
             )
             candidates = getattr(response, "candidates", None)
             if not isinstance(candidates, list) or not candidates:
@@ -570,6 +575,11 @@ class GoogleGenAIProvider:
             metadata = self._signed_parts_metadata(parts)
             if finish == "unknown" and finish_reason_reported:
                 metadata["finish_reason_raw"] = str(getattr(raw_finish, "name", raw_finish))
+            write_provider_trace(
+                request=_google_trace_request(model_name=model_name, system=system, contents=contents, config=config),
+                response=_google_trace_response(response),
+                metadata=_google_trace_metadata(request=request, provider_name=provider_name, stream=False),
+            )
             return ProviderTurnResult(
                 tool_calls=tuple(tool_calls),
                 output="".join(text_parts),
@@ -629,13 +639,14 @@ class GoogleGenAIProvider:
             return
         try:
             system, contents = self._contents(request)
+            config = self._config(request, system)
             latest_usage: ProviderTokenUsage | None = None
             raw_finish: object | None = None
             saw_candidates = False
             tool_call_ordinal = 0
             parts: list[object] = []
             raw_stream = self._client(provider_name=provider_name, model_name=model_name).models.generate_content_stream(
-                model=model_name, contents=contents, config=self._config(request, system)
+                model=model_name, contents=contents, config=config
             )
             with closing(
                 iter_stream_with_timeout(
@@ -691,6 +702,11 @@ class GoogleGenAIProvider:
             if done_reason == "unknown":
                 stream_metadata["finish_reason_raw"] = raw_token
             yield ProviderStreamEvent(kind="done", done_reason=done_reason, metadata=stream_metadata or None, usage=latest_usage)
+            write_provider_trace(
+                request=_google_trace_request(model_name=model_name, system=system, contents=contents, config=config),
+                response={"native_stream": True},
+                metadata=_google_trace_metadata(request=request, provider_name=provider_name, stream=True),
+            )
         except ProviderExecutionError as exc:
             if exc.kind != "cancelled":
                 raise
@@ -698,6 +714,57 @@ class GoogleGenAIProvider:
             yield ProviderStreamEvent(kind="done", done_reason="cancelled")
         except Exception as exc:
             raise self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="stream") from exc
+
+
+def _google_trace_json(value: object) -> object:
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json", exclude_none=True)
+    if isinstance(value, list):
+        return [_google_trace_json(item) for item in value]
+    if isinstance(value, tuple):
+        return [_google_trace_json(item) for item in value]
+    if isinstance(value, Mapping):
+        return {str(k): _google_trace_json(v) for k, v in value.items()}
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return repr(value)
+
+
+def _google_trace_request(
+    *,
+    model_name: str,
+    system: str | None,
+    contents: list[dict[str, object]],
+    config: object,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "model": model_name,
+        "contents": _google_trace_json(contents),
+    }
+    if system is not None:
+        payload["system_instruction"] = system
+    payload["config"] = _google_trace_json(config)
+    return payload
+
+
+def _google_trace_response(response: object) -> object:
+    dump = getattr(response, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json", exclude_none=True)
+    return {"native_response": True}
+
+
+def _google_trace_metadata(*, request: ProviderTurnRequest, provider_name: str, stream: bool) -> dict[str, object]:
+    raw_sid = request.metadata.get("session_id")
+    return {
+        "session_id": raw_sid if isinstance(raw_sid, str) and raw_sid else None,
+        "provider": provider_name,
+        "model": request.model_name,
+        "attempt": request.attempt,
+        "stream": stream,
+        "transport": "google_genai",
+    }
 
 
 __all__ = ["GoogleGenAIProvider"]

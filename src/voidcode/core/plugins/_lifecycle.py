@@ -250,7 +250,15 @@ class PluginLifecycle(PluginFacts):
             finally:
                 self._revoke_lease(lease)
             if isinstance(contribution, ContextContribution):
-                contributions.append({"type": "text", "content": contribution.content, "owner": plugin_id, "role": contribution.role})
+                contributions.append(
+                    {
+                        "type": "text",
+                        "content": contribution.content,
+                        "owner": plugin_id,
+                        "role": contribution.role,
+                        "cache_scope": contribution.cache_scope,
+                    }
+                )
         return tuple(contributions)
 
     def _forget_module(self, name: str) -> None:

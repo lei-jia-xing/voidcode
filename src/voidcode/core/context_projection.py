@@ -103,6 +103,30 @@ class ContextProjector:
         tool_schema_characters: int = 0,
     ) -> tuple[ProviderMessage, ...]:
         messages: list[ProviderMessage] = []
+        static_contributions: list[ProviderMessage] = []
+        dynamic_contributions: list[ProviderMessage] = []
+        if not allow_pending:
+            with self._host.dispatch("context") as snapshot:
+                contributions = snapshot.plugin_runtime.contribute_context(
+                    execution.session.session_id,
+                    run_id=execution.run_id,
+                    logical_turn=execution.cursor.logical_turn,
+                )
+                for c in contributions:
+                    if c.get("type") != "text":
+                        continue
+                    owner = str(c.get("owner", "plugin"))
+                    content = str(c.get("content", ""))
+                    scope = c.get("cache_scope")
+                    if c.get("role") == "user":
+                        # Declarative role: verbatim, never re-wrapped as core system prose.
+                        dynamic_contributions.append(ProviderMessage("user", content, cache_scope="dynamic"))
+                    elif scope == "static":
+                        static_contributions.append(ProviderMessage("system", f"[{owner} context]\n{content}", cache_scope="static"))
+                    else:
+                        dynamic_contributions.append(ProviderMessage("system", f"[{owner} context]\n{content}", cache_scope="dynamic"))
+        messages.extend(static_contributions)
+
         pending_calls: tuple[ToolCall, ...] = ()
         pending_index = 0
         batch_start = 0
@@ -121,6 +145,7 @@ class ContextProjector:
                     "system",
                     f"[window summary by {projection.owner}; {projection.covered_to_sequence} covered events "
                     f"({projection.covered_bytes} bytes -> {projection.dropped_bytes} dropped)]\n{projection.replacement}",
+                    cache_scope="static",
                 )
             )
         for event in execution.events:
@@ -147,7 +172,7 @@ class ContextProjector:
                     imgs = tuple(ImageAttachment.from_payload(item) for item in raw_images) if isinstance(raw_images, (list, tuple)) else ()
                     messages.append(ProviderMessage("user", text if isinstance(text, str) else payload_str, images=imgs))
                 else:
-                    messages.append(ProviderMessage("system", f"[Durable continuation from {event.source}]\n{payload_str}"))
+                    messages.append(ProviderMessage("system", f"[Durable continuation from {event.source}]\n{payload_str}", cache_scope="dynamic"))
             elif event.event_type == EventType.WAKEUP_FIRED:
                 if pending_calls:
                     raise ValueError("wakeup crossed an unfinished native batch")
@@ -159,7 +184,7 @@ class ContextProjector:
                     messages.append(ProviderMessage("user", text if isinstance(text, str) else payload_str))
                 else:
                     owner_label = str(event.payload.get("owner", event.source))
-                    messages.append(ProviderMessage("system", f"[Durable wakeup from {owner_label}]\n{payload_str}"))
+                    messages.append(ProviderMessage("system", f"[Durable wakeup from {owner_label}]\n{payload_str}", cache_scope="dynamic"))
             elif event.event_type == EventType.MODEL_TURN:
                 if pending_calls:
                     raise ValueError("provider turn crossed an unfinished native batch")
@@ -234,32 +259,15 @@ class ContextProjector:
         elif execution.cursor.batch_sequence is not None or execution.cursor.next_call != 0:
             raise ValueError("checkpoint references an already completed batch")
 
-        # Contributed context from plugins only when not allow_pending. A context
-        # failure is never suppressed or re-wrapped here: the drive boundary
-        # finishes the run failed before any provider charge.
+        # Contributed dynamic context, activation note, and ephemeral steering sit at the tail
+        # after conversation history so static prefixes stay cache-stable across turns.
         if not allow_pending:
-            with self._host.dispatch("context") as snapshot:
-                contributions = snapshot.plugin_runtime.contribute_context(
-                    execution.session.session_id,
-                    run_id=execution.run_id,
-                    logical_turn=execution.cursor.logical_turn,
-                )
-                for c in contributions:
-                    if c.get("type") != "text":
-                        continue
-                    owner = str(c.get("owner", "plugin"))
-                    content = str(c.get("content", ""))
-                    if c.get("role") == "user":
-                        # Declarative role: verbatim, never re-wrapped as core system prose.
-                        messages.append(ProviderMessage("user", content))
-                    else:
-                        messages.append(ProviderMessage("system", f"[{owner} context]\n{content}"))
-
+            messages.extend(dynamic_contributions)
             activation_note = self._activation_outcome_note(execution)
             if activation_note is not None:
-                messages.append(ProviderMessage("system", activation_note))
+                messages.append(ProviderMessage("system", activation_note, cache_scope="dynamic"))
             if execution.ephemeral_steering:
-                messages.append(ProviderMessage("system", "[Tool Guidance]\n" + "\n".join(execution.ephemeral_steering)))
+                messages.append(ProviderMessage("system", "[Tool Guidance]\n" + "\n".join(execution.ephemeral_steering), cache_scope="dynamic"))
                 execution.ephemeral_steering.clear()
 
         if model is not None and not allow_pending:

@@ -138,12 +138,18 @@ def build_responses_input(
     original_to_provider, _ = tool_name_maps(request)
     previous = _previous_response(request)
     start_index, previous_response_id = (previous[0] + 1, previous[1]) if previous is not None else (0, None)
-    instructions = "\n\n".join(message.content for message in request.messages if message.role == "system" and message.content is not None)
+    instructions = "\n\n".join(
+        message.content
+        for message in request.messages
+        if message.role == "system" and message.cache_scope != "dynamic" and message.content is not None
+    )
     input_items: list[Mapping[str, object]] = []
     emitted_images: set[tuple[str, str]] = set()
 
     for message in request.messages[start_index:]:
         if message.role == "system":
+            if message.cache_scope == "dynamic" and message.content:
+                input_items.append({"role": "developer", "content": message.content})
             continue
         if message.role == "user":
             if message.images:
@@ -246,6 +252,9 @@ def build_responses_payload(
         payload["instructions"] = instructions
     if previous_response_id is not None:
         payload["previous_response_id"] = previous_response_id
+    sid = session_id(request)
+    if provider_name == "openai" and sid:
+        payload["prompt_cache_key"] = sid
     if request.available_tools and (metadata is None or metadata.supports_tools is not False):
         original_to_provider, _ = tool_name_maps(request)
         is_moonshot = provider_name == "moonshot" or (bool(model_name) and is_kimi_family_model(model_name))
