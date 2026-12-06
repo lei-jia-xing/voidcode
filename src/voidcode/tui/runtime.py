@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 
 from . import catalog, events, operations
 from .event_pump import drain_events
@@ -36,6 +38,12 @@ _INPUT_RETRY_SECONDS = 0.01
 _INPUT_READ_SLICE_SECONDS = 0.05
 #: Idle queue-block ceiling.
 _MAX_IDLE_BLOCK_SECONDS = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Deadline:
+    at: float
+    fire: Callable[[], bool]
 
 
 class RuntimeActions:
@@ -174,78 +182,76 @@ class RuntimeActions:
     def _animations_live(self: CoreTuiApp) -> bool:
         return bool(self._run_active or self._stream_dispatch is not None or self._active_tools)
 
-    def _live_refresh_target_valid(self: CoreTuiApp, live: events.LiveInput) -> bool:
+    def _live_input_gate(self: CoreTuiApp) -> Literal["armed", "paused", "stale", "off"]:
+        live = self._live_input
+        if live is None or self._live_refresh_at <= 0.0:
+            return "off"
         if self.pending_approval is not None:
-            return False
+            return "paused"
         overlay = self.active_overlay
         if not isinstance(overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
-            return False
-        return overlay.revision_id == live.revision
+            return "paused"
+        return "armed" if overlay.revision_id == live.revision else "stale"
 
     def _live_refresh_armed(self: CoreTuiApp) -> bool:
-        """Whether a live refresh would fire now apart from its deadline (mirror of _poll_live_input's gates)."""
-        live = self._live_input
-        return live is not None and self._live_refresh_at > 0.0 and self._live_refresh_target_valid(live)
+        """Whether a live refresh would fire now apart from its deadline."""
+        return self._live_input_gate() == "armed"
+
+    def _fire_live_input_due(self: CoreTuiApp) -> bool:
+        self._poll_live_input()
+        return False
+
+    def _fire_live_views_due(self: CoreTuiApp) -> bool:
+        self._poll_live_views()
+        return False
+
+    def _expire_quit_arm(self: CoreTuiApp) -> bool:
+        self._quit_armed_at = float("-inf")
+        return True
+
+    def _scheduled_deadlines(self: CoreTuiApp, *, include_stale: bool) -> tuple[_Deadline, ...]:
+        deadlines: list[_Deadline] = []
+        if self._escape_flush_at:
+            deadlines.append(_Deadline(self._escape_flush_at, lambda: self._handle_input_bytes(b"")))
+        gate = self._live_input_gate()
+        if gate == "armed" or (include_stale and gate == "stale"):
+            deadlines.append(_Deadline(self._live_refresh_at, self._fire_live_input_due))
+        if self._live_views_armed():
+            deadlines.append(_Deadline(self._live_views_refresh_at, self._fire_live_views_due))
+        if self._artifact_ack_deadline is not None:
+            deadlines.append(_Deadline(self._artifact_ack_deadline[2], lambda: True))
+        if self._quit_armed_at != float("-inf"):
+            deadlines.append(_Deadline(self._quit_armed_at + QUIT_ARM_SECONDS, self._expire_quit_arm))
+        return tuple(deadlines)
 
     def _idle_timeout(self: CoreTuiApp) -> float:
         """Seconds until the next timer fire; fully idle parks on the liveness snooze."""
         now = time.monotonic()
-        best: float | None = None
-
-        def consider(at: float) -> None:
-            nonlocal best
-            wait = max(0.0, at - now)
-            best = wait if best is None else min(best, wait)
-
-        if self._escape_flush_at:
-            consider(self._escape_flush_at)
-        if self._live_refresh_armed():
-            consider(self._live_refresh_at)
-        if self._live_views_armed():
-            consider(self._live_views_refresh_at)
-        if self._artifact_ack_deadline is not None:
-            consider(self._artifact_ack_deadline[2])
-        if self._quit_armed_at != float("-inf"):
-            consider(self._quit_armed_at + QUIT_ARM_SECONDS)
+        waits = [max(0.0, d.at - now) for d in self._scheduled_deadlines(include_stale=False)]
         if self._animations_live():
-            consider(now + _SPINNER_TICK_SECONDS)
+            waits.append(_SPINNER_TICK_SECONDS)
         # Fully idle: a long liveness snooze, not a spin. Real events, input,
         # and the shutdown wake return from queue.get immediately; renders
         # still happen only on drained frames, fired timers, or animations.
-        return min(best, _MAX_IDLE_BLOCK_SECONDS) if best is not None else _MAX_IDLE_BLOCK_SECONDS
+        return min(min(waits), _MAX_IDLE_BLOCK_SECONDS) if waits else _MAX_IDLE_BLOCK_SECONDS
 
     def _fire_due_timers(self: CoreTuiApp) -> bool:
         """Run due timer actions; returns True when visible state may have changed."""
         now = time.monotonic()
-        fired = False
-        self._poll_live_input()
-        self._poll_live_views()
-        if self._handle_input_bytes(b""):
-            fired = True
-        if self.terminal.resize_pending():
-            # A native resize arrived mid-park: force the render that consumes it.
-            fired = True
-        if self._quit_armed_at != float("-inf") and now >= self._quit_armed_at + QUIT_ARM_SECONDS:
-            self._quit_armed_at = float("-inf")
-            fired = True
-        deadline = self._artifact_ack_deadline
-        if deadline is not None and now >= deadline[2]:
-            fired = True
+        fired = self.terminal.resize_pending()
+        for deadline in self._scheduled_deadlines(include_stale=True):
+            if now >= deadline.at and deadline.fire():
+                fired = True
         return fired
 
     def _poll_live_input(self: CoreTuiApp) -> None:
         """Fire one live refresh when its deadline passes and the view still owns focus."""
-        live = self._live_input
-        if live is None or self._live_refresh_at <= 0.0:
+        gate = self._live_input_gate()
+        if gate in ("off", "paused"):
             return
         if time.monotonic() < self._live_refresh_at:
             return
-        if self.pending_approval is not None:
-            return  # gate owns focus: pause, keep the deadline so resume fires at once
-        overlay = self.active_overlay
-        if not isinstance(overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
-            return
-        if overlay.revision_id != live.revision:
+        if gate == "stale":
             self._live_input = None
             self._live_refresh_at = 0.0
             return

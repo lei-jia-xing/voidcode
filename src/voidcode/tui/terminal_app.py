@@ -6,6 +6,7 @@ import logging
 import queue
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +29,7 @@ from . import catalog, events
 from .artifact_actions import ArtifactActions
 from .artifact_viewer import (
     ArtifactSource,
+    InteractiveArtifactViewer,
 )
 from .attachments import (
     PendingAttachments,
@@ -42,16 +44,26 @@ from .input_catalog import InputCatalog
 from .keys import KeyDecoder
 from .overlay_actions import OverlayActions
 from .overlays import OverlayStack
-from .rendering import ActiveToolProgress, render_frame
+from .rendering import (
+    QUIT_ARM_SECONDS,
+    ActiveToolProgress,
+    BorderStatusSnapshot,
+    ComposerSnapshot,
+    FrameSnapshot,
+    LiveToolSnapshot,
+    render_frame,
+)
 from .runtime import RuntimeActions
 from .session_actions import SessionActions
 from .session_follower import SessionFollower
+from .statusline import StatuslineSnapshot
 from .stream_actions import StreamActions
-from .styles import Styles
+from .styles import SPINNER_FRAMES, Styles
 from .term import Terminal
 from .themes import resolve_theme
 from .views import (
     InteractiveApproval,
+    InteractiveConfirmation,
 )
 from .work import WorkGroup
 
@@ -346,6 +358,76 @@ class CoreTuiApp(
         return self._input_catalog
 
     _path_request = staticmethod(CompletionController.path_request)
+
+    def statusline_snapshot(self) -> StatuslineSnapshot:
+        """Build a frozen statusline snapshot from current app state."""
+        return StatuslineSnapshot(
+            chrome=self.chrome,
+            upgrade=self.upgrade,
+            client=self.client,
+            session_id=self.session_id,
+            show_session=self.show_session,
+            catalog_revision=self.catalog_revision,
+            latest_input_tokens=self.latest_input_tokens,
+            cumulative_input_tokens=self.cumulative_input_tokens,
+            cumulative_output_tokens=self.cumulative_output_tokens,
+            run_active=self._run_active,
+            gate_open=self.pending_approval is not None or isinstance(self.active_overlay, InteractiveConfirmation),
+            shell_input=self.composer.value.startswith("!"),
+            live_views=self._live_views,
+            custom_configured=self._has_custom_statusline,
+        )
+
+    def border_status_snapshot(self, *, now: float | None = None) -> BorderStatusSnapshot:
+        """Build a frozen border-status snapshot without mutating animation ticks."""
+        stamp = time.monotonic() if now is None else now
+        elapsed = max(0.0, stamp - self._run_started_at) if self._run_started_at is not None else None
+        return BorderStatusSnapshot(
+            run_active=self._run_active,
+            cancel_pending=self._cancel_pending,
+            spinner_tick=self._spinner_tick,
+            active_tool_names=tuple(tool.tool_name for tool in self._active_tools.values()),
+            elapsed_seconds=elapsed,
+        )
+
+    def begin_render_frame(self, *, width: int, now: float | None = None) -> FrameSnapshot:
+        """Advance frame-bound timers/ticks and freeze the state required to paint one frame."""
+        stamp = time.monotonic() if now is None else now
+        if self._run_active or self._stream_dispatch is not None:
+            self._spinner_tick += 1
+        viewer = self.active_overlay
+        if isinstance(viewer, InteractiveArtifactViewer):
+            deadline = self._artifact_ack_deadline
+            if (
+                deadline is not None
+                and deadline[:2] == (viewer.identity, viewer.source.sha256)
+                and viewer.image_status == "transferring"
+                and stamp >= deadline[2]
+            ):
+                viewer.fail_image(viewer.source.sha256, "Kitty upload acknowledgement timed out; no terminal image success was observed.")
+                self._artifact_ack_deadline = None
+        composer_snap: ComposerSnapshot | None = None
+        if self.pending_approval is None and viewer is None:
+            self._update_input_feedback()
+            tools = tuple(LiveToolSnapshot.from_progress(tool, now=stamp) for tool in self._active_tools.values())
+            spinner = SPINNER_FRAMES[self._spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
+            stream_rows = tuple(self._live_stream_rows(width)) if not tools else ()
+            composer_snap = ComposerSnapshot(
+                queued_followups=self._queued_followups,
+                pending_images=self._pending_images.items,
+                attachment_path=self._attachment_path,
+                active_tools=tools,
+                live_views=self._live_views,
+                stream_rows=stream_rows,
+                has_stream_dispatch=self._stream_dispatch is not None,
+                spinner=spinner,
+            )
+        return FrameSnapshot(
+            statusline=self.statusline_snapshot(),
+            border=self.border_status_snapshot(now=stamp),
+            quit_hint_active=(stamp - self._quit_armed_at) < QUIT_ARM_SECONDS,
+            composer=composer_snap,
+        )
 
     def _render_frame(self) -> None:
         render_frame(self)

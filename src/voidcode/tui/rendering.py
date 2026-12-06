@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -127,6 +126,41 @@ class LiveToolSnapshot:
             icon=tool.icon,
             tail=tuple(tool.visible_tail(len(tool.lines) + 1)),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class BorderStatusSnapshot:
+    """Frozen activity state for rendering the border/composer running label."""
+
+    run_active: bool
+    cancel_pending: bool
+    spinner_tick: int
+    active_tool_names: tuple[str, ...]
+    elapsed_seconds: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerSnapshot:
+    """Frozen composer/live-region inputs captured by the app before layout."""
+
+    queued_followups: tuple[QueuedFollowup, ...]
+    pending_images: tuple[PendingImage, ...]
+    attachment_path: str | None
+    active_tools: tuple[LiveToolSnapshot, ...]
+    live_views: tuple[PluginViewDescriptor, ...]
+    stream_rows: tuple[str, ...]
+    has_stream_dispatch: bool
+    spinner: str
+
+
+@dataclass(frozen=True, slots=True)
+class FrameSnapshot:
+    """Frozen per-frame view state supplied by the app to pure frame rendering."""
+
+    statusline: StatuslineSnapshot
+    border: BorderStatusSnapshot
+    quit_hint_active: bool
+    composer: ComposerSnapshot | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,48 +467,38 @@ def live_view_rows(
     return rows[:max_rows]
 
 
-def footer_context(app: CoreTuiApp, width: int) -> str:
+def footer_context(source: CoreTuiApp | StatuslineSnapshot, width: int) -> str:
     """Statusline context row from health DTO, turn usage, and active chrome preset."""
-    snap = StatuslineSnapshot(
-        chrome=app.chrome,
-        upgrade=app.upgrade,
-        client=app.client,
-        session_id=app.session_id,
-        show_session=app.show_session,
-        catalog_revision=app.catalog_revision,
-        latest_input_tokens=app.latest_input_tokens,
-        cumulative_input_tokens=app.cumulative_input_tokens,
-        cumulative_output_tokens=app.cumulative_output_tokens,
-        run_active=app._run_active,
-        gate_open=app.pending_approval is not None or isinstance(app.active_overlay, InteractiveConfirmation),
-        shell_input=app.composer.value.startswith("!"),
-        live_views=app._live_views,
-        custom_configured=app._has_custom_statusline,
-    )
-    return render_statusline_row(snap, width=width, styles=app.styles)
+    snap = source if isinstance(source, StatuslineSnapshot) else source.statusline_snapshot()
+    styles = source.styles if not isinstance(source, StatuslineSnapshot) else Styles()
+    return render_statusline_row(snap, width=width, styles=styles)
 
 
-def border_status(app: CoreTuiApp) -> str:
-    """`<spinner> working/running` with elapsed time and active tool names; idle borders stay clean."""
-    if not app._run_active and not app._active_tools:
+def _render_border_status(snap: BorderStatusSnapshot) -> str:
+    if not snap.run_active and not snap.active_tool_names:
         return ""
-    spinner = SPINNER_FRAMES[app._spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
+    spinner = SPINNER_FRAMES[snap.spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
     parts: list[str] = []
-    if app._active_tools:
-        names = [tool.tool_name for tool in app._active_tools.values()]
-        shown = ", ".join(names[:3])
-        if len(names) > 3:
-            shown = f"{shown} +{len(names) - 3}"
-        verb = "cancelling" if app._cancel_pending else "running"
+    if snap.active_tool_names:
+        shown = ", ".join(snap.active_tool_names[:3])
+        if len(snap.active_tool_names) > 3:
+            shown = f"{shown} +{len(snap.active_tool_names) - 3}"
+        verb = "cancelling" if snap.cancel_pending else "running"
         parts.append(f"{verb} {shown}")
     else:
-        parts.append("cancelling" if app._cancel_pending else "working")
-    if app._run_started_at is not None:
-        parts.append(_format_elapsed(time.monotonic() - app._run_started_at))
-    if not app._cancel_pending:
+        parts.append("cancelling" if snap.cancel_pending else "working")
+    if snap.elapsed_seconds is not None:
+        parts.append(_format_elapsed(snap.elapsed_seconds))
+    if not snap.cancel_pending:
         parts.append("Esc to interrupt")
     label = " · ".join(parts)
     return f"{spinner} {label}" if spinner else label
+
+
+def border_status(source: CoreTuiApp | BorderStatusSnapshot) -> str:
+    """`<spinner> working/running` with elapsed time and active tool names; idle borders stay clean."""
+    snap = source if isinstance(source, BorderStatusSnapshot) else source.border_status_snapshot()
+    return _render_border_status(snap)
 
 
 def render_frame(app: CoreTuiApp) -> None:
@@ -482,13 +506,12 @@ def render_frame(app: CoreTuiApp) -> None:
     # when the terminal's autowrap state is unknown the writer reserves the
     # last cell, and a row laid out to the physical width would lose its tail.
     width = app.terminal.content_width
-    if app._run_active or app._stream_dispatch is not None:
-        app._spinner_tick += 1
-    context = footer_context(app, width)
+    snap = app.begin_render_frame(width=width)
+    context = render_statusline_row(snap.statusline, width=width, styles=app.styles)
     context_row = (context,) if context else ()
     notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
     notice_rows = tuple(wrap_row(notice, width)) if notice else ()
-    quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if time.monotonic() - app._quit_armed_at < QUIT_ARM_SECONDS else ""
+    quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if snap.quit_hint_active else ""
     footer_rows = tuple(row for row in (*context_row, *notice_rows, quit_hint) if row)
     panel_box = app.chrome.rich_box
     if app.pending_approval is not None:
@@ -516,22 +539,13 @@ def render_frame(app: CoreTuiApp) -> None:
         else:
             overlay_rows = overlay.render_rows(width, app.styles)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*overlay_rows, *footer_rows), cursor=None))
-    else:
-        _render_composer(app, width, footer_rows)
+    elif snap.composer is not None:
+        _render_composer(app, width, footer_rows, snap)
 
 
 def _render_artifact_viewer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...]) -> None:
     viewer = app.active_overlay
     assert isinstance(viewer, InteractiveArtifactViewer)
-    deadline = app._artifact_ack_deadline
-    if (
-        deadline is not None
-        and deadline[:2] == (viewer.identity, viewer.source.sha256)
-        and viewer.image_status == "transferring"
-        and time.monotonic() >= deadline[2]
-    ):
-        viewer.fail_image(viewer.source.sha256, "Kitty upload acknowledgement timed out; no terminal image success was observed.")
-        app._artifact_ack_deadline = None
     available = max(1, app.terminal.height - len(footer_rows))
     rows = viewer.render_rows(width, app.styles, max_rows=available)
     placement_id = app.terminal.kitty_placement_id(viewer.source.sha256)
@@ -548,38 +562,40 @@ def _render_artifact_viewer(app: CoreTuiApp, width: int, footer_rows: tuple[str,
     app.terminal.paint_frame(TuiFrame(chrome_rows=(*rows, *footer_rows), image=placement))
 
 
-def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...]) -> None:
+def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...], snap: FrameSnapshot) -> None:
+    composer_snap = snap.composer
+    if composer_snap is None:
+        return
     app.composer.set_width(width)
     height = app.terminal.height
     available = max(1, height - len(footer_rows))
     in_composer = app.chrome.status_in_composer
-    app.composer.set_max_height(app.composer.input_height(available, status_visible=in_composer and app._run_active))
+    app.composer.set_max_height(app.composer.input_height(available, status_visible=in_composer and snap.border.run_active))
 
-    app._update_input_feedback()
-    status = border_status(app)
+    status = _render_border_status(snap.border)
     composer_rows = app.composer.render(status if in_composer else "", border_status=status)
     cursor = app.composer.cursor_position
     popup = list(app.composer.completion_rows(max_rows=max(1, min(6, available - len(composer_rows)))))
-    queued = queued_followup_rows(app._queued_followups, width=width, styles=app.styles) if available > len(composer_rows) else []
-    pending = pending_attachment_rows(app._pending_images.items, width=width, styles=app.styles)
-    path_rows = attachment_path_rows(app._attachment_path, width=width, styles=app.styles) if app._attachment_path is not None else []
+    queued = queued_followup_rows(composer_snap.queued_followups, width=width, styles=app.styles) if available > len(composer_rows) else []
+    pending = pending_attachment_rows(composer_snap.pending_images, width=width, styles=app.styles)
+    path_rows = (
+        attachment_path_rows(composer_snap.attachment_path, width=width, styles=app.styles) if composer_snap.attachment_path is not None else []
+    )
     remaining_live = max(0, available - len(composer_rows) - len(popup) - len(queued) - len(pending) - len(path_rows))
-    now = time.monotonic()
-    spinner = SPINNER_FRAMES[app._spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
-    tools = tuple(LiveToolSnapshot.from_progress(tool, now=now) for tool in app._active_tools.values())
+    tools = composer_snap.active_tools
     region = LiveRegion(
         remaining=remaining_live,
-        views=app._live_views,
+        views=composer_snap.live_views,
         tools=tools,
-        stream_rows=tuple(app._live_stream_rows(width)) if not tools and remaining_live > 0 else (),
-        has_stream_dispatch=app._stream_dispatch is not None,
-        spinner=spinner,
+        stream_rows=composer_snap.stream_rows if not tools and remaining_live > 0 else (),
+        has_stream_dispatch=composer_snap.has_stream_dispatch,
+        spinner=composer_snap.spinner,
         key_resolver=app.effective_shortcut_for,
     )
     combined_live = list(layout_live_region(region, width=width, styles=app.styles))
-    if app._attachment_path is not None:
+    if composer_snap.attachment_path is not None:
         row = len(combined_live) + len(popup) + len(queued) + len(pending)
-        cursor = (row, attachment_path_cursor(app._attachment_path, width))
+        cursor = (row, attachment_path_cursor(composer_snap.attachment_path, width))
     elif cursor is not None and (combined_live or popup or queued or pending):
         row, column = cursor
         cursor = (row + len(combined_live) + len(popup) + len(queued) + len(pending), column)

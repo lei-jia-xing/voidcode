@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.tools import (
     ToolResult,
 )
@@ -33,42 +31,18 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 
-def _valid_token_count(value: object) -> int | None:
-    return value if type(value) is int else None
-
-
 class StreamActions:
     def _record_user_prompt_history(self: CoreTuiApp, prompt: str) -> None:
         self.composer._push_history(prompt)
 
-    def _record_model_turn(self: CoreTuiApp, payload: Mapping[str, object], entry_content: object = None) -> None:
-        usage: object = entry_content.usage if isinstance(entry_content, ProviderTurnResult) else None
-        if usage is None:
-            raw_result = payload.get("result")
-            if isinstance(raw_result, ProviderTurnResult):
-                usage = raw_result.usage
-            elif isinstance(raw_result, Mapping):
-                usage = raw_result.get("usage")
-        if usage is None:
-            usage = payload.get("usage")
-
-        if isinstance(usage, ProviderTokenUsage):
-            in_tok = _valid_token_count(usage.input_tokens)
-            out_tok = _valid_token_count(usage.output_tokens)
-        elif isinstance(usage, Mapping):
-            in_tok = _valid_token_count(usage.get("input_tokens"))
-            out_tok = _valid_token_count(usage.get("output_tokens"))
-        else:
-            in_tok = None
-            out_tok = None
-
-        if in_tok is not None:
-            self.latest_input_tokens = in_tok
-            self.cumulative_input_tokens += in_tok
+    def _record_model_turn(self: CoreTuiApp, input_tokens: int | None, output_tokens: int | None) -> None:
+        if input_tokens is not None:
+            self.latest_input_tokens = input_tokens
+            self.cumulative_input_tokens += input_tokens
         else:
             self.latest_input_tokens = None
-        if out_tok is not None:
-            self.cumulative_output_tokens += out_tok
+        if output_tokens is not None:
+            self.cumulative_output_tokens += output_tokens
 
     def _record_tool_artifact(self: CoreTuiApp, target: TranscriptTool | ToolResult) -> None:
         if isinstance(target, TranscriptTool):
@@ -102,13 +76,12 @@ class StreamActions:
     def _render_run_notice(self: CoreTuiApp, status: str, detail: object, rows: list[str], *, stop_cause: object = None) -> None:
         rows.extend(run_notice_rows(status, detail, self.styles, stop_cause=stop_cause))
 
-    def _settle_stream(self: CoreTuiApp, payload: Mapping[str, object]) -> None:
+    def _settle_stream(self: CoreTuiApp, dispatch_id: str | None = None) -> None:
         """Drop the live buffer the committed turn replaces; the rows settle, never replay."""
-        dispatch = payload.get("dispatch_id")
-        if isinstance(dispatch, str) and dispatch:
-            self._stream_buffers.pop(dispatch, None)
-            self._stream_reasoning.pop(dispatch, None)
-            if self._stream_dispatch == dispatch:
+        if dispatch_id:
+            self._stream_buffers.pop(dispatch_id, None)
+            self._stream_reasoning.pop(dispatch_id, None)
+            if self._stream_dispatch == dispatch_id:
                 self._stream_dispatch = None
         else:
             self._stream_buffers.clear()

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.client import (
@@ -150,6 +150,59 @@ class OverlayActions:
             return
         self._resolve_approval(outcome.decision, reason=outcome.reason, grant_session_policy=outcome.grant_session_policy)
 
+    def _notify_client_failure(
+        self: CoreTuiApp,
+        exc: Exception,
+        *,
+        upgrade_label: str,
+        failure_label: str,
+        session_id: str,
+        generation: int,
+    ) -> None:
+        if isinstance(exc, CoreClientError) and exc.code == "upgrade_pending":
+            # Still armed with the same request id: no auto-resend, the
+            # user re-decides after the restart.
+            self._upgrade_pending_notice(upgrade_label, session_id=session_id, generation=generation)
+            return
+        self._queue_notice(f"{failure_label}: {exc}", tone="error", session_id=session_id, generation=generation)
+
+    def _submit_gate_resolution(
+        self: CoreTuiApp,
+        request_id: str,
+        *,
+        status_line: str,
+        thread_name: str,
+        upgrade_label: str,
+        failure_label: str,
+        call: Callable[[str, str], object],
+    ) -> None:
+        """Run one pending gate resolution off the UI thread."""
+        if request_id in self._in_flight:
+            return  # a held key while the decision is outstanding: not a second thread
+        # The gate stays mounted until the server accepts or a durable decided
+        # fact closes it: clearing early would strand the request, because
+        # applied-cursor dedup never replays the old request fact.
+        self._in_flight.add(request_id)
+        session_id, generation = self.session_id, self._generation
+        self.status_line = status_line
+
+        def worker() -> None:
+            try:
+                call(session_id, request_id)
+            except Exception as exc:
+                self._notify_client_failure(
+                    exc,
+                    upgrade_label=upgrade_label,
+                    failure_label=failure_label,
+                    session_id=session_id,
+                    generation=generation,
+                )
+                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
+                return
+            self.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
+
+        self._work.submit(thread_name, worker)
+
     def _resolve_approval(
         self: CoreTuiApp,
         decision: Literal["allow", "deny"],
@@ -164,42 +217,22 @@ class OverlayActions:
         if not request_id:
             self.status_line = "No pending approval to resolve"
             return
-        if request_id in self._in_flight:
-            return  # a held key while the decision is outstanding: not a second thread
-        # The gate stays mounted until the server accepts or a durable decided
-        # fact closes it: clearing early would strand the approval, because
-        # applied-cursor dedup never replays the old request fact.
-        self._in_flight.add(request_id)
-        session_id, generation = self.session_id, self._generation
-        self.status_line = f"Submitting approval {decision}..."
-
-        def worker() -> None:
-            try:
-                self.client.resume(
-                    session_id,
-                    ResumeSpec(
-                        approval_request_id=request_id,
-                        decision=decision,
-                        reason=reason,
-                        grant_session_policy=grant_session_policy,
-                    ),
-                )
-            except CoreClientError as exc:
-                if exc.code == "upgrade_pending":
-                    # Still armed with the same request id: no auto-resend, the
-                    # user re-decides after the restart.
-                    self._upgrade_pending_notice(f"approval {decision}", session_id=session_id, generation=generation)
-                else:
-                    self._queue_notice(f"Approval {decision} failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            except Exception as exc:
-                self._queue_notice(f"Approval {decision} failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            self.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
-
-        self._work.submit("CoreApproval", worker)
+        self._submit_gate_resolution(
+            request_id,
+            status_line=f"Submitting approval {decision}...",
+            thread_name="CoreApproval",
+            upgrade_label=f"approval {decision}",
+            failure_label=f"Approval {decision} failed",
+            call=lambda session_id, req_id: self.client.resume(
+                session_id,
+                ResumeSpec(
+                    approval_request_id=req_id,
+                    decision=decision,
+                    reason=reason,
+                    grant_session_policy=grant_session_policy,
+                ),
+            ),
+        )
 
     def _handle_overlay_key(self: CoreTuiApp, key: Key) -> None:
         overlay = self.active_overlay
@@ -312,119 +345,66 @@ class OverlayActions:
         if not isinstance(overlay, InteractiveConfirmation) or not overlay.request_id:
             self.status_line = "No pending confirmation to resolve"
             return
-        request_id = overlay.request_id
         # The revision of the envelope that displayed this confirmation.
         revision = overlay.revision_id
-        if request_id in self._in_flight:
-            return  # a held key while the decision is outstanding: not a second thread
-        # The overlay stays mounted until the server accepts or the durable
-        # decided fact closes it: closing early would strand the request,
-        # because applied-cursor dedup never replays the old requested fact.
-        self._in_flight.add(request_id)
-        session_id, generation = self.session_id, self._generation
-        self.status_line = f"Submitting confirmation {decision}..."
-
-        def worker() -> None:
-            try:
-                self.client.confirm(
-                    session_id,
-                    request_id,
-                    decision,
-                    expected_revision=revision,
-                )
-            except CoreClientError as exc:
-                if exc.code == "upgrade_pending":
-                    # Still armed with the same request id and revision: no
-                    # auto-resend, the user re-decides after the restart.
-                    self._upgrade_pending_notice(f"confirmation {decision}", session_id=session_id, generation=generation)
-                else:
-                    self._queue_notice(f"Confirmation {decision} failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            except Exception as exc:
-                self._queue_notice(f"Confirmation {decision} failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            self.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
-
-        self._work.submit("CoreConfirm", worker)
+        self._submit_gate_resolution(
+            overlay.request_id,
+            status_line=f"Submitting confirmation {decision}...",
+            thread_name="CoreConfirm",
+            upgrade_label=f"confirmation {decision}",
+            failure_label=f"Confirmation {decision} failed",
+            call=lambda session_id, req_id: self.client.confirm(
+                session_id,
+                req_id,
+                decision,
+                expected_revision=revision,
+            ),
+        )
 
     def _resolve_ask(self: CoreTuiApp, values: Mapping[str, object]) -> None:
         """Submit the stored request id's answers for an interactive ask."""
         ask = self.active_overlay
         if not isinstance(ask, InteractiveAsk):
             return
-        request_id = ask.request_id
-        revision = ask.revision_id
-        if not request_id:
+        if not ask.request_id:
             self.status_line = "No pending ask to resolve"
             return
-        if request_id in self._in_flight:
-            return
-        self._in_flight.add(request_id)
-        session_id, generation = self.session_id, self._generation
-        self.status_line = "Submitting answers..."
-
-        def worker() -> None:
-            try:
-                self.client.answer_ask(
-                    session_id,
-                    request_id,
-                    values,
-                    expected_revision=revision,
-                )
-            except CoreClientError as exc:
-                if exc.code == "upgrade_pending":
-                    self._upgrade_pending_notice("ask answer", session_id=session_id, generation=generation)
-                else:
-                    self._queue_notice(f"Ask answer failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            except Exception as exc:
-                self._queue_notice(f"Ask answer failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            self.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
-
-        self._work.submit("CoreAskAnswer", worker)
+        revision = ask.revision_id
+        self._submit_gate_resolution(
+            ask.request_id,
+            status_line="Submitting answers...",
+            thread_name="CoreAskAnswer",
+            upgrade_label="ask answer",
+            failure_label="Ask answer failed",
+            call=lambda session_id, req_id: self.client.answer_ask(
+                session_id,
+                req_id,
+                values,
+                expected_revision=revision,
+            ),
+        )
 
     def _cancel_ask(self: CoreTuiApp) -> None:
         """Submit cancellation for an interactive ask."""
         ask = self.active_overlay
         if not isinstance(ask, InteractiveAsk):
             return
-        request_id = ask.request_id
-        revision = ask.revision_id
-        if not request_id:
+        if not ask.request_id:
             self.status_line = "No pending ask to cancel"
             return
-        if request_id in self._in_flight:
-            return
-        self._in_flight.add(request_id)
-        session_id, generation = self.session_id, self._generation
-        self.status_line = "Cancelling ask..."
-
-        def worker() -> None:
-            try:
-                self.client.cancel_ask(
-                    session_id,
-                    request_id,
-                    expected_revision=revision,
-                )
-            except CoreClientError as exc:
-                if exc.code == "upgrade_pending":
-                    self._upgrade_pending_notice("ask cancel", session_id=session_id, generation=generation)
-                else:
-                    self._queue_notice(f"Ask cancel failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            except Exception as exc:
-                self._queue_notice(f"Ask cancel failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                self.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
-                return
-            self.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
-
-        self._work.submit("CoreAskCancel", worker)
+        revision = ask.revision_id
+        self._submit_gate_resolution(
+            ask.request_id,
+            status_line="Cancelling ask...",
+            thread_name="CoreAskCancel",
+            upgrade_label="ask cancel",
+            failure_label="Ask cancel failed",
+            call=lambda session_id, req_id: self.client.cancel_ask(
+                session_id,
+                req_id,
+                expected_revision=revision,
+            ),
+        )
 
     def _invoke_async(
         self: CoreTuiApp,
@@ -461,17 +441,14 @@ class OverlayActions:
                     arguments,
                     expected_revision=revision,
                 )
-            except CoreClientError as exc:
-                if exc.code == "upgrade_pending":
-                    self._upgrade_pending_notice(f"/{shown}", session_id=session_id, generation=generation)
-                else:
-                    self._queue_notice(f"/{shown} failed: {exc}", tone="error", session_id=session_id, generation=generation)
-                finish("error")
-                if submit_key is not None:
-                    self.event_queue.put(events.DecisionDoneEvent(request_id=submit_key, session_id=session_id, generation=generation))
-                return
             except Exception as exc:
-                self._queue_notice(f"/{shown} failed: {exc}", tone="error", session_id=session_id, generation=generation)
+                self._notify_client_failure(
+                    exc,
+                    upgrade_label=f"/{shown}",
+                    failure_label=f"/{shown} failed",
+                    session_id=session_id,
+                    generation=generation,
+                )
                 finish("error")
                 if submit_key is not None:
                     self.event_queue.put(events.DecisionDoneEvent(request_id=submit_key, session_id=session_id, generation=generation))

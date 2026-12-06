@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from voidcode.core.events import EventType
 from voidcode.sdk.ask import AskRequest
@@ -19,8 +19,8 @@ from voidcode.sdk.client import CommandResult, QueuedFollowup, StreamEvent
 from voidcode.sdk.codec import decode_tool_call, decode_tool_result
 from voidcode.sdk.commands import ConfirmationRequest
 from voidcode.sdk.icons import Icon
-from voidcode.sdk.provider import ProviderTurnResult
-from voidcode.sdk.tools import ToolCall
+from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
+from voidcode.sdk.tools import ToolCall, ToolResult
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
 from . import catalog
@@ -46,6 +46,63 @@ if TYPE_CHECKING:
 _TERMINAL_RUN_EVENTS = (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED)
 
 
+def _nonempty_str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _valid_token_count(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
+@dataclass(frozen=True, slots=True)
+class _UserMessagePayload:
+    continuation_id: str | None
+    prompt: str | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _UserMessagePayload:
+        content = payload.get("content")
+        prompt = content.strip() if isinstance(content, str) and content.strip() else None
+        return _UserMessagePayload(continuation_id=_nonempty_str(payload.get("continuation_id")), prompt=prompt)
+
+
+@dataclass(frozen=True, slots=True)
+class _FollowupWithdrawnPayload:
+    continuation_id: str | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _FollowupWithdrawnPayload:
+        return _FollowupWithdrawnPayload(continuation_id=_nonempty_str(payload.get("continuation_id")))
+
+
+@dataclass(frozen=True, slots=True)
+class _ModelTurnUsagePayload:
+    input_tokens: int | None
+    output_tokens: int | None
+
+    @staticmethod
+    def from_event(payload: Mapping[str, object], entry_content: object) -> _ModelTurnUsagePayload:
+        usage: object = entry_content.usage if isinstance(entry_content, ProviderTurnResult) else None
+        if usage is None:
+            raw_result = payload.get("result")
+            if isinstance(raw_result, ProviderTurnResult):
+                usage = raw_result.usage
+            elif isinstance(raw_result, Mapping):
+                usage = raw_result.get("usage")
+        if usage is None:
+            usage = payload.get("usage")
+        if isinstance(usage, ProviderTokenUsage):
+            in_tok = _valid_token_count(usage.input_tokens)
+            out_tok = _valid_token_count(usage.output_tokens)
+        elif isinstance(usage, Mapping):
+            in_tok = _valid_token_count(usage.get("input_tokens"))
+            out_tok = _valid_token_count(usage.get("output_tokens"))
+        else:
+            in_tok = None
+            out_tok = None
+        return _ModelTurnUsagePayload(input_tokens=in_tok, output_tokens=out_tok)
+
+
 @dataclass(frozen=True, slots=True)
 class _ToolIntent:
     invocation_id: str
@@ -54,11 +111,200 @@ class _ToolIntent:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> _ToolIntent | None:
-        invocation_id = payload.get("invocation_id")
+        invocation_id = _nonempty_str(payload.get("invocation_id"))
         raw_call = payload.get("call")
-        if not isinstance(invocation_id, str) or not invocation_id or not isinstance(raw_call, Mapping):
+        if invocation_id is None or not isinstance(raw_call, Mapping):
             return None
         return _ToolIntent(invocation_id, decode_tool_call(raw_call), _tool_icon(payload.get("icon")))
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolProgressPayload:
+    invocation_id: str
+    stream_name: str
+    text: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ToolProgressPayload | None:
+        invocation_id = _nonempty_str(payload.get("invocation_id"))
+        raw_progress = payload.get("progress")
+        if invocation_id is None or not isinstance(raw_progress, Mapping):
+            return None
+        text = _nonempty_str(raw_progress.get("text"))
+        if text is None:
+            return None
+        return _ToolProgressPayload(
+            invocation_id=invocation_id,
+            stream_name=str(raw_progress.get("stream", "stdout")),
+            text=text,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolTerminalPayload:
+    invocation_id: str | None
+    fallback_result: ToolResult | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object], *, has_transcript_tool: bool) -> _ToolTerminalPayload:
+        fallback_result: ToolResult | None = None
+        if not has_transcript_tool:
+            raw_result = payload.get("result")
+            if isinstance(raw_result, Mapping):
+                fallback_result = decode_tool_result(raw_result)
+        return _ToolTerminalPayload(
+            invocation_id=_nonempty_str(payload.get("invocation_id")),
+            fallback_result=fallback_result,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _TranscriptPayloadMeta:
+    dispatch_id: str | None
+    invocation_id: str | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _TranscriptPayloadMeta:
+        return _TranscriptPayloadMeta(
+            dispatch_id=_nonempty_str(payload.get("dispatch_id")),
+            invocation_id=_nonempty_str(payload.get("invocation_id")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _CompositionRequestedPayload:
+    tool_name: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _CompositionRequestedPayload:
+        tool_name = payload.get("tool_name")
+        return _CompositionRequestedPayload(tool_name=tool_name if isinstance(tool_name, str) else "tool")
+
+
+@dataclass(frozen=True, slots=True)
+class _CompositionSettledPayload:
+    status: str
+    tool_name: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _CompositionSettledPayload:
+        status = payload.get("status")
+        tool_name = payload.get("tool_name")
+        return _CompositionSettledPayload(
+            status=status if isinstance(status, str) else "settled",
+            tool_name=tool_name if isinstance(tool_name, str) else "tool",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _ProviderProgressPayload:
+    dispatch_id: str
+    text_delta: str
+    channel: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ProviderProgressPayload | None:
+        dispatch_id = _nonempty_str(payload.get("dispatch_id"))
+        text_delta = _nonempty_str(payload.get("text_delta"))
+        if dispatch_id is None or text_delta is None:
+            return None
+        return _ProviderProgressPayload(
+            dispatch_id=dispatch_id,
+            text_delta=text_delta,
+            channel=str(payload.get("channel", "text")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _CommandCompletedPayload:
+    name: str
+    result: CommandResult | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _CommandCompletedPayload:
+        raw_result = payload.get("result")
+        return _CommandCompletedPayload(
+            name=str(payload.get("name") or "command"),
+            result=CommandResult.from_payload(raw_result) if isinstance(raw_result, Mapping) else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _ActivationCommittedPayload:
+    to_revision_id: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ActivationCommittedPayload:
+        return _ActivationCommittedPayload(to_revision_id=str(payload.get("to_revision_id") or ""))
+
+
+@dataclass(frozen=True, slots=True)
+class _RunNoticePayload:
+    status: Literal["interrupted", "failed"]
+    detail: str | None
+    stop_cause: str | None
+
+    @staticmethod
+    def from_event(event_type: EventType, payload: Mapping[str, object]) -> _RunNoticePayload:
+        if event_type == EventType.RUN_INTERRUPTED:
+            raw_reason = payload.get("reason")
+            raw_cause = payload.get("stop_cause")
+            return _RunNoticePayload(
+                status="interrupted",
+                detail=str(raw_reason) if raw_reason else None,
+                stop_cause=raw_cause if isinstance(raw_cause, str) else None,
+            )
+        raw_error = payload.get("error")
+        return _RunNoticePayload(
+            status="failed",
+            detail=str(raw_error) if raw_error else None,
+            stop_cause=None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _ObserverErrorPayload:
+    error: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ObserverErrorPayload:
+        return _ObserverErrorPayload(error=str(payload.get("error") or "Observer failed"))
+
+
+def _followup_from_payload(payload: Mapping[str, object], *, revision_id: str) -> QueuedFollowup | None:
+    cid = _nonempty_str(payload.get("continuation_id"))
+    prompt = payload.get("prompt")
+    if cid is None or not isinstance(prompt, str):
+        return None
+    raw_steps = payload.get("max_steps")
+    raw_images = payload.get("image_count")
+    return QueuedFollowup(
+        continuation_id=cid,
+        prompt=prompt,
+        revision_id=revision_id,
+        created_at=0,
+        max_steps=raw_steps if type(raw_steps) is int else None,
+        image_count=raw_images if type(raw_images) is int and raw_images >= 0 else 0,
+    )
+
+
+def _decode_confirmation_request(payload: Mapping[str, object]) -> ConfirmationRequest | None:
+    if str(payload.get("ui_type", "")) != "confirmation":
+        return None
+    return ConfirmationRequest.from_payload(payload)
+
+
+def _decode_ask_request(payload: Mapping[str, object]) -> AskRequest | None:
+    raw = payload.get("request")
+    return AskRequest.from_payload(raw) if isinstance(raw, Mapping) else None
+
+
+def _has_approval_request(payload: Mapping[str, object]) -> bool:
+    return _nonempty_str(payload.get("request_id")) is not None and isinstance(payload.get("call"), Mapping)
+
+
+def _decode_request_id(payload: Mapping[str, object]) -> str | None:
+    return _nonempty_str(payload.get("request_id"))
 
 
 def _decode_event_type(raw: str) -> EventType | None:
@@ -85,40 +331,42 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
     match event_type:
         case EventType.USER_MESSAGE | EventType.RUN_RESUMED:
             if event_type == EventType.USER_MESSAGE:
-                claimed_id = payload.get("continuation_id")
-                if isinstance(claimed_id, str) and claimed_id:
-                    app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != claimed_id)
-                content = payload.get("content")
-                if isinstance(content, str) and content.strip():
-                    app._record_user_prompt_history(content.strip())
+                msg = _UserMessagePayload.from_payload(payload)
+                if msg.continuation_id is not None:
+                    app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != msg.continuation_id)
+                if msg.prompt is not None:
+                    app._record_user_prompt_history(msg.prompt)
             _run_started(app)
         case EventType.FOLLOWUP_QUEUED:
-            _followup_queued(app, event, payload)
+            if queued := _followup_from_payload(payload, revision_id=event.revision_id):
+                _followup_queued(app, queued)
         case EventType.FOLLOWUP_WITHDRAWN:
-            _followup_withdrawn(app, payload)
+            _followup_withdrawn(app, _FollowupWithdrawnPayload.from_payload(payload))
         case EventType.MODEL_TURN:
-            app._record_model_turn(payload, entry.content if entry else None)
+            usage = _ModelTurnUsagePayload.from_event(payload, entry.content if entry else None)
+            app._record_model_turn(usage.input_tokens, usage.output_tokens)
         case EventType.TOOL_INTENT:
             if intent := _ToolIntent.from_payload(payload):
                 _tool_intent(app, event, intent)
         case EventType.TOOL_PROGRESS:
-            _tool_progress(app, event, payload)
+            if progress := _ToolProgressPayload.from_payload(payload):
+                _tool_progress(app, event, progress)
         case EventType.TOOL_COMPLETED | EventType.TOOL_INTERRUPTED:
-            _tool_terminal(app, event, payload, entry)
+            has_tool = entry is not None and isinstance(entry.content, TranscriptTool)
+            _tool_terminal(app, event, _ToolTerminalPayload.from_payload(payload, has_transcript_tool=has_tool))
         case EventType.COMPOSITION_REQUESTED:
-            tool_name = payload.get("tool_name")
-            rows.append(safe(f"foreground composition started for {tool_name if isinstance(tool_name, str) else 'tool'}"))
+            comp = _CompositionRequestedPayload.from_payload(payload)
+            rows.append(safe(f"foreground composition started for {comp.tool_name}"))
         case EventType.COMPOSITION_SETTLED:
-            status = payload.get("status")
-            tool_name = payload.get("tool_name")
-            label = tool_name if isinstance(tool_name, str) else "tool"
-            rows.append(safe(f"foreground composition {status if isinstance(status, str) else 'settled'}: {label}"))
+            settled = _CompositionSettledPayload.from_payload(payload)
+            rows.append(safe(f"foreground composition {settled.status}: {settled.tool_name}"))
         case EventType.PROVIDER_PROGRESS:
-            _provider_progress(app, payload)
+            if chunk := _ProviderProgressPayload.from_payload(payload):
+                _provider_progress(app, chunk)
         case EventType.COMMAND_COMPLETED:
-            _command_completed(app, payload, rows)
+            _command_completed(app, _CommandCompletedPayload.from_payload(payload), rows)
         case EventType.ACTIVATION_COMMITTED:
-            _activation_committed(app, payload, rows)
+            _activation_committed(app, _ActivationCommittedPayload.from_payload(payload), rows)
         case (
             EventType.CONFIRMATION_REQUESTED
             | EventType.CONFIRMATION_DECIDED
@@ -129,11 +377,11 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
         ):
             _gate_change(app, event, event_type)
         case EventType.RUN_INTERRUPTED | EventType.RUN_FAILED:
-            _run_notice(app, event, event_type, payload, rows)
+            _run_notice(app, event, event_type, _RunNoticePayload.from_event(event_type, payload), rows)
         case EventType.RUN_COMPLETED:
             _run_completed(app, event, event_type)
         case EventType.OBSERVER_ERROR:
-            _observer_error(app, payload, rows)
+            _observer_error(app, _ObserverErrorPayload.from_payload(payload), rows)
 
 
 def _run_started(app: CoreTuiApp) -> None:
@@ -141,34 +389,34 @@ def _run_started(app: CoreTuiApp) -> None:
     app.status_line = ""
 
 
-def _followup_queued(app: CoreTuiApp, event: StreamEvent, payload: Mapping[str, object]) -> None:
-    cid = payload.get("continuation_id")
-    prompt = payload.get("prompt")
-    if not isinstance(cid, str) or not cid or not isinstance(prompt, str):
+def _followup_queued(app: CoreTuiApp, item: QueuedFollowup) -> None:
+    if any(existing.continuation_id == item.continuation_id for existing in app._queued_followups):
         return
-    if any(item.continuation_id == cid for item in app._queued_followups):
-        return
-    raw_steps = payload.get("max_steps")
-    max_steps = raw_steps if type(raw_steps) is int else None
-    raw_images = payload.get("image_count")
-    image_count = raw_images if type(raw_images) is int and raw_images >= 0 else 0
-    item = QueuedFollowup(
-        continuation_id=cid,
-        prompt=prompt,
-        revision_id=event.revision_id,
-        created_at=0,
-        max_steps=max_steps,
-        image_count=image_count,
-    )
     app._queued_followups = (*app._queued_followups, item)
 
 
-def _followup_withdrawn(app: CoreTuiApp, payload: Mapping[str, object]) -> None:
-    cid = payload.get("continuation_id")
-    if isinstance(cid, str) and cid:
-        app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != cid)
+def _followup_withdrawn(app: CoreTuiApp, withdrawn: _FollowupWithdrawnPayload) -> None:
+    if withdrawn.continuation_id is not None:
+        app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != withdrawn.continuation_id)
     if not app._queued_followups:
         app.clear_followup_queued_status()
+
+
+def _active_tool_matches(app: CoreTuiApp, event: StreamEvent, active: ActiveToolProgress) -> bool:
+    return (
+        event.session_id == active.session_id
+        and event.run_id == active.run_id
+        and event.revision_id == active.revision_id
+        and app._generation == active.generation
+    )
+
+
+def _pop_matching_tool(app: CoreTuiApp, event: StreamEvent, invocation_id: str | None) -> ActiveToolProgress | None:
+    if invocation_id is None or invocation_id not in app._active_tools:
+        return None
+    if _active_tool_matches(app, event, app._active_tools[invocation_id]):
+        return app._active_tools.pop(invocation_id, None)
+    return None
 
 
 def _transcript_entry(
@@ -180,22 +428,12 @@ def _transcript_entry(
 ) -> None:
     if entry is None or entry.sequence != event.sequence or event_type in _TERMINAL_RUN_EVENTS:
         return
-    payload = event.payload
+    meta = _TranscriptPayloadMeta.from_payload(event.payload)
     if isinstance(entry.content, ProviderTurnResult):
-        app._settle_stream(payload)
+        app._settle_stream(meta.dispatch_id)
     content = entry.content
     if isinstance(content, TranscriptTool):
-        invocation = payload.get("invocation_id")
-        active = None
-        if isinstance(invocation, str) and invocation in app._active_tools:
-            tool_entry = app._active_tools[invocation]
-            if (
-                event.session_id == tool_entry.session_id
-                and event.run_id == tool_entry.run_id
-                and event.revision_id == tool_entry.revision_id
-                and app._generation == tool_entry.generation
-            ):
-                active = app._active_tools.pop(invocation, None)
+        active = _pop_matching_tool(app, event, meta.invocation_id)
         if active is not None and content.icon is None and active.icon is not None:
             content = TranscriptTool(
                 content.call,
@@ -223,66 +461,38 @@ def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> No
     app._mark_run_active()
 
 
-def _tool_progress(app: CoreTuiApp, event: StreamEvent, payload: Mapping[str, object]) -> None:
-    invocation = payload.get("invocation_id")
-    raw_progress = payload.get("progress")
-    if isinstance(invocation, str) and invocation in app._active_tools and isinstance(raw_progress, Mapping):
-        active = app._active_tools[invocation]
-        if (
-            event.session_id == active.session_id
-            and app._generation == active.generation
-            and event.run_id == active.run_id
-            and event.revision_id == active.revision_id
-        ):
-            text = raw_progress.get("text")
-            stream_name = str(raw_progress.get("stream", "stdout"))
-            if isinstance(text, str) and text:
-                cols = max(1, app.terminal.width)
-                rows_budget = max(1, app.terminal.height)
-                active.append_chunk(stream_name, text, cols=cols, rows=rows_budget)
+def _tool_progress(app: CoreTuiApp, event: StreamEvent, progress: _ToolProgressPayload) -> None:
+    active = app._active_tools.get(progress.invocation_id)
+    if active is not None and _active_tool_matches(app, event, active):
+        cols = max(1, app.terminal.width)
+        rows_budget = max(1, app.terminal.height)
+        active.append_chunk(progress.stream_name, progress.text, cols=cols, rows=rows_budget)
 
 
-def _tool_terminal(app: CoreTuiApp, event: StreamEvent, payload: Mapping[str, object], entry: TranscriptEntry | None) -> None:
-    invocation = payload.get("invocation_id")
-    if isinstance(invocation, str) and invocation in app._active_tools:
-        tool_entry = app._active_tools[invocation]
-        if (
-            event.session_id == tool_entry.session_id
-            and event.run_id == tool_entry.run_id
-            and event.revision_id == tool_entry.revision_id
-            and app._generation == tool_entry.generation
-        ):
-            app._active_tools.pop(invocation, None)
-    if entry is None or not isinstance(entry.content, TranscriptTool):
-        raw_result = payload.get("result")
-        if isinstance(raw_result, Mapping):
-            app._record_tool_artifact(decode_tool_result(raw_result))
+def _tool_terminal(app: CoreTuiApp, event: StreamEvent, terminal: _ToolTerminalPayload) -> None:
+    _pop_matching_tool(app, event, terminal.invocation_id)
+    if terminal.fallback_result is not None:
+        app._record_tool_artifact(terminal.fallback_result)
 
 
-def _provider_progress(app: CoreTuiApp, payload: Mapping[str, object]) -> None:
-    dispatch = payload.get("dispatch_id")
-    delta = payload.get("text_delta")
-    if isinstance(dispatch, str) and dispatch and isinstance(delta, str) and delta:
-        channel = str(payload.get("channel", "text"))
-        target = app._stream_reasoning if channel == "reasoning" else app._stream_buffers
-        target.setdefault(dispatch, []).append(delta)
-        app._stream_dispatch = dispatch
-        app._mark_run_active()
+def _provider_progress(app: CoreTuiApp, progress: _ProviderProgressPayload) -> None:
+    target = app._stream_reasoning if progress.channel == "reasoning" else app._stream_buffers
+    target.setdefault(progress.dispatch_id, []).append(progress.text_delta)
+    app._stream_dispatch = progress.dispatch_id
+    app._mark_run_active()
 
 
-def _command_completed(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:
-    raw_result = payload.get("result")
-    raw_name = str(payload.get("name") or "command")
-    if isinstance(raw_result, Mapping):
-        rows.extend(command_result_rows(raw_name, CommandResult.from_payload(raw_result), app.styles, app.terminal.width))
+def _command_completed(app: CoreTuiApp, completed: _CommandCompletedPayload, rows: list[str]) -> None:
+    if completed.result is not None:
+        rows.extend(command_result_rows(completed.name, completed.result, app.styles, app.terminal.width))
 
 
-def _activation_committed(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:
+def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayload, rows: list[str]) -> None:
     # The displayed generation changed: the command catalog is
     # refetched and anything captured under the previous revision is
     # dropped — never relabelled, never retried. Optional views are
     # explicit-only, so activation never fetches or renders them.
-    to_revision_id = str(payload.get("to_revision_id") or "")
+    to_revision_id = committed.to_revision_id
     overlay = app.active_overlay
     if isinstance(overlay, InteractiveArtifactViewer):
         overlay.mark_revision_changed(to_revision_id)
@@ -305,13 +515,10 @@ def _gate_change(app: CoreTuiApp, event: StreamEvent, event_type: EventType) -> 
         app._apply_gate_change(change)
 
 
-def _run_notice(app: CoreTuiApp, event: StreamEvent, event_type: EventType, payload: Mapping[str, object], rows: list[str]) -> None:
-    if event_type == EventType.RUN_INTERRUPTED:
-        if payload.get("stop_cause") in ("user_stop", "owner_cancel"):
-            app._queued_followups = ()
-        app._render_run_notice("interrupted", payload.get("reason"), rows, stop_cause=payload.get("stop_cause"))
-    else:
-        app._render_run_notice("failed", payload.get("error"), rows)
+def _run_notice(app: CoreTuiApp, event: StreamEvent, event_type: EventType, notice: _RunNoticePayload, rows: list[str]) -> None:
+    if notice.status == "interrupted" and notice.stop_cause in ("user_stop", "owner_cancel"):
+        app._queued_followups = ()
+    app._render_run_notice(notice.status, notice.detail, rows, stop_cause=notice.stop_cause)
     app._clear_run_tools(event.session_id, event.run_id)
     for change in _gate_changes(event, event_type)[0]:
         app._apply_gate_change(change)
@@ -326,8 +533,8 @@ def _run_completed(app: CoreTuiApp, event: StreamEvent, event_type: EventType) -
     app._clear_stream()
 
 
-def _observer_error(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:
-    rows.extend(prefixed_rows("Warning: plugin observer:", str(payload.get("error") or "Observer failed"), app.styles, slot="warning"))
+def _observer_error(app: CoreTuiApp, error: _ObserverErrorPayload, rows: list[str]) -> None:
+    rows.extend(prefixed_rows("Warning: plugin observer:", error.error, app.styles, slot="warning"))
 
 
 def _gate_changes(event: StreamEvent, event_type: EventType) -> tuple[list[GateChange], bool]:
@@ -339,34 +546,26 @@ def _gate_changes(event: StreamEvent, event_type: EventType) -> tuple[list[GateC
     payload = event.payload
     match event_type:
         case EventType.CONFIRMATION_REQUESTED:
-            if str(payload.get("ui_type", "")) != "confirmation":
+            request = _decode_confirmation_request(payload)
+            if request is None:
                 return [], False
-            request = ConfirmationRequest.from_payload(payload)
             return [ConfirmationRequested(ConfirmationGate.from_request(request, revision_id=event.revision_id))], False
-        case EventType.CONFIRMATION_DECIDED:
-            request_id = str(payload.get("request_id") or "")
+        case EventType.CONFIRMATION_DECIDED | EventType.APPROVAL_DECIDED | EventType.ASK_ANSWERED:
+            request_id = _decode_request_id(payload)
             return ([GateDecided(request_id)] if request_id else []), False
         case EventType.APPROVAL_REQUESTED:
-            request_id = payload.get("request_id")
-            raw_call = payload.get("call")
-            if not isinstance(request_id, str) or not request_id or not isinstance(raw_call, Mapping):
+            if not _has_approval_request(payload):
                 return [], False
             gate = approval_gate_from_payload(payload, run_id=event.run_id, revision_id=event.revision_id)
             return [ApprovalRequested(gate)], False
-        case EventType.APPROVAL_DECIDED:
-            request_id = str(payload.get("request_id") or "")
-            return ([GateDecided(request_id)] if request_id else []), False
         case EventType.ASK_REQUESTED:
-            req_data = payload.get("request")
-            if not isinstance(req_data, Mapping):
+            ask_req = _decode_ask_request(payload)
+            if ask_req is None:
                 return [], False
-            ask_req = AskRequest.from_payload(req_data)
             return [AskRequested(AskGate.from_request(ask_req, revision_id=event.revision_id))], False
-        case EventType.ASK_ANSWERED:
-            request_id = str(payload.get("request_id") or "")
-            return ([GateDecided(request_id)] if request_id else []), False
         case EventType.ACTIVATION_COMMITTED:
-            return [ActivationCommitted(str(payload.get("to_revision_id") or ""))], False
+            committed = _ActivationCommittedPayload.from_payload(payload)
+            return [ActivationCommitted(committed.to_revision_id)], False
         case EventType.RUN_INTERRUPTED | EventType.RUN_FAILED:
             return [RunTerminated(event.run_id)], True
         case EventType.RUN_COMPLETED:

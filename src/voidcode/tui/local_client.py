@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -95,6 +95,12 @@ class CoreLocalClient(SessionClient):
     def __exit__(self, *args: Any) -> None:
         self.close()
 
+    def _call[T](self, fn: Callable[[], T]) -> T:
+        try:
+            return fn()
+        except Exception as exc:
+            raise self._refusal(exc) from None
+
     def _refusal(self, error: Exception) -> CoreClientError:
         status, code = core_error_status(error)
         if status == 500:
@@ -173,16 +179,10 @@ class CoreLocalClient(SessionClient):
         )
 
     def command_catalog(self) -> CommandCatalog:
-        try:
-            return self._core.command_catalog()
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(self._core.command_catalog)
 
     def list_sessions(self, limit: int = 100) -> list[SessionRow]:
-        try:
-            records = self._core.sessions(limit=limit)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        records = self._call(lambda: self._core.sessions(limit=limit))
         return [self._session_row(record) for record in records]
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
@@ -190,31 +190,24 @@ class CoreLocalClient(SessionClient):
             if not session_id:
                 raise CoreClientError("session_id must be a non-empty string", status_code=400, code="invalid_params")
             self._validated(session_id)
-        try:
-            record = self._core.create_session(session_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        record = self._call(lambda: self._core.create_session(session_id))
         return self._session_row(record)
+
+    def _session_record(self, session_id: str) -> SessionRecord:
+        return self._call(lambda: self._core.session(session_id))
 
     def get_session(self, session_id: str) -> SessionRow:
         self._validated(session_id)
-        try:
-            record = self._core.session(session_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
-        return self._session_row(record)
+        return self._session_row(self._session_record(session_id))
 
     def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]:
         self._validated(session_id)
-        try:
-            return self._core.show(session_id, events=events)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.show(session_id, events=events))
 
     def run(self, session_id: str, spec: RunSpec) -> RunResult:
         self._validated(session_id)
-        try:
-            result = self._core.run(
+        result = self._call(
+            lambda: self._core.run(
                 spec.prompt,
                 session_id=session_id,
                 max_steps=spec.max_steps,
@@ -222,8 +215,7 @@ class CoreLocalClient(SessionClient):
                 images=spec.images,
                 interaction=spec.interaction,
             )
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        )
         return self._run_result(result)
 
     def resume(
@@ -233,10 +225,7 @@ class CoreLocalClient(SessionClient):
     ) -> RunResult:
         self._validated(session_id)
         active = spec or ResumeSpec()
-        try:
-            result = self._core.resume(session_id, active)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        result = self._call(lambda: self._core.resume(session_id, active))
         return self._run_result(result)
 
     def answer_ask(
@@ -248,15 +237,14 @@ class CoreLocalClient(SessionClient):
         expected_revision: str,
     ) -> RunResult:
         self._validated(session_id)
-        try:
-            result = self._core.answer_ask(
+        result = self._call(
+            lambda: self._core.answer_ask(
                 session_id,
                 request_id,
                 values,
                 expected_revision=expected_revision,
             )
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        )
         return self._run_result(result)
 
     def cancel_ask(
@@ -267,29 +255,22 @@ class CoreLocalClient(SessionClient):
         expected_revision: str,
     ) -> RunResult:
         self._validated(session_id)
-        try:
-            result = self._core.cancel_ask(
+        result = self._call(
+            lambda: self._core.cancel_ask(
                 session_id,
                 request_id,
                 expected_revision=expected_revision,
             )
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        )
         return self._run_result(result)
 
     def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
         self._validated(session_id)
-        try:
-            return self._core.list_approval_policies(session_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.list_approval_policies(session_id))
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         self._validated(session_id)
-        try:
-            return self._core.revoke_approval_policy(session_id, rule_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.revoke_approval_policy(session_id, rule_id))
 
     def _validate_command_request(self, session_id: str, name: str, expected_revision: str) -> None:
         self._validated(session_id)
@@ -306,10 +287,7 @@ class CoreLocalClient(SessionClient):
         self, session_id: str, name: str, expected_revision: str, *, arguments: Mapping[str, object] | None = None
     ) -> CommandInputSnapshot:
         self._validate_command_request(session_id, name, expected_revision)
-        try:
-            return self._core.command_input(session_id, name, expected_revision=expected_revision, arguments=arguments)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.command_input(session_id, name, expected_revision=expected_revision, arguments=arguments))
 
     def invoke_command(
         self,
@@ -319,10 +297,7 @@ class CoreLocalClient(SessionClient):
         expected_revision: str = "",
     ) -> CommandResult:
         self._validate_command_request(session_id, name, expected_revision)
-        try:
-            return self._core.invoke_command(session_id, name, dict(arguments or {}), expected_revision=expected_revision)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.invoke_command(session_id, name, dict(arguments or {}), expected_revision=expected_revision))
 
     def confirm(
         self,
@@ -336,17 +311,11 @@ class CoreLocalClient(SessionClient):
             raise CoreClientError("decision must be 'allow' or 'deny'", status_code=400, code="invalid_params")
         if not expected_revision:
             raise CoreClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
-        try:
-            return self._core.confirm_action(session_id, request_id, decision, expected_revision=expected_revision)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.confirm_action(session_id, request_id, decision, expected_revision=expected_revision))
 
     def views(self, session_id: str) -> ViewsSnapshot:
         self._validated(session_id)
-        try:
-            return self._core.plugin_views(session_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.plugin_views(session_id))
 
     def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
         """Ask this runtime's files query; query failures stay typed."""
@@ -360,32 +329,20 @@ class CoreLocalClient(SessionClient):
 
     def drain(self, session_id: str, *, limit: int = 10) -> list[ContinuationResult]:
         self._validated(session_id)
-        try:
-            return list(self._core.drain_continuations(session_id, limit=limit))
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return list(self._call(lambda: self._core.drain_continuations(session_id, limit=limit)))
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
         self._validated(session_id)
-        try:
-            return self._core.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence))
 
     def cancel(self, session_id: str) -> CancelReceipt:
         self._validated(session_id)
-        try:
-            accepted = self._core.cancel_session(session_id, reason=f"local cancel for session {session_id}")
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        accepted = self._call(lambda: self._core.cancel_session(session_id, reason=f"local cancel for session {session_id}"))
         return CancelReceipt(session_id=session_id, cancellation_requested=bool(accepted))
 
     def list_followups(self, session_id: str) -> FollowupListReceipt:
         self._validated(session_id)
-        try:
-            return self._core.list_followups(session_id)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.list_followups(session_id))
 
     def withdraw_followup(self, session_id: str, continuation_id: str, expected_revision: str = "") -> FollowupWithdrawReceipt:
         self._validated(session_id)
@@ -393,24 +350,15 @@ class CoreLocalClient(SessionClient):
             raise CoreClientError("continuation_id must be nonempty text without NUL", status_code=400, code="invalid_params")
         if not expected_revision:
             raise CoreClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
-        try:
-            return self._core.withdraw_followup(session_id, continuation_id, expected_revision=expected_revision)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.withdraw_followup(session_id, continuation_id, expected_revision=expected_revision))
 
     def transcript(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
         self._validated(session_id)
-        try:
-            return self._core.transcript_page(session_id, after_sequence=after_sequence, limit=limit)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.transcript_page(session_id, after_sequence=after_sequence, limit=limit))
 
     def context_history(self, session_id: str, *, limit: int = 100) -> ContextHistory:
         self._validated(session_id)
-        try:
-            return self._core.context_history(session_id, limit=limit)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.context_history(session_id, limit=limit))
 
     async def events_stream(
         self,
@@ -426,10 +374,7 @@ class CoreLocalClient(SessionClient):
             if task is not None:
                 cancel.attach(asyncio.get_running_loop(), task)
         try:
-            try:
-                record = await asyncio.to_thread(self._core.session, session_id)
-            except Exception as exc:
-                raise self._refusal(exc) from None
+            record = await asyncio.to_thread(self._session_record, session_id)
             initial: list[StreamEvent] = []
             cursor = after_sequence
             generation = self._core.commit_generation
@@ -479,7 +424,4 @@ class CoreLocalClient(SessionClient):
                 cancel.detach()
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        try:
-            return self._core.read_artifact(sha256, offset=offset, limit=limit)
-        except Exception as exc:
-            raise self._refusal(exc) from None
+        return self._call(lambda: self._core.read_artifact(sha256, offset=offset, limit=limit))

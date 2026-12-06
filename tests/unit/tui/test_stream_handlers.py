@@ -184,3 +184,37 @@ def test_foreground_composition_events_render_lifecycle_rows() -> None:
     )
     assert any("foreground composition started for eval" in row for row in rows)
     assert any("foreground composition completed: eval" in row for row in rows)
+
+
+def test_boundary_decoders_handle_usage_reasoning_followups_and_notices() -> None:
+    app = _app()
+    rows: list[str] = []
+
+    handle_stream_event(app, _event(1, "core.provider_progress", dispatch_id="d1", channel="reasoning", text_delta="think"), rows)
+    assert app._stream_reasoning == {"d1": ["think"]}
+
+    # Bool token counts are rejected by type(...) is int check; numeric mapping counts settle cumulative totals.
+    handle_stream_event(
+        app,
+        _event(2, "core.model_turn", result={"usage": {"input_tokens": 120, "output_tokens": True}}),
+        rows,
+    )
+    assert app.latest_input_tokens == 120
+    assert app.cumulative_input_tokens == 120
+    assert app.cumulative_output_tokens == 0
+
+    handle_stream_event(
+        app,
+        _event(3, "core.followup_queued", continuation_id="c1", prompt="next", max_steps=False, image_count=2),
+        rows,
+    )
+    assert len(app._queued_followups) == 1
+    assert app._queued_followups[0].max_steps is None
+    assert app._queued_followups[0].image_count == 2
+
+    handle_stream_event(app, _event(4, "core.run_interrupted", stop_cause="user_stop", reason="aborted"), rows)
+    assert app._queued_followups == ()
+    assert any("Operation aborted" in row for row in rows)
+
+    handle_stream_event(app, _event(5, "core.observer_error", error="hook boom"), rows)
+    assert any("hook boom" in row for row in rows)
