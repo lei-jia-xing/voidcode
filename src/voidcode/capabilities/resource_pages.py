@@ -10,6 +10,7 @@ plugin or the ``read`` tool.
 from __future__ import annotations
 
 import codecs
+from collections.abc import Mapping
 from concurrent.futures import CancelledError
 from typing import Protocol
 
@@ -236,4 +237,93 @@ def render_stored_artifact_page(
             "raw_content": raw_content,
             "line_count": len(shown),
         },
+    )
+
+
+def render_text_resource_page(
+    *,
+    uri: str,
+    text: str,
+    resource_type: str,
+    offset: int = 1,
+    limit: int | None = None,
+    summary_prefix: str | None = None,
+    extra_body: Mapping[str, object] | None = None,
+) -> ResourcePage:
+    """Render one bounded line page of an already-decoded UTF-8 resource string."""
+    if type(offset) is not int or offset < 1:
+        raise ValueError("resource read offset must be a positive integer")
+    page_limit = min(limit if limit is not None else 2000, 2000)
+    if type(page_limit) is not int or page_limit < 1:
+        raise ValueError("resource read limit must be a positive integer")
+
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        if offset > 1:
+            raise ValueError(f"Offset {offset} is out of range for {uri} (0 lines)")
+        body: dict[str, object] = {
+            "path": uri,
+            "type": resource_type,
+            "offset": 1,
+            "limit": page_limit,
+            "next_offset": None,
+            "truncated": False,
+            "partial": False,
+            "byte_count": 0,
+            "line_count": 0,
+            "raw_content": "",
+            **(dict(extra_body) if extra_body else {}),
+        }
+        summary = summary_prefix or f"Read 0 lines from {uri}."
+        return ResourcePage(output=format_resource_text(summary, bounds=OutputBounds(source=uri)), body=body)
+
+    if offset > len(lines):
+        raise ValueError(f"Offset {offset} is out of range for {uri} ({len(lines)} lines)")
+
+    shown: list[str] = []
+    bytes_used = 0
+    clipped = False
+    for line in lines[offset - 1 : offset - 1 + page_limit]:
+        encoded = line.encode("utf-8")
+        if bytes_used + len(encoded) > MAX_RESOURCE_PAGE_BYTES:
+            if not shown:
+                # Guarantee at least a bounded prefix if line 1 alone exceeds the byte budget.
+                clipped = True
+                prefix = encoded[:MAX_RESOURCE_PAGE_BYTES].decode("utf-8", errors="ignore")
+                shown.append(prefix)
+                bytes_used = len(prefix.encode("utf-8"))
+            break
+        shown.append(line)
+        bytes_used += len(encoded)
+
+    end_index = (offset - 1) + len(shown)
+    has_more = end_index < len(lines) or clipped
+    next_offset = end_index + 1 if end_index < len(lines) else None
+    raw_content = "".join(shown)
+    label = summary_prefix or f"Read {len(shown)} line(s) from {uri}"
+    if summary_prefix is None:
+        label += f"; continue with offset={next_offset}." if next_offset is not None else (" (truncated)." if clipped else ".")
+    body = {
+        "path": uri,
+        "type": resource_type,
+        "offset": offset,
+        "limit": page_limit,
+        "next_offset": next_offset,
+        "truncated": has_more,
+        "partial": has_more,
+        "byte_count": bytes_used,
+        "line_count": len(lines),
+        "raw_content": raw_content,
+        **(dict(extra_body) if extra_body else {}),
+    }
+    return ResourcePage(
+        output=format_resource_text(
+            label,
+            raw_content=raw_content,
+            next_offset=next_offset,
+            truncated=has_more,
+            partial=has_more,
+            bounds=OutputBounds(truncated=has_more, partial=has_more, source=uri),
+        ),
+        body=body,
     )

@@ -57,6 +57,12 @@ class ReadArgs(Arguments):
         le=2000,
         description="Maximum text lines to return.",
     )
+    tail: int | None = Field(
+        default=None,
+        ge=1,
+        le=2000,
+        description="Read the last N text lines of a regular file; mutually exclusive with offset, limit, byte_offset, byte_limit, and hash_only.",
+    )
     byte_offset: int | None = Field(
         default=None, ge=0, description="Zero-based UTF-8 byte offset for continuing a long resource line; use the returned next_byte_offset."
     )
@@ -696,8 +702,30 @@ def _hash_regular_file(candidate: Path, *, relative_path: str, context: ToolCont
     )
 
 
+def _count_text_lines(candidate: Path, *, context: ToolContext) -> int:
+    splitter = _RawLineSplitter()
+    total_lines = 0
+    with candidate.open("rb") as source:
+        while True:
+            if context.abort_signal is not None and context.abort_signal.cancelled:
+                raise _ReadCancelled
+            chunk = source.read(_READ_CHUNK_BYTES)
+            eof = not chunk
+            total_lines += len(splitter.feed(chunk, eof=eof))
+            if eof:
+                break
+    return total_lines
+
+
 def _render_file(
-    candidate: Path, *, relative_path: str, offset: int, limit: int, services: ArtifactServices, context: ToolContext
+    candidate: Path,
+    *,
+    relative_path: str,
+    offset: int,
+    limit: int,
+    tail: int | None = None,
+    services: ArtifactServices,
+    context: ToolContext,
 ) -> _ReadOutcome | ToolFailure:
     mime, _ = mimetypes.guess_type(candidate.name)
     declared_mime = "image/jpeg" if mime == "image/jpg" else mime
@@ -755,6 +783,10 @@ def _render_file(
             )
             return _ReadOutcome(output=TextOutput(presentation, bounds=bounds), body=OpaqueToolBody(body))
 
+    if tail is not None:
+        total_lines = _count_text_lines(candidate, context=context)
+        offset = max(1, total_lines - tail + 1)
+        limit = tail
     return _read_text_page(candidate, relative_path=relative_path, offset=offset, limit=limit, services=services, context=context)
 
 
@@ -786,9 +818,15 @@ class ReadTool(PydanticTool[ReadArgs]):
             return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
 
         if args.hash_only:
-            if args.offset is not None or args.limit is not None or args.byte_offset is not None or args.byte_limit is not None:
+            if (
+                args.offset is not None
+                or args.limit is not None
+                or args.tail is not None
+                or args.byte_offset is not None
+                or args.byte_limit is not None
+            ):
                 raise_tool_diagnostic(
-                    message="hash_only cannot be combined with offset, limit, byte_offset, or byte_limit",
+                    message="hash_only cannot be combined with offset, limit, tail, byte_offset, or byte_limit",
                     error_kind="tool_input_mismatch",
                     reason="hash_only_with_page_arguments",
                     retry_guidance="Retry with hash_only alone, or omit hash_only to page the file.",
@@ -836,6 +874,23 @@ class ReadTool(PydanticTool[ReadArgs]):
                 reason="byte_limit_without_byte_offset",
                 retry_guidance="Retry with both byte_offset and byte_limit, or omit both.",
             )
+
+        if args.tail is not None:
+            if args.offset is not None or args.limit is not None or args.byte_offset is not None or args.byte_limit is not None:
+                raise_tool_diagnostic(
+                    message="tail cannot be combined with offset, limit, byte_offset, or byte_limit",
+                    error_kind="tool_input_mismatch",
+                    reason="tail_with_page_arguments",
+                    retry_guidance="Retry with tail alone, or use offset/limit without tail.",
+                )
+            if "://" in args.path:
+                raise_tool_diagnostic(
+                    message="tail only supports regular file paths",
+                    error_kind="tool_input_mismatch",
+                    reason="tail_uri",
+                    retry_guidance="Retry with a regular file path, or omit tail for resource URIs.",
+                    details={"path": args.path},
+                )
 
         if "://" in args.path:
             try:
@@ -945,7 +1000,15 @@ class ReadTool(PydanticTool[ReadArgs]):
                 details={"path": args.path},
             )
         try:
-            outcome = _render_file(candidate, relative_path=relative_path, offset=offset, limit=limit, services=services, context=context)
+            outcome = _render_file(
+                candidate,
+                relative_path=relative_path,
+                offset=offset,
+                limit=limit,
+                tail=args.tail,
+                services=services,
+                context=context,
+            )
         except _ReadCancelled:
             return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
         except CancelledError:

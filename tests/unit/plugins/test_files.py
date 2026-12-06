@@ -2349,3 +2349,43 @@ def test_shared_primitives_path_and_diff(tmp_path: Path) -> None:
     assert encode_line_endings("a\nb\n", "\r\n") == "a\r\nb\r\n"
     assert encode_line_endings("a\nb\n", "\r") == "a\rb\r"
     assert encode_line_endings("a\nb\n", None) == "a\nb\n"
+
+
+def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: Path) -> None:
+    plugin = create_plugin({})
+    read_tool = next(t for t in plugin.tools if t.definition.name == "read")
+
+    target = tmp_path / "log.txt"
+    target.write_text("".join(f"line-{i}\n" for i in range(1, 11)), encoding="utf-8")
+
+    tailed = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 3}), context=_context(tmp_path))
+    assert isinstance(tailed, ToolSuccess)
+    payload = tailed.body.as_payload()
+    assert payload["offset"] == 8
+    assert payload["line_count"] == 10
+    assert [line["line"] for line in payload["lines"]] == [8, 9, 10]
+    assert payload["raw_content"] == "line-8\nline-9\nline-10\n"
+    assert tailed.coverage == ()
+
+    # When tail covers the entire file from line 1, whole-file coverage and hash are preserved.
+    full_tail = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 20}), context=_context(tmp_path))
+    assert isinstance(full_tail, ToolSuccess)
+    full_payload = full_tail.body.as_payload()
+    assert full_payload["offset"] == 1
+    assert full_payload["content_hash"] is not None
+    assert len(full_tail.coverage) == 1 and full_tail.coverage[0].whole_file is True
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    empty_tail = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "empty.txt", "tail": 5}), context=_context(tmp_path))
+    assert isinstance(empty_tail, ToolSuccess)
+    assert empty_tail.body.as_payload()["line_count"] == 0
+
+    for bad_args in (
+        {"path": "log.txt", "tail": 2, "offset": 1},
+        {"path": "log.txt", "tail": 2, "limit": 2},
+        {"path": "log.txt", "tail": 2, "hash_only": True},
+        {"path": "artifact://deadbeef", "tail": 2},
+    ):
+        bad = read_tool.invoke(ToolCall(tool_name="read", arguments=bad_args), context=_context(tmp_path))
+        assert isinstance(bad, ToolFailure)

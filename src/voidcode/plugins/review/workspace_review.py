@@ -49,6 +49,22 @@ class ReviewFileDiff:
     skipped_untracked: tuple[str, ...] = ()
 
 
+def _run_git_bytes(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ValueError("git executable was not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"git {args[0] if args else 'command'} timed out after {_GIT_TIMEOUT_SECONDS}s") from exc
+    except OSError as exc:
+        raise ValueError(f"git could not start: {exc}") from exc
+
+
 def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(

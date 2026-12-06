@@ -88,6 +88,8 @@ type ToolDiagnosticReason = Literal[
     "stdin_unavailable",
     "stop_unconfirmed",
     "symlink_target",
+    "tail_uri",
+    "tail_with_page_arguments",
     "target_not_found",
     "unknown_process_id",
     "unsupported_encoding",
