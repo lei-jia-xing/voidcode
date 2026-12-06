@@ -4,51 +4,12 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
 
 from tests.fixtures.polling import wait_for
-from voidcode.sdk.client import ClientCapabilities
+from tests.fixtures.tui_stubs import StubClient as _IdleClient
+from tests.fixtures.tui_stubs import StubTerminal as _IdleTerminal
 from voidcode.tui.events import WakeEvent
 from voidcode.tui.terminal_app import CoreTuiApp
-
-
-class _IdleClient:
-    capabilities = ClientCapabilities()
-
-
-class _IdleTerminal:
-    """Non-blocking stub: never has input, never EOF; records painted frames."""
-
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def read_bytes(self, timeout: float | None = 0.0) -> bytes:
-        return b""
-
-    def drain_kitty_replies(self) -> tuple[()]:
-        return ()
-
-    def resize_pending(self) -> bool:
-        return False
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
-
-    def close(self) -> None:
-        pass
 
 
 def test_idle_main_loop_renders_once_then_sleeps() -> None:

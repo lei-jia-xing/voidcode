@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.sdk.client import (
     ClientCapabilities,
     CommandCatalog,
@@ -34,25 +35,8 @@ _PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 _JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body"
 
 
-class _Terminal:
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[Any] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(frame)
+def _Terminal() -> StubTerminal:
+    return StubTerminal(record_objects=True)
 
 
 class _Client:

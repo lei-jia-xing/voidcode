@@ -2,63 +2,19 @@
 
 from __future__ import annotations
 
-import re
 import threading
 from pathlib import Path
 from typing import Any
 
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, CoreClientError, EventFrame, SessionRow, StreamEvent
-from voidcode.sdk.views import PluginViewDescriptor, ViewsSnapshot
+from tests.fixtures.tui_stubs import StubClient as _StubClient
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
+from tests.fixtures.tui_stubs import plain_rows as _plain
+from voidcode.sdk.client import CoreClientError, EventFrame, StreamEvent
+from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.tui import operations
 from voidcode.tui.clipboard_image import ClipboardImageUnavailable
 from voidcode.tui.events import FollowupFailedEvent, LiveViewsFailedEvent, NoticeEvent, StreamEventEvent
 from voidcode.tui.terminal_app import CoreTuiApp
-
-
-class _StubTerminal:
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
-
-
-class _StubClient:
-    capabilities = ClientCapabilities()
-
-    def command_catalog(self) -> CommandCatalog:
-        return CommandCatalog(revision_id="rev-1", commands=())
-
-    def views(self, session_id: str) -> ViewsSnapshot:
-        return ViewsSnapshot(revision_id="rev-1", views=())
-
-    def get_session(self, session_id: str) -> SessionRow:
-        return SessionRow(
-            session_id=session_id,
-            workspace="/ws",
-            status="idle",
-            active_revision_id="rev-1",
-            run_id=None,
-            turn=0,
-            last_event_sequence=0,
-        )
-
-
-def _plain(rows: list[str]) -> str:
-    return "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows)
 
 
 def _app(client: Any | None = None) -> tuple[CoreTuiApp, _StubTerminal]:
@@ -263,9 +219,7 @@ def test_slow_clipboard_failure_cannot_cross_a_session_generation(monkeypatch) -
 
 
 def test_remote_disconnect_emits_one_actionable_notice() -> None:
-    class _DisconnectClient:
-        capabilities = ClientCapabilities()
-
+    class _DisconnectClient(_StubClient):
         async def events_stream(self, *_args: object, **_kwargs: object):
             raise CoreClientError("socket closed", code="outcome_unknown")
             yield  # pragma: no cover - makes this an async generator

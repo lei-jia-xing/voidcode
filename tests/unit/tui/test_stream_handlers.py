@@ -4,47 +4,22 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from voidcode.sdk.client import CommandCatalog, SessionClient, StreamEvent
+from tests.fixtures.tui_stubs import StubClient as _StubClient
+from tests.fixtures.tui_stubs import StubTerminal
+from tests.fixtures.tui_stubs import make_stream_event as _make_event
+from voidcode.sdk.client import SessionClient, StreamEvent
 from voidcode.sdk.codec import encode_tool_call, encode_tool_result
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import CompositeOutput, MediaPart, OutputBounds, TextOutput, ToolCall, ToolSuccess
-from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
+from voidcode.sdk.transcript import TranscriptTool
 from voidcode.tui.stream_handlers import handle_stream_event
 from voidcode.tui.term import Terminal
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
-class _StubTerminal:
-    width = 80
-    height = 24
-    color_system = None
-    eof = False
-
-    def __init__(self) -> None:
-        self.frames: list[list[str]] = []
-        self.committed: list[str] = []
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.chrome_rows))
-
-
-class _StubClient:
-    def command_catalog(self) -> CommandCatalog:
-        return CommandCatalog("rev-1", ())
-
-    def health(self) -> None:
-        return None
-
-
 def _app() -> CoreTuiApp:
-    return CoreTuiApp(cast(SessionClient, _StubClient()), session_id="s1", terminal=cast(Terminal, _StubTerminal()))
+    return CoreTuiApp(cast(SessionClient, _StubClient()), session_id="s1", terminal=cast(Terminal, StubTerminal(width=80, chrome_only=True)))
 
 
 def _event(
@@ -55,18 +30,7 @@ def _event(
     content: Any = None,
     **payload: object,
 ) -> StreamEvent:
-    entry = None if content is None else TranscriptEntry(sequence, "run-1", "rev-1", "core", content)
-    return StreamEvent(
-        session_id=session_id,
-        sequence=sequence,
-        type=event_type,
-        run_id="run-1",
-        revision_id="rev-1",
-        source="core",
-        actor="user",
-        payload=dict(payload),
-        transcript=entry,
-    )
+    return _make_event(sequence, event_type, session_id=session_id, source="core", actor="model", content=content, **payload)
 
 
 def _transcript_tool() -> TranscriptTool:

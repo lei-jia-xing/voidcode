@@ -8,10 +8,10 @@ import re
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.sdk.client import (
     ClientCapabilities,
@@ -30,25 +30,8 @@ from voidcode.tui.terminal_app import CoreTuiApp
 _LOCAL = ClientCapabilities(frozenset({ClientCapability.EMBEDDED, ClientCapability.MODEL_SWITCH, ClientCapability.THINKING_SWITCH}))
 
 
-class _Terminal:
-    width = 120
-    content_width = 120
-    height = 30
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
+def _Terminal() -> StubTerminal:
+    return StubTerminal(width=120, height=30)
 
 
 class _Client:

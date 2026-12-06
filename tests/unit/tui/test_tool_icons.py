@@ -59,31 +59,11 @@ def test_wide_glyph_and_zwj_cluster_stay_whole_at_narrow_width() -> None:
 
 def _icon_app():
     """App + rows with the shared stub client/terminal."""
+    from tests.fixtures.tui_stubs import StubClient, StubTerminal
     from voidcode.core.events import EventType  # noqa: F401
-    from voidcode.sdk.client import CommandCatalog
     from voidcode.tui.terminal_app import CoreTuiApp
 
-    class _StubTerminal:
-        width = 100
-        height = 24
-        eof = False
-        color_system = None
-
-        def __init__(self) -> None:
-            self.committed: list[str] = []
-            self.frames: list[list[str]] = []
-
-        def commit_rows(self, rows: list[str]) -> None:
-            self.committed.extend(rows)
-
-        def paint_frame(self, frame: object) -> None:
-            self.frames.append(list(frame.rows))  # type: ignore[attr-defined]
-
-    class _StubClient:
-        def command_catalog(self) -> CommandCatalog:
-            return CommandCatalog(revision_id="rev-1", commands=())
-
-    return CoreTuiApp(_StubClient(), session_id="s1", terminal=_StubTerminal())  # type: ignore[arg-type]
+    return CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())  # type: ignore[arg-type]
 
 
 def _stream_event(sequence: int, event_type: str, payload: dict, content=None):

@@ -55,7 +55,7 @@ Two former guards — live model discovery and the doctor's external `<tool> --v
 - `tests/fixtures/reload_plugin.py` and `tests/fixtures/s5_plugin.py` are small external plugins used to prove admission, activation, state validation, deactivation, and service surfaces without shipping product code.
 - `tests/fixtures/core_factory.py` centralizes real-core/loopback setup and teardown; prefer it over new local fixture copies.
 - `tests/fixtures/cli.py` runs the real CLI entrypoint in-process for ordinary command tests. Tests that prove crash, restart, or process-isolation boundaries launch subprocesses directly.
-- `tests/fixtures/tui_pty.py` provides the stdlib PTY harness, and `tests/fixtures/artifact_scene.py` is the Python-only artifact scene used by TUI acceptance.
+- `tests/fixtures/tui_pty.py` provides the stdlib PTY harness, `tests/fixtures/tui_stubs.py` centralizes `StubTerminal`/`StubClient` and event/frame helpers for TUI unit suites, and `tests/fixtures/artifact_scene.py` is the Python-only artifact scene used by TUI acceptance.
 - `OpenAILoopbackServer` uses a short `serve_forever` poll interval so repeated test-server teardown does not pay the stdlib's 0.5-second default wait.
 
 ## Running Tests

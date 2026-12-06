@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections.abc import Mapping
@@ -10,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubTerminal as _Terminal
+from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
 from voidcode.sdk.client import CommandCatalog, CoreClientError
 from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
@@ -19,29 +20,6 @@ from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.events import AbortToken, PathCompletionEvent
 from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
-
-
-class _Terminal:
-    width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        return None
-
-
-def _plain(rows: list[str]) -> str:
-    return "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows)
 
 
 class _PathClient:

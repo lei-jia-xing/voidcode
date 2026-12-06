@@ -1,4 +1,4 @@
-"""Unit tests for the generic core TUI client and 8 finite views."""
+"""Unit tests for the generic core TUI client and finite declarative views."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from voidcode.sdk.client import (
     CancelReceipt,
     ClientCapabilities,
@@ -134,7 +135,7 @@ def _user_event(sequence: int, text: str) -> StreamEvent:
 
 
 def test_unsupported_view_raises_error() -> None:
-    """A view kind outside the eight finite kinds fails visibly, never silently."""
+    """A view kind outside the declared finite kinds fails visibly, never silently."""
     with pytest.raises(ValueError, match="bogus"):
         PluginViewDescriptor(owner="o", name="n", title="t", view_type="bogus", data={})  # type: ignore[arg-type]
 
@@ -514,38 +515,6 @@ def test_form_preserves_typed_text_verbatim() -> None:
     form.values["summary"] = "  keep my spacing  \n"
     outcome = form.handle_key(Key("ctrl+s"))
     assert outcome == OverlayActionSelected(action="submit_form", arguments={"summary": "  keep my spacing  \n"})
-
-
-class _StubTerminal:
-    """Commit sink only: records settled rows, never touches a real terminal."""
-
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def read_bytes(self, timeout: float = 0.0) -> bytes:
-        return b""
-
-    def drain_kitty_replies(self) -> tuple[()]:
-        return ()
-
-    def resize_pending(self) -> bool:
-        return False
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
 
 
 class _StubClient:
@@ -2419,23 +2388,30 @@ def test_footer_row_degrade_order() -> None:
 
 
 def test_model_turn_updates_footer_context() -> None:
-    from types import SimpleNamespace
+    from dataclasses import replace
 
+    from voidcode.sdk.client import HealthModel
     from voidcode.sdk.codec import encode_provider_result
     from voidcode.tui.terminal_app import CoreTuiApp
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="session-secret-123", terminal=terminal, show_session=True)  # type: ignore[arg-type]
-    app.upgrade = SimpleNamespace(
+    app.upgrade = HealthStatus(
         status="ok",
         stage="serving",
+        pid=1,
         workspace="/tmp/ws",
-        fenced=False,
-        model=SimpleNamespace(
+        revision_id="rev-1",
+        launch_protocol=1,
+        core_version="test",
+        generation=1,
+        active_upgrade=None,
+        model=HealthModel(
             raw="openai/gpt-5.2",
             provider="openai",
             model="gpt-5.2",
             reasoning_effort="xhigh",
+            reasoning_levels=(),
             context_window=200000,
         ),
     )
@@ -2475,9 +2451,11 @@ def test_model_turn_updates_footer_context() -> None:
     assert ctx2 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 8.1k/200k · 16.8k total"
 
     # When context_window is unknown, displays "X.Xk ctx"
-    app.upgrade.model.context_window = None  # type: ignore[attr-defined]
-    app.upgrade.model.provider = "custom"  # type: ignore[attr-defined]
-    app.upgrade.model.model = "custom-llm"  # type: ignore[attr-defined]
+    assert app.upgrade.model is not None
+    app.upgrade = replace(
+        app.upgrade,
+        model=replace(app.upgrade.model, context_window=None, provider="custom", model="custom-llm"),
+    )
     ctx_no_win = rendering.footer_context(app, 100)
     assert "8.1k ctx" in ctx_no_win
     assert "/200k" not in ctx_no_win and "/400k" not in ctx_no_win

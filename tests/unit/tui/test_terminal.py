@@ -5,6 +5,7 @@ import sys
 import pytest
 from rich.color import ColorSystem
 
+from voidcode.tui.region import diff_rows
 from voidcode.tui.term import _detect_color_system
 
 if os.name != "posix":
@@ -77,3 +78,10 @@ def test_any_present_no_color_disables_color(monkeypatch: pytest.MonkeyPatch, no
 def test_non_tty_stays_uncolored_without_no_color(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NO_COLOR", raising=False)
     assert _detect_color_system(is_tty=False) is None
+
+
+def test_diff_rows_finds_changes_and_additions() -> None:
+    prev = ["one", "two", "three"]
+    curr = ["one", "MODIFIED", "three", "four"]
+    assert diff_rows(prev, curr) == ((1, "MODIFIED"), (3, "four"))
+    assert diff_rows(curr, curr) == ()

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_core_tui import _StubTerminal
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.tui.local_client import CoreLocalClient

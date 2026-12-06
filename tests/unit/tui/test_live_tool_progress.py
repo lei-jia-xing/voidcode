@@ -3,90 +3,27 @@
 from __future__ import annotations
 
 import re
-from typing import Any
 
-from voidcode.sdk.client import ClientCapabilities, StreamEvent
+from tests.fixtures.tui_stubs import StubClient as _StubClient
+from tests.fixtures.tui_stubs import StubTerminal
+from tests.fixtures.tui_stubs import make_stream_event as _event
+from tests.fixtures.tui_stubs import plain_rows as _plain_frame_rows
 from voidcode.sdk.codec import encode_tool_call
-from voidcode.sdk.commands import CommandCatalog
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolSuccess
-from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
+from voidcode.sdk.transcript import TranscriptTool
 from voidcode.tui import rendering
 from voidcode.tui.stream_handlers import handle_stream_event
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
-class _StubTerminal:
-    color_system = None
-    eof = False
-
-    def __init__(self, width: int = 80, height: int = 24) -> None:
-        self.width = width
-        self.height = height
-        self.frames: list[list[str]] = []
-        self.committed: list[str] = []
-
-    @property
-    def content_width(self) -> int:
-        return self.width
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.chrome_rows))
+def _StubTerminal(width: int = 80, height: int = 24) -> StubTerminal:
+    return StubTerminal(width=width, height=height, chrome_only=True)
 
 
-class _StubClient:
-    capabilities = ClientCapabilities()
-
-    def __init__(self) -> None:
-        self._catalog = CommandCatalog("rev-1", ())
-
-    def command_catalog(self) -> CommandCatalog:
-        return self._catalog
-
-    def health(self) -> Any:
-        return None
-
-    def cancel(self, session_id: str) -> Any:
-        class _CancelRes:
-            cancellation_requested = True
-
-        return _CancelRes()
-
-
-def _event(
-    sequence: int,
-    event_type: str,
-    session_id: str = "s1",
-    run_id: str = "run-1",
-    revision_id: str = "rev-1",
-    content: Any = None,
-    **payload: object,
-) -> StreamEvent:
-    entry: TranscriptEntry | None = None
-    if content is not None:
-        entry = TranscriptEntry(sequence, run_id, revision_id, "core", content)
-    return StreamEvent(
-        session_id=session_id,
-        sequence=sequence,
-        type=event_type,
-        run_id=run_id,
-        revision_id=revision_id,
-        source="core",
-        actor="user",
-        payload=dict(payload),
-        transcript=entry,
-    )
-
-
-def _plain_frame(terminal: _StubTerminal) -> str:
+def _plain_frame(terminal: StubTerminal) -> str:
     if not terminal.frames:
         return ""
-    return "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", r) for r in terminal.frames[-1])
+    return _plain_frame_rows(terminal.frames[-1])
 
 
 def test_tool_intent_rendered_in_live_frame_without_committing_scrollback() -> None:

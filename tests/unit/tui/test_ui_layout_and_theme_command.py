@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import re
-import time
 from pathlib import Path
 
 from rich.color import ColorSystem
 
-from voidcode.config import load_config
+from tests.fixtures.tui_stubs import StubClient, StubTerminal, plain_rows, settle_app
+from voidcode.config import load_config, parse_config
 from voidcode.sdk import ui
-from voidcode.sdk.client import ClientCapabilities, ClientCapability, CommandCatalog
+from voidcode.sdk.client import ClientCapabilities, ClientCapability
 from voidcode.sdk.ui import UiViewData
 from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.tui.keys import Key
@@ -22,11 +21,7 @@ from voidcode.tui.themes import resolve_theme
 from voidcode.tui.ui_layout import InteractiveUiOverlay, render_ui_view
 from voidcode.tui.views import OverlayActionSelected, OverlayCancelled, render_plugin_view
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def _plain(rows: list[str]) -> str:
-    return "\n".join(ANSI_RE.sub("", r) for r in rows)
+_plain = plain_rows
 
 
 def test_declarative_ui_renders_all_nodes_responsively_and_safely() -> None:
@@ -115,44 +110,13 @@ def test_live_view_rows_renders_ui_and_skips_statusline_placement() -> None:
     assert "[ok]" in direct
 
 
-class _FakeTerminal:
-    width = 90
-    content_width = 90
-    height = 24
-    eof = False
-    color_system = ColorSystem.TRUECOLOR
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame) -> None:
-        self.frames.append(list(frame.rows))
-
-
-class _FakeClient:
+class _FakeClient(StubClient):
     capabilities = ClientCapabilities(frozenset({ClientCapability.EMBEDDED}))
-
-    def command_catalog(self) -> CommandCatalog:
-        return CommandCatalog(revision_id="rev-1", commands=())
-
-
-def _settle(app: CoreTuiApp, *, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        app._drain_events()
-        if app._work.pending == 0 and app.event_queue.empty():
-            return
-        time.sleep(0.005)
-    raise AssertionError("TUI background work did not settle")
 
 
 def test_theme_command_live_preview_save_revert_and_error(tmp_path: Path) -> None:
     (tmp_path / "voidcode.toml").write_text('schema_version = 1\n\n[model]\nmodel = "openai/gpt-5.2"\n', encoding="utf-8")
-    terminal = _FakeTerminal()
+    terminal = StubTerminal(width=90, color_system=ColorSystem.TRUECOLOR)
     app = CoreTuiApp(
         _FakeClient(),  # type: ignore[arg-type]
         session_id="s1",
@@ -189,7 +153,7 @@ def test_theme_command_live_preview_save_revert_and_error(tmp_path: Path) -> Non
         app._handle_overlay_key(Key(ch, text=ch))
     assert app.styles.theme_name == "void"
     app._handle_overlay_key(Key("enter"))
-    _settle(app)
+    settle_app(app)
     assert app.active_overlay is None
     assert app.styles.theme_name == "void"
     saved = load_config(tmp_path)
@@ -199,7 +163,7 @@ def test_theme_command_live_preview_save_revert_and_error(tmp_path: Path) -> Non
 
     # Direct /theme <name> switches immediately and persists.
     assert app._dispatch_slash_command("/theme catppuccin-latte") is True
-    _settle(app)
+    settle_app(app)
     assert app.styles.theme_name == "catppuccin-latte"
     assert load_config(tmp_path).tui.theme == "catppuccin-latte"
 
@@ -207,3 +171,28 @@ def test_theme_command_live_preview_save_revert_and_error(tmp_path: Path) -> Non
     assert app._dispatch_slash_command("/theme bogus-theme") is True
     assert app.styles.theme_name == "catppuccin-latte"
     assert "Theme unavailable:" in _plain(terminal.committed)
+
+
+def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
+    from voidcode.sdk.ask import AskRequest
+    from voidcode.sdk.views import FormField
+    from voidcode.tui.views import InteractiveAsk
+
+    cfg = parse_config({"tui": {"style": "dense"}})
+    terminal = StubTerminal(width=80)
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=terminal, tui_config=cfg.tui)  # type: ignore[arg-type]
+    req = AskRequest(
+        request_id="req-1",
+        session_id="s1",
+        revision_id="rev-1",
+        owner="ask",
+        title="Choose",
+        questions=(FormField(name="q", label="Q"),),
+        context=(),
+        media=(),
+        timeout_ms=None,
+    )
+    app._overlays.show(InteractiveAsk(req, revision_id="rev-1"))
+    app._render_frame()
+    rendered = _plain(terminal.frames[-1])
+    assert "┌" in rendered and "┐" in rendered

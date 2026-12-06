@@ -216,28 +216,9 @@ def test_composite_table_json_keep_hierarchy_and_references() -> None:
 
 
 def _harness_app() -> CoreTuiApp:
-    from voidcode.sdk.client import CommandCatalog
+    from tests.fixtures.tui_stubs import StubClient, StubTerminal
 
-    class _StubTerminal:
-        width = 100
-        height = 24
-        eof = False
-        color_system = None
-
-        def __init__(self) -> None:
-            self.committed: list[str] = []
-
-        def commit_rows(self, rows: list[str]) -> None:
-            self.committed.extend(rows)
-
-        def paint_frame(self, frame: object) -> None:
-            return None
-
-    class _StubClient:
-        def command_catalog(self) -> CommandCatalog:
-            return CommandCatalog(revision_id="rev-1", commands=())
-
-    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=_StubTerminal())  # type: ignore[arg-type]
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())  # type: ignore[arg-type]
     return app
 
 

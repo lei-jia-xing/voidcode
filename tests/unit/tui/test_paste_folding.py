@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from voidcode.sdk.client import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS, RunResult
 from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.keys import Key
@@ -262,26 +263,6 @@ def test_history_browse_preserves_draft_blocks() -> None:
     assert composer.value == trace
     assert len(composer.paste_blocks) == 1
     assert "[pasted" in composer.display_text
-
-
-class _StubTerminal:
-    width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
 
 
 class _StubClient:

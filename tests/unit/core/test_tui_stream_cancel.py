@@ -8,11 +8,11 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 import uvicorn
 
+from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft
@@ -21,40 +21,6 @@ from voidcode.transport.http import CoreTransportApp
 from voidcode.transport.rpc import RpcConnection
 from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.terminal_app import CoreTuiApp
-
-
-class _Terminal:
-    """The app's terminal surface without a real TTY: no keys, recorded committed rows."""
-
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-
-    def read_bytes(self, *, timeout: float = 0.0) -> bytes:
-        return b""
-
-    def drain_kitty_replies(self) -> tuple[()]:
-        return ()
-
-    def resize_pending(self) -> bool:
-        return False
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
 
 
 @pytest.fixture
@@ -82,7 +48,7 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[st
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", timeout_graceful_shutdown=1))
     worker = threading.Thread(target=server.run, daemon=True)
     worker.start()
     deadline = time.monotonic() + 10
@@ -95,12 +61,13 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[st
         server.should_exit = True
         worker.join(timeout=10)
         assert not worker.is_alive()
+        core.close()
 
 
 def test_quit_cancels_an_idle_follow_stream_before_joining(remote) -> None:
     base, _core, heads, closed = remote
     client = CoreRpcClient(base)
-    app = CoreTuiApp(client, session_id="s1", terminal=_Terminal())  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=StubTerminal())  # type: ignore[arg-type]
     results: list[int] = []
     worker = threading.Thread(target=lambda: results.append(app.run()), daemon=True)
     worker.start()
@@ -141,7 +108,7 @@ def test_session_switch_survives_a_late_old_stream_attach(remote) -> None:
                 yield frame
 
     client = DelayedClient(base)
-    terminal = _Terminal()
+    terminal = StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     results: list[int] = []
     worker = threading.Thread(target=lambda: results.append(app.run()), daemon=True)

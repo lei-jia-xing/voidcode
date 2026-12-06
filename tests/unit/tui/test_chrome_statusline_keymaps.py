@@ -13,7 +13,7 @@ from voidcode.bootstrap import admit_live, bundled_sources
 from voidcode.cli import _tui_prefs
 from voidcode.config import parse_config
 from voidcode.sdk import ui
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, HealthModel, HealthStatus
+from voidcode.sdk.client import ClientCapabilities, HealthModel, HealthStatus
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.chrome import CHROME_PRESETS, resolve_chrome
 from voidcode.tui.formatting import resolve_keymaps
@@ -163,29 +163,40 @@ def test_keymap_overrides_unbind_and_effective_hints() -> None:
 
 
 def test_app_remapped_shortcut_opens_theme_picker() -> None:
-    class _StubTerminal:
-        width = 80
-        content_width = 80
-        height = 24
-        eof = False
-        color_system = None
-
-        def commit_rows(self, rows):
-            pass
-
-        def paint_frame(self, frame):
-            pass
-
-    class _StubClient:
-        capabilities = ClientCapabilities()
-
-        def command_catalog(self):
-            return CommandCatalog(revision_id="rev-1", commands=())
-
+    from tests.fixtures.tui_stubs import StubClient, StubTerminal
     from voidcode.tui.keys import Key
     from voidcode.tui.theme_picker import InteractiveThemePicker
 
     cfg = parse_config({"tui": {"keys": {"alt+t": "theme.picker"}}})
-    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=_StubTerminal(), tui_config=cfg.tui, themes_dir=Path("/nonexistent"))  # type: ignore[arg-type]
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80), tui_config=cfg.tui, themes_dir=Path("/nonexistent"))  # type: ignore[arg-type]
     app._handle_composer_key(Key("alt+t"))
     assert isinstance(app.active_overlay, InteractiveThemePicker)
+
+
+def test_chord_modifier_order_canonicalized_across_decoder_composer_and_config() -> None:
+    from voidcode.tui.composer import Composer
+    from voidcode.tui.formatting import RESERVED_SHORTCUTS, normalize_chord
+    from voidcode.tui.keys import Key, KeyDecoder
+
+    # Legacy ESC + uppercase E and Kitty CSI-u Shift+Alt+e produce the same canonical chord.
+    esc_keys = KeyDecoder().feed(b"\x1bE")
+    kitty_keys = KeyDecoder(kitty_active=True).feed(b"\x1b[101;4u")
+    assert esc_keys[0].name == "shift+alt+e"
+    assert kitty_keys[0].name == "shift+alt+e"
+
+    assert normalize_chord("alt+shift+e") == "shift+alt+e"
+    assert "shift+alt+e" in RESERVED_SHORTCUTS
+    assert Composer.owns_key("alt+shift+e")
+    assert Composer.owns_key("shift+alt+e")
+
+    composer = Composer(width=60, max_height=5)
+    composer.handle_key(Key("paste", text="\n".join(f"line {i}" for i in range(20))))
+    assert composer.paste_blocks[0][2] is True
+    composer.handle_key(Key("left"))
+    composer.handle_key(Key("shift+alt+e"))
+    assert composer.paste_blocks[0][2] is False
+    composer.handle_key(Key("alt+shift+e"))
+    assert composer.paste_blocks[0][2] is True
+
+    with pytest.raises(ValueError, match="reserved for core editor navigation"):
+        parse_config({"tui": {"keys": {"alt+shift+e": "theme.picker"}}})

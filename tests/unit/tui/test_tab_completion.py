@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
+from tests.fixtures.tui_stubs import settle_app as _settle
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, complete_workspace_paths
 from voidcode.sdk.client import CommandCatalog
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
@@ -18,26 +19,6 @@ from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles, symbol
 from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import OverlayActionSelected
-
-
-class _StubTerminal:
-    width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
 
 
 class _StubClient:
@@ -71,16 +52,6 @@ def _app(workspace: Path | None = None) -> tuple[CoreTuiApp, _StubTerminal]:
 def _type(app: CoreTuiApp, text: str) -> None:
     for char in text:
         app._handle_composer_key(Key(char, text=char))
-
-
-def _settle(app: CoreTuiApp, *, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        app._drain_events()
-        if app._work.pending == 0 and app.event_queue.empty():
-            return
-        time.sleep(0.005)
-    raise AssertionError("path completion frames did not settle")
 
 
 def _type_path(app: CoreTuiApp, text: str) -> None:

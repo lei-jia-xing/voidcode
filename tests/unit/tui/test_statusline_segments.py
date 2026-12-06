@@ -2,40 +2,14 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, HealthModel, HealthStatus
+from tests.fixtures.tui_stubs import StubClient as _StubClient
+from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
+from tests.fixtures.tui_stubs import plain_rows as _plain_rows
+from voidcode.sdk.client import HealthModel, HealthStatus
 from voidcode.tui.formatting import footer_row
 from voidcode.tui.terminal_app import CoreTuiApp
-
-
-class _StubTerminal:
-    width = 100
-    content_width = 100
-    height = 24
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
-    def __init__(self) -> None:
-        self.committed: list[str] = []
-        self.frames: list[list[str]] = []
-
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
-        self.frames.append(list(frame.rows))
-
-
-class _StubClient:
-    capabilities = ClientCapabilities()
-
-    def command_catalog(self) -> CommandCatalog:
-        return CommandCatalog(revision_id="rev-1", commands=())
 
 
 def _health(workspace: str = "/srv/ws", model: HealthModel | None = None) -> HealthStatus:
@@ -67,7 +41,7 @@ def _model(**fields: Any) -> HealthModel:
 
 
 def _frame_text(terminal: _StubTerminal) -> str:
-    return "\n".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in terminal.frames[-1])
+    return _plain_rows(terminal.frames[-1])
 
 
 def test_footer_shows_server_workspace_model_effort_no_run_state() -> None:
