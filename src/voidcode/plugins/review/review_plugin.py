@@ -11,6 +11,7 @@ from typing import ClassVar, Literal
 
 from pydantic import ValidationError
 
+from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
@@ -434,6 +435,7 @@ class ReviewCommand(PydanticCommand[_ReviewArgs]):
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
         try:
+            role_model = resolve_role_model(services, "judge", "slow")
             child_id = services.spawn_child(
                 prompt.text,
                 label=REVIEW_CHILD_LABEL,
@@ -444,6 +446,7 @@ class ReviewCommand(PydanticCommand[_ReviewArgs]):
                 # would start a duplicate parent turn; timed-out children stay recoverable
                 # through the dispatch event, monitor, and show instead.
                 notify_on_completion=False,
+                model=role_model,
             )
         except (ValueError, PermissionError, RuntimeError) as exc:
             return CommandResult(status="error", error=str(exc))

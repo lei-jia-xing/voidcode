@@ -79,6 +79,7 @@ class _DelegationSpawn(_DelegationPublication):
         initial_root_budget: int | None = None,
         admission_guard: Callable[[], bool] | None = None,
         result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
     ) -> str:
         """Create and start a delegated child session under `parent_session_id`."""
         canonical_schema: dict[str, object] | None = None
@@ -86,6 +87,12 @@ class _DelegationSpawn(_DelegationPublication):
             if not isinstance(result_schema, Mapping):
                 raise ValueError("result_schema must be an object or null")
             canonical_schema = canonical_result_schema(result_schema)
+        if model is not None:
+            if not isinstance(model, str) or model != model.strip() or not model:
+                raise ValueError("child model must be a non-empty '<provider>/<model>' string")
+            prov, sep, mname = model.partition("/")
+            if not sep or not prov or not mname or prov not in self.core._snapshot.plugin_runtime.providers:
+                raise ValueError("child model must name a configured provider/model")
         effective_prompt = compose_child_prompt(prompt, canonical_schema)
         if not isinstance(prompt, str) or not prompt.strip() or len(effective_prompt.encode("utf-8")) > CHILD_PROMPT_MAX_BYTES:
             # A core guard, not a product budget: a delegated prompt may carry a whole
@@ -145,6 +152,7 @@ class _DelegationSpawn(_DelegationPublication):
             label,
             notify_on_completion,
             result_schema=canonical_schema,
+            model=model,
         )
         if idempotency_key is not None:
             recovery = self._recover_keyed_spawn(
@@ -181,6 +189,8 @@ class _DelegationSpawn(_DelegationPublication):
         }
         if canonical_schema is not None:
             birth["result_schema"] = canonical_schema
+        if model is not None:
+            birth["model"] = model
         if idempotency_key is not None:
             birth.update(
                 {
@@ -298,6 +308,7 @@ class _DelegationSpawn(_DelegationPublication):
         notify_on_completion: bool,
         *,
         result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
     ) -> str:
         """Fingerprint stable child spec and captured root authorization, never usage counters.
 
@@ -315,6 +326,8 @@ class _DelegationSpawn(_DelegationPublication):
             "notify_on_completion": notify_on_completion,
             "result_schema": None if result_schema is None else json_wire_object(result_schema),
         }
+        if model is not None:
+            spec["model"] = model
         encoded = canonical_json(spec)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

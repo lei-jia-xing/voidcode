@@ -8,6 +8,7 @@ from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
@@ -227,7 +228,8 @@ def _replacement_text(services: ToolServices, plan: ProjectionPlan) -> str:
     fall back to. (The legacy 60s bound is the seam's own here: ``services.model_query``
     carries no timeout argument, so the core's RPC timeout is the only bound available.)
     """
-    answer = clip_summary_text(services.model_query(summary_prompt(plan)))
+    role_model = resolve_role_model(services, "compaction", "smol")
+    answer = clip_summary_text(services.model_query(summary_prompt(plan), model=role_model))
     if answer is None:
         raise ValueError("the model summary was blank")
     replacement = render_model_replacement(plan, answer)

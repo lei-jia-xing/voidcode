@@ -7,7 +7,31 @@ core defaults and plugin admission. The factory adds read-only information views
 from collections.abc import Mapping
 from contextlib import ExitStack
 
-from voidcode.sdk.plugin import Plugin
+from voidcode.capabilities.model_roles import (
+    MODEL_ROLES,
+    VALID_MODEL_ROLE_MAP,
+    ModelRoleAnswer,
+    ModelRoleName,
+    ModelRoleRequest,
+)
+from voidcode.sdk.plugin import Plugin, PluginQueryCaller
+
+
+def _parse_model_roles(config: Mapping[str, object] | None) -> dict[ModelRoleName, str]:
+    raw = None if config is None else config.get("model_roles")
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("providers config model_roles must be a mapping")
+    parsed: dict[ModelRoleName, str] = {}
+    for role_name, target in raw.items():
+        typed_role = VALID_MODEL_ROLE_MAP.get(role_name) if isinstance(role_name, str) else None
+        if typed_role is None:
+            raise ValueError(f"unsupported model role: {role_name!r}")
+        if not isinstance(target, str) or "/" not in target or not target.strip():
+            raise ValueError(f"model_roles[{role_name!r}] must be a non-empty '<provider>/<model>' string")
+        parsed[typed_role] = target
+    return parsed
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
@@ -18,6 +42,12 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
 
     providers = build_registered_providers(dict(config or {}))
     facts = ProviderFacts.from_config(config)
+    roles = _parse_model_roles(config)
+
+    def _query_model_role(request: ModelRoleRequest, caller: PluginQueryCaller) -> ModelRoleAnswer | None:
+        _ = caller
+        target = roles.get(request.role)
+        return None if target is None else ModelRoleAnswer(role=request.role, model=target)
 
     def close() -> None:
         with ExitStack() as stack:
@@ -31,5 +61,6 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         ),
         providers=providers,
         views=(ProvidersView(facts), ModelView(facts)),
+        queries=(MODEL_ROLES.bind(_query_model_role),),
         close=close,
     )

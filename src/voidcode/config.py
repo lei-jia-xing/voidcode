@@ -99,12 +99,52 @@ def dumps_toml(payload: Mapping[str, object]) -> str:
 
 ReasoningEffort = ProviderReasoningEffort
 
+type ModelRole = Literal["smol", "slow", "plan", "compaction", "judge"]
+VALID_MODEL_ROLES: tuple[ModelRole, ...] = ("smol", "slow", "plan", "compaction", "judge")
+
+
+def _validate_provider_model_target(value: str | None, *, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty '<provider>/<model>' string without surrounding whitespace")
+    provider, sep, model_name = value.partition("/")
+    if not sep or not provider.strip() or not model_name.strip() or provider != provider.strip() or model_name != model_name.strip():
+        raise ValueError(f"{field_name} must use '<provider>/<model>' format")
+    return value
+
+
+class ModelRolesConfig(BaseModel):
+    """Optional task-role model routing overrides."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    smol: str | None = None
+    slow: str | None = None
+    plan: str | None = None
+    compaction: str | None = None
+    judge: str | None = None
+
+    @field_validator("smol", "slow", "plan", "compaction", "judge")
+    @classmethod
+    def _validate_role_target(cls, v: str | None) -> str | None:
+        return _validate_provider_model_target(v, field_name="model.roles target")
+
+    def as_mapping(self) -> dict[ModelRole, str]:
+        out: dict[ModelRole, str] = {}
+        for role in VALID_MODEL_ROLES:
+            val = getattr(self, role)
+            if val is not None:
+                out[role] = val
+        return out
+
 
 class ModelConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     model: str | None = None
     reasoning_effort: ReasoningEffort | None = None
+    roles: ModelRolesConfig = Field(default_factory=ModelRolesConfig)
 
     @field_validator("model")
     @classmethod

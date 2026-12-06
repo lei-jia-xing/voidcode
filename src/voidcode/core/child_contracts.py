@@ -76,6 +76,7 @@ class ChildSpawnRequest:
     initial_root_budget: int | None
     admission_guard: Callable[[], bool] | None
     result_schema: Mapping[str, object] | None
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

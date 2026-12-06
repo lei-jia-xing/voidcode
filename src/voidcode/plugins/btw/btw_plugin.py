@@ -8,6 +8,7 @@ from typing import ClassVar, Final
 
 from pydantic import Field, ValidationError
 
+from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
@@ -161,8 +162,10 @@ class BtwCommand(PydanticCommand[_BtwArgs]):
         if _is_cancelled(abort_signal):
             return _error(BtwErrorCode.CANCELLED)
         try:
+            role_model = resolve_role_model(services, "smol")
             answer = services.model_query(
                 wrap_side_question(question),
+                model=role_model,
                 max_output_tokens=MAX_OUTPUT_TOKENS,
                 include_context=True,
             )

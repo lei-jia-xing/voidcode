@@ -138,7 +138,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     if not execution.lifecycle_started:
                         self._host.lifecycle_events(execution, dispatch_snapshot, "session_start")
                         execution.lifecycle_started = True
-                    model = dispatch_snapshot.config.model
+                    model = execution.cursor.model_override or dispatch_snapshot.config.model
                     if model is None:
                         return self.fail(execution, MODEL_CONFIGURATION_GUIDANCE)
                     provider_name, separator, model_name = model.partition("/")

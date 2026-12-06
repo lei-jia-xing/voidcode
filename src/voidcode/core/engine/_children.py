@@ -38,6 +38,7 @@ class CoreChildren(CoreLifecycle):
             initial_root_budget=request.initial_root_budget,
             admission_guard=request.admission_guard,
             result_schema=request.result_schema,
+            model=request.model,
         )
 
     def birth_record(self, session_id: str) -> BirthAuthorization | None:
@@ -92,6 +93,7 @@ class CoreChildren(CoreLifecycle):
         initial_root_budget: int | None = None,
         admission_guard: Callable[[], bool] | None = None,
         result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
     ) -> str:
         if root_action_id is None:
             if initial_root_budget is not None:
@@ -143,6 +145,7 @@ class CoreChildren(CoreLifecycle):
             initial_root_budget=initial_root_budget,
             admission_guard=admission_guard,
             result_schema=result_schema,
+            model=model,
         )
 
     def find_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:

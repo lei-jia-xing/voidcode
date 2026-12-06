@@ -76,6 +76,8 @@ class _Cursor(BaseModel):
     root_id: str = ""
     #: Staged continuation this session owes itself: an activation request id or an upgrade pause id.
     resume_intent: str = ""
+    #: Optional per-child model override captured at spawn birth (never from workspace files).
+    model_override: str | None = None
 
     @field_validator("deferred_origin_tools", mode="before")
     @classmethod

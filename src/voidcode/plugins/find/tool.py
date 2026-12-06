@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from voidcode.capabilities.files.find_queries import FindGrepMatch
 from voidcode.capabilities.files.grep_tool import MAX_MATCHES
+from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.tool_errors import ToolDiagnosticError, expected_failures
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -240,10 +241,11 @@ class FindTool(PydanticTool[FindArgs]):
         judged_files = tuple(candidate.path for candidate in candidates)
         cuts = _snippet_cuts(candidates)
         try:
+            target_model = args.model or resolve_role_model(services, "judge", "smol")
             answer = services.model_query_structured(
                 prompt,
                 result_schema=FIND_JUDGE_SCHEMA,
-                model=args.model,
+                model=target_model,
                 max_output_tokens=args.max_output_tokens,
                 include_context=False,
             )

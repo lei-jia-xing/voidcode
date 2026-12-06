@@ -31,6 +31,7 @@ class ChildServices(ServiceLease):
         notify_on_completion: bool = False,
         idempotency_key: str | None = None,
         result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
     ) -> str:
         lease = self._active_lease()
         self._check_hook("spawn_child")
@@ -49,6 +50,8 @@ class ChildServices(ServiceLease):
             raise ValueError("result_schema must be an object or null")
         if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key):
             raise ValueError("idempotency_key must be a non-empty string or null")
+        if model is not None and (not isinstance(model, str) or not model.strip() or "/" not in model):
+            raise ValueError("child model must be a non-empty '<provider>/<model>' string or null")
         root_action_id = lease.identity.root_action_id
         if root_action_id is None:
             raise ValueError("child spawning requires a captured root action identity")
@@ -70,6 +73,7 @@ class ChildServices(ServiceLease):
                 initial_root_budget=lease.identity.initial_root_budget,
                 admission_guard=self._runtime.admission_guard(lease),
                 result_schema=result_schema,
+                model=model,
             )
         )
 

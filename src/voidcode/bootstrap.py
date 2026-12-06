@@ -149,6 +149,7 @@ def _plugin_inputs(
         use_environment=use_environment,
         discover=provider_entry is not None and provider_entry.enabled and provider_entry.path is None,
     )
+    model_roles = config.model.roles.as_mapping()
     plugins: list[PluginSource] = []
     snapshot_plugins: dict[str, object] = {}
     for plugin_id, entry in sorted(entries.items()):
@@ -162,7 +163,12 @@ def _plugin_inputs(
         root = _plugin_root(workspace, bundled_sources, plugin_id, entry)
         if "providers" in entry.config:
             raise ValueError(f"plugin {plugin_id} must configure provider credentials in the root providers section")
-        plugins.append(PluginSource(root=root, plugin_id=plugin_id, config=_factory_config(entry.config, providers)))
+        if "model_roles" in entry.config:
+            raise ValueError(f"plugin {plugin_id} must configure model roles in [model.roles]")
+        plugin_cfg = _factory_config(entry.config, providers)
+        if plugin_id == "providers" and model_roles:
+            plugin_cfg["model_roles"] = dict(model_roles)
+        plugins.append(PluginSource(root=root, plugin_id=plugin_id, config=plugin_cfg))
     return _PluginInputs(providers=providers, plugins=tuple(plugins), snapshot_plugins=snapshot_plugins)
 
 
@@ -211,7 +217,10 @@ def admit_live(
     # The model/policy sections are built once and shared: the private snapshot owns the
     # credential-bearing record, the public payload carries the same values credential-free,
     # and Admission deep-copies each side into its own read-only snapshot.
-    model = {"model": config.model.model, "reasoning_effort": config.model.reasoning_effort}
+    model: dict[str, object] = {"model": config.model.model, "reasoning_effort": config.model.reasoning_effort}
+    roles_payload = config.model.roles.as_mapping()
+    if roles_payload:
+        model["roles"] = dict(roles_payload)
     policy = {
         "approval_mode": config.policy.approval_mode,
         "read_only": config.policy.read_only,
@@ -261,7 +270,8 @@ def config_from_snapshot(snapshot: Mapping[str, object]) -> Config:
     missing = [name for name in ("providers", "model", "policy", "plugins", "sandbox") if name not in snapshot]
     if missing:
         raise ValueError("private configuration snapshot is missing " + ", ".join(missing))
-    sections = {name: snapshot[name] for name in ("model", "policy", "providers", "plugins", "sandbox")}
+    raw = json_wire_object(snapshot)
+    sections = {name: raw[name] for name in ("model", "policy", "providers", "plugins", "sandbox")}
     return parse_config({"schema_version": 1, **sections})
 
 
@@ -329,6 +339,12 @@ def validate_providers(config: Config, registered: Sequence[str], *, providers: 
             raise ValueError("model must name a configured provider/model")
         if provider_name not in names:
             raise ValueError(f"model provider {provider_name!r} is not registered by any admitted plugin")
+    for role, target in config.model.roles.as_mapping().items():
+        provider_name, separator, model_name = target.partition("/")
+        if not separator or not model_name or provider_name not in providers:
+            raise ValueError(f"model.roles.{role} must name a configured provider/model")
+        if provider_name not in names:
+            raise ValueError(f"model.roles.{role} provider {provider_name!r} is not registered by any admitted plugin")
     if not config.providers:
         return
     missing = sorted(set(config.providers) - names)

@@ -305,20 +305,22 @@ class FakeServices(PluginServices):
         notify_on_completion: bool = False,
         idempotency_key: str | None = None,
         result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
     ) -> str:
         call_number = len(self.spawn_calls) + 1
-        self.spawn_calls.append(
-            {
-                "prompt": prompt,
-                "label": label,
-                "tool_allowlist": tool_allowlist,
-                "max_steps": max_steps,
-                "readonly": readonly,
-                "notify_on_completion": notify_on_completion,
-                "idempotency_key": idempotency_key,
-                "result_schema": result_schema,
-            }
-        )
+        record: dict[str, object] = {
+            "prompt": prompt,
+            "label": label,
+            "tool_allowlist": tool_allowlist,
+            "max_steps": max_steps,
+            "readonly": readonly,
+            "notify_on_completion": notify_on_completion,
+            "idempotency_key": idempotency_key,
+            "result_schema": result_schema,
+        }
+        if model is not None:
+            record["model"] = model
+        self.spawn_calls.append(record)
         refusal = self.spawn_failures.get(call_number)
         if refusal is not None:
             raise refusal if isinstance(refusal, Exception) else ValueError(refusal)

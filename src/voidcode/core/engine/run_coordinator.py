@@ -333,6 +333,7 @@ class RunCoordinator:
                 elif _root_id is not None:
                     raise ValueError("an inherited root action identity is only valid for a child session")
                 initial_root_budget = root_action_budget
+                birth_model: str | None = None
                 if _root_id is None:
                     self._host.store.ensure_root_budget(root_id, root_action_budget)
                 else:
@@ -351,9 +352,12 @@ class RunCoordinator:
                     elif root_state is None or root_state[0] < birth_budget:
                         raise StoreConflict("captured finite root authorization has no matching durable budget row")
                     initial_root_budget = birth_budget
+                    raw_birth_model = birth.get("model")
+                    if isinstance(raw_birth_model, str) and raw_birth_model:
+                        birth_model = raw_birth_model
                 execution = _Execution(
                     session,
-                    _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps),
+                    _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps, model_override=birth_model),
                     list(self._host.store.events(effective_session_id, limit=session.last_event_sequence)) if session.last_event_sequence else [],
                     run_abort_id,
                     interaction=interaction,
@@ -383,7 +387,9 @@ class RunCoordinator:
                         # The stopped batch is never replayed: report its members before the new turn.
                         self._host.interrupt_batch(execution)
                     # The new user turn has its own root identity and optional authorization.
-                    execution.cursor = _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps)
+                    execution.cursor = _Cursor(
+                        root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps, model_override=birth_model
+                    )
                 user_payload: dict[str, object] = {"content": prompt, "trigger": "user"}
                 if max_steps is not None:
                     user_payload["max_steps"] = max_steps
