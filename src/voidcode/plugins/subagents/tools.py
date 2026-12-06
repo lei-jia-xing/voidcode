@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import ClassVar
 from uuid import uuid4
 
 from voidcode.capabilities.agent_queries import AgentDefinition
+from voidcode.capabilities.worktrees import WorktreeRecord, load_worktree_for_child
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -49,6 +51,14 @@ from .rendering import (
 )
 from .state import ChildRecord, DelegationState, _store, _with_children
 from .uris import _agent_uri, _transcript_uri
+from .worktrees import (
+    _bind_or_cleanup,
+    _cleanup_cancelled_worktree,
+    _cleanup_failed_worktree,
+    _create_isolated_worktree,
+    _settle_child_worktree,
+    _worktree_lines,
+)
 
 TASK_DESCRIPTION = (
     "Delegate work to a child session, follow it up, page its history, or read/cancel a child this "
@@ -73,6 +83,7 @@ TASK_DESCRIPTION = (
     "completion is then delivered to this session automatically as an untrusted notice; use the "
     "no-argument wait tool to receive the first undelivered owned child results.\n"
     "- run_in_background=false waits in this same call.\n"
+    "- isolate=true runs the child in an isolated temporary git worktree; changes merge cleanly back when settled via wait or operation=output.\n"
     "- Depth, the chain's spawn budget, and your own tool scope always bound the child.\n"
     "\n"
     "Control usage:\n"
@@ -190,6 +201,13 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     "default": True,
                     "description": "true returns the task_id immediately and delivers completion automatically; false waits for the child.",
                 },
+                "isolate": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "true runs this child in an isolated temporary git worktree outside the workspace and merges changes on completion."
+                    ),
+                },
                 "operation": {
                     "type": "string",
                     "enum": list(_TASK_OPERATIONS),
@@ -252,7 +270,7 @@ class TaskTool(PydanticTool[TaskArgsModel]):
 
     def invoke_args(self, args: TaskArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
         return self.invoke(
-            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True)),
+            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True, exclude_unset=True)),
             context=context,
             services=services,
         )
@@ -269,6 +287,12 @@ class TaskTool(PydanticTool[TaskArgsModel]):
         if _parent_stopped(context):
             message = "task not started: the parent task was cancelled before a child was spawned."
             return _stopped_failure(self.definition.name, message, body=_spawn_body(args, None, error=message))
+        worktree: WorktreeRecord | None = None
+        if args.isolate:
+            try:
+                worktree = _create_isolated_worktree(context, services, profile=profile, where="task")
+            except (ValueError, PermissionError, RuntimeError) as exc:
+                return _failure(self.definition.name, str(exc))
         try:
             child_id = _spawn_child(
                 services,
@@ -280,11 +304,18 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 notify_on_completion=args.run_in_background,
                 origin_readonly=context.origin_readonly,
                 result_schema=args.result_schema,
+                workspace_override=None if worktree is None else str(worktree.worktree_path),
             )
         except ChildSpawnIncomplete as exc:
+            if worktree is not None:
+                _bind_or_cleanup(worktree, exc.child_id)
             return self._spawn_incomplete(exc, args, state, version, context, services)
         except (ValueError, PermissionError, RuntimeError) as exc:
+            if worktree is not None:
+                _cleanup_failed_worktree(worktree)
             return _failure(self.definition.name, str(exc))
+        if worktree is not None:
+            _bind_or_cleanup(worktree, child_id)
         record = ChildRecord(label=args.label, subagent_type=args.subagent_type, result_schema=args.result_schema)
         try:
             _store(services).save(_with_children(state, ((child_id, record),), group_id=None), version)
@@ -312,6 +343,16 @@ class TaskTool(PydanticTool[TaskArgsModel]):
             if _parent_stopped(context):
                 message = f"{_header(child_id, args.label, args.subagent_type)} was created, then the parent task was cancelled."
                 return _stopped_failure(self.definition.name, message, body=_spawn_body(args, child_id, error=message))
+            wt_payload = (
+                None
+                if worktree is None
+                else {
+                    "worktree_id": worktree.worktree_id,
+                    "worktree_path": str(worktree.worktree_path),
+                    "branch": worktree.branch,
+                    "status": "active",
+                }
+            )
             text = (
                 f"{_header(child_id, args.label, args.subagent_type)} started in the background.\n"
                 "Its completion will be delivered to this session automatically as an untrusted notice.\n"
@@ -319,6 +360,8 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 f'You can also await the current run with task(operation="output", task_id="{child_id}") '
                 f'or page its transcript with task(operation="history", task_id="{child_id}").'
             )
+            if wt_payload is not None:
+                text += "\n" + "\n".join(_worktree_lines(wt_payload))
             return ToolSuccess(
                 self.definition.name,
                 TextOutput(text),
@@ -329,6 +372,7 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     subagent_type=args.subagent_type,
                     agent_uri=_agent_uri(child_id),
                     history_uri=_transcript_uri(child_id),
+                    worktree=wt_payload,
                 ),
             )
         try:
@@ -368,6 +412,8 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     body=_spawn_body(args, child_id, status=outcome.status, run_id=outcome.run_id, error=message),
                 )
             return _failure(self.definition.name, str(exc))
+        wt_summary = _settle_child_worktree(context, services, task_id=child_id, status=outcome.status)
+        body = projection.body if wt_summary is None else replace(projection.body, worktree=wt_summary)
         if _parent_stopped(context):
             message = f"{_header(child_id, args.label, args.subagent_type)} was created, then the parent task was cancelled."
             return _stopped_failure(
@@ -386,9 +432,10 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     facts=projection.facts,
                     budget_exhaustion=projection.budget_exhaustion,
                     structured=projection.structured,
+                    worktree=wt_summary,
                 )
             ),
-            body=projection.body,
+            body=body,
         )
 
     def _spawn_incomplete(
@@ -429,7 +476,7 @@ class TaskTool(PydanticTool[TaskArgsModel]):
         try:
             match args.operation:
                 case "cancel":
-                    return self._cancel(task_id, label, record.subagent_type, services)
+                    return self._cancel(task_id, label, record.subagent_type, context, services)
                 case "send":
                     return self._send(task_id, label, record.subagent_type, args, services)
                 case "history":
@@ -439,10 +486,12 @@ class TaskTool(PydanticTool[TaskArgsModel]):
         except (ValueError, PermissionError, RuntimeError) as exc:
             return _failure(self.definition.name, str(exc))
 
-    def _cancel(self, task_id: str, label: str, subagent_type: str | None, services: ChildServices) -> ToolResult:
+    def _cancel(self, task_id: str, label: str, subagent_type: str | None, context: ToolContext, services: ChildServices) -> ToolResult:
         cancelled = services.cancel_child(task_id, reason=CANCEL_REASON)
         if cancelled:
             text = f"{_header(task_id, label, subagent_type)} cancellation accepted."
+            if _cleanup_cancelled_worktree(context, task_id=task_id):
+                text += "\nworktree: temporary worktree removed."
         else:
             text = (
                 f"{_header(task_id, label, subagent_type)} cancellation not accepted: "
@@ -603,6 +652,8 @@ class TaskTool(PydanticTool[TaskArgsModel]):
             limit=args.output_limit,
         )
         _acknowledge(outcome, services)
+        wt_summary = _settle_child_worktree(context, services, task_id=task_id, status=outcome.status)
+        body = projection.body if wt_summary is None else replace(projection.body, worktree=wt_summary)
         if _parent_stopped(context):
             message = f"{_header(task_id, label, subagent_type)} result was ready, then the parent task was cancelled."
             return _stopped_failure(
@@ -631,9 +682,10 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     facts=projection.facts,
                     budget_exhaustion=projection.budget_exhaustion,
                     structured=projection.structured,
+                    worktree=wt_summary,
                 )
             ),
-            body=projection.body,
+            body=body,
         )
 
 
@@ -688,6 +740,14 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                                     "reads report validated data or a parse_error — never a guess."
                                 ),
                             },
+                            "isolate": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": (
+                                    "true runs this child in an isolated temporary git worktree outside the workspace "
+                                    "and merges clean changes back on completion."
+                                ),
+                            },
                         },
                         "required": ["prompt"],
                     },
@@ -729,7 +789,7 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
 
     def invoke_args(self, args: BatchArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
         return self.invoke(
-            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True)),
+            ToolCall(tool_name=self.definition.name, arguments=args.model_dump(by_alias=True, exclude_unset=True)),
             context=context,
             services=services,
         )
@@ -770,6 +830,18 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                 failed.extend((rest, "not started: the parent task was cancelled") for rest in range(index, len(items)))
                 break
             effective_prompt = _merge_batch_prompt(shared_context, item.prompt)
+            worktree: WorktreeRecord | None = None
+            if item.isolate:
+                try:
+                    worktree = _create_isolated_worktree(
+                        context,
+                        services,
+                        profile=profile,
+                        where=f"task_batch item {index}",
+                    )
+                except (ValueError, PermissionError, RuntimeError) as exc:
+                    failed.append((index, str(exc)))
+                    continue
             try:
                 child_id = _spawn_child(
                     services,
@@ -781,14 +853,21 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                     notify_on_completion=True,
                     origin_readonly=context.origin_readonly,
                     result_schema=item.result_schema,
+                    workspace_override=None if worktree is None else str(worktree.worktree_path),
                 )
             except ChildSpawnIncomplete as exc:
+                if worktree is not None:
+                    _bind_or_cleanup(worktree, exc.child_id)
                 created.append(_BatchChild(index=index, task_id=exc.child_id, subagent_type=item.subagent_type))
                 failed.append((index, str(exc)))
                 continue
             except (ValueError, PermissionError, RuntimeError) as exc:
+                if worktree is not None:
+                    _cleanup_failed_worktree(worktree)
                 failed.append((index, str(exc)))
                 continue
+            if worktree is not None:
+                _bind_or_cleanup(worktree, child_id)
             created.append(_BatchChild(index=index, task_id=child_id, subagent_type=item.subagent_type))
         if not created:
             if _parent_stopped(context):
@@ -869,10 +948,19 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
             outcomes = tuple(current) if current else services.wait_children(members)
         except ChildWaitCycleError as exc:
             return _failure(self.definition.name, str(exc))
-        children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context))
         if not fresh_delivery:
             for outcome in outcomes:
                 _acknowledge(outcome, services)
+        worktrees = {
+            outcome.child_session_id: _settle_child_worktree(
+                context,
+                services,
+                task_id=outcome.child_session_id,
+                status=outcome.status,
+            )
+            for outcome in outcomes
+        }
+        children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context), worktrees=worktrees)
         descendants = services.list_descendants()
         pending = _pending_entries(state, descendants, set(members))
         lines = [_group_text(group_id, children, pending)]
@@ -913,18 +1001,52 @@ class WaitTool(PydanticTool[NoArguments]):
             outcomes = services.wait_children(tuple(state.children))
         except (ValueError, ChildWaitCycleError) as exc:
             return _failure(self.definition.name, str(exc))
-        children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context))
+        delivered_ids = {outcome.child_session_id for outcome in outcomes}
+        worktrees = {
+            outcome.child_session_id: _settle_child_worktree(
+                context,
+                services,
+                task_id=outcome.child_session_id,
+                status=outcome.status,
+            )
+            for outcome in outcomes
+        }
+        extra_worktrees: list[dict[str, object]] = []
+        extra_lines: list[str] = []
+        for child_id, record in state.children.items():
+            if child_id in delivered_ids:
+                continue
+            pending_wt = load_worktree_for_child(context.workspace, child_id)
+            if pending_wt is None or pending_wt.merge_status != "pending":
+                continue
+            extra_outcome = services.join_child(child_id, timeout_seconds=0)
+            if extra_outcome.status in ("running", "waiting", "idle"):
+                continue
+            settled = _settle_child_worktree(
+                context,
+                services,
+                task_id=child_id,
+                status=extra_outcome.status,
+            )
+            if settled is not None:
+                extra_worktrees.append({"task_id": child_id, **settled})
+                extra_lines.append(_header(child_id, record.label, record.subagent_type))
+                extra_lines.extend(_worktree_lines(settled))
+        children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context), worktrees=worktrees)
         descendants = services.list_descendants()
         pending = _pending_entries(state, descendants, set(state.children))
-        if not children and not pending:
+        if not children and not pending and not extra_worktrees:
             text = "Nothing to wait for."
         else:
             lines = [f"Delivered {len(children)} child result(s); {len(pending)} current child run(s) remain pending."]
             lines.extend(_pending_text(pending))
             lines.extend(rendered)
+            if extra_lines:
+                lines.append("Settled isolated worktree(s) from previously delivered child runs:")
+                lines.extend(extra_lines)
             text = "\n\n".join(lines)
         return ToolSuccess(
             self.definition.name,
             TextOutput(text),
-            body=WaitBody(children=children, pending=pending),
+            body=WaitBody(children=children, pending=pending, worktrees=tuple(extra_worktrees)),
         )

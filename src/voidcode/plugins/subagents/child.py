@@ -28,6 +28,7 @@ def _spawn_child(
     notify_on_completion: bool,
     origin_readonly: bool | None,
     result_schema: Mapping[str, object] | None = None,
+    workspace_override: str | None = None,
 ) -> str:
     """Apply profile text and stance; a read-only parent keeps the child read-only."""
     body, readonly, tool_allowlist, max_steps = apply_agent_profile(profile, prompt, tool_allowlist, max_steps)
@@ -39,6 +40,7 @@ def _spawn_child(
         readonly=readonly or origin_readonly is True,
         notify_on_completion=notify_on_completion,
         result_schema=result_schema,
+        workspace_override=workspace_override,
     )
     return child_id
 

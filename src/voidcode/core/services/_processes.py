@@ -125,7 +125,7 @@ class ProcessServices(ServiceLease):
         lease = self._active_lease()
         if lease.identity.hook or lease.identity.readonly:
             raise PermissionError("this lease may not run processes: read-only and hook leases do not touch the machine")
-        resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
+        resolved_cwd = lease.identity.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"run_process cwd is not a directory: {resolved_cwd}")
         raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
@@ -139,7 +139,7 @@ class ProcessServices(ServiceLease):
             cancel_event=self._runtime.cancel_event_for(lease),
             on_output=on_output,
             sandbox=self._runtime.sandbox_backend,
-            workspace=self._runtime.workspace,
+            workspace=lease.identity.workspace,
             raw_capture=raw_spec,
         )
         self._stage_observations(lease, result.effects)
@@ -160,7 +160,7 @@ class ProcessServices(ServiceLease):
     ) -> ProcessResult:
         lease = self._active_lease()
         self._check_hook("run_query_process")
-        resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
+        resolved_cwd = lease.identity.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"run_query_process cwd is not a directory: {resolved_cwd}")
         raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
@@ -174,7 +174,7 @@ class ProcessServices(ServiceLease):
             cancel_event=self._runtime.cancel_event_for(lease),
             on_output=on_output,
             sandbox=self._readonly_sandbox(),
-            workspace=self._runtime.workspace,
+            workspace=lease.identity.workspace,
             raw_capture=raw_spec,
         )
 
@@ -192,7 +192,7 @@ class ProcessServices(ServiceLease):
         self._require_writable_stance("run background processes")
         lease = self._active_lease()
         identifier = process_id or f"proc-{uuid4().hex[:16]}"
-        resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
+        resolved_cwd = lease.identity.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"spawn_process cwd is not a directory: {resolved_cwd}")
         stdout_resolved, stderr_resolved = self._spool_paths(
@@ -211,7 +211,7 @@ class ProcessServices(ServiceLease):
             stderr_path=stderr_resolved,
             process_id=identifier,
             sandbox=self._runtime.sandbox_backend,
-            workspace=self._runtime.workspace,
+            workspace=lease.identity.workspace,
         )
 
     def _spawn_service(
@@ -230,7 +230,7 @@ class ProcessServices(ServiceLease):
             raise ValueError("live_stdio must be a boolean")
         lease = self._active_lease()
         identifier = process_id or f"svc-{uuid4().hex[:16]}"
-        resolved_cwd = self._runtime.workspace if cwd is None else Path(cwd)
+        resolved_cwd = lease.identity.workspace if cwd is None else Path(cwd)
         if cwd is not None and not resolved_cwd.is_dir():
             raise ValueError(f"{caller} cwd is not a directory: {resolved_cwd}")
         stdout_resolved, stderr_resolved = self._spool_paths(
@@ -252,7 +252,7 @@ class ProcessServices(ServiceLease):
             query_service=query_service,
             live_stdio=live_stdio,
             sandbox=sandbox,
-            workspace=self._runtime.workspace,
+            workspace=lease.identity.workspace,
         )
         self._mark_active_process(handle.process_id)
         return handle

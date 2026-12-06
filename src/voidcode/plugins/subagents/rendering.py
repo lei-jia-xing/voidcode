@@ -12,6 +12,7 @@ from .constants import OUTPUT_PAGE_BYTES
 from .output import _outcome_projection, _OutputFacts, _StructuredFacts
 from .state import ChildRecord, DelegationState
 from .uris import _agent_uri, _artifact_uri, _transcript_uri
+from .worktrees import _worktree_lines
 
 _KNOWN_CHILD_STATUSES: frozenset[ChildStatus] = frozenset({"idle", "running", "waiting", "interrupted", "completed", "failed"})
 
@@ -45,6 +46,7 @@ def _outcome_text(
     facts: _OutputFacts | None = None,
     budget_exhaustion: Mapping[str, object] | None = None,
     structured: _StructuredFacts | None = None,
+    worktree: Mapping[str, object] | None = None,
 ) -> str:
     lines = [f"{_header(task_id, label, subagent_type)} status={outcome.status} run_id={outcome.run_id or 'unknown'}"]
     if outcome.stop_cause:
@@ -86,6 +88,7 @@ def _outcome_text(
         lines.append(f'Still running: await it with task(operation="output", task_id="{task_id}").')
     elif outcome.status == "waiting":
         lines.append("The child is parked waiting for approval; resume it before expecting a terminal result.")
+    lines.extend(_worktree_lines(worktree))
     return "\n".join(lines)
 
 
@@ -95,6 +98,8 @@ def _outcome_entry(
     outcome: ChildOutcome,
     services: ArtifactServices,
     caller: ResourceReadCaller,
+    *,
+    worktree: Mapping[str, object] | None = None,
 ) -> tuple[dict[str, object], str]:
     projection = _outcome_projection(
         operation="output",
@@ -107,6 +112,7 @@ def _outcome_entry(
         caller=caller,
         offset=0,
         limit=OUTPUT_PAGE_BYTES,
+        worktree=worktree,
     )
     body = projection.body.as_payload()
     body.pop("operation")
@@ -118,6 +124,7 @@ def _outcome_entry(
         facts=projection.facts,
         budget_exhaustion=projection.budget_exhaustion,
         structured=projection.structured,
+        worktree=worktree,
     )
 
 
@@ -126,6 +133,8 @@ def _render_outcomes(
     state: DelegationState,
     services: ArtifactServices,
     caller: ResourceReadCaller,
+    *,
+    worktrees: Mapping[str, Mapping[str, object] | None] | None = None,
 ) -> tuple[tuple[dict[str, object], ...], tuple[str, ...]]:
     children: list[dict[str, object]] = []
     rendered: list[str] = []
@@ -142,7 +151,8 @@ def _render_outcomes(
         if identity in seen_runs:
             raise RuntimeError("child wait returned the same result more than once")
         seen_runs.add(identity)
-        entry, text = _outcome_entry(task_id, record, outcome, services, caller)
+        wt = None if worktrees is None else worktrees.get(task_id)
+        entry, text = _outcome_entry(task_id, record, outcome, services, caller, worktree=wt)
         children.append(entry)
         rendered.append(text)
     return tuple(children), tuple(rendered)

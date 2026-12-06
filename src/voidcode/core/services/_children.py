@@ -38,6 +38,7 @@ class ChildServices(ServiceLease):
         idempotency_key: str | None = None,
         result_schema: Mapping[str, object] | None = None,
         model: str | None = None,
+        workspace_override: str | None = None,
     ) -> str:
         lease = self._active_lease()
         self._check_hook("spawn_child")
@@ -58,6 +59,8 @@ class ChildServices(ServiceLease):
             raise ValueError("idempotency_key must be a non-empty string or null")
         if model is not None and (not isinstance(model, str) or not model.strip() or "/" not in model):
             raise ValueError("child model must be a non-empty '<provider>/<model>' string or null")
+        if workspace_override is not None and (not isinstance(workspace_override, str) or not workspace_override.strip()):
+            raise ValueError("workspace_override must be a non-empty directory path or null")
         root_action_id = lease.identity.root_action_id
         if root_action_id is None:
             raise ValueError("child spawning requires a captured root action identity")
@@ -80,6 +83,7 @@ class ChildServices(ServiceLease):
                 admission_guard=self._runtime.admission_guard(lease),
                 result_schema=result_schema,
                 model=model,
+                workspace_override=workspace_override,
             )
         )
 

@@ -12,10 +12,10 @@
   - JSON-safe namespace values persist per session/namespace; volatile values are reported and are not restored after restart. Recovery settles interrupted cells without re-executing their source.
 - [x] **让 URI 成为跨工具的资源身份，而不只是一条 `read` 特例。**
   - files 的 `artifact://` reader 仅对 UTF-8 文本/JSON 声明搜索；`grep` 通过 `search_resource` 分页返回原 URI 和 byte offset，结果经 durable codec replay 后仍可交给 `read`。未知 scheme、未支持操作、contract violation 和 handler error 保持不同的可见结果。
-- [ ] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
+- [x] **把现有子 Agent 生命周期做成持续交互、可寻址结果的闭环。**
   - [x] `subagents` 提供可供客户端渲染的实时子任务状态投影（`SubagentStatusView`，含运行/审批/排队/失败状态、最近活动、已用时间 `elapsed_ms` 及 `Alt+A monitor` 入口）。
   - [x] parent→child 的 `send`、当前 run 的 `wait`/`output`、durable completion notice 与 `agent://<child>` 已形成可寻址结果闭环；残留仅剩 child 主动发起的对话协议，当前没有 SDK/Core 契约。
-  - [ ] 接通基于核心契约的 `accepted-yield` 发布与 `agent://<child>/<json-path>` 读取、`send_parent`（含 `?progress` 与等待环/滞留检查），以及可选并行写 `git worktree` 隔离与父端合并（`capabilities/worktrees`）。
+  - [x] 接通基于核心契约的 `accepted-yield` 发布与 `agent://<child>/<json-path>` 读取、`send_parent`（含 `?progress` 与等待环/滞留检查），以及可选并行写 `git worktree` 隔离与父端合并（`capabilities/worktrees`）。
 - [x] **提供工作区路径补全查询。**
   - files 能力经 `workspace.path_completion` 回答路径前缀/模糊匹配，支持递归深度、默认/嵌套 `.gitignore` 与根 `.git/info/exclude` 忽略、隐藏项显式请求、确定排序与 64 KiB 结果上限；模糊模式匹配请求目录下的相对路径，便于递归命中嵌套文件；路径始终相对服务端工作区，越界符号链接不返回。插件禁用即 `QueryUnavailable`，客户端不再直接读本地文件系统。
 - [ ] **统一有限命令、后台任务与长期服务的使用和收尾体验。**

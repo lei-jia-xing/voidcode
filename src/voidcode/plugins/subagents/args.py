@@ -95,6 +95,7 @@ class _BatchItem(BaseModel):
     max_steps: int | None = None
     subagent_type: str | None = None
     result_schema: Mapping[str, object] | None = None
+    isolate: bool = False
 
     @field_validator("prompt", mode="before")
     @classmethod
@@ -128,6 +129,15 @@ class _BatchItem(BaseModel):
     def _schema(cls, value: object, info: ValidationInfo) -> object:
         return _validate_result_schema(value, where=_batch_item_where(info))
 
+    @field_validator("isolate", mode="before")
+    @classmethod
+    def _isolate(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            return False
+        if type(value) is not bool:
+            raise ValueError(f"{_batch_item_where(info)} isolate must be a boolean")
+        return value
+
 
 class TaskArgsModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
@@ -137,6 +147,7 @@ class TaskArgsModel(BaseModel):
     tool_allowlist: tuple[str, ...] | None = None
     max_steps: int | None = None
     run_in_background: bool = True
+    isolate: bool = False
     operation: str | None = None
     task_id: str | None = None
     timeout_seconds: float = Field(default=DEFAULT_JOIN_TIMEOUT_SECONDS, alias="timeout")
@@ -214,6 +225,15 @@ class TaskArgsModel(BaseModel):
             raise ValueError("task run_in_background must be a boolean")
         return value
 
+    @field_validator("isolate", mode="before")
+    @classmethod
+    def _isolate(cls, value: object) -> object:
+        if value is None:
+            return False
+        if type(value) is not bool:
+            raise ValueError("task isolate must be a boolean")
+        return value
+
     @field_validator("timeout_seconds", mode="before")
     @classmethod
     def _timeout(cls, value: object) -> object:
@@ -274,6 +294,8 @@ class TaskArgsModel(BaseModel):
                 raise ValueError("task tool_allowlist applies to a spawn only")
             if self.result_schema is not None:
                 raise ValueError("task result_schema declares the delivery shape and applies to a spawn only")
+            if self.isolate:
+                raise ValueError("task isolate creates a worktree for a spawn only")
         if self.operation is None:
             allowed = _SPAWN_INPUT_KEYS if self.run_in_background else _FOREGROUND_SPAWN_INPUT_KEYS
             mode = "a background spawn" if self.run_in_background else "a foreground spawn"

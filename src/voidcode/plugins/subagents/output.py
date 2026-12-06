@@ -198,6 +198,7 @@ def _outcome_projection(
     caller: ResourceReadCaller,
     offset: int,
     limit: int,
+    worktree: Mapping[str, object] | None = None,
 ) -> _OutcomeProjection:
     """Project one child outcome identically for spawn, output, and wait receipts."""
     facts = _output_facts(outcome, services, caller, offset, limit)
@@ -229,6 +230,7 @@ def _outcome_projection(
             history_uri=_transcript_uri(task_id),
             history_sha256=outcome.history_sha256,
             accepted_yield=True if outcome.accepted_yield else None,
+            worktree=worktree,
         ),
         facts=facts,
         structured=structured,

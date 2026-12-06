@@ -313,6 +313,7 @@ class FakeServices(PluginServices):
         idempotency_key: str | None = None,
         result_schema: Mapping[str, object] | None = None,
         model: str | None = None,
+        workspace_override: str | None = None,
     ) -> str:
         call_number = len(self.spawn_calls) + 1
         record: dict[str, object] = {
@@ -327,6 +328,8 @@ class FakeServices(PluginServices):
         }
         if model is not None:
             record["model"] = model
+        if workspace_override is not None:
+            record["workspace_override"] = workspace_override
         self.spawn_calls.append(record)
         refusal = self.spawn_failures.get(call_number)
         if refusal is not None:

@@ -17,13 +17,17 @@ class WaitBody:
 
     children: tuple[Mapping[str, object], ...] = ()
     pending: tuple[Mapping[str, object], ...] = ()
+    worktrees: tuple[Mapping[str, object], ...] = ()
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "operation": "wait",
             "children": [dict(child) for child in self.children],
             "pending": [dict(child) for child in self.pending],
         }
+        if self.worktrees:
+            payload["worktrees"] = [dict(wt) for wt in self.worktrees]
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +76,7 @@ class TaskBody:
     next_event_offset: int | None = None
     truncated: bool | None = None
     accepted_yield: bool | None = None
+    worktree: Mapping[str, object] | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"operation": self.operation}
@@ -106,6 +111,7 @@ class TaskBody:
             "next_event_offset",
             "truncated",
             "accepted_yield",
+            "worktree",
         ):
             value = getattr(self, key)
             if value is not None:

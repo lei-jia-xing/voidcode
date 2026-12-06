@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from uuid import uuid4
 
 from voidcode.sdk.provider import (
@@ -35,6 +36,7 @@ class PluginLeases(PluginCatalog):
         invocation_id: str,
         readonly: bool,
         actor: str,
+        workspace: Path | None = None,
         hook: bool = False,
         internal_work: bool = False,
         invocation_depth: int = 0,
@@ -52,7 +54,7 @@ class PluginLeases(PluginCatalog):
                 token=uuid4().hex,
                 owner=owner,
                 session_id=session_id,
-                workspace=self.workspace,
+                workspace=self.workspace if workspace is None else workspace,
                 run_id=run_id,
                 revision_id=self.revision_id,
                 invocation_id=invocation_id,

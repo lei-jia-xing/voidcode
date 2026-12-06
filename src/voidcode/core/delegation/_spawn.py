@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from uuid import uuid4
 
 from ...sdk.child_schema import CHILD_PROMPT_MAX_BYTES, canonical_result_schema, compose_child_prompt
@@ -41,6 +42,7 @@ def _build_spawned_payload(
     owner: str | None = None,
     idempotency_key: str | None = None,
     spec_hash: str | None = None,
+    workspace_override: str | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "child_session_id": child_id,
@@ -53,6 +55,8 @@ def _build_spawned_payload(
     }
     if isinstance(result_schema, Mapping):
         payload["result_schema"] = dict(result_schema)
+    if workspace_override is not None:
+        payload["workspace_override"] = workspace_override
     if idempotency_key is not None:
         payload["spawn_owner"] = owner or ""
         payload["idempotency_key"] = idempotency_key
@@ -80,6 +84,7 @@ class _DelegationSpawn(_DelegationPublication):
         admission_guard: Callable[[], bool] | None = None,
         result_schema: Mapping[str, object] | None = None,
         model: str | None = None,
+        workspace_override: str | None = None,
     ) -> str:
         """Create and start a delegated child session under `parent_session_id`."""
         canonical_schema: dict[str, object] | None = None
@@ -93,6 +98,7 @@ class _DelegationSpawn(_DelegationPublication):
             prov, sep, mname = model.partition("/")
             if not sep or not prov or not mname or prov not in self.core._snapshot.plugin_runtime.providers:
                 raise ValueError("child model must name a configured provider/model")
+        resolved_override = self._validate_workspace_override(workspace_override)
         effective_prompt = compose_child_prompt(prompt, canonical_schema)
         if not isinstance(prompt, str) or not prompt.strip() or len(effective_prompt.encode("utf-8")) > CHILD_PROMPT_MAX_BYTES:
             # A core guard, not a product budget: a delegated prompt may carry a whole
@@ -153,6 +159,7 @@ class _DelegationSpawn(_DelegationPublication):
             notify_on_completion,
             result_schema=canonical_schema,
             model=model,
+            workspace_override=resolved_override,
         )
         if idempotency_key is not None:
             recovery = self._recover_keyed_spawn(
@@ -191,6 +198,8 @@ class _DelegationSpawn(_DelegationPublication):
             birth["result_schema"] = canonical_schema
         if model is not None:
             birth["model"] = model
+        if resolved_override is not None:
+            birth["workspace_override"] = resolved_override
         if idempotency_key is not None:
             birth.update(
                 {
@@ -271,6 +280,7 @@ class _DelegationSpawn(_DelegationPublication):
             owner=owner,
             idempotency_key=idempotency_key,
             spec_hash=spec_hash,
+            workspace_override=resolved_override,
         )
         try:
             self.core.commit_public_fact(
@@ -296,6 +306,19 @@ class _DelegationSpawn(_DelegationPublication):
         encoded = canonical_json({"parent": parent_session_id, "owner": owner, "key": idempotency_key})
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+    def _validate_workspace_override(self, workspace_override: str | None) -> str | None:
+        if workspace_override is None:
+            return None
+        if not isinstance(workspace_override, str) or not workspace_override.strip():
+            raise ValueError("workspace_override must be a non-empty directory path or null")
+        resolved = Path(workspace_override).resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"workspace_override does not name an existing directory: {workspace_override}")
+        state_root = self.core.state_dir.resolve()
+        if resolved == state_root or state_root in resolved.parents:
+            raise ValueError("workspace_override must live outside the core state directory")
+        return str(resolved)
+
     @staticmethod
     def _spawn_spec_hash(
         prompt: str,
@@ -309,6 +332,7 @@ class _DelegationSpawn(_DelegationPublication):
         *,
         result_schema: Mapping[str, object] | None = None,
         model: str | None = None,
+        workspace_override: str | None = None,
     ) -> str:
         """Fingerprint stable child spec and captured root authorization, never usage counters.
 
@@ -328,6 +352,8 @@ class _DelegationSpawn(_DelegationPublication):
         }
         if model is not None:
             spec["model"] = model
+        if workspace_override is not None:
+            spec["workspace_override"] = workspace_override
         encoded = canonical_json(spec)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

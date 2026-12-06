@@ -245,6 +245,15 @@ class ToolExecutionManager:
     def __init__(self, host: ToolExecutionHost) -> None:
         self._host = host
 
+    def _effective_workspace(self, execution: _Execution) -> tuple[Path, Path | None]:
+        """Resolve an isolated child's workspace override when recorded at birth."""
+        if execution.events and execution.events[0].event_type == EventType.CHILD_RESERVED:
+            override = execution.events[0].payload.get("workspace_override")
+            if isinstance(override, str) and override:
+                path = Path(override)
+                return path, path
+        return self._host.workspace, None
+
     def _commit_tool_intent(
         self,
         execution: _Execution,
@@ -328,8 +337,9 @@ class ToolExecutionManager:
             current_readonly = self._host.session_read_only(execution.session.session_id)
             origin_readonly = current_readonly or cursor.deferred_origin_readonly is True
             origin_visible_tools = tuple(tool.name for tool in self._host.visible_tools(execution, snapshot))
+            effective_workspace, workspace_override = self._effective_workspace(execution)
             context = ToolContext(
-                workspace=self._host.workspace,
+                workspace=effective_workspace,
                 session_id=execution.session.session_id,
                 run_id=execution.run_id,
                 invocation_id=invocation_id,
@@ -354,6 +364,7 @@ class ToolExecutionManager:
                     definition=effective.definition,
                     context=context,
                     readonly=origin_readonly,
+                    workspace_override=workspace_override,
                 )
                 result = outcome.result
                 staged_state = outcome.staged_state
@@ -484,12 +495,13 @@ class ToolExecutionManager:
 
         with self._host.dispatch("tools:readonly_batch") as snapshot:
             origin_visible_tools = tuple(tool.name for tool in self._host.visible_tools(execution, snapshot))
+            effective_workspace, workspace_override = self._effective_workspace(execution)
 
             prepared: list[tuple[ToolCall, EffectiveTool, str, ToolContext]] = []
             for call, effective in zip(calls, bindings, strict=True):
                 invocation_id = uuid4().hex
                 context = ToolContext(
-                    workspace=self._host.workspace,
+                    workspace=effective_workspace,
                     session_id=execution.session.session_id,
                     run_id=execution.run_id,
                     invocation_id=invocation_id,
@@ -521,6 +533,7 @@ class ToolExecutionManager:
                         definition=binding.definition,
                         context=ctx,
                         readonly=True,
+                        workspace_override=workspace_override,
                     )
                 except (ToolSuspension, Exception) as exc:
                     return exc
@@ -911,16 +924,17 @@ class ToolExecutionManager:
             "owner": declaration.get("owner", snapshot_owner) if intent is not None else snapshot_owner,
             "effects": declaration.get("effects") or (sorted(item.value for item in definition.effects) if definition else []),
         }
+        effective_workspace, _ = self._effective_workspace(execution)
         paths = [item.path for item in result.coverage] if isinstance(result, ToolSuccess) else []
         paths.extend(item.path for item in result.changes)
         paths.extend(item.old_path for item in result.changes if item.old_path is not None)
         if definition is not None:
-            paths.extend(_target_paths(self._host.workspace, call.arguments, definition.path_argument_keys))
+            paths.extend(_target_paths(effective_workspace, call.arguments, definition.path_argument_keys))
         if isinstance(result, ToolSuccess):
             metadata["reads"] = [
                 {
                     **item.as_payload(),
-                    "path": canonical_path(self._host.workspace, item.path),
+                    "path": canonical_path(effective_workspace, item.path),
                     "clipped": item.clipped or (projection_content_clipped and not requester_only),
                 }
                 for item in result.coverage
@@ -928,12 +942,12 @@ class ToolExecutionManager:
         metadata["changes"] = [
             {
                 **item.as_payload(),
-                "path": canonical_path(self._host.workspace, item.path),
-                "old_path": canonical_path(self._host.workspace, item.old_path) if item.old_path is not None else None,
+                "path": canonical_path(effective_workspace, item.path),
+                "old_path": canonical_path(effective_workspace, item.old_path) if item.old_path is not None else None,
             }
             for item in result.changes
         ]
-        metadata["resource_paths"] = sorted({str((self._host.workspace / path).resolve()) for path in paths if "://" not in path})
+        metadata["resource_paths"] = sorted({str((effective_workspace / path).resolve()) for path in paths if "://" not in path})
         if deferred:
             cursor.deferred_sequence = None
             cursor.deferred_depth = 0

@@ -214,6 +214,7 @@ class ChildServices(Protocol):
         idempotency_key: str | None = None,
         result_schema: Mapping[str, object] | None = None,
         model: str | None = None,
+        workspace_override: str | None = None,
     ) -> str:
         """Start a delegated child session under this parent session and return its id.
 

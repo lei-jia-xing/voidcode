@@ -130,6 +130,7 @@ class PluginDispatch(PluginLeases):
             invocation_id=context.invocation_id,
             readonly=True,
             actor=context.actor,
+            workspace=context.workspace,
             internal_work=False,
             invocation_depth=context.invocation_depth,
         )
@@ -241,11 +242,13 @@ class PluginDispatch(PluginLeases):
         *,
         context: ToolContext,
         readonly: bool = False,
+        workspace_override: Path | None = None,
     ) -> ToolInvocationOutcome:
         """Invoke one generation-static tool by direct call."""
-        if context.workspace.resolve() != self.workspace.resolve() or context.revision_id != self.revision_id:
+        expected_workspace = self.workspace if workspace_override is None else workspace_override
+        if context.workspace.resolve() != expected_workspace.resolve() or context.revision_id != self.revision_id:
             raise ValueError(
-                f"Context mismatch: expected workspace {self.workspace} revision {self.revision_id}, "
+                f"Context mismatch: expected workspace {expected_workspace} revision {self.revision_id}, "
                 f"got {context.workspace} revision {context.revision_id}"
             )
         tool_entry = self._tools.get(call.tool_name)
@@ -260,6 +263,7 @@ class PluginDispatch(PluginLeases):
             definition=tool_definition,
             context=context,
             readonly=readonly,
+            workspace_override=workspace_override,
         )
 
     def invoke_resolved(
@@ -271,11 +275,13 @@ class PluginDispatch(PluginLeases):
         definition: ToolDefinition,
         context: ToolContext,
         readonly: bool = False,
+        workspace_override: Path | None = None,
     ) -> ToolInvocationOutcome:
         """Invoke the exact tool binding pinned by the effective catalog."""
-        if context.workspace.resolve() != self.workspace.resolve() or context.revision_id != self.revision_id:
+        expected_workspace = self.workspace if workspace_override is None else workspace_override
+        if context.workspace.resolve() != expected_workspace.resolve() or context.revision_id != self.revision_id:
             raise ValueError(
-                f"Context mismatch: expected workspace {self.workspace} revision {self.revision_id}, "
+                f"Context mismatch: expected workspace {expected_workspace} revision {self.revision_id}, "
                 f"got {context.workspace} revision {context.revision_id}"
             )
         if definition.name != call.tool_name:
@@ -310,6 +316,7 @@ class PluginDispatch(PluginLeases):
             invocation_id=context.invocation_id,
             readonly=is_ro,
             actor=context.actor,
+            workspace=workspace_override,
             internal_work=(not readonly) or ToolEffect.SESSION in tool_definition.effects,
             invocation_depth=context.invocation_depth,
             tool_callback=True,
