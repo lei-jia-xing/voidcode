@@ -38,6 +38,7 @@ from .events import (
     PermissionRevokedEvent,
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
+    RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
     SessionCreatedEvent,
@@ -175,6 +176,93 @@ def rewind_session(
     except Exception as exc:
         return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return SessionRewoundEvent(receipt=receipt, session_id=session_id, generation=generation)
+
+
+def prepare_rewind(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    before_sequence: int | None = None,
+    check_snapshots: bool = False,
+    expected_revision: str = "",
+) -> RewindFilePreviewEvent | SessionRewoundEvent | SessionRewindFailedEvent:
+    """Preview snapshot file changes before forking when available, else fork immediately."""
+    if check_snapshots and expected_revision:
+        try:
+            points = client.rewind_points(session_id)
+            target = points[-1] if before_sequence is None and points else next((pt for pt in points if pt.sequence == before_sequence), None)
+            if target is not None:
+                preview = client.invoke_command(
+                    session_id,
+                    "snapshots.preview",
+                    {"through_sequence": target.through_sequence},
+                    expected_revision=expected_revision,
+                )
+                if preview.status == "ok" and isinstance(preview.data, Mapping):
+                    actionable = preview.data.get("actionable_count")
+                    if type(actionable) is int and actionable > 0:
+                        return RewindFilePreviewEvent(
+                            before_sequence=target.sequence,
+                            through_sequence=target.through_sequence,
+                            preview_data=preview.data,
+                            presentation=preview.presentation,
+                            session_id=session_id,
+                            generation=generation,
+                        )
+        except Exception:
+            # Preview failure must never block conversation-only /rewind fallback.
+            pass
+    return rewind_session(client, session_id=session_id, generation=generation, before_sequence=before_sequence)
+
+
+def rewind_with_file_restore(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    before_sequence: int | None = None,
+    restore_mode: Literal["none", "safe", "force"] = "none",
+) -> SessionRewoundEvent | SessionRewindFailedEvent:
+    """Fork the session and optionally apply tracked workspace file restore."""
+    try:
+        receipt = client.rewind(session_id, before_sequence=before_sequence)
+    except Exception as exc:
+        return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    file_restore: Mapping[str, object] | None = None
+    file_restore_error: str | None = None
+    if restore_mode in ("safe", "force"):
+        try:
+            res = client.invoke_command(
+                receipt.session.session_id,
+                "snapshots.restore",
+                {
+                    "through_sequence": receipt.through_sequence,
+                    "source_session_id": receipt.source_session_id,
+                    "include_conflicts": restore_mode == "force",
+                },
+                expected_revision=receipt.session.active_revision_id,
+            )
+            if res.status == "pending_confirmation" and res.confirmation is not None:
+                res = client.confirm(
+                    receipt.session.session_id,
+                    res.confirmation.request_id,
+                    "allow",
+                    expected_revision=receipt.session.active_revision_id,
+                )
+            if res.status == "ok" and isinstance(res.data, Mapping):
+                file_restore = res.data
+            else:
+                file_restore_error = res.error or f"snapshots.restore settled with status {res.status}"
+        except Exception as exc:
+            file_restore_error = str(exc)
+    return SessionRewoundEvent(
+        receipt=receipt,
+        file_restore=file_restore,
+        file_restore_error=file_restore_error,
+        session_id=session_id,
+        generation=generation,
+    )
 
 
 def load_live_views(client: SessionClient, *, session_id: str, generation: int) -> LiveViewsLoadedEvent | LiveViewsFailedEvent:

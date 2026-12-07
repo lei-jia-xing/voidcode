@@ -108,7 +108,11 @@ class TurnPolicyMixin(TurnTerminalMixin):
             return False
         if self._host.denial(call, definition, read_only=effective_read_only) is not None:
             return False
-        if any(call.tool_name in hook[1] or "*" in hook[1] for hook in snapshot.plugin_runtime.pre_tool_hooks):
+        matcher = getattr(snapshot.plugin_runtime, "pre_tool_hooks_for", None)
+        if matcher is not None:
+            if matcher(call.tool_name, frozenset(definition.effects)):
+                return False
+        elif any(call.tool_name in hook[1] or "*" in hook[1] for hook in snapshot.plugin_runtime.pre_tool_hooks):
             return False
         if self._host.needs_approval(definition) and not self._host.has_approval_policy(
             execution.session.session_id,

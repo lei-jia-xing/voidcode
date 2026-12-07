@@ -264,3 +264,135 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
     assert "--- a.py" not in edit_tui and "+++ a.py" not in edit_tui
     assert "SHA-256" not in edit_tui
     assert "Edit applied successfully" not in edit_tui
+
+
+def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
+    from tests.fixtures.tui_stubs import StubClient, StubTerminal
+    from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
+    from voidcode.core.events import EventType
+    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput
+    from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
+    from voidcode.tui.stream_handlers import handle_stream_event
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    styles = Styles(ColorSystem.STANDARD)
+    stdout_ref = ArtifactReference(hashlib.sha256(b"hello\n").hexdigest(), 6, "text/plain; charset=utf-8")
+    empty_ref = ArtifactReference(hashlib.sha256(b"").hexdigest(), 0, "text/plain; charset=utf-8")
+
+    # 1) shell_exec renders crisp exit badge + duration + byte size instead of raw artifact URIs
+    shell_ok = ToolSuccess(
+        "shell_exec",
+        EmptyOutput(
+            presentation=f"Captured raw stdout: {stdout_ref.uri}; stderr: {empty_ref.uri}.",
+            bounds=OutputBounds(reference=stdout_ref),
+        ),
+        body=ShellExecResultBody(
+            command="echo hello",
+            exit_code=0,
+            stdout=stdout_ref,
+            stderr=empty_ref,
+            timeout=120,
+            duration_ms=42,
+        ),
+    )
+    ok_rows = _plain(render_tool_result(shell_ok, 90, styles))
+    assert "▎ exit 0 · 42ms · stdout 6 B" in ok_rows
+    assert "Captured raw stdout" not in ok_rows
+    assert "Artifacts: Ctrl+O" in ok_rows
+
+    shell_fail = ToolFailure(
+        "shell_exec",
+        error="Command exited with code 7",
+        output=EmptyOutput(presentation=f"Captured raw stdout: {empty_ref.uri}; stderr: {stdout_ref.uri}."),
+        body=ShellExecResultBody(
+            command="exit 7",
+            exit_code=7,
+            stdout=empty_ref,
+            stderr=stdout_ref,
+            timeout=120,
+            duration_ms=1500,
+        ),
+    )
+    fail_rows = _plain(render_tool_result(shell_fail, 90, styles))
+    assert "▎ exit 7 · 1.5s · stderr 6 B" in fail_rows
+    assert "Error: Command exited with code 7" in fail_rows
+
+    # Backgrounded shell handoff preserves full proc:// instructions.
+    shell_bg = ToolSuccess(
+        "shell_exec",
+        EmptyOutput(presentation="shell_exec moved running command to background proc://proc-1."),
+        body=ShellExecResultBody(
+            command="sleep 10",
+            exit_code=None,
+            stdout=empty_ref,
+            stderr=empty_ref,
+            timeout=1,
+            backgrounded=True,
+            process_id="proc-1",
+            resource_uri="proc://proc-1",
+            background_reason="timeout",
+            duration_ms=1000,
+        ),
+    )
+    bg_rows = _plain(render_tool_result(shell_bg, 90, styles))
+    assert "proc://proc-1" in bg_rows
+
+    # 2) eval body renders namespace/tool/duration badge + rail-guided output lines
+    eval_res = ToolSuccess(
+        "eval",
+        TextOutput("42\ndone"),
+        body=OpaqueToolBody(
+            {
+                "namespace_key": "scratch",
+                "tool_calls": 2,
+                "volatile_names": [],
+                "duration_ms": 85,
+                "status": "ok",
+            }
+        ),
+    )
+    eval_rows = _plain(render_tool_result(eval_res, 90, styles))
+    assert "▎ ns=scratch · 2 tools · 85ms · ok" in eval_rows
+    assert "│ 42" in eval_rows and "│ done" in eval_rows
+
+    # 3) Consecutive quiet `read` entries stay tightly grouped, separated by 1 blank row from cards.
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())  # type: ignore[arg-type]
+    rows: list[str] = []
+
+    def _emit_tool(seq: int, name: str, args: dict[str, object], result: ToolSuccess[Any]) -> None:
+        ev = StreamEvent(
+            session_id="s1",
+            sequence=seq,
+            type=EventType.TOOL_COMPLETED.value,
+            run_id="r1",
+            revision_id="rev-1",
+            source="tool",
+            actor="model",
+            payload={"invocation_id": f"inv-{seq}", "call": {"tool_name": name, "arguments": args}},
+            transcript=TranscriptEntry(
+                sequence=seq,
+                run_id="r1",
+                revision_id="rev-1",
+                source="tool",
+                content=TranscriptTool(ToolCall(name, args, f"c-{seq}"), result, interrupted=False, batch_sequence=seq, deferred=False),
+            ),
+        )
+        handle_stream_event(app, ev, rows)
+
+    quiet = ToolSuccess("read", TextOutput("alpha", presentation=""))
+    _emit_tool(1, "read", {"path": "a.py"}, quiet)
+    _emit_tool(2, "read", {"path": "b.py"}, quiet)
+    _emit_tool(3, "shell_exec", {"command": "echo hello"}, shell_ok)
+    _emit_tool(4, "eval", {"cell_source": "1+1"}, eval_res)
+
+    plain = [Text.from_ansi(row).plain for row in rows]
+    # Compact reads stay adjacent (no blank line between a.py and b.py).
+    idx_a = next(i for i, row in enumerate(plain) if "path=a.py" in row)
+    idx_b = next(i for i, row in enumerate(plain) if "path=b.py" in row)
+    assert idx_b == idx_a + 1
+    # Transition from read group to shell card inserts 1 quiet spacer row, and likewise before eval card.
+    idx_shell = next(i for i, row in enumerate(plain) if "shell_exec" in row)
+    assert idx_shell == idx_b + 2 and plain[idx_b + 1] == ""
+    idx_eval = next(i for i, row in enumerate(plain) if "eval" in row and "ns=" not in row)
+    assert plain[idx_eval - 1] == ""

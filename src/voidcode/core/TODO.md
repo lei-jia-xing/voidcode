@@ -86,3 +86,5 @@
   - `[x]` 补全 `core/sandbox.py` (`ENV_BASELINE_KEYS`、`TMP`/`TEMP`) 与 `bootstrap.py` 对 Windows 运行必需环境变量（`SYSTEMROOT`/`COMSPEC`/`USERPROFILE`/`LOCALAPPDATA`/`APPDATA`/`TEMP`/`TMP`/`PATHEXT`/`WINDIR`）的支持。
 - [x] **拆薄超千行引擎核心模块与统一会话列表元信息。**
   - `[x]` 已将 `tool_execution.py` 拆分为 [`_tool_contracts.py`](./engine/_tool_contracts.py)、[`_tool_reporting.py`](./engine/_tool_reporting.py)、[`_tool_suspension.py`](./engine/_tool_suspension.py) 与外观入口 [`tool_execution.py`](./engine/tool_execution.py)；已将 `background_execution.py` 拆分为 [`_background_contracts.py`](./_background_contracts.py)、[`_background_contexts.py`](./_background_contexts.py)、[`_background_waits.py`](./_background_waits.py)、[`_background_driver.py`](./_background_driver.py) 与外观入口 [`background_execution.py`](./background_execution.py)；`[x]` 已统一 `cli.py sessions` 与 RPC/Local `session.list` 的摘要与时间戳语义。
+- [x] **支持按工具声明 `ToolEffect` 范围过滤 `pre_tool` / `post_tool` Hook。**
+  - `PluginCatalog.pre_tool_hooks_for` / `post_tool_hooks_for`、`ToolGovernance` 与 `_turn_policy.py` 按工具效果匹配 hook，使写前快照类 `pre_tool(pre_tool_effects=(ToolEffect.WRITE,))` 不会阻塞 `READ` 工具并发批次。

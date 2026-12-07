@@ -61,6 +61,9 @@ enabled = false
 [plugins.skills]
 enabled = false
 
+[plugins.snapshots]
+enabled = false
+
 [plugins.todo]
 enabled = false
 

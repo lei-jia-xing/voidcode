@@ -136,12 +136,12 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **输出复用与多工具实时进度。**
   - 新增 `/copy`（含可配置客户动作 `copy.picker`）从持久 `transcript` 提取代码块、结构化 Diff 与助手回复并带实时高亮预览写入 OSC 52 剪贴板；新增 `/export [md|jsonl] [path]` 无覆写导出会话记录。
   - `layout_live_region` 支持多工具并发时按有输出的工具公平分配实时尾部显示行；`Ctrl+O` 升级为可 `Tab`/`Shift+Tab` 切换当次会话全部工具 Artifact 的历史浏览器（契合 commit-once inline scrollback，不破坏终端滚屏不变式）。
-- [ ] **补齐跨平台剪贴板图片兜底。**
-  - 为 `clipboard_image.py` 补充 Windows PowerShell 剪贴板图像读取与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。
+- [x] **补齐跨平台剪贴板图片兜底。**
+  - 为 `clipboard_image.py` 补充 Windows PowerShell（`ContainsImage` PNG + 单文件 DropList）与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。
 - [x] **`/rewind [turn|last]` 对话衍生分叉回退与输入预填。**
-  - Core 在保持原会话 `session_events` 严格 append-only 不可变（不改 Schema v7 与触发器）前提下提供 `rewind_points` / `rewind_session`（`fork_session_prefix` 复制有效前缀及匹配的 `observer_receipts` / `window_projections` 并写入 `core.session_rewound` 溯源事件）；TUI 提供 `/rewind [turn|last]` 交互选择器与直达跳转，切换至派生会话并自动预填原 prompt 与图片附件；文件级快照回滚按需作为 Phase 2 官方插件叠加。
+  - Core 在保持原会话 `session_events` 严格 append-only 不可变（不改 Schema v7 与触发器）前提下提供 `rewind_points` / `rewind_session`（`fork_session_prefix` 复制有效前缀及匹配的 `observer_receipts` / `window_projections` 并写入 `core.session_rewound` 溯源事件）；TUI 提供 `/rewind [turn|last]` 交互选择器与直达跳转，切换至派生会话并自动预填原 prompt 与图片附件；启用 `snapshots` 时在分叉前弹出文件撤销预览与外部命令警告供确认执行。
 - [x] **长会话尾部窗口重放与用量水合。**
   - `SessionFollower` 默认以 `DEFAULT_HEAD_TAIL_LIMIT = 200` 发起初始订阅，`SqliteStore` 经由 `tail_window`、`recent_user_prompts`、`latest_model_turn_before` 仅重放尾部事件，并通过 `HeadFrame.hydration`（`HeadHydration`）水合被省略前缀的 `SessionUsageReport`（累计 Token/Cost）、最新上下文 Token / Decode `tok/s`、Composer 输入历史与“已省略早期事件”滚动区提示；`after_sequence > 0` 断线重连与切换回会话保持无损事件与完整累计用量，RPC 端同步推进 `SubscriptionWindow` 避免流控窗口卡死。
-- [ ] **产品形态待定项（后续决策：排版细节与扩展文件回滚）。**
-  - `shell_exec`/`eval`/`read` 多连续输出卡的视觉微调（退出码/耗时微标、连续 `read` 分组节奏等）。
-  - 按需扩展工作区文件快照回滚插件（`/rewind` Phase 2 文件级撤销边界）。
+- [x] **日常微调排版节奏与工作区文件快照撤销联动。**
+  - `shell_exec`/`eval` 改为紧凑结构化状态徽标（exit/ns、耗时、stdout/stderr 尺寸、失败栈与 `Artifacts: Ctrl+O` 线索），`WorkingState.last_committed_kind` 保持连续单行 `read` 紧邻分组并与多行卡间隔 1 行。
+  - 按需接入 `snapshots` 官方插件：TUI `/rewind` 通过能力发现联动 `snapshots.preview`/`snapshots.restore` 完成分叉前文件Undo确认与冲突保护。

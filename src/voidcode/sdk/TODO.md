@@ -36,3 +36,5 @@
 - [x] **Split `sdk/client.py` & add `HeadHydration` stream tail-window contract.**
   - Split `src/voidcode/sdk/client.py` into internal `src/voidcode/sdk/_client_models.py` (wire/DTO schemas & ingress validators) and `src/voidcode/sdk/client.py` (`SessionClient`, `HeadFrame`, `HeadHydration`, frames, capability gates) while preserving 100% public re-exports and SDK layer purity (`tests/unit/sdk/test_sdk_direction.py`).
   - Added `DEFAULT_HEAD_TAIL_LIMIT = 200`, `HeadHydration` / `HeadHydrationWire`, `HeadFrame.hydration`, and `SessionClient.events_stream(..., tail_limit: int | None = None)`.
+- [x] **Add optional effect filtering (`pre_tool_effects`, `post_tool_effects`) to `Plugin`.**
+  - Allows plugins such as `snapshots` to scope tool hooks to declared `ToolEffect` sets (e.g. `(ToolEffect.WRITE,)`) without intercepting pure `READ` tools.

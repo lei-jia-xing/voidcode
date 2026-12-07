@@ -34,7 +34,7 @@ if TYPE_CHECKING:
         SessionUsageReport,
         StructuredModelResult,
     )
-    from voidcode.sdk.tools import Tool, ToolDefinition, ToolSource
+    from voidcode.sdk.tools import Tool, ToolDefinition, ToolEffect, ToolSource
     from voidcode.sdk.views import PluginView
 
     from ..artifacts import ArtifactStore
@@ -104,8 +104,12 @@ class PluginRuntimeState:
     _commands: dict[str, tuple[Command, str]]
     _views: dict[str, tuple[PluginView, str]]
     _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | None]]
-    _post_tool_hooks: list[tuple[Callable[[ToolOutcome, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str]]
-    _pre_tool_hooks: list[tuple[Callable[[ToolIntent, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str]]
+    _post_tool_hooks: list[
+        tuple[Callable[[ToolOutcome, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
+    ]
+    _pre_tool_hooks: list[
+        tuple[Callable[[ToolIntent, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
+    ]
     _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
     _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]
     _background_actions: dict[str, Callable[[BackgroundContext], None]]

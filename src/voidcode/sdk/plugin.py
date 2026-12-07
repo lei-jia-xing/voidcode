@@ -22,7 +22,7 @@ from .json_values import json_wire_object, own_json_object
 from .provider import TurnProvider
 from .resources import ResourceReader
 from .services import BackgroundContext, PluginServices
-from .tools import Tool, ToolSource
+from .tools import Tool, ToolEffect, ToolSource
 from .views import PluginView
 
 #: The fact kinds a plugin observer may subscribe to; the single source is ``ObservedFactKind``.
@@ -50,6 +50,15 @@ def _validated_match(match: tuple[str, ...], *, field_name: str) -> tuple[str, .
     if not patterns or any(not isinstance(pattern, str) or not pattern for pattern in patterns):
         raise ValueError(f"{field_name} must list at least one non-empty tool name or '*'")
     return patterns
+
+
+def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: str) -> tuple[ToolEffect, ...] | None:
+    if effects is None:
+        return None
+    items = tuple(effects)
+    if not items or any(not isinstance(effect, ToolEffect) for effect in items):
+        raise ValueError(f"{field_name} must be None or list at least one ToolEffect")
+    return items
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +122,8 @@ class Plugin:
     pre_tool: Callable[[ToolIntent, ToolContext, PluginServices], str | None] | None = None
     #: Tool names this gate matches; ignored when ``pre_tool`` is absent.
     pre_tool_match: tuple[str, ...] = ("*",)
+    #: Optional effect filter: gate only fires for tools sharing at least one effect.
+    pre_tool_effects: tuple[ToolEffect, ...] | None = None
     #: Whether the gate may mutate the workspace while deciding.
     pre_tool_mutating: bool = False
     #: Post-tool hook: runs inside the governed invocation after a successful tool result,
@@ -120,6 +131,8 @@ class Plugin:
     post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], str | None] | None = None
     #: Tool names this hook matches; ignored when ``post_tool`` is absent.
     post_tool_match: tuple[str, ...] = ("*",)
+    #: Optional effect filter: hook only fires for tools sharing at least one effect.
+    post_tool_effects: tuple[ToolEffect, ...] | None = None
     #: Whether the hook may mutate the workspace while observing.
     post_tool_mutating: bool = False
     #: Owner-state schema the deactivation operator below assumes.
@@ -139,6 +152,8 @@ class Plugin:
         object.__setattr__(self, "observed_facts", facts)
         object.__setattr__(self, "pre_tool_match", _validated_match(self.pre_tool_match, field_name="pre_tool_match"))
         object.__setattr__(self, "post_tool_match", _validated_match(self.post_tool_match, field_name="post_tool_match"))
+        object.__setattr__(self, "pre_tool_effects", _validated_effects(self.pre_tool_effects, field_name="pre_tool_effects"))
+        object.__setattr__(self, "post_tool_effects", _validated_effects(self.post_tool_effects, field_name="post_tool_effects"))
         for name in ("pre_tool_mutating", "post_tool_mutating"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"plugin {name} must be a boolean")

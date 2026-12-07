@@ -461,6 +461,37 @@ class ToolGovernance:
                 return session_abort
         return self._host.default_abort
 
+    def _call_effects(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        tool_name: str,
+    ) -> frozenset[ToolEffect] | None:
+        definition = snapshot.definition_of(tool_name)
+        if definition is None:
+            effective = self.catalog_tool(execution, snapshot, tool_name)
+            definition = effective.definition if effective is not None else None
+        return None if definition is None else frozenset(definition.effects)
+
+    def _matched_tool_hooks(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        *,
+        kind: Literal["pre", "post"],
+    ) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
+        runtime = snapshot.plugin_runtime
+        hooks = runtime.pre_tool_hooks if kind == "pre" else runtime.post_tool_hooks
+        if not hooks:
+            return ()
+        method = "pre_tool_hooks_for" if kind == "pre" else "post_tool_hooks_for"
+        matcher = getattr(runtime, method, None)
+        if callable(matcher):
+            effects = self._call_effects(execution, snapshot, call.tool_name)
+            return tuple(matcher(call.tool_name, effects))
+        return tuple(hook for hook in hooks if call.tool_name in hook[1] or "*" in hook[1])
+
     def gate_denial(
         self,
         execution: _Execution,
@@ -475,7 +506,7 @@ class ToolGovernance:
         Fail-closed by construction: a gate that errors, times out, or vanishes denies, because
         a gate exists to refuse work and a broken gate must never be read as permission.
         """
-        gates = [hook for hook in snapshot.plugin_runtime.pre_tool_hooks if call.tool_name in hook[1] or "*" in hook[1]]
+        gates = self._matched_tool_hooks(execution, snapshot, call, kind="pre")
         effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
         for owner, _match, mutating in gates:
             if mutating and readonly:
@@ -542,7 +573,7 @@ class ToolGovernance:
         if isinstance(result, ToolFailure):
             return result
         text = _hook_observation_text(result.output)
-        candidates = [hook for hook in snapshot.plugin_runtime.post_tool_hooks if call.tool_name in hook[1] or "*" in hook[1]]
+        candidates = self._matched_tool_hooks(execution, snapshot, call, kind="post")
         if not candidates:
             return result
         restricted = self.session_read_only(execution.session.session_id)

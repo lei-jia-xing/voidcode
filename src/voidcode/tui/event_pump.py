@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import queue
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from voidcode.sdk.client import StreamEvent
@@ -59,6 +60,7 @@ from .events import (
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
     ReconciledEvent,
+    RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
     RunRejectedEvent,
@@ -203,6 +205,8 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_session_create_failed(app, frame, rows_to_commit)
             case RewindPointsLoadedEvent():
                 _handle_rewind_points_loaded(app, frame)
+            case RewindFilePreviewEvent():
+                _handle_rewind_file_preview(app, frame)
             case RewindPointsFailedEvent():
                 _handle_rewind_points_failed(app, frame, rows_to_commit)
             case SessionRewoundEvent():
@@ -690,6 +694,11 @@ def _handle_rewind_points_loaded(app: CoreTuiApp, frame: RewindPointsLoadedEvent
     app._present_rewind_picker(frame.points, turn_index=frame.turn_index)
 
 
+def _handle_rewind_file_preview(app: CoreTuiApp, frame: RewindFilePreviewEvent) -> None:
+    app.clear_loading_status()
+    app._present_rewind_file_preview(frame)
+
+
 def _handle_rewind_points_failed(app: CoreTuiApp, frame: RewindPointsFailedEvent, rows: list[str]) -> None:
     app.clear_loading_status()
     rows.append(app.styles.fg("error", f"Failed to load rewind points: {safe(frame.error or 'unknown error')}"))
@@ -707,6 +716,27 @@ def _handle_session_rewound(app: CoreTuiApp, frame: SessionRewoundEvent, rows: l
     dst = safe(receipt.session.session_id[:8])
     src = safe(receipt.source_session_id[:8])
     rows.append(app.styles.fg("dim", f"Switched to rewound session {dst} (from {src}; kept {receipt.through_sequence} events)"))
+    if frame.file_restore is not None:
+        restored = frame.file_restore.get("restored")
+        deleted = frame.file_restore.get("deleted")
+        conflicts = frame.file_restore.get("skipped_conflicts")
+        uncaptured = frame.file_restore.get("uncaptured")
+        ext = frame.file_restore.get("external_warnings")
+        restored_n = len(restored) if isinstance(restored, (list, tuple)) else 0
+        deleted_n = len(deleted) if isinstance(deleted, (list, tuple)) else 0
+        rows.append(app.styles.fg("dim", f"Workspace files undone: restored {restored_n}, deleted {deleted_n}"))
+        if isinstance(conflicts, (list, tuple)) and conflicts:
+            rows.append(
+                app.styles.fg("warning", f"Skipped {len(conflicts)} externally modified file(s): {', '.join(safe(c) for c in conflicts[:5])}")
+            )
+        if isinstance(uncaptured, (list, tuple)) and uncaptured:
+            rows.append(app.styles.fg("warning", f"Uncaptured file(s) not restored: {', '.join(safe(u) for u in uncaptured[:5])}"))
+        if isinstance(ext, (list, tuple)) and ext:
+            ext_names = ", ".join(safe(item.get("tool_name")) for item in ext if isinstance(item, Mapping))
+            if ext_names:
+                rows.append(app.styles.fg("warning", f"External side-effect boundary: {ext_names} ran after this cut; check manually."))
+    elif frame.file_restore_error:
+        rows.append(app.styles.fg("warning", f"Session rewound, but workspace file restore failed: {safe(frame.file_restore_error)}"))
 
 
 def _handle_session_rewind_failed(app: CoreTuiApp, frame: SessionRewindFailedEvent, rows: list[str]) -> None:

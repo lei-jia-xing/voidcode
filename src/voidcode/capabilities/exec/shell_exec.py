@@ -72,6 +72,7 @@ class ShellExecResultBody:
     process_id: str | None = None
     resource_uri: str | None = None
     background_reason: Literal["timeout", "steering"] | None = None
+    duration_ms: int | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -97,6 +98,8 @@ class ShellExecResultBody:
             payload["process_id"] = self.process_id
             payload["resource_uri"] = self.resource_uri
             payload["background_reason"] = self.background_reason
+        if self.duration_ms is not None:
+            payload["duration_ms"] = self.duration_ms
         return payload
 
 
@@ -132,6 +135,7 @@ SHELL_EXEC_RESULT_SCHEMA: Mapping[str, object] = {
         "process_id": {"type": ["string", "null"]},
         "resource_uri": {"type": ["string", "null"]},
         "background_reason": {"type": ["string", "null"], "enum": ["timeout", "steering", None]},
+        "duration_ms": {"type": ["integer", "null"], "minimum": 0},
     },
     "additionalProperties": False,
 }
@@ -300,6 +304,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             timeout=timeout_seconds,
             truncated=output_limit_exceeded,
             output_limit_exceeded=output_limit_exceeded,
+            duration_ms=result.duration_ms,
         )
         bounds = OutputBounds(truncated=output_limit_exceeded, reference=primary)
         partial_bounds = replace(bounds, partial=True)
@@ -358,6 +363,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
     ) -> ToolResult:
         """Run via ProcessHost supervision so timeout or steering promotes cleanly to proc://<id>."""
         process_id = f"proc-{uuid4().hex}"
+        started_at = time.monotonic()
         try:
             handle = services.spawn_process(
                 shell_argv(command_text),
@@ -439,6 +445,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
 
         if not timed_out and not cancelled:
             assert stdout is not None and stderr is not None
+            duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
             output = f"Captured raw stdout: {stdout.uri}; stderr: {stderr.uri}. Read the referenced captured bytes for full output."
             body = ShellExecResultBody(
                 command=command_text,
@@ -449,6 +456,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 timeout=timeout_seconds,
                 truncated=truncated,
                 output_limit_exceeded=truncated,
+                duration_ms=duration_ms,
             )
             if truncated:
                 return ToolFailure(
@@ -509,6 +517,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             process_id=process_id,
             resource_uri=resource_uri,
             background_reason=reason_label,
+            duration_ms=max(0, int((time.monotonic() - started_at) * 1000)),
         )
         partial_bounds = replace(bounds, partial=True)
         if cancelled:

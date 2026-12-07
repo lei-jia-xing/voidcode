@@ -105,7 +105,7 @@ before the runtime loads it.
   path, never through the switch. Its durable state is kept, parked by its own
   `prepare_deactivate`: cron schedules park disabled with no armed wakeup, todo keeps its list
   with reminder counters zeroed, eval validates/keeps serializable namespaces, plan and mcp clear
-  transient draft/handoff or cached server surface rows, and compaction/skills/delegation/exec
+  transient draft/handoff or cached server surface rows, and compaction/skills/snapshots/delegation/exec
   keep their history untouched (delegation child mappings and exec process identities resume
   control on re-enable). Disabling plan also deletes its session-keyed `session_overlays` row in
   the same transaction. Re-enabling restores state and constraints but never

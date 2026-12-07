@@ -200,6 +200,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     rewind_cmd.add_argument("--through-sequence", type=int, default=None, metavar="SEQ", help="Fork through this exact event sequence")
     rewind_cmd.add_argument("--new-session-id", metavar="ID", default=None, help="Target session id, generated when absent")
     rewind_cmd.add_argument("--points", action="store_true", help="List available user-turn rewind points as JSON instead of forking")
+    rewind_cmd.add_argument("--restore-files", action="store_true", help="Also restore tracked workspace files via the snapshots plugin")
+    rewind_cmd.add_argument(
+        "--include-conflicts",
+        action="store_true",
+        help="With --restore-files, overwrite files modified outside tracked tools",
+    )
     sessions = commands.add_parser("sessions", help="List sessions, newest first", description="List this workspace's sessions, newest first.")
     sessions.add_argument("--limit", type=int, default=100, metavar="N", help="Maximum sessions to list (default: 100)")
     show = commands.add_parser(
@@ -733,13 +739,40 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             points = core.rewind_points(args.session_id)
             print(json.dumps({"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}, ensure_ascii=False, allow_nan=False))
             return 0
+        if args.include_conflicts and not args.restore_files:
+            raise ValueError("--include-conflicts requires --restore-files")
+        catalog_snapshot = core.command_catalog()
+        if args.restore_files and not any(cmd.name == "snapshots.restore" for cmd in catalog_snapshot.commands):
+            raise ValueError("snapshots.restore command unavailable: enable the snapshots plugin to restore workspace files")
         receipt = core.rewind_session(
             args.session_id,
             before_sequence=args.before_sequence,
             through_sequence=args.through_sequence,
             new_session_id=args.new_session_id,
         )
-        print(json.dumps(receipt.as_payload(), ensure_ascii=False, allow_nan=False))
+        payload = receipt.as_payload()
+        if args.restore_files:
+            restore_res = core.invoke_command(
+                receipt.session.session_id,
+                "snapshots.restore",
+                {
+                    "source_session_id": receipt.source_session_id,
+                    "through_sequence": receipt.through_sequence,
+                    "include_conflicts": args.include_conflicts,
+                },
+                expected_revision=catalog_snapshot.revision_id,
+            )
+            if restore_res.status == "pending_confirmation" and restore_res.confirmation is not None:
+                restore_res = core.confirm_action(
+                    receipt.session.session_id,
+                    restore_res.confirmation.request_id,
+                    "allow",
+                    expected_revision=catalog_snapshot.revision_id,
+                )
+            payload["file_restore"] = (
+                json_wire_object(restore_res.data) if restore_res.data is not None else {"status": restore_res.status, "error": restore_res.error}
+            )
+        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "sessions":
         records = core.sessions(limit=args.limit)

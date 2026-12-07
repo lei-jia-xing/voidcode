@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -356,6 +357,7 @@ def _foreground_driver(context: ForegroundContext) -> None:
         raise RuntimeError("eval driver requires cell_source and namespace_key")
     process_id = _process_id(context.session_id, namespace_key)
     calls = 0
+    started_at = time.monotonic()
     try:
         step = context.invoke(
             lambda tool_context, services: _exchange(
@@ -382,12 +384,15 @@ def _foreground_driver(context: ForegroundContext) -> None:
             raise RuntimeError("eval driver settled without a terminal result frame")
         frame = step.frame
         success = frame.kind == "done"
+        duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
         output = TextOutput(_text(frame, success=success))
         body = OpaqueToolBody(
             {
                 "namespace_key": namespace_key,
                 "tool_calls": calls,
                 "volatile_names": list(frame.volatile_names),
+                "duration_ms": duration_ms,
+                "status": "ok" if success else "error",
             }
         )
         if success:

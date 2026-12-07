@@ -81,5 +81,5 @@
 
 - [x] **`plugins/mcp`: Decouple `request_timeout_seconds` from interactive `elicitation` wait time.**
   - `ElicitationBridge.has_pending_elicitation()` and `_call_tool_with_paused_budget()` pass `read_timeout_seconds=math.inf` into MCP SDK `call_tool(...)` and pause `request_timeout_seconds` decay while a human `ask` approval (`elicitation/create`) is pending.
-- [ ] **Phase 2 extension: Optional workspace file snapshot undo plugin for `/rewind`.**
-  - Add file-level working-tree checkpoint/restore alongside the existing append-only conversation fork `/rewind` when product direction selects file-level rollback boundaries.
+- [x] **Phase 2 extension: Workspace file snapshot undo plugin (`snapshots`) for `/rewind`.**
+  - `src/voidcode/plugins/snapshots/` captures bounded CAS pre-images (`pre_tool_effects=(ToolEffect.WRITE,)` so read-only tool concurrency stays unblocked), tracks child sessions and external `EXECUTE` side-effect boundaries, preserves lineage across forks and `disk_baselines` across chained undos, and exposes `/snapshots`, `snapshots.preview`, and confirmation-gated `snapshots.restore` (plus CLI `--restore-files`/`--include-conflicts`).

@@ -10,7 +10,7 @@ import queue
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk import ui
 from voidcode.sdk.client import (
@@ -332,12 +332,82 @@ class SessionActions:
             self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
             return
         session_id, generation = self.session_id, self._generation
+        descriptors = catalog.get(self)
+        has_snapshots = any(item.name == "snapshots.preview" for item in descriptors)
+        revision = catalog.displayed_revision(self)
         self.set_loading_status("Rewinding session...")
         client = self.client
         self._work.submit(
             "CoreRewind",
             lambda: self.event_queue.put(
-                operations.rewind_session(client, session_id=session_id, generation=generation, before_sequence=before_sequence)
+                operations.prepare_rewind(
+                    client,
+                    session_id=session_id,
+                    generation=generation,
+                    before_sequence=before_sequence,
+                    check_snapshots=has_snapshots,
+                    expected_revision=revision,
+                )
+            ),
+        )
+
+    def _present_rewind_file_preview(self: CoreTuiApp, event: events.RewindFilePreviewEvent) -> None:
+        base_root = ui.text(f"Workspace changes detected after sequence {event.through_sequence}.")
+        if event.presentation is not None:
+            parsed = parse_view_data(event.presentation.view_type, event.presentation.data)
+            if isinstance(parsed, UiViewData):
+                base_root = parsed.root
+        restorable = event.preview_data.get("restorable_count", 0)
+        conflicts = event.preview_data.get("conflict_count", 0)
+        actions: list[ViewAction] = []
+        if type(restorable) is int and restorable > 0:
+            actions.append(
+                ViewAction(
+                    label=f"Rewind conversation & restore {restorable} file(s)",
+                    action="tui.rewind_confirm",
+                    arguments={"before_sequence": event.before_sequence, "restore": "safe"},
+                )
+            )
+        if type(conflicts) is int and conflicts > 0:
+            actions.append(
+                ViewAction(
+                    label=f"Rewind & force-overwrite {conflicts} conflict(s)",
+                    action="tui.rewind_confirm",
+                    arguments={"before_sequence": event.before_sequence, "restore": "force"},
+                )
+            )
+        actions.append(
+            ViewAction(
+                label="Rewind conversation only (keep workspace files)",
+                action="tui.rewind_confirm",
+                arguments={"before_sequence": event.before_sequence, "restore": "none"},
+            )
+        )
+        self._overlays.show(
+            InteractiveUiOverlay(
+                UiViewData(root=base_root, actions=tuple(actions)),
+                revision_id=catalog.displayed_revision(self),
+                title=f"Rewind Turn (seq {event.before_sequence}) — Workspace Files",
+            )
+        )
+
+    def _execute_rewind_confirmed(self: CoreTuiApp, *, before_sequence: int | None, restore_mode: Literal["none", "safe", "force"]) -> None:
+        if self._run_active:
+            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            return
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Rewinding session & workspace..." if restore_mode != "none" else "Rewinding session...")
+        client = self.client
+        self._work.submit(
+            "CoreRewindConfirmed",
+            lambda: self.event_queue.put(
+                operations.rewind_with_file_restore(
+                    client,
+                    session_id=session_id,
+                    generation=generation,
+                    before_sequence=before_sequence,
+                    restore_mode=restore_mode,
+                )
             ),
         )
 

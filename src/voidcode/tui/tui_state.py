@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.client import HealthStatus, QueuedFollowup
 from voidcode.sdk.views import PluginViewDescriptor
@@ -177,6 +177,7 @@ class WorkingState:
     queued_followups: tuple[QueuedFollowup, ...] = ()
     followup_withdrawing: bool = False
     markdown_cache: MarkdownStreamCache = field(default_factory=MarkdownStreamCache)
+    last_committed_kind: Literal["none", "compact_tool", "tool_card", "other"] = "none"
 
 
 @dataclass(slots=True)

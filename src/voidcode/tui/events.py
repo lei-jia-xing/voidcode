@@ -22,7 +22,7 @@ from voidcode.sdk.client import (
     SessionRow,
     SessionTraceReport,
 )
-from voidcode.sdk.commands import ConfirmationRequest
+from voidcode.sdk.commands import CommandPresentation, ConfirmationRequest
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.views import PluginViewDescriptor
@@ -356,8 +356,18 @@ class RewindPointsFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RewindFilePreviewEvent(TuiEvent):
+    before_sequence: int
+    through_sequence: int
+    preview_data: Mapping[str, object]
+    presentation: CommandPresentation | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SessionRewoundEvent(TuiEvent):
     receipt: RewindReceipt
+    file_restore: Mapping[str, object] | None = None
+    file_restore_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -518,6 +528,7 @@ type TuiFrame = (
     | SessionCreatedEvent
     | SessionCreateFailedEvent
     | RewindPointsLoadedEvent
+    | RewindFilePreviewEvent
     | RewindPointsFailedEvent
     | SessionRewoundEvent
     | SessionRewindFailedEvent

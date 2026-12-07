@@ -51,7 +51,7 @@ graph TD
     subgraph Plugins["Bundled plugins (src/voidcode/plugins/)"]
         Files["files · ast_grep · find · eval · exec"]
         Model["providers"]
-        Product["ask · goal · plan · todo · skills · review · subagents · workflows · btw · cron · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite"]
+        Product["ask · goal · plan · todo · skills · snapshots · review · subagents · workflows · btw · cron · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite"]
     end
 
     SDK["SDK contracts (src/voidcode/sdk/): plugin · tools · commands · services · provider · hooks · views · invocation · history · queries"]
@@ -119,6 +119,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `plan` | `/plan [focus]`, `/plan approve [note]`, `/plan off`, `plan_draft` tool; role-routed overlay & handoff |
 | `skills` | `skill://` reader (loaded through the `read` tool), `/skills`, `/skills show`, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
+| `snapshots` | pre-change CAS file snapshot ledger, `/snapshots` overview, and conflict-checked `snapshots.preview` / `snapshots.restore` undo paired with `/rewind` |
 | `review` | `/review` |
 | `subagents` | `task`, `task_batch` (agent-facing delegation) plus `alt+a` subagent monitor |
 | `btw` | `/btw` side question |

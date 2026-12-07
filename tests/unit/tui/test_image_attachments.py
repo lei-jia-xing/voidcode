@@ -318,3 +318,84 @@ def test_clipboard_reader_reports_missing_reader(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(clipboard, "_backends", lambda: ())
     with pytest.raises(ClipboardImageUnavailable, match="no supported clipboard reader"):
         read_clipboard_image()
+
+
+def test_clipboard_reader_macos_osascript_fallback_and_plain_text_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import voidcode.tui.clipboard_image as clipboard
+
+    monkeypatch.setattr(clipboard.sys, "platform", "darwin")
+    monkeypatch.setattr(clipboard.os, "environ", {})
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: "/usr/bin/osascript" if name == "osascript" else None)
+
+    backends = clipboard._backends()
+    assert len(backends) == 1 and backends[0].kind == "osascript"
+
+    def write_png(argv: Any) -> subprocess.CompletedProcess[bytes]:
+        Path(argv[-1]).write_bytes(_PNG)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(clipboard, "_command", write_png)
+    image = read_clipboard_image()
+    assert image.label == "clipboard image"
+    assert base64.b64decode(image.attachment.data) == _PNG
+
+    # Plain text on macOS clipboard fails AppleScript PNGf conversion and is never read as a path.
+    monkeypatch.setattr(
+        clipboard,
+        "_command",
+        lambda argv: subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"clipboard holds no PNG image"),
+    )
+    with pytest.raises(ClipboardImageUnavailable, match="osascript exposes no PNG image target"):
+        read_clipboard_image()
+
+
+def test_clipboard_reader_windows_powershell_png_file_drop_and_plain_text_safety(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import voidcode.tui.clipboard_image as clipboard
+
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.os, "environ", {})
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: r"C:\Windows\System32\powershell.exe" if name == "powershell" else None)
+
+    backends = clipboard._backends()
+    assert len(backends) == 1 and backends[0].kind == "powershell"
+
+    assert "GetText" not in clipboard._POWERSHELL_READ_IMAGE
+    assert "ContainsText" not in clipboard._POWERSHELL_READ_IMAGE
+
+    # 1) Direct clipboard bitmap exported as base64 PNG
+    encoded_png = base64.b64encode(_PNG).decode("ascii")
+    monkeypatch.setattr(
+        clipboard,
+        "_command",
+        lambda argv: subprocess.CompletedProcess(argv, 0, stdout=f"PNG:{encoded_png}\r\n".encode(), stderr=b""),
+    )
+    png_img = read_clipboard_image()
+    assert base64.b64decode(png_img.attachment.data) == _PNG
+
+    # 2) Single Explorer file drop accepts valid image file
+    dropped = _image(tmp_path / "shot.png")
+    monkeypatch.setattr(
+        clipboard,
+        "_command",
+        lambda argv: subprocess.CompletedProcess(argv, 0, stdout=f"FILE:{dropped}\r\n".encode(), stderr=b""),
+    )
+    file_img = read_clipboard_image()
+    assert file_img.label == "shot.png"
+
+    # 3) Plain text returns NONE cleanly without path lookup
+    monkeypatch.setattr(
+        clipboard,
+        "_command",
+        lambda argv: subprocess.CompletedProcess(argv, 0, stdout=b"NONE\r\n", stderr=b""),
+    )
+    with pytest.raises(ClipboardImageUnavailable, match="exposes no image target"):
+        read_clipboard_image()
+
+    # 4) Multiple dropped files explain the single-file rule
+    monkeypatch.setattr(
+        clipboard,
+        "_command",
+        lambda argv: subprocess.CompletedProcess(argv, 0, stdout=b"MULTI:3\r\n", stderr=b""),
+    )
+    with pytest.raises(ClipboardImageUnavailable, match="3 file entries"):
+        read_clipboard_image()

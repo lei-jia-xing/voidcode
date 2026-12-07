@@ -332,6 +332,20 @@ class OverlayActions:
             else:
                 self.terminal.commit_rows([self.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
             return
+        if isinstance(overlay, InteractiveUiOverlay) and action == "tui.rewind_confirm":
+            self._overlays.clear_active()
+            raw_seq = arguments.get("before_sequence")
+            before_seq = int(raw_seq) if type(raw_seq) is int or (isinstance(raw_seq, str) and raw_seq.isdigit()) else None
+            raw_mode = arguments.get("restore", "none")
+            restore_mode: Literal["none", "safe", "force"]
+            if raw_mode == "safe":
+                restore_mode = "safe"
+            elif raw_mode == "force":
+                restore_mode = "force"
+            else:
+                restore_mode = "none"
+            self._execute_rewind_confirmed(before_sequence=before_seq, restore_mode=restore_mode)
+            return
         if isinstance(overlay, InteractiveUiOverlay) and action == "tui.revoke_approval_policy":
             self._overlays.clear_active()
             self._present_queued_confirmation()

@@ -499,7 +499,20 @@ def _transcript_entry(
                 icon=active.icon,
             )
         app._record_tool_artifact(content)
-    rows.extend(content_rows(content, app.terminal.width, app.styles, include_tool_header=True))
+        tool_rows = content_rows(content, app.terminal.width, app.styles, include_tool_header=True)
+        kind: Literal["compact_tool", "tool_card"] = "compact_tool" if len(tool_rows) == 1 else "tool_card"
+        prev = app.state.working.last_committed_kind
+        # Consecutive compact reads/globs stay tightly grouped; cards keep 1 breathing row apart.
+        if tool_rows and ((kind == "tool_card" and prev in ("compact_tool", "tool_card")) or (kind == "compact_tool" and prev == "tool_card")):
+            rows.append("")
+        rows.extend(tool_rows)
+        if tool_rows:
+            app.state.working.last_committed_kind = kind
+        return
+    emitted = content_rows(content, app.terminal.width, app.styles, include_tool_header=True)
+    if emitted:
+        app.state.working.last_committed_kind = "other"
+    rows.extend(emitted)
 
 
 def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> None:

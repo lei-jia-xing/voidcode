@@ -168,7 +168,7 @@ class PluginLifecycle(PluginFacts):
         )
         services = RuntimeServices(self, lease)
         try:
-            for callback, _, _, plugin_id in self._pre_tool_hooks:
+            for callback, _, _, plugin_id, _ in self._pre_tool_hooks:
                 if plugin_id != owner:
                     continue
                 try:
@@ -236,7 +236,7 @@ class PluginLifecycle(PluginFacts):
         services = RuntimeServices(self, lease)
         try:
             note: str | None = None
-            for callback, _, _, plugin_id in self._post_tool_hooks:
+            for callback, _, _, plugin_id, _ in self._post_tool_hooks:
                 if plugin_id != owner:
                     continue
                 try:

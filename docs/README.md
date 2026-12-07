@@ -35,6 +35,7 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 | `providers` | [README](../src/voidcode/plugins/providers/README.md) |
 | `review` | [README](../src/voidcode/plugins/review/README.md) |
 | `skills` | [README](../src/voidcode/plugins/skills/README.md) |
+| `snapshots` | [README](../src/voidcode/plugins/snapshots/README.md) |
 | `subagents` | [README](../src/voidcode/plugins/subagents/README.md) |
 | `todo` | [README](../src/voidcode/plugins/todo/README.md) |
 | `user_shell` | [README](../src/voidcode/plugins/user_shell/README.md) |

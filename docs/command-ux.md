@@ -65,7 +65,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 The client-owned routes are exactly `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
 `/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`. Bare
-`/rewind` lists committed user turns and forks back before the selected prompt into a new idle session (restoring that prompt and its attachments into the composer while keeping the original session intact); `/rewind <turn>` or `/rewind last` forks directly. Bare
+`/rewind` lists committed user turns and forks back before the selected prompt into a new idle session (restoring that prompt and its attachments into the composer while keeping the original session intact); when the `snapshots` plugin is enabled and tracked workspace files exist since that turn, `/rewind` previews restorable files, conflicts, and external execution boundaries so the user can either undo workspace files safely alongside the conversation fork or keep the fork conversation-only; `/rewind <turn>` or `/rewind last` forks directly. Bare
 `/theme` opens a live-preview colorscheme picker (`↑`/`↓` previews, `Enter`
 applies and saves to `voidcode.toml`, `Esc` reverts); `/theme <name>` switches
 directly, `/trace` opens a read-only span timing, TTFT, `tok/s`, cost, and

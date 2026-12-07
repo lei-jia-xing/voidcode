@@ -104,6 +104,7 @@ Every client dispatches commands from the admitted catalog. `entry` declares a s
 | `todo` | `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
 | `goal` | `/goal` (Enter opens the panel; Tab shows actions and their usage) |
 | `skills` | `/skills`, `/skills show` |
+| `snapshots` | `/snapshots` (`snapshots.preview`, `snapshots.restore` canonical IDs) |
 | `providers` | `/providers`, `/providers models [provider]` |
 | `subagents` | alt+a (subagent monitor) |
 | `review` | `/review` |

@@ -70,6 +70,7 @@ BUNDLED_PLUGIN_IDS = (
     "providers",
     "review",
     "skills",
+    "snapshots",
     "todo",
     "user_shell",
     "web",
