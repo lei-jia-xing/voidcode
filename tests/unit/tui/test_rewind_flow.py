@@ -1,0 +1,159 @@
+"""TUI /rewind flow: picker, direct shortcuts, session switch, composer restore, and stream divider."""
+
+from __future__ import annotations
+
+import base64
+
+from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, settle_app, strip_ansi
+from voidcode.core.events import EventType
+from voidcode.sdk.client import RewindPoint, RewindReceipt, SessionRow
+from voidcode.sdk.provider import ImageAttachment
+from voidcode.tui.keys import Key
+from voidcode.tui.stream_handlers import handle_stream_event
+from voidcode.tui.terminal_app import CoreTuiApp
+from voidcode.tui.views import InteractiveChoices, OverlayActionSelected
+
+
+class _RewindStubClient(StubClient):
+    def __init__(self, *, points: tuple[RewindPoint, ...] = ()) -> None:
+        super().__init__(revision_id="rev-1", workspace="/ws")
+        self._points = points
+        self.rewind_calls: list[tuple[str, int | None]] = []
+
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
+        return self._points
+
+    def rewind(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+    ) -> RewindReceipt:
+        self.rewind_calls.append((session_id, before_sequence))
+        if before_sequence is None:
+            target = self._points[-1]
+        else:
+            target = next(point for point in self._points if point.sequence == before_sequence)
+        return RewindReceipt(
+            session=SessionRow(
+                session_id="fork-sess-1234",
+                workspace=self.workspace,
+                status="idle",
+                active_revision_id=self.revision_id,
+                run_id=None,
+                turn=max(0, target.turn_index - 1),
+                last_event_sequence=target.through_sequence + 1,
+            ),
+            source_session_id=session_id,
+            through_sequence=target.through_sequence,
+            rewound_user_sequence=target.sequence,
+            restored_prompt=target.prompt,
+            restored_images=target.images,
+        )
+
+
+def _app(points: tuple[RewindPoint, ...] = ()) -> tuple[CoreTuiApp, _RewindStubClient, StubTerminal]:
+    terminal = StubTerminal(width=90, height=24)
+    client = _RewindStubClient(points=points)
+    app = CoreTuiApp(client, session_id="orig-sess-1234", terminal=terminal)  # type: ignore[arg-type]
+    return app, client, terminal
+
+
+def test_rewind_picker_forks_switches_and_restores_prompt_and_images() -> None:
+    img = ImageAttachment(media_type="image/png", data=base64.b64encode(b"png-bytes").decode("ascii"))
+    points = (
+        RewindPoint(sequence=1, through_sequence=0, turn_index=1, prompt="first question"),
+        RewindPoint(sequence=6, through_sequence=5, turn_index=2, prompt="mistyped question", images=(img,)),
+    )
+    app, client, terminal = _app(points)
+
+    assert app._dispatch_slash_command("/rewind") is True
+    settle_app(app)
+
+    overlay = app.active_overlay
+    assert isinstance(overlay, InteractiveChoices)
+    assert "Rewind Session" in overlay.title
+    # Newest prompt is listed first so Enter defaults to undoing the latest turn.
+    assert "Turn 2 (seq 6)" in overlay.view.options[0].label
+    assert "+1 image" in overlay.view.options[0].label
+    assert "Turn 1 (seq 1)" in overlay.view.options[1].label
+
+    app._handle_overlay_action(overlay, OverlayActionSelected(action="tui.rewind_session", arguments={"sequence": "6"}))
+    settle_app(app)
+
+    assert client.rewind_calls == [("orig-sess-1234", 6)]
+    assert app.session_id == "fork-sess-1234"
+    assert app.composer.value == "mistyped question"
+    assert len(app._pending_images.items) == 1
+    assert app._pending_images.items[0].media_type == "image/png"
+    assert "Rewound to fork-ses" in app.status_line
+    assert "fork-ses" in plain_rows(terminal.committed)
+
+
+def test_rewind_shortcuts_and_validation_guards() -> None:
+    points = (
+        RewindPoint(sequence=1, through_sequence=0, turn_index=1, prompt="alpha"),
+        RewindPoint(sequence=5, through_sequence=4, turn_index=2, prompt="beta"),
+    )
+    app, client, terminal = _app(points)
+
+    # `/rewind 1` forks directly before Turn 1 without mounting choices overlay.
+    assert app._dispatch_slash_command("/rewind 1") is True
+    settle_app(app)
+    assert app.active_overlay is None
+    assert client.rewind_calls[-1] == ("orig-sess-1234", 1)
+    assert app.composer.value == "alpha"
+
+    # `/rewind last` forks with before_sequence=None.
+    app.composer.clear()
+    app._switch_session("orig-sess-1234")
+    assert app._dispatch_slash_command("/rewind last") is True
+    settle_app(app)
+    assert client.rewind_calls[-1] == ("orig-sess-1234", None)
+    assert app.composer.value == "beta"
+
+    # Out-of-range turn or invalid syntax commits a clear hint.
+    terminal.committed.clear()
+    app._dispatch_slash_command("/rewind 9")
+    settle_app(app)
+    assert "Turn 9 not found" in plain_rows(terminal.committed)
+
+    terminal.committed.clear()
+    app._dispatch_slash_command("/rewind bogus")
+    assert "Usage: /rewind" in plain_rows(terminal.committed)
+
+    # Busy guard refuses cleanly while a run is active.
+    terminal.committed.clear()
+    app._mark_run_active()
+    app._dispatch_slash_command("/rewind")
+    assert "Cannot rewind while a run is active" in plain_rows(terminal.committed)
+
+
+def test_rewind_empty_and_stream_divider_and_tab_completion() -> None:
+    app, _client, terminal = _app(())
+    app._dispatch_slash_command("/rewind")
+    settle_app(app)
+    assert app.active_overlay is None
+    assert "No user messages to rewind" in plain_rows(terminal.committed)
+
+    rows: list[str] = []
+    ev = make_stream_event(
+        5,
+        EventType.SESSION_REWOUND,
+        session_id="orig-sess-1234",
+        source="core",
+        actor="user",
+        source_session_id="parent12345678",
+        through_sequence=4,
+        rewound_user_sequence=5,
+    )
+    handle_stream_event(app, ev, rows)
+    rendered = strip_ansi("\n".join(rows))
+    assert "Forked from parent12 (kept 4 events)" in rendered
+
+    # Argument completion for `/rewind ` offers `last`.
+    for ch in "/rewind ":
+        app._handle_composer_key(Key(ch, text=ch))
+    assert "/rewind last" in app.composer.completion or "last" in app.composer.completion

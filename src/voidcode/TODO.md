@@ -104,7 +104,8 @@
 - [ ] **TUI 日常体验与观测能力升级。**
   - `[x]` 完成 `/context`、状态栏 Cost/`tok/s` 整合与 `/trace` 只读面板（`/trace` 消费 `session.trace` 展现 Run/Turn/Tool/Child Span 树、TTFT、Decode `tok/s` 与截断恢复率；状态栏直接整合真实 `$cost` 与可选 `speed` 段，不增设冗余 `/cost` 命令）。
   - `[x]` 完成历史/代码块/Diff 复制与导出（`/copy`、`/export`、`copy.picker` 动作）、`Ctrl+O` 会话工具 Artifact 历史浏览与并发工具实时进度均分展示。
+  - `[x]` 完成 `/rewind [turn|last]` 衍生分叉会话回退（Core 通过 `fork_session_prefix` + `core.session_rewound` 保持原会话事件流与触发器严格 append-only 不可变，安全校验批边界与 `window_projections`/`observer_receipts`，暴露 RPC `session.rewind_points`/`session.rewind`、`voidcode rewind` CLI，并在 TUI 切换至派生会话时自动重放保留前缀与预填误发输入/图片）。
   - `[ ]` 跨平台剪贴板图片兜底（Windows PowerShell / macOS `osascript`，按需）。
-  - `[ ]` 产品形态待定项（TUI 细节留待后续评估）：工具卡片排版微调、长会话分页恢复，以及用户误输入 `/rewind` 回退（需结合 append-only 约束评估按截断点派生新会话 vs 追加上下文回溯点，及磁盘文件改动边界）。
+  - `[ ]` 产品形态待定项（TUI 细节留待后续评估）：工具卡片排版微调、长会话分页恢复，以及按需扩展工作区文件快照回滚插件（`/rewind` 文件撤销边界）。
 - [ ] **外部自动化与 Remote MCP 接入。**
   - `voidcode run` 增加 `--stream-jsonl` 与 stdin (`-`)；Remote MCP 支持 Env-Ref 鉴权与 `elicitation` → `ask` 映射；`hooks` 支持按规则 matcher 分组。

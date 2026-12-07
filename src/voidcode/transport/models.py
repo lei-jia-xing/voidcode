@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.core.artifacts import MAX_PAGE_BYTES
 from voidcode.sdk.client import ResumeRequest as ResumeRequest
-from voidcode.sdk.client import SessionFrameWire, SessionId, SessionRow
+from voidcode.sdk.client import RewindPoint, SessionFrameWire, SessionId, SessionRow
 from voidcode.sdk.services import ContinuationResult
 from voidcode.sdk.transcript import TranscriptEntryWire
 
@@ -80,6 +80,17 @@ class ListSessionsParams(RpcModel):
 
 class CreateSessionRequest(RpcModel):
     session_id: SessionId | None = None
+
+
+class RewindRequest(SessionParams):
+    before_sequence: int | None = Field(default=None, ge=1)
+    through_sequence: int | None = Field(default=None, ge=0)
+    new_session_id: SessionId | None = None
+
+
+class RewindPointsBody(RpcModel):
+    session_id: str
+    points: list[RewindPoint]
 
 
 class ShowParams(SessionParams):

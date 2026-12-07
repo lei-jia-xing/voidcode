@@ -138,7 +138,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - `layout_live_region` 支持多工具并发时按有输出的工具公平分配实时尾部显示行；`Ctrl+O` 升级为可 `Tab`/`Shift+Tab` 切换当次会话全部工具 Artifact 的历史浏览器（契合 commit-once inline scrollback，不破坏终端滚屏不变式）。
 - [ ] **补齐跨平台剪贴板图片兜底。**
   - 为 `clipboard_image.py` 补充 Windows PowerShell 剪贴板图像读取与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。
-- [ ] **产品形态待定项（后续决策：排版细节、长会话快速恢复与 `/rewind`）。**
+- [x] **`/rewind [turn|last]` 对话衍生分叉回退与输入预填。**
+  - Core 在保持原会话 `session_events` 严格 append-only 不可变（不改 Schema v7 与触发器）前提下提供 `rewind_points` / `rewind_session`（`fork_session_prefix` 复制有效前缀及匹配的 `observer_receipts` / `window_projections` 并写入 `core.session_rewound` 溯源事件）；TUI 提供 `/rewind [turn|last]` 交互选择器与直达跳转，切换至派生会话并自动预填原 prompt 与图片附件；文件级快照回滚按需作为 Phase 2 官方插件叠加。
+- [ ] **产品形态待定项（后续决策：排版细节与长会话快速恢复）。**
   - `shell_exec`/`eval`/`read` 多连续输出卡的视觉微调（退出码/耗时微标、连续 `read` 分组节奏等）。
   - 长会话开启/切会话分页恢复优化（仅重放可视尾部窗口并从 `SessionUsageReport` 水合页脚用量，降低万级事件冷启动延迟）。
-  - `/rewind` 错话/误发送回退能力（需结合 Core append-only 事件流约束设计：例如新建基于截止序号的派生会话或追加只读回溯边界事件、同步预填待修改的 user prompt，并明确工作区文件副作用边界与与 `非目标：直接篡改历史表` 的取舍）。

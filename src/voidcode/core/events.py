@@ -51,6 +51,7 @@ class EventType(StrEnum):
     HOOK_SKIPPED = "core.hook_skipped"
     OBSERVER_ERROR = "core.observer_error"
     MODEL_QUERY = "core.model_query"
+    SESSION_REWOUND = "core.session_rewound"
 
 
 CHILD_MESSAGE_OWNER = "@core/child"

@@ -37,6 +37,8 @@ from voidcode.sdk.client import (
     HealthModel,
     HealthStatus,
     ResumeSpec,
+    RewindPoint,
+    RewindReceipt,
     RunResult,
     RunSpec,
     SessionClient,
@@ -199,6 +201,32 @@ class CoreLocalClient(SessionClient):
             self._validated(session_id)
         record = self._call(lambda: self._core.create_session(session_id))
         return self._session_row(record)
+
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
+        self._validated(session_id)
+        return self._call(lambda: self._core.rewind_points(session_id))
+
+    def rewind(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+    ) -> RewindReceipt:
+        self._validated(session_id)
+        if new_session_id is not None:
+            if not new_session_id:
+                raise CoreClientError("new_session_id must be a non-empty string", status_code=400, code="invalid_params")
+            self._validated(new_session_id)
+        return self._call(
+            lambda: self._core.rewind_session(
+                session_id,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+                new_session_id=new_session_id,
+            )
+        )
 
     def _session_record(self, session_id: str) -> SessionRecord:
         return self._call(lambda: self._core.session(session_id))

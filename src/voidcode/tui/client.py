@@ -38,6 +38,8 @@ from voidcode.sdk.client import (
     HealthStatus,
     ResumeRequest,
     ResumeSpec,
+    RewindPoint,
+    RewindReceipt,
     RunResult,
     RunSpec,
     SessionClient,
@@ -233,6 +235,33 @@ class CoreRpcClient(SessionClient):
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
         return SessionRow.from_payload(self._call("session.create", {"session_id": session_id}))
+
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
+        raw = self._call("session.rewind_points", {"session_id": session_id})
+        points = raw.get("points")
+        if not isinstance(points, list):
+            raise CoreClientError("malformed rewind_points response", status_code=502, code="protocol_error")
+        return tuple(RewindPoint.from_payload(item) for item in points)
+
+    def rewind(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+    ) -> RewindReceipt:
+        return RewindReceipt.from_payload(
+            self._call(
+                "session.rewind",
+                {
+                    "session_id": session_id,
+                    "before_sequence": before_sequence,
+                    "through_sequence": through_sequence,
+                    "new_session_id": new_session_id,
+                },
+            )
+        )
 
     def get_session(self, session_id: str) -> SessionRow:
         return SessionRow.from_payload(self._call("session.get", {"session_id": session_id}))

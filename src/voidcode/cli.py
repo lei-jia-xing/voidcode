@@ -184,6 +184,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "create-session", help="Create a session and print it as JSON", description="Create an empty session and print it as JSON."
     )
     create.add_argument("--session-id", metavar="ID", default=None, help="Session id, generated when absent")
+    rewind_cmd = commands.add_parser(
+        "rewind",
+        help="Fork a derived idle session backward to an earlier rewind point",
+        description="List rewind points or fork a new idle session containing events before a chosen user message.",
+    )
+    rewind_cmd.add_argument("session_id", metavar="SESSION", help="Source session to rewind")
+    rewind_cmd.add_argument("--before-sequence", type=int, default=None, metavar="SEQ", help="Fork right before this USER_MESSAGE sequence")
+    rewind_cmd.add_argument("--through-sequence", type=int, default=None, metavar="SEQ", help="Fork through this exact event sequence")
+    rewind_cmd.add_argument("--new-session-id", metavar="ID", default=None, help="Target session id, generated when absent")
+    rewind_cmd.add_argument("--points", action="store_true", help="List available user-turn rewind points as JSON instead of forking")
     sessions = commands.add_parser("sessions", help="List sessions, newest first", description="List this workspace's sessions, newest first.")
     sessions.add_argument("--limit", type=int, default=100, metavar="N", help="Maximum sessions to list (default: 100)")
     show = commands.add_parser(
@@ -614,6 +624,19 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
     if args.command == "create-session":
         record = core.create_session(args.session_id)
         print(json.dumps(session_payload(record), ensure_ascii=False, allow_nan=False))
+        return 0
+    if args.command == "rewind":
+        if args.points:
+            points = core.rewind_points(args.session_id)
+            print(json.dumps({"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}, ensure_ascii=False, allow_nan=False))
+            return 0
+        receipt = core.rewind_session(
+            args.session_id,
+            before_sequence=args.before_sequence,
+            through_sequence=args.through_sequence,
+            new_session_id=args.new_session_id,
+        )
+        print(json.dumps(receipt.as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "sessions":
         records = core.sessions(limit=args.limit)

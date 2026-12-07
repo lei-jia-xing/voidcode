@@ -433,6 +433,8 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             _run_notice(app, event, event_type, _RunNoticePayload.from_event(event_type, payload), rows)
         case EventType.RUN_COMPLETED:
             _run_completed(app, event, event_type)
+        case EventType.SESSION_REWOUND:
+            _session_rewound(app, payload, rows)
         case EventType.OBSERVER_ERROR:
             _observer_error(app, _ObserverErrorPayload.from_payload(payload), rows)
 
@@ -588,6 +590,14 @@ def _run_completed(app: CoreTuiApp, event: StreamEvent, event_type: EventType) -
 
 def _observer_error(app: CoreTuiApp, error: _ObserverErrorPayload, rows: list[str]) -> None:
     rows.extend(prefixed_rows("Warning: plugin observer:", error.error, app.styles, slot="warning"))
+
+
+def _session_rewound(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:
+    source_sid = _nonempty_str(payload.get("source_session_id"))
+    through_seq = payload.get("through_sequence")
+    kept = through_seq if type(through_seq) is int and through_seq >= 0 else 0
+    origin = source_sid[:8] if source_sid is not None else "session"
+    rows.append(app.styles.fg("dim", f"↺ Forked from {safe(origin)} (kept {kept} events)"))
 
 
 def _gate_changes(event: StreamEvent, event_type: EventType) -> tuple[list[GateChange], bool]:

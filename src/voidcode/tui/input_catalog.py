@@ -21,6 +21,7 @@ class TuiControl:
 _TUI_CONTROLS = (
     TuiControl("session", "session [id]", "Browse or switch sessions."),
     TuiControl("new", "new", "Create a new session."),
+    TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),
     TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
     TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),

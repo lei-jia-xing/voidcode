@@ -11,7 +11,17 @@ from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.client import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup, ResumeSpec, validated_session_id
+from ...sdk.client import (
+    ApprovalPolicyRule,
+    FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    QueuedFollowup,
+    ResumeSpec,
+    RewindPoint,
+    RewindReceipt,
+    SessionRow,
+    validated_session_id,
+)
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
@@ -21,6 +31,7 @@ from ..cancellation import Cancellation
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
+from ._rewind import list_rewind_points, resolve_rewind_target, rewind_turn_count, validate_prefix_batch_boundary
 from .followup import ClaimedFollowup, FollowupSubmission
 from .interactive_ask import AskBinding, AskOutcome, is_ask_binding_expired
 from .turn_execution import CoreResult
@@ -218,6 +229,89 @@ class CoreSessions(CoreLifecycle):
             except StoreConflict:
                 continue
         raise StoreConflict(f"could not create session {session_id!r}: the workspace revision kept moving")
+
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
+        """List committed user prompts where ``session_id`` may fork backward."""
+        self.ensure_open()
+        session = self.session(session_id)
+        if session.parent_session_id is not None:
+            raise ValueError("delegated child sessions cannot be rewound directly")
+        events = bound_session_events(self.store, session)
+        return list_rewind_points(events)
+
+    def rewind_session(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+    ) -> RewindReceipt:
+        """Create a derived idle session containing events up to a validated rewind cut point."""
+        validated_session_id(session_id)
+        fork_id = uuid4().hex if new_session_id is None else validated_session_id(new_session_id)
+        if fork_id == session_id:
+            raise ValueError("new_session_id must differ from session_id")
+        with self._session_lock(session_id):
+            self.ensure_open()
+            source = self.session(session_id)
+            if source.parent_session_id is not None:
+                raise ValueError("delegated child sessions cannot be rewound directly")
+            if source.status is SessionStatus.RUNNING:
+                raise ValueError("cannot rewind a running session; cancel the active run first")
+            events = bound_session_events(self.store, source)
+            target_through, rewound_user_seq, restored_prompt, restored_images = resolve_rewind_target(
+                events,
+                last_event_sequence=source.last_event_sequence,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+            )
+            kept_events = events[:target_through]
+            validate_prefix_batch_boundary(kept_events)
+            turn_count = rewind_turn_count(kept_events)
+            created: SessionRecord | None = None
+            for _attempt in range(3):
+                recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
+                try:
+                    created = self.store.fork_session_prefix(
+                        source_session_id=session_id,
+                        new_session_id=fork_id,
+                        workspace=str(self.workspace),
+                        revision_id=recorded,
+                        through_sequence=target_through,
+                        rewound_user_sequence=rewound_user_seq,
+                        turn_count=turn_count,
+                        expected_last_event_sequence=source.last_event_sequence,
+                    )
+                    break
+                except StoreConflict:
+                    source = self.session(session_id)
+                    if source.status is SessionStatus.RUNNING:
+                        raise ValueError("cannot rewind a running session; cancel the active run first") from None
+                    continue
+            if created is None:
+                raise StoreConflict(f"could not rewind session {session_id!r}: the workspace revision kept moving")
+            summary, created_at, updated_at = self.store.session_meta(created.session_id)
+            self.notify_commit()
+            return RewindReceipt(
+                session=SessionRow(
+                    session_id=created.session_id,
+                    workspace=created.workspace,
+                    status=created.status.value,
+                    active_revision_id=created.active_revision_id,
+                    run_id=created.run_id,
+                    turn=created.turn,
+                    last_event_sequence=created.last_event_sequence,
+                    summary=summary,
+                    created_at=created_at,
+                    updated_at=updated_at,
+                ),
+                source_session_id=session_id,
+                through_sequence=target_through,
+                rewound_user_sequence=rewound_user_seq,
+                restored_prompt=restored_prompt,
+                restored_images=restored_images,
+            )
 
     def session(self, session_id: str) -> SessionRecord:
         """Fetch session metadata by ID, verifying workspace."""

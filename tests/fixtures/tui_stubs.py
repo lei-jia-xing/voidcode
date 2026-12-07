@@ -163,6 +163,9 @@ class StubClient:
             last_event_sequence=0,
         )
 
+    def rewind_points(self, session_id: str) -> tuple[Any, ...]:
+        return ()
+
     def health(self) -> Any:
         return None
 

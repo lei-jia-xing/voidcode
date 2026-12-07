@@ -38,8 +38,12 @@ from .events import (
     PermissionRevokedEvent,
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
+    RewindPointsFailedEvent,
+    RewindPointsLoadedEvent,
     SessionCreatedEvent,
     SessionCreateFailedEvent,
+    SessionRewindFailedEvent,
+    SessionRewoundEvent,
     SessionsFailedEvent,
     SessionsLoadedEvent,
     ThemeSavedEvent,
@@ -143,6 +147,34 @@ def create_session(client: SessionClient, *, session_id: str, generation: int) -
     except Exception as exc:
         return SessionCreateFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return SessionCreatedEvent(new_session_id=created.session_id, session_id=session_id, generation=generation)
+
+
+def load_rewind_points(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    turn_index: int | None = None,
+) -> RewindPointsLoadedEvent | RewindPointsFailedEvent:
+    try:
+        points = tuple(client.rewind_points(session_id))
+    except Exception as exc:
+        return RewindPointsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return RewindPointsLoadedEvent(points=points, turn_index=turn_index, session_id=session_id, generation=generation)
+
+
+def rewind_session(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    before_sequence: int | None = None,
+) -> SessionRewoundEvent | SessionRewindFailedEvent:
+    try:
+        receipt = client.rewind(session_id, before_sequence=before_sequence)
+    except Exception as exc:
+        return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return SessionRewoundEvent(receipt=receipt, session_id=session_id, generation=generation)
 
 
 def load_live_views(client: SessionClient, *, session_id: str, generation: int) -> LiveViewsLoadedEvent | LiveViewsFailedEvent:

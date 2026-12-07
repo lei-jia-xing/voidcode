@@ -23,6 +23,7 @@ from voidcode.sdk.client import (
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
+    RewindReceipt,
     RunResult,
     SessionRow,
 )
@@ -84,6 +85,21 @@ METHODS: dict[str, RpcMethod] = {
     "command.catalog": RpcMethod(m.EmptyParams, CommandCatalog, lambda c, _p: c.command_catalog().as_payload()),
     "session.list": RpcMethod(m.ListSessionsParams, m.SessionsBody, lambda c, p: {"sessions": _project_sessions(c, c.sessions(limit=p.limit))}),
     "session.create": RpcMethod(m.CreateSessionRequest, SessionRow, lambda c, p: _project_session(c, c.create_session(p.session_id))),
+    "session.rewind_points": RpcMethod(
+        m.SessionParams,
+        m.RewindPointsBody,
+        lambda c, p: {"session_id": p.session_id, "points": [pt.as_payload() for pt in c.rewind_points(p.session_id)]},
+    ),
+    "session.rewind": RpcMethod(
+        m.RewindRequest,
+        RewindReceipt,
+        lambda c, p: c.rewind_session(
+            p.session_id,
+            before_sequence=p.before_sequence,
+            through_sequence=p.through_sequence,
+            new_session_id=p.new_session_id,
+        ).as_payload(),
+    ),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: _project_session(c, c.session(p.session_id))),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: c.show(p.session_id, events=p.events)),
     "session.run": RpcMethod(

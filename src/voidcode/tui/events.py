@@ -17,6 +17,8 @@ from voidcode.sdk.client import (
     HeadFrame,
     HealthStatus,
     QueuedFollowup,
+    RewindPoint,
+    RewindReceipt,
     SessionRow,
     SessionTraceReport,
 )
@@ -343,6 +345,27 @@ class SessionCreateFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RewindPointsLoadedEvent(TuiEvent):
+    points: tuple[RewindPoint, ...]
+    turn_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RewindPointsFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionRewoundEvent(TuiEvent):
+    receipt: RewindReceipt
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionRewindFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LiveViewsLoadedEvent(TuiEvent):
     revision_id: str
     views: tuple[PluginViewDescriptor, ...]
@@ -494,6 +517,10 @@ type TuiFrame = (
     | PermissionRevokedEvent
     | SessionCreatedEvent
     | SessionCreateFailedEvent
+    | RewindPointsLoadedEvent
+    | RewindPointsFailedEvent
+    | SessionRewoundEvent
+    | SessionRewindFailedEvent
     | LiveViewsLoadedEvent
     | LiveViewsFailedEvent
     | TraceLoadedEvent

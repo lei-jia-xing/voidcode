@@ -59,12 +59,16 @@ from .events import (
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
     ReconciledEvent,
+    RewindPointsFailedEvent,
+    RewindPointsLoadedEvent,
     RunRejectedEvent,
     RunStatusEvent,
     RunWaitingEvent,
     ServerRestartEvent,
     SessionCreatedEvent,
     SessionCreateFailedEvent,
+    SessionRewindFailedEvent,
+    SessionRewoundEvent,
     SessionsFailedEvent,
     SessionsLoadedEvent,
     StreamErrorEvent,
@@ -197,6 +201,14 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_session_created(app, frame, rows_to_commit)
             case SessionCreateFailedEvent():
                 _handle_session_create_failed(app, frame, rows_to_commit)
+            case RewindPointsLoadedEvent():
+                _handle_rewind_points_loaded(app, frame)
+            case RewindPointsFailedEvent():
+                _handle_rewind_points_failed(app, frame, rows_to_commit)
+            case SessionRewoundEvent():
+                _handle_session_rewound(app, frame, rows_to_commit)
+            case SessionRewindFailedEvent():
+                _handle_session_rewind_failed(app, frame, rows_to_commit)
             case LiveViewsLoadedEvent():
                 _handle_live_views_loaded(app, frame, rows_to_commit)
             case LiveViewsFailedEvent():
@@ -668,6 +680,35 @@ def _handle_session_created(app: CoreTuiApp, frame: SessionCreatedEvent, rows: l
 
 def _handle_session_create_failed(app: CoreTuiApp, frame: SessionCreateFailedEvent, rows: list[str]) -> None:
     rows.append(app.styles.fg("error", f"Failed to create session: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_rewind_points_loaded(app: CoreTuiApp, frame: RewindPointsLoadedEvent) -> None:
+    app.clear_loading_status()
+    app._present_rewind_picker(frame.points, turn_index=frame.turn_index)
+
+
+def _handle_rewind_points_failed(app: CoreTuiApp, frame: RewindPointsFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to load rewind points: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_session_rewound(app: CoreTuiApp, frame: SessionRewoundEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    receipt = frame.receipt
+    app._switch_session(receipt.session.session_id)
+    if receipt.restored_prompt is not None and not app.composer.value:
+        app.composer.set_text(receipt.restored_prompt)
+    if receipt.restored_images:
+        app._restore_attachments(receipt.restored_images)
+    app.status_line = f"Rewound to {receipt.session.session_id[:8]}"
+    dst = safe(receipt.session.session_id[:8])
+    src = safe(receipt.source_session_id[:8])
+    rows.append(app.styles.fg("dim", f"Switched to rewound session {dst} (from {src}; kept {receipt.through_sequence} events)"))
+
+
+def _handle_session_rewind_failed(app: CoreTuiApp, frame: SessionRewindFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to rewind session: {safe(frame.error or 'unknown error')}"))
 
 
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:

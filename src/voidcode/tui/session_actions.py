@@ -17,6 +17,7 @@ from voidcode.sdk.client import (
     ApprovalPolicyRule,
     ClientCapability,
     CommandCatalog,
+    RewindPoint,
     SessionRow,
     SessionTraceReport,
 )
@@ -275,6 +276,69 @@ class SessionActions:
         self._work.submit(
             "CoreCreateSession",
             lambda: self.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
+        )
+
+    def _show_rewind(self: CoreTuiApp, arg: str = "") -> None:
+        """Load rewind points or fork back directly for ``/rewind [turn|last]``."""
+        if self._run_active:
+            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            return
+        trimmed = arg.strip()
+        if trimmed.lower() == "last":
+            self._execute_rewind(before_sequence=None)
+            return
+        turn_index: int | None = None
+        if trimmed:
+            if not trimmed.isdigit() or int(trimmed) < 1:
+                self.terminal.commit_rows([self.styles.fg("warning", "Usage: /rewind [turn_index|last]")])
+                return
+            turn_index = int(trimmed)
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Loading rewind points...")
+        client = self.client
+        self._work.submit(
+            "CoreRewindPoints",
+            lambda: self.event_queue.put(operations.load_rewind_points(client, session_id=session_id, generation=generation, turn_index=turn_index)),
+        )
+
+    def _present_rewind_picker(self: CoreTuiApp, points: Sequence[RewindPoint], *, turn_index: int | None = None) -> None:
+        if not points:
+            self.terminal.commit_rows([self.styles.fg("dim", "No user messages to rewind in this session yet.")])
+            return
+        if turn_index is not None:
+            matched = next((point for point in points if point.turn_index == turn_index), None)
+            if matched is None:
+                self.terminal.commit_rows([self.styles.fg("warning", f"Turn {turn_index} not found; session has {len(points)} user prompt(s).")])
+                return
+            self._execute_rewind(before_sequence=matched.sequence)
+            return
+        options: list[ChoiceOption] = []
+        for point in reversed(points):
+            first_line = " ".join(point.prompt.splitlines()).strip()
+            if len(first_line) > 56:
+                first_line = f"{first_line[:53]}..."
+            img_suffix = f" (+{len(point.images)} image{'s' if len(point.images) != 1 else ''})" if point.images else ""
+            options.append(
+                ChoiceOption(
+                    id=str(point.sequence),
+                    label=f"Turn {point.turn_index} (seq {point.sequence}) · {first_line or '(empty)'}{img_suffix}",
+                )
+            )
+        data = ChoicesViewData(options=tuple(options), action="tui.rewind_session", argument_name="sequence")
+        self._overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Rewind Session — Fork Before Prompt"))
+
+    def _execute_rewind(self: CoreTuiApp, *, before_sequence: int | None) -> None:
+        if self._run_active:
+            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            return
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Rewinding session...")
+        client = self.client
+        self._work.submit(
+            "CoreRewind",
+            lambda: self.event_queue.put(
+                operations.rewind_session(client, session_id=session_id, generation=generation, before_sequence=before_sequence)
+            ),
         )
 
     def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:

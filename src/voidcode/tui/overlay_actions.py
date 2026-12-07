@@ -324,6 +324,14 @@ class OverlayActions:
             if target_id and target_id != self.session_id:
                 self._switch_session(target_id)
             return
+        if isinstance(overlay, InteractiveChoices) and action == "tui.rewind_session":
+            self._overlays.clear_active()
+            raw_seq = str(arguments.get("sequence", "")).strip()
+            if raw_seq.isdigit() and int(raw_seq) >= 1:
+                self._execute_rewind(before_sequence=int(raw_seq))
+            else:
+                self.terminal.commit_rows([self.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
+            return
         if isinstance(overlay, InteractiveUiOverlay) and action == "tui.revoke_approval_policy":
             self._overlays.clear_active()
             self._present_queued_confirmation()

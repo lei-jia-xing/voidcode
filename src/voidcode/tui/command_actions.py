@@ -168,6 +168,8 @@ class CommandActions:
                 self._show_sessions()
         elif name == "new":
             self._create_session()
+        elif name == "rewind":
+            self._show_rewind(arg_str)
         elif name == "model":
             self._tui_model(arg_str.strip())
         elif name == "effort":
@@ -205,6 +207,7 @@ class CommandActions:
             ("markdown", "Export session transcript as readable Markdown"),
             ("jsonl", "Export raw transcript entries as JSONL"),
         )
+        choices["rewind"] = (("last", "Fork back to before your latest prompt"),)
         return choices
 
     def _tui_theme_config_dir(self: CoreTuiApp) -> Path | None:

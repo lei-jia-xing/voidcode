@@ -611,6 +611,88 @@ _FOLLOWUP_WITHDRAW_ADAPTER: TypeAdapter[FollowupWithdrawReceipt] = TypeAdapter(F
 
 
 @dataclass(frozen=True, slots=True)
+class RewindPoint:
+    """One committed user turn where a session may fork backward."""
+
+    sequence: int
+    through_sequence: int
+    turn_index: int
+    prompt: str
+    images: tuple[ImageAttachment, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.sequence) is not int or self.sequence < 1:
+            raise ValueError("rewind point sequence must be an integer >= 1")
+        if type(self.through_sequence) is not int or self.through_sequence != self.sequence - 1:
+            raise ValueError("rewind point through_sequence must equal sequence - 1")
+        if type(self.turn_index) is not int or self.turn_index < 1:
+            raise ValueError("rewind point turn_index must be an integer >= 1")
+        if not isinstance(self.prompt, str):
+            raise ValueError("rewind point prompt must be a string")
+        object.__setattr__(self, "images", tuple(self.images))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "sequence": self.sequence,
+            "through_sequence": self.through_sequence,
+            "turn_index": self.turn_index,
+            "prompt": self.prompt,
+        }
+        if self.images:
+            payload["images"] = [image.as_payload() for image in self.images]
+        return payload
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> RewindPoint:
+        return _decode(_REWIND_POINT_ADAPTER, payload, "rewind point")
+
+
+_REWIND_POINT_ADAPTER: TypeAdapter[RewindPoint] = TypeAdapter(RewindPoint)
+
+
+@dataclass(frozen=True, slots=True)
+class RewindReceipt:
+    """Durable derived-session fork created by rewinding a source session."""
+
+    session: SessionRow
+    source_session_id: str
+    through_sequence: int
+    rewound_user_sequence: int | None = None
+    restored_prompt: str | None = None
+    restored_images: tuple[ImageAttachment, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_session_id, str) or not self.source_session_id:
+            raise ValueError("rewind receipt requires a non-empty source_session_id")
+        if type(self.through_sequence) is not int or self.through_sequence < 0:
+            raise ValueError("rewind receipt through_sequence must be an integer >= 0")
+        if self.rewound_user_sequence is not None and (type(self.rewound_user_sequence) is not int or self.rewound_user_sequence < 1):
+            raise ValueError("rewind receipt rewound_user_sequence must be an integer >= 1 or null")
+        if self.restored_prompt is not None and not isinstance(self.restored_prompt, str):
+            raise ValueError("rewind receipt restored_prompt must be a string or null")
+        object.__setattr__(self, "restored_images", tuple(self.restored_images))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "session": self.session.as_payload(),
+            "source_session_id": self.source_session_id,
+            "through_sequence": self.through_sequence,
+            "rewound_user_sequence": self.rewound_user_sequence,
+            "restored_prompt": self.restored_prompt,
+        }
+        if self.restored_images:
+            payload["restored_images"] = [image.as_payload() for image in self.restored_images]
+        return payload
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> RewindReceipt:
+        return _decode(_REWIND_RECEIPT_ADAPTER, payload, "rewind receipt")
+
+
+_REWIND_RECEIPT_ADAPTER: TypeAdapter[RewindReceipt] = TypeAdapter(RewindReceipt)
+
+
+@dataclass(frozen=True, slots=True)
 class StreamEvent:
     """One stored session event as session event frames carry it.
 
@@ -888,6 +970,17 @@ class SessionClient(Protocol):
 
     def get_session(self, session_id: str) -> SessionRow: ...
 
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]: ...
+
+    def rewind(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+    ) -> RewindReceipt: ...
+
     def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]: ...
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
@@ -1002,6 +1095,8 @@ __all__ = [
     "RestartFrame",
     "RestartFrameWire",
     "ResumeSpec",
+    "RewindPoint",
+    "RewindReceipt",
     "RunResult",
     "RunSpec",
     "SessionClient",
