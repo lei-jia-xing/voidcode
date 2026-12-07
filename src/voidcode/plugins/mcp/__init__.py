@@ -11,10 +11,11 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
 
+from ._elicitation import make_mcp_foreground_driver
 from .inventory import McpInventoryCommand, context_contribution
-from .mcp_manager import build_mcp_manager
+from .mcp_manager import ManagedMcpManager, build_mcp_manager
 from .prompt_command import McpPromptCommand, McpPromptsCommand
-from .remote_tools import McpDiscoverTool, mcp_tool_source
+from .remote_tools import McpDiscoverTool, _project_tool_result, mcp_tool_source
 from .resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
 from .types import McpConfig
 
@@ -67,6 +68,16 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         _ = services
         return context_contribution(manager, context)
 
+    foreground_composition = (
+        make_mcp_foreground_driver(
+            claim_bridge=manager.claim_elicitation_bridge,
+            release_bridge=manager.release_elicitation_bridge,
+            project_result=_project_tool_result,
+        )
+        if isinstance(manager, ManagedMcpManager)
+        else None
+    )
+
     return Plugin(
         tools=(
             McpDiscoverTool(manager=manager),
@@ -77,6 +88,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         tool_source=mcp_tool_source(manager),
         commands=(McpInventoryCommand(manager), McpPromptsCommand(manager), McpPromptCommand(manager)),
         context=contribute,
+        foreground_composition=foreground_composition,
         state=StateSchema(version=1, schema=_MCP_STATE_SCHEMA),
         prepare_deactivate=prepare_mcp_deactivation,
         close=manager.shutdown,

@@ -36,8 +36,11 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from mcp import types as mcp_types
+
     from voidcode.sdk.services import ProcessServices, ServiceProcessTransport
 
+    from ._elicitation import ElicitationBridge
     from ._shutdown import _ShutdownSnapshot
 
 logger = logging.getLogger(__name__)
@@ -182,6 +185,7 @@ class _RunningMcpServer:
         # Serialize list/read/call operations per server so concurrent loop tasks
         # do not interleave mutable SDK session state.
         self.io_lock = asyncio.Lock()
+        self.active_elicitation_bridge: ElicitationBridge | None = None
 
 
 class _CallAttempt:
@@ -218,8 +222,19 @@ class _ManagerState:
     _shutdown_snapshot: _ShutdownSnapshot | None
     _loop: asyncio.AbstractEventLoop
     _loop_thread: threading.Thread
+    _bridge_lock: threading.Lock
+    _elicitation_bridges_by_id: dict[str, ElicitationBridge]
+    _claimed_elicitation_ids: set[str]
 
     if TYPE_CHECKING:
+
+        async def _handle_elicitation_owned(
+            self,
+            params: mcp_types.ElicitRequestParams,
+            *,
+            key: _ServerKey,
+            notification_token: str,
+        ) -> mcp_types.ElicitResult | mcp_types.ErrorData: ...
 
         def _set_server_state_owned(self, *, key: _ServerKey, status: McpServerStatus, error: str | None = None) -> None: ...
 

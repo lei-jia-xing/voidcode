@@ -36,6 +36,12 @@ class _ShutdownMixin(_ManagerState):
         if self._shutdown_called:
             return
         self._shutdown_called = True
+        with self._bridge_lock:
+            active_bridges = list(self._elicitation_bridges_by_id.values())
+            self._elicitation_bridges_by_id.clear()
+            self._claimed_elicitation_ids.clear()
+        for bridge in active_bridges:
+            bridge.cancel_active("cancel")
         try:
             snapshot = asyncio.run_coroutine_threadsafe(self._shutdown_owned(), self._loop).result(timeout=30.0)
         except Exception as exc:

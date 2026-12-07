@@ -9,13 +9,13 @@ from collections.abc import Mapping
 from typing import ClassVar
 
 from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.services import ArtifactReference, PluginServices, ToolSourceServices
 from voidcode.sdk.tools import (
     CompositeOutput,
-    ConfirmedStop,
     ContentPart,
     JsonPart,
     OpaqueToolBody,
@@ -33,6 +33,7 @@ from voidcode.sdk.tools import (
 from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
 
 from ._content import _project_content_items
+from ._elicitation import MCP_ELICITATION_ACTION, ElicitationBridge, ElicitationMcpManager, mcp_call_failure
 from ._tool_base import MCP_EFFECTS, McpProductTool
 from .types import (
     McpCachedServerSurface,
@@ -248,37 +249,55 @@ class McpRemoteTool:
         )
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        allow_ask = (
+            context.interactive
+            and context.foreground_composition_id is None
+            and context.background_action_id is None
+            and context.origin_visible_tools is not None
+            and "ask" in context.origin_visible_tools
+        )
         try:
-            result = self._manager.call_tool(
-                server_name=self._descriptor.server_name,
-                tool_name=self._descriptor.tool_name,
-                arguments=json_wire_object(call.arguments),
-                workspace=context.require_workspace(),
-                session_id=context.require_session_id(),
-                process_services=services,
-                abort_signal=context.abort_signal,
-            )
+            if allow_ask and isinstance(self._manager, ElicitationMcpManager):
+                outcome = self._manager.call_tool_or_suspend(
+                    server_name=self._descriptor.server_name,
+                    tool_name=self._descriptor.tool_name,
+                    public_tool_name=self._name,
+                    arguments=json_wire_object(call.arguments),
+                    workspace=context.require_workspace(),
+                    session_id=context.require_session_id(),
+                    process_services=services,
+                    abort_signal=context.abort_signal,
+                )
+                if isinstance(outcome, ElicitationBridge):
+                    draft = CompositionDraft(
+                        action=MCP_ELICITATION_ACTION,
+                        payload={
+                            "call_id": outcome.call_id,
+                            "server": self._descriptor.server_name,
+                            "tool": self._descriptor.tool_name,
+                            "public_tool": self._name,
+                        },
+                        tool_allowlist=("ask",),
+                    )
+                    services.suspend_foreground_composition(draft, idempotency_key=outcome.call_id)
+                    raise AssertionError("suspend_foreground_composition must unwind")
+                result = outcome
+            else:
+                result = self._manager.call_tool(
+                    server_name=self._descriptor.server_name,
+                    tool_name=self._descriptor.tool_name,
+                    arguments=json_wire_object(call.arguments),
+                    workspace=context.require_workspace(),
+                    session_id=context.require_session_id(),
+                    process_services=services,
+                    abort_signal=context.abort_signal,
+                )
         except McpCallError as exc:
-            execution = (
-                UnconfirmedStop(cancellation_signalled=exc.cancelled)
-                if exc.request_may_have_started
-                else ConfirmedStop(cancellation_signalled=exc.cancelled)
-            )
-            return ToolFailure(
-                tool_name=self._name,
-                error=str(exc),
-                output=TextOutput(text=str(exc)),
-                execution=execution,
-                body=OpaqueToolBody(
-                    {
-                        "server": self._descriptor.server_name,
-                        "tool": self._descriptor.tool_name,
-                        "boundary": exc.boundary,
-                        "request_may_have_started": exc.request_may_have_started,
-                        "cancelled": exc.cancelled,
-                        "timed_out": exc.timed_out,
-                    }
-                ),
+            return mcp_call_failure(
+                exc,
+                public_tool_name=self._name,
+                server_name=self._descriptor.server_name,
+                remote_name=self._descriptor.tool_name,
             )
         return _project_tool_result(
             result,

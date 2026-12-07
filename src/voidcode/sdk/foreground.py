@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from .json_values import json_wire_object, own_json_object
 from .suspend import ParkError, SuspendPark
 
 if TYPE_CHECKING:
@@ -51,15 +52,29 @@ class CompositionReceipt:
 class CompositionDraft:
     """What the suspending callback asks the driver to run. JSON-ownable, size-honest."""
 
-    cell_source: str
-    namespace_key: str
+    cell_source: str | None = None
+    namespace_key: str | None = None
     tool_allowlist: tuple[str, ...] | None = None
+    action: str | None = None
+    payload: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.cell_source, str) or not self.cell_source:
-            raise ValueError("composition draft requires non-empty cell_source")
-        if not isinstance(self.namespace_key, str) or not self.namespace_key:
-            raise ValueError("composition draft requires a non-empty namespace_key")
+        if self.action is not None:
+            if not isinstance(self.action, str) or not self.action:
+                raise ValueError("composition draft action must be non-empty text")
+            if self.cell_source is not None or self.namespace_key is not None:
+                raise ValueError("composition draft cannot combine action with cell_source or namespace_key")
+            if self.payload is not None:
+                if not isinstance(self.payload, Mapping):
+                    raise ValueError("composition draft payload must be an object")
+                object.__setattr__(self, "payload", own_json_object(self.payload))
+        else:
+            if self.payload is not None:
+                raise ValueError("composition draft payload requires an action")
+            if not isinstance(self.cell_source, str) or not self.cell_source:
+                raise ValueError("composition draft requires non-empty cell_source")
+            if not isinstance(self.namespace_key, str) or not self.namespace_key:
+                raise ValueError("composition draft requires a non-empty namespace_key")
         if self.tool_allowlist is not None:
             allowlist = tuple(self.tool_allowlist)
             if any(not isinstance(name, str) or not name for name in allowlist) or len(set(allowlist)) != len(allowlist):
@@ -67,28 +82,27 @@ class CompositionDraft:
             object.__setattr__(self, "tool_allowlist", allowlist)
 
     def as_payload(self) -> dict[str, object]:
+        allowlist = None if self.tool_allowlist is None else list(self.tool_allowlist)
+        if self.action is not None:
+            return {
+                "action": self.action,
+                "payload": None if self.payload is None else json_wire_object(self.payload),
+                "tool_allowlist": allowlist,
+            }
         return {
             "cell_source": self.cell_source,
             "namespace_key": self.namespace_key,
-            "tool_allowlist": None if self.tool_allowlist is None else list(self.tool_allowlist),
+            "tool_allowlist": allowlist,
         }
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CompositionDraft:
         if not isinstance(payload, Mapping):
             raise ValueError("composition draft payload must be an object")
-        allowed = {"cell_source", "namespace_key", "tool_allowlist"}
+        allowed = {"cell_source", "namespace_key", "tool_allowlist", "action", "payload"}
         unknown = sorted(set(payload) - allowed)
         if unknown:
             raise ValueError("composition draft contains unknown field(s): " + ", ".join(unknown))
-        if "cell_source" not in payload or "namespace_key" not in payload:
-            raise ValueError("composition draft is missing required field(s)")
-        cell_source = payload["cell_source"]
-        namespace_key = payload["namespace_key"]
-        if not isinstance(cell_source, str) or not cell_source:
-            raise ValueError("composition draft requires non-empty cell_source")
-        if not isinstance(namespace_key, str) or not namespace_key:
-            raise ValueError("composition draft requires a non-empty namespace_key")
         allowlist = payload.get("tool_allowlist")
         names: tuple[str, ...] | None
         if allowlist is None:
@@ -97,6 +111,30 @@ class CompositionDraft:
             names = tuple(allowlist)
         else:
             raise ValueError("composition draft tool_allowlist must be a list of tool names or null")
+        raw_action = payload.get("action")
+        if raw_action is not None:
+            if not isinstance(raw_action, str) or not raw_action:
+                raise ValueError("composition draft action must be non-empty text")
+            if payload.get("cell_source") is not None or payload.get("namespace_key") is not None:
+                raise ValueError("composition draft cannot combine action with cell_source or namespace_key")
+            raw_body = payload.get("payload")
+            if raw_body is not None and not isinstance(raw_body, Mapping):
+                raise ValueError("composition draft payload must be an object or null")
+            return CompositionDraft(
+                tool_allowlist=names,
+                action=raw_action,
+                payload=None if raw_body is None else own_json_object(raw_body),
+            )
+        if payload.get("payload") is not None:
+            raise ValueError("composition draft payload requires an action")
+        if "cell_source" not in payload or "namespace_key" not in payload:
+            raise ValueError("composition draft is missing required field(s)")
+        cell_source = payload["cell_source"]
+        namespace_key = payload["namespace_key"]
+        if not isinstance(cell_source, str) or not cell_source:
+            raise ValueError("composition draft requires non-empty cell_source")
+        if not isinstance(namespace_key, str) or not namespace_key:
+            raise ValueError("composition draft requires a non-empty namespace_key")
         return CompositionDraft(cell_source=cell_source, namespace_key=namespace_key, tool_allowlist=names)
 
 

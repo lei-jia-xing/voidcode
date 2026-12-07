@@ -107,5 +107,7 @@
   - `[x]` 完成 `/rewind [turn|last]` 衍生分叉会话回退（Core 通过 `fork_session_prefix` + `core.session_rewound` 保持原会话事件流与触发器严格 append-only 不可变，安全校验批边界与 `window_projections`/`observer_receipts`，暴露 RPC `session.rewind_points`/`session.rewind`、`voidcode rewind` CLI，并在 TUI 切换至派生会话时自动重放保留前缀与预填误发输入/图片）。
   - `[ ]` 跨平台剪贴板图片兜底（Windows PowerShell / macOS `osascript`，按需）。
   - `[ ]` 产品形态待定项（TUI 细节留待后续评估）：工具卡片排版微调、长会话分页恢复，以及按需扩展工作区文件快照回滚插件（`/rewind` 文件撤销边界）。
-- [ ] **外部自动化与 Remote MCP 接入。**
-  - `voidcode run` 增加 `--stream-jsonl` 与 stdin (`-`)；Remote MCP 支持 Env-Ref 鉴权与 `elicitation` → `ask` 映射；`hooks` 支持按规则 matcher 分组。
+- [x] **外部自动化与 Remote MCP 接入。**
+  - `[x]` `cli.py`：`voidcode run -` 从 UTF-8 stdin 读取 prompt（空输入在创建状态库前 fail closed），`voidcode run --stream-jsonl` 结合 `wait_for_commit`/`events_after` 实时 flush 新增事件行与终端 `run_result` 载荷并保持 `0`/`1`/`130` 退出码。
+  - `[x]` `plugins/mcp`：`remote-http` 新增 `bearer_token_env` 与 `headers`（`${ENV_VAR}` 运行时解析，密钥仅在建连时传入 HTTP 客户端、不落盘）；结合 `ToolContext.interactive` 与泛化 `CompositionDraft`（`action`+`payload`），在交互且 `ask` 可见时将 `elicitation/create` 映射至 Core `ask` 并在重启后按 `replay_policy="never"` fail closed（同时修正 `interactive_ask.py` 恢复 `foreground_composition` 嵌套 `ask` 时的批次校验与 `run_id` 保持）。
+  - `[x]` `plugins/hooks`：新增 `pre_tool_rules` / `post_tool_rules` 规则组 matcher，支持工具 glob、`PurePosixPath.full_match` 工作区路径（含 `**`）及参数 glob 组合，兼容既有扁平配置。

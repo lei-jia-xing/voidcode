@@ -9,21 +9,23 @@ inspectable state.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-from mcp.types import Implementation, PaginatedRequestParams, Tool
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.types import INVALID_PARAMS, ElicitRequestParams, ElicitResult, ErrorData, Implementation, PaginatedRequestParams, Tool
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from voidcode.sdk.json_values import json_wire_object
 
+from ._auth import resolve_remote_http_headers
+from ._elicitation import PendingElicitation, elicit_params_to_ask
 from ._prompts import MAX_DISCOVERY_PROMPTS, MAX_PROMPT_METADATA_BYTES, prompt_descriptor
 from ._resources import (
     MAX_DISCOVERY_RESOURCES,
@@ -80,6 +82,24 @@ def _validate_input_schema(raw_schema: object) -> dict[str, object]:
     except SchemaError as exc:
         raise ValueError(f"invalid MCP inputSchema: {exc.message}") from exc
     return schema
+
+
+@asynccontextmanager
+async def _remote_http_transport(server_name: str, server_config: McpServerConfig) -> AsyncGenerator[tuple[Any, ...]]:
+    """Enter optional env-authenticated HTTP client plus Streamable HTTP transport cleanly."""
+    if server_config.url is None:
+        raise ValueError(f"remote-http MCP server {server_name!r} requires a url")
+    headers = resolve_remote_http_headers(
+        server_name=server_name,
+        bearer_token_env=server_config.bearer_token_env,
+        headers=server_config.headers,
+    )
+    async with AsyncExitStack() as stack:
+        http_client = None
+        if headers is not None:
+            http_client = await stack.enter_async_context(create_mcp_http_client(headers=headers))
+        streams = await stack.enter_async_context(streamable_http_client(server_config.url, http_client=http_client))
+        yield streams
 
 
 def _read_write_streams(transport_streams: tuple[object, ...]) -> tuple[Any, Any]:
@@ -226,9 +246,7 @@ class _SessionMixin(_ManagerState):
         session_context: _OwnedAsyncContext | None = None
         try:
             if server_config.transport == REMOTE_HTTP_TRANSPORT:
-                if server_config.url is None:
-                    raise ValueError(f"remote-http MCP server {server_name!r} requires a url")
-                transport_context = _OwnedAsyncContext(streamable_http_client(server_config.url))
+                transport_context = _OwnedAsyncContext(_remote_http_transport(server_name, server_config))
                 read_stream, write_stream = _read_write_streams(await transport_context.enter())
             else:
                 if process_services is None:
@@ -253,10 +271,15 @@ class _SessionMixin(_ManagerState):
             async def on_message(message) -> None:
                 await self._handle_session_message_owned(message, key=key, notification_token=notification_token)
 
+            async def on_elicitation(context: object, params: ElicitRequestParams) -> ElicitResult | ErrorData:
+                _ = context
+                return await self._handle_elicitation_owned(params, key=key, notification_token=notification_token)
+
             session_context = _OwnedAsyncContext(
                 ClientSession(
                     read_stream,
                     write_stream,
+                    elicitation_callback=on_elicitation,
                     message_handler=on_message,
                     read_timeout_seconds=self._request_timeout_seconds,
                     client_info=Implementation(name=MCP_CLIENT_NAME, version=MCP_CLIENT_VERSION),
@@ -275,6 +298,31 @@ class _SessionMixin(_ManagerState):
                     live_transport.close()
             raise
         return transport_context, session_context, session, process_id, live_transport
+
+    async def _handle_elicitation_owned(
+        self,
+        params: ElicitRequestParams,
+        *,
+        key: tuple[str, str],
+        notification_token: str,
+    ) -> ElicitResult | ErrorData:
+        running = self._running_servers.get(key)
+        if running is None or running.notification_token != notification_token:
+            return ElicitResult(action="decline")
+        bridge = running.active_elicitation_bridge
+        if bridge is None or not bridge.allow_elicitation:
+            return ElicitResult(action="decline")
+        try:
+            ask_args, accept_builder = elicit_params_to_ask(
+                server_name=running.server_name,
+                tool_name=bridge.remote_tool_name,
+                params=params,
+            )
+        except ValueError as exc:
+            return ErrorData(code=INVALID_PARAMS, message=str(exc))
+        response_future = self._loop.create_future()
+        bridge.post_elicitation(PendingElicitation(ask_args=ask_args, accept_builder=accept_builder, response_future=response_future))
+        return await response_future
 
     def _report_remote_connect_failure_owned(
         self,

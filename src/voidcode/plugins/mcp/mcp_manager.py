@@ -51,6 +51,8 @@ def _configuration_digest(config: McpConfigState) -> str:
             "command": list(server.command),
             "env": dict(server.env),
             "url": server.url,
+            "bearer_token_env": server.bearer_token_env,
+            "headers": dict(sorted(server.headers.items())),
         }
         for name, server in sorted(config.servers.items())
     }
@@ -200,6 +202,9 @@ class ManagedMcpManager(
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(target=self._serve_loop, name="mcp-loop", daemon=True)
         self._loop_thread.start()
+        self._bridge_lock = threading.Lock()
+        self._elicitation_bridges_by_id = {}
+        self._claimed_elicitation_ids = set()
 
     def _max_discovery_pages(self) -> int:
         return _MAX_DISCOVERY_PAGES

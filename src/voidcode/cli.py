@@ -12,6 +12,7 @@ import json
 import math
 import signal
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,16 +24,16 @@ from pydantic import ValidationError
 from . import __version__
 from .bootstrap import adopt_generation, open_core, state_directory
 from .config import CONFIG_FILE_NAME, BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
-from .core.storage.store import DATABASE_FILENAME, open_read_only
+from .core.storage.store import DATABASE_FILENAME, UnknownSession, open_read_only
 from .log_config import configure_logging, reset_logging
 from .sdk.arguments import validation_error_message
 from .sdk.client import ResumeRequest
 from .sdk.command_help import public_command_parts
 from .sdk.json_values import json_wire_object, own_json_object
-from .transport.projection import session_payload
+from .transport.projection import event_payload, session_payload
 
 if TYPE_CHECKING:
-    from .core.engine import Core
+    from .core.engine import Core, CoreResult
     from .sdk.commands import CommandResult
 
 
@@ -150,7 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         epilog='Example:\n  voidcode run "read README.md" --session-id ID',
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    agents.add_argument("prompt", metavar="PROMPT", help="Prompt to run")
+    agents.add_argument("prompt", metavar="PROMPT", help="Prompt to run (use '-' to read UTF-8 prompt from stdin)")
     agents.add_argument("--session-id", metavar="ID", default=None, help="Session to continue, or create when absent")
     agents.add_argument("--max-steps", type=int, default=None, metavar="N", help="Optional provider-turn cap for this run")
     agents.add_argument(
@@ -161,6 +162,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional shared root-action cap for this run and its descendants",
     )
     agents.add_argument("--interaction", choices=("interactive", "unattended"), default=None, help="Interaction mode override for this run")
+    agents.add_argument(
+        "--stream-jsonl",
+        action="store_true",
+        help="Stream each committed session event as one JSON line, followed by a terminal run_result object",
+    )
     resume = commands.add_parser(
         "resume",
         help="Resume a session, optionally deciding a parked approval",
@@ -354,6 +360,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
             _check_wait_timeout(args.wait_timeout)
+        if args.command == "run":
+            args.prompt = _resolve_run_prompt(args.prompt)
         configure_logging(
             state_dir=None if args.command in ("show", "adopt") else bare_directory,
             workspace=workspace,
@@ -581,16 +589,111 @@ def _embedded_tui(
     )
 
 
+def _resolve_run_prompt(raw: str) -> str:
+    """Resolve '-' sentinel to UTF-8 stdin text, refusing empty/whitespace stdin visibly."""
+    if raw != "-":
+        return raw
+    text = sys.stdin.read()
+    if not text.strip():
+        raise ValueError("stdin prompt must not be empty when PROMPT is '-'")
+    return text
+
+
+def _run_stream_jsonl(
+    core: Core,
+    prompt: str,
+    *,
+    session_id: str | None,
+    max_steps: int | None,
+    root_action_budget: int | None,
+    interaction: Literal["interactive", "unattended"] | None,
+) -> CoreResult:
+    """Execute one `core.run` while streaming committed session events as flushed JSON lines."""
+    if session_id is None:
+        target_session_id = core.create_session().session_id
+        cursor = 0
+    else:
+        target_session_id = session_id
+        try:
+            cursor = core.session(target_session_id).last_event_sequence
+        except UnknownSession:
+            cursor = 0
+    result_box: list[CoreResult] = []
+    error_box: list[BaseException] = []
+    done = threading.Event()
+
+    def _worker() -> None:
+        try:
+            result_box.append(
+                core.run(
+                    prompt,
+                    session_id=target_session_id,
+                    max_steps=max_steps,
+                    root_action_budget=root_action_budget,
+                    interaction=interaction,
+                )
+            )
+        except BaseException as exc:
+            error_box.append(exc)
+        finally:
+            done.set()
+            core.notify_commit()
+
+    def _flush_events() -> None:
+        nonlocal cursor
+        while True:
+            try:
+                batch = core.events_after(target_session_id, after_sequence=cursor, limit=100)
+            except UnknownSession:
+                return
+            if not batch:
+                return
+            for event in batch:
+                print(json.dumps(event_payload(target_session_id, event), ensure_ascii=False, allow_nan=False), flush=True)
+                cursor = event.sequence
+            if len(batch) < 100:
+                return
+
+    worker = threading.Thread(target=_worker, name="voidcode-cli-run", daemon=True)
+    worker.start()
+    try:
+        while not done.is_set():
+            generation = core.commit_generation
+            _flush_events()
+            if done.is_set():
+                break
+            core.wait_for_commit(generation, 0.5)
+    finally:
+        worker.join()
+    _flush_events()
+    if error_box:
+        raise error_box[0]
+    result = result_box[0]
+    print(json.dumps({"type": "run_result", "result": result.as_payload()}, ensure_ascii=False, allow_nan=False), flush=True)
+    return result
+
+
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
     if args.command == "run":
-        result = core.run(
-            args.prompt,
-            session_id=args.session_id,
-            max_steps=args.max_steps,
-            root_action_budget=args.root_action_budget,
-            interaction=args.interaction,
-        )
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        prompt = _resolve_run_prompt(args.prompt)
+        if getattr(args, "stream_jsonl", False):
+            result = _run_stream_jsonl(
+                core,
+                prompt,
+                session_id=args.session_id,
+                max_steps=args.max_steps,
+                root_action_budget=args.root_action_budget,
+                interaction=args.interaction,
+            )
+        else:
+            result = core.run(
+                prompt,
+                session_id=args.session_id,
+                max_steps=args.max_steps,
+                root_action_budget=args.root_action_budget,
+                interaction=args.interaction,
+            )
+            print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "resume":
         result = core.resume(args.session_id, args.resume_request.spec)

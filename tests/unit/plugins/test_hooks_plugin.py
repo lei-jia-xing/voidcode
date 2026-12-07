@@ -396,3 +396,108 @@ def test_disabled_config_runs_no_hook_command(tmp_path: Path) -> None:
     assert hooks.pre_tool(_intent("write"), _context(tmp_path), _NoServices()) is None
     assert hooks.post_tool(_outcome("write"), _context(tmp_path), _NoServices()) is None
     assert not ran.exists()
+
+
+def test_tool_rule_groups_config_validation() -> None:
+    parsed = parse_hooks_config(
+        {
+            "pre_tool_rules": [
+                {
+                    "tools": ["edit", "write"],
+                    "paths": ["./src/**/*.py", "pyproject.toml"],
+                    "arguments": {"mode": ["replace", "create"]},
+                    "commands": [["ruff", "check"]],
+                }
+            ],
+            "post_tool_rules": [{"paths": ["src/**/*.ts"], "commands": [["tsc", "--noEmit"]]}],
+        }
+    )
+    assert len(parsed.pre_tool_rules) == 1
+    assert parsed.pre_tool_rules[0].paths == ("src/**/*.py", "pyproject.toml")
+    assert parsed.pre_tool_rules[0].arguments == (("mode", ("replace", "create")),)
+    assert len(parsed.post_tool_rules) == 1
+
+    with pytest.raises(ValueError, match="pre_tool_rules.commands"):
+        parse_hooks_config({"pre_tool_rules": [{"tools": ["write"]}]})
+    with pytest.raises(ValueError, match="pre_tool_rules.unknown"):
+        parse_hooks_config({"pre_tool_rules": [{"commands": [["true"]], "unknown": 1}]})
+    with pytest.raises(ValueError, match="post_tool_rules.arguments.command"):
+        parse_hooks_config({"post_tool_rules": [{"commands": [["true"]], "arguments": {"command": []}}]})
+
+
+def test_tool_rule_groups_match_paths_arguments_and_exclude_non_matching(tmp_path: Path) -> None:
+    py_marker = tmp_path / "py-hook.txt"
+    bash_marker = tmp_path / "bash-hook.txt"
+    hooks = ToolHooks(
+        parse_hooks_config(
+            {
+                "pre_tool_rules": [
+                    {
+                        "tools": ["write", "edit*"],
+                        "paths": ["src/**/*.py"],
+                        "commands": [_marker_command(py_marker, {"action": "cancel", "diagnostic": "python blocked"})],
+                    },
+                    {
+                        "tools": ["bash"],
+                        "arguments": {"command": ["git push*", "rm -rf *"], "readonly": ["false"]},
+                        "commands": [_marker_command(bash_marker, {"action": "cancel", "diagnostic": "dangerous shell"})],
+                    },
+                ]
+            }
+        )
+    )
+    ctx = _context(tmp_path)
+
+    # Non-matching extension does not trigger path-scoped rule
+    assert hooks.pre_tool(ToolIntent("write", "c1", {"path": "README.md"}), ctx, _NoServices()) is None
+    assert not py_marker.exists()
+
+    # Tool without path arguments does not trigger path-scoped rule
+    assert hooks.pre_tool(ToolIntent("edit", "c2", {"content": "hello"}), ctx, _NoServices()) is None
+    assert not py_marker.exists()
+
+    # Path traversal outside workspace does not trigger workspace-relative glob
+    assert hooks.pre_tool(ToolIntent("write", "c3", {"path": "/etc/passwd.py"}), ctx, _NoServices()) is None
+    assert not py_marker.exists()
+
+    # Matching nested POSIX path triggers pre-tool block
+    reason = hooks.pre_tool(ToolIntent("write", "c4", {"path": "src/pkg/mod.py"}), ctx, _NoServices())
+    assert reason is not None and "python blocked" in reason
+    assert py_marker.read_text(encoding="utf-8") == "ran"
+
+    # Multi-key AND argument rule skips when readonly=true, blocks when readonly=false
+    assert hooks.pre_tool(ToolIntent("bash", "c5", {"command": "git push origin", "readonly": True}), ctx, _NoServices()) is None
+    assert not bash_marker.exists()
+    blocked_bash = hooks.pre_tool(ToolIntent("bash", "c6", {"command": "git push origin", "readonly": False}), ctx, _NoServices())
+    assert blocked_bash is not None and "dangerous shell" in blocked_bash
+    assert bash_marker.read_text(encoding="utf-8") == "ran"
+
+
+def test_post_tool_rules_append_guidance_and_combine_with_legacy(tmp_path: Path) -> None:
+    legacy_marker = tmp_path / "legacy.txt"
+    rule_marker = tmp_path / "rule.txt"
+    hooks = ToolHooks(
+        parse_hooks_config(
+            {
+                "post_tool": [_marker_command(legacy_marker, {"action": "continue", "guidance": "legacy-note"})],
+                "post_tool_match": ["write"],
+                "post_tool_rules": [
+                    {
+                        "paths": ["src/**/*.py"],
+                        "commands": [_marker_command(rule_marker, {"action": "continue", "guidance": "py-note"})],
+                    }
+                ],
+            }
+        )
+    )
+    ctx = _context(tmp_path)
+    out = hooks.post_tool(ToolOutcome("write", "c1", "ok", "done", {"path": "src/app.py"}), ctx, _NoServices())
+    assert out is not None
+    assert "legacy-note" in out and "py-note" in out
+    assert legacy_marker.exists() and rule_marker.exists()
+
+    legacy_marker.unlink()
+    rule_marker.unlink()
+    out_md = hooks.post_tool(ToolOutcome("write", "c2", "ok", "done", {"path": "README.md"}), ctx, _NoServices())
+    assert out_md == "legacy-note"
+    assert legacy_marker.exists() and not rule_marker.exists()

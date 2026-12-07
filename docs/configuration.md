@@ -247,13 +247,19 @@ command = ["python", "server.py"]
 [plugins.mcp.config.servers.remote]
 transport = "remote-http"
 url = "http://127.0.0.1:8000/mcp"
+bearer_token_env = "REMOTE_MCP_TOKEN"
+headers = { X-Tenant = "acme-${REMOTE_MCP_TENANT}" }
 ```
 
 `stdio` is the default transport and requires a non-empty argv `command`; it may
 also declare a string-to-string `env` map. The child inherits the core process
 environment, with configured entries overriding it. `remote-http` requires an
-absolute HTTP(S) `url` and does not accept `command` or `env`; it has no header
-or authentication configuration. A server entry has no other fields. `/mcp` reads
+absolute HTTP(S) `url`, forbids `command`/`env`, and optionally accepts
+`bearer_token_env` (sets `Authorization: Bearer`) and `headers` with `${ENV_VAR}`
+placeholders resolved from process environment at connect time (cannot combine
+`bearer_token_env` with an `Authorization` header; missing env vars fail
+visibly before connecting, and resolved secrets are never written into digests,
+state, events, or views). A server entry has no other fields. `/mcp` reads
 the currently known tool/prompt inventory without connecting. `mcp_discover`
 performs governed discovery and persists a session-scoped passive surface;
 discovered tools then appear natively as `mcp__<server>__<tool>` with their
@@ -268,8 +274,10 @@ server identities rather than local paths.
 
 Inner `plugins.mcp.config.enabled: false` keeps the plugin admitted but reports
 MCP support as disabled; use `plugins.mcp.enabled: false` to remove the tools and
-commands. Prompts are available through `/mcp prompts` and `/mcp prompt`; modern
-`subscriptions/listen`, sampling, elicitation, roots, and multi-round input are
+commands. Prompts are available through `/mcp prompts` and `/mcp prompt`; client
+`elicitation/create` (`form` and `url`) bridges through `foreground_composition`
+to Core `ask` in interactive sessions when `ask` is enabled (declining in
+unattended/nested contexts), while `subscriptions/listen`, sampling, and roots are
 not supported. Stdio servers run as Core generation-owned
 service processes, so the configured sandbox and network policy apply. Normal
 close/reload stops their exact process groups; a core SIGKILL can still leave a

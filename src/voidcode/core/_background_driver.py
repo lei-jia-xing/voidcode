@@ -365,6 +365,7 @@ def invoke_driver_callback[T](
                 origin_readonly=effective_origin_readonly,
                 background_action_id=None if foreground else action_id,
                 foreground_composition_id=action_id if foreground else None,
+                interactive=foreground,
                 abort_signal=signal,
             )
             lease = runtime._open_lease(  # noqa: SLF001 - the core owns lease lifecycles

@@ -90,3 +90,26 @@ def test_fake_services_suspend_stub_raises() -> None:
     fake = FakeServices()
     with pytest.raises(NotImplementedError):
         fake.suspend_foreground_composition(CompositionDraft(cell_source="x", namespace_key="ns"))
+
+
+def test_action_composition_draft_round_trip_and_mutual_exclusion() -> None:
+    draft = CompositionDraft(
+        action="mcp_elicitation",
+        payload={"call_id": "c1", "server": "demo", "nested": {"ok": True}},
+        tool_allowlist=("ask",),
+    )
+    assert draft.cell_source is None
+    assert draft.namespace_key is None
+    assert CompositionDraft.from_payload(draft.as_payload()) == draft
+
+    bare = CompositionDraft(action="custom")
+    assert CompositionDraft.from_payload(bare.as_payload()) == bare
+
+    with pytest.raises(ValueError, match="cannot combine action"):
+        CompositionDraft(cell_source="x", namespace_key="ns", action="custom")
+    with pytest.raises(ValueError, match="requires an action"):
+        CompositionDraft(cell_source="x", namespace_key="ns", payload={"k": "v"})
+    with pytest.raises(ValueError, match="cannot combine action"):
+        CompositionDraft.from_payload({"action": "custom", "cell_source": "x"})
+    with pytest.raises(ValueError, match="requires an action"):
+        CompositionDraft.from_payload({"cell_source": "x", "namespace_key": "ns", "payload": {"k": 1}})

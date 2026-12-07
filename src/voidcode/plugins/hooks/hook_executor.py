@@ -27,7 +27,7 @@ from typing import IO, Literal, Protocol
 
 import psutil
 
-from .hook_config import MAX_TIMEOUT_SECONDS, RuntimeHooksConfig, hook_tool_matches
+from .hook_config import MAX_TIMEOUT_SECONDS, RuntimeHooksConfig, hook_rule_matches, hook_tool_matches
 
 logger = logging.getLogger(__name__)
 
@@ -162,11 +162,19 @@ def run_tool_hooks(request: HookExecutionRequest) -> HookExecutionOutcome:
     if request.environment.get(request.recursion_env_var) == "1":
         return HookExecutionOutcome(events=())
 
-    commands = hooks.pre_tool if request.phase == "pre" else hooks.post_tool
-    timeout_seconds = hooks.timeout_seconds
+    legacy_commands = hooks.pre_tool if request.phase == "pre" else hooks.post_tool
     match_patterns = hooks.pre_tool_match if request.phase == "pre" else hooks.post_tool_match
-    if not hook_tool_matches(match_patterns, request.tool_name):
+    rules = hooks.pre_tool_rules if request.phase == "pre" else hooks.post_tool_rules
+    selected: list[tuple[str, ...]] = []
+    if legacy_commands and hook_tool_matches(match_patterns, request.tool_name):
+        selected.extend(legacy_commands)
+    for rule in rules:
+        if hook_rule_matches(rule, request.tool_name, request.arguments, workspace=request.workspace):
+            selected.extend(rule.commands)
+    if not selected:
         return HookExecutionOutcome(events=())
+    commands = tuple(selected)
+    timeout_seconds = hooks.timeout_seconds
     return _run_hook_commands(
         _HookCommandLoop(
             base_payload={"phase": request.phase, "tool_name": request.tool_name, "session_id": request.session_id},

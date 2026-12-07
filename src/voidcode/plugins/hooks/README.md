@@ -4,7 +4,7 @@ User-configured argv commands gating tools and observing session lifecycle.
 
 ## Surface
 
-No tools, commands, views, or queries. Registers `pre_tool` (gate), `post_tool` (note), `session_start`, and `session_end` callbacks only for surfaces that have commands configured. A callback is always registered with the tool-name wildcard `("*",)`; the plugin applies `pre_tool_match`/`post_tool_match` itself with case-sensitive stdlib `fnmatch` before running a command.
+No tools, commands, views, or queries. Registers `pre_tool` (gate), `post_tool` (note), `session_start`, and `session_end` callbacks only for surfaces that have commands or rule groups configured. Callbacks are registered with the tool-name wildcard `("*",)`; the plugin evaluates `pre_tool_match`/`post_tool_match` and `pre_tool_rules`/`post_tool_rules` before spawning any command.
 
 ## Configuration
 
@@ -13,7 +13,12 @@ Plugin-only keys (strict: unknown keys are rejected):
 - `enabled` (bool, default `true`): `false` disables every surface.
 - `timeout_seconds` (default `30.0`, maximum `600`): per-command timeout.
 - `pre_tool`, `post_tool`, `session_start`, `session_end`: lists of argv commands (`[[argv...], ...]`, each a non-empty array of non-empty strings).
-- `pre_tool_match`, `post_tool_match`: tool-name glob filters (stdlib `fnmatch`, case-sensitive); empty matches every tool. A finite glob is evaluated by the plugin, so `write*` gates `write_file`.
+- `pre_tool_match`, `post_tool_match`: tool-name glob filters (stdlib `fnmatch`, case-sensitive) gating `pre_tool`/`post_tool`; empty matches every tool.
+- `pre_tool_rules`, `post_tool_rules`: arrays of fine-grained rule tables (`{tools?, paths?, arguments?, commands}`), evaluated alongside legacy `pre_tool`/`post_tool`:
+  - `commands` (required): non-empty list of argv commands (`[[argv...], ...]`).
+  - `tools` (optional): list of case-sensitive `fnmatch` tool-name globs.
+  - `paths` (optional): list of workspace-relative POSIX path globs (supports recursive `**`); matches extracted path arguments (`path`, `file_path`, `file`, `target`, `target_path`, `directory`, `dir`, `paths`), normalizing `./` prefixes and excluding out-of-workspace targets or calls that supply no path arguments.
+  - `arguments` (optional): table of `{argument_name = ["glob", ...]}` filters matched via `fnmatch` (all specified keys must match).
 
 See [configuration](../../../../docs/configuration.md) for global config. The product-injected `providers` key (product bootstrap hands every factory the resolved map) is accepted and ignored.
 

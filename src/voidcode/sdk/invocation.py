@@ -39,6 +39,7 @@ class ToolContext:
     #: How many nested invocations separate this call from the session's own tool call: a nested
     #: request inherits its caller's depth plus one, so a deferred descendant is always counted.
     invocation_depth: int = 0
+    interactive: bool = True
     abort_signal: ProviderAbortSignal | None = None
     #: Mid-invocation progress for the surface that called this tool; observational only, and
     #: absent for callbacks that have no calling surface (hooks, lifecycle, observers).
@@ -67,6 +68,8 @@ class ToolContext:
             raise ValueError("background action identity must be nonempty text or null")
         if self.foreground_composition_id is not None and (not isinstance(self.foreground_composition_id, str) or not self.foreground_composition_id):
             raise ValueError("foreground composition identity must be nonempty text or null")
+        if type(self.interactive) is not bool:
+            raise ValueError("tool interactive flag must be a boolean")
 
     def require_workspace(self) -> Path:
         if self.session_id:

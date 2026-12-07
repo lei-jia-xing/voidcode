@@ -350,16 +350,20 @@ def _text(frame: EvalResultFrame, *, success: bool) -> str:
 
 def _foreground_driver(context: ForegroundContext) -> None:
     draft = CompositionDraft.from_payload(context.payload)
-    process_id = _process_id(context.session_id, draft.namespace_key)
+    cell_source = draft.cell_source
+    namespace_key = draft.namespace_key
+    if cell_source is None or namespace_key is None:
+        raise RuntimeError("eval driver requires cell_source and namespace_key")
+    process_id = _process_id(context.session_id, namespace_key)
     calls = 0
     try:
         step = context.invoke(
             lambda tool_context, services: _exchange(
                 tool_context,
                 services,
-                namespace_key=draft.namespace_key,
+                namespace_key=namespace_key,
                 process_id=process_id,
-                request={"op": "run", "cell_source": draft.cell_source},
+                request={"op": "run", "cell_source": cell_source},
             )
         )
         while step.receipt is not None:
@@ -369,7 +373,7 @@ def _foreground_driver(context: ForegroundContext) -> None:
                 lambda tool_context, services, tool_result=tool_result: _exchange(
                     tool_context,
                     services,
-                    namespace_key=draft.namespace_key,
+                    namespace_key=namespace_key,
                     process_id=process_id,
                     request={"op": "tool_result", "payload": tool_result.as_payload()},
                 )
@@ -381,7 +385,7 @@ def _foreground_driver(context: ForegroundContext) -> None:
         output = TextOutput(_text(frame, success=success))
         body = OpaqueToolBody(
             {
-                "namespace_key": draft.namespace_key,
+                "namespace_key": namespace_key,
                 "tool_calls": calls,
                 "volatile_names": list(frame.volatile_names),
             }

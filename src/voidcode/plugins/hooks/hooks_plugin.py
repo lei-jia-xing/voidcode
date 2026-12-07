@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Literal
 
@@ -12,7 +12,7 @@ from voidcode.sdk.hooks import RunLifecycle, ToolIntent, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 
-from .hook_config import MAX_TIMEOUT_SECONDS, RuntimeHooksConfig
+from .hook_config import MAX_TIMEOUT_SECONDS, HookToolRule, RuntimeHooksConfig
 from .hook_executor import (
     HookAbortSignal,
     HookExecutionOutcome,
@@ -38,14 +38,17 @@ _CONFIG_KEYS: frozenset[str] = frozenset(
         "timeout_seconds",
         "pre_tool",
         "pre_tool_match",
+        "pre_tool_rules",
         "post_tool",
         "post_tool_match",
+        "post_tool_rules",
         "session_start",
         "session_end",
         # The core injects the resolved providers map every factory receives; it is not ours.
         "providers",
     }
 )
+_RULE_KEYS: frozenset[str] = frozenset({"tools", "paths", "arguments", "commands"})
 
 
 def _optional_bool(raw: Mapping[str, object], key: str, *, default: bool) -> bool:
@@ -100,6 +103,65 @@ def _string_tuple(value: object, *, field: str) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _path_glob_tuple(value: object, *, field: str) -> tuple[str, ...]:
+    raw_items = _string_tuple(value, field=field)
+    normalized: list[str] = []
+    for item in raw_items:
+        if "\0" in item:
+            raise ValueError(f"hooks config field '{field}' must not contain NUL bytes")
+        cleaned = item.removeprefix("./")
+        if not cleaned.strip():
+            raise ValueError(f"hooks config field '{field}' must contain non-empty strings")
+        normalized.append(cleaned)
+    return tuple(normalized)
+
+
+def _rule_arguments(value: object, *, field: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, Mapping):
+        raise ValueError(f"hooks config field '{field}' must be a table of argument globs")
+    parsed: list[tuple[str, tuple[str, ...]]] = []
+    for raw_key, raw_globs in value.items():
+        if not isinstance(raw_key, str) or not raw_key or "\0" in raw_key:
+            raise ValueError(f"hooks config field '{field}' keys must be non-empty strings")
+        if not isinstance(raw_globs, (list, tuple)) or not raw_globs:
+            raise ValueError(f"hooks config field '{field}.{raw_key}' must be a non-empty array of glob strings")
+        globs: list[str] = []
+        for pattern in raw_globs:
+            if not isinstance(pattern, str) or not pattern or "\0" in pattern:
+                raise ValueError(f"hooks config field '{field}.{raw_key}' must contain non-empty glob strings")
+            globs.append(pattern)
+        parsed.append((raw_key, tuple(globs)))
+    return tuple(parsed)
+
+
+def _rule_list(value: object, *, field: str) -> tuple[HookToolRule, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"hooks config field '{field}' must be an array of rule tables")
+    rules: list[HookToolRule] = []
+    for entry in value:
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"hooks config field '{field}' entries must be tables")
+        unknown = sorted(str(key) for key in entry if key not in _RULE_KEYS)
+        if unknown:
+            raise ValueError(f"hooks config field '{field}.{unknown[0]}' is not supported")
+        commands = _command_list(entry.get("commands"), field=f"{field}.commands")
+        if not commands:
+            raise ValueError(f"hooks config field '{field}.commands' must contain at least one command")
+        rules.append(
+            HookToolRule(
+                commands=commands,
+                tools=_string_tuple(entry.get("tools"), field=f"{field}.tools"),
+                paths=_path_glob_tuple(entry.get("paths"), field=f"{field}.paths"),
+                arguments=_rule_arguments(entry.get("arguments"), field=f"{field}.arguments"),
+            )
+        )
+    return tuple(rules)
+
+
 def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfig:
     """Build the ported argv-hook config for the available surfaces, rejecting everything else."""
     if config is None:
@@ -112,8 +174,10 @@ def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfi
         timeout_seconds=_timeout_seconds(config),
         pre_tool=_command_list(config.get("pre_tool"), field="pre_tool"),
         pre_tool_match=_string_tuple(config.get("pre_tool_match"), field="pre_tool_match"),
+        pre_tool_rules=_rule_list(config.get("pre_tool_rules"), field="pre_tool_rules"),
         post_tool=_command_list(config.get("post_tool"), field="post_tool"),
         post_tool_match=_string_tuple(config.get("post_tool_match"), field="post_tool_match"),
+        post_tool_rules=_rule_list(config.get("post_tool_rules"), field="post_tool_rules"),
         on_session_start=_command_list(config.get("session_start"), field="session_start"),
         on_session_end=_command_list(config.get("session_end"), field="session_end"),
     )
@@ -180,7 +244,7 @@ class ToolHooks:
 
     def pre_tool(self, intent: ToolIntent, context: ToolContext, services: PluginServices) -> str | None:
         _ = services  # the lease is read-only: this plugin reads nothing
-        if not self._active(self._config.pre_tool):
+        if not self._active(self._config.pre_tool, self._config.pre_tool_rules):
             return None
         outcome = self._run(
             context,
@@ -201,7 +265,7 @@ class ToolHooks:
 
     def post_tool(self, outcome: ToolOutcome, context: ToolContext, services: PluginServices) -> str | None:
         _ = services
-        if not self._active(self._config.post_tool):
+        if not self._active(self._config.post_tool, self._config.post_tool_rules):
             return None
         execution = self._run(
             context,
@@ -232,9 +296,9 @@ class ToolHooks:
             return _bounded(outcome.failed_error)
         return _lifecycle_note(outcome)
 
-    def _active(self, commands: tuple[tuple[str, ...], ...]) -> bool:
-        """A surface with no enabled commands is a fast no-op, never a subprocess run."""
-        return self._config.enabled is True and bool(commands)
+    def _active(self, commands: Sequence[object], rules: Sequence[object] = ()) -> bool:
+        """A surface with no enabled commands or rules is a fast no-op, never a subprocess run."""
+        return self._config.enabled is True and (bool(commands) or bool(rules))
 
     def _run(
         self,

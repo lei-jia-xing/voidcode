@@ -8,7 +8,8 @@ from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
+from uuid import uuid4
 
 from mcp.shared.exceptions import MCPError
 from mcp.types import InputRequiredResult
@@ -16,6 +17,7 @@ from mcp.types import InputRequiredResult
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderAbortSignal
 
+from ._elicitation import ElicitationBridge
 from ._prompts import prompt_result, validate_prompt_call
 from ._resources import resource_read_result
 from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer, _SurfaceChanged
@@ -231,16 +233,109 @@ class _DispatchMixin(_ManagerState):
             ),
         )
 
-    def _dispatch_operation[T](
+    def call_tool_or_suspend(
+        self,
+        *,
+        server_name: str,
+        tool_name: str,
+        public_tool_name: str,
+        arguments: dict[str, object],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpToolCallResult | ElicitationBridge:
+        self._preflight_dispatch(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation="tools/call",
+        )
+        attempt = _CallAttempt()
+        bridge = ElicitationBridge(
+            call_id=uuid4().hex,
+            server_name=server_name,
+            remote_tool_name=tool_name,
+            public_tool_name=public_tool_name,
+            allow_elicitation=True,
+            loop=self._loop,
+        )
+        with self._bridge_lock:
+            self._elicitation_bridges_by_id[bridge.call_id] = bridge
+
+        async def _run_bridged_call() -> None:
+            try:
+                result = await self._call_tool_owned(
+                    server_name=server_name,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
+                    attempt=attempt,
+                    elicitation_bridge=bridge,
+                )
+            except BaseException as exc:
+                bridge.set_terminal_error(exc)
+            else:
+                bridge.set_terminal_result(result)
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_run_bridged_call(), self._loop)
+        except Exception as exc:
+            self.release_elicitation_bridge(bridge.call_id)
+            raise McpCallError(
+                f"MCP[{server_name}/{tool_name}]: tools/call could not be scheduled: {exc}",
+                boundary="pre_send",
+                request_may_have_started=False,
+            ) from exc
+
+        event = bridge.wait_next_event(is_aborted=None if abort_signal is None else (lambda: abort_signal.cancelled))
+        if event.kind == "elicit":
+            return bridge
+        if event.kind == "aborted":
+            future.cancel()
+            self.release_elicitation_bridge(bridge.call_id)
+            started = attempt.request_may_have_started
+            raise McpCallError(
+                "MCP tools/call was cancelled after the request may have reached the server; external effects are unknown"
+                if started
+                else "MCP tools/call was cancelled before the request was sent",
+                boundary="cancelled",
+                request_may_have_started=started,
+                cancelled=True,
+            )
+        self.release_elicitation_bridge(bridge.call_id)
+        if event.kind == "error":
+            assert event.error is not None
+            self._raise_mapped_dispatch_error(event.error, attempt=attempt, operation="tools/call")
+        assert event.result is not None
+        return event.result
+
+    def claim_elicitation_bridge(self, call_id: str) -> ElicitationBridge | None:
+        with self._bridge_lock:
+            if call_id in self._claimed_elicitation_ids:
+                return None
+            bridge = self._elicitation_bridges_by_id.get(call_id)
+            if bridge is not None:
+                self._claimed_elicitation_ids.add(call_id)
+            return bridge
+
+    def release_elicitation_bridge(self, call_id: str) -> None:
+        with self._bridge_lock:
+            bridge = self._elicitation_bridges_by_id.pop(call_id, None)
+            self._claimed_elicitation_ids.discard(call_id)
+        if bridge is not None:
+            bridge.cancel_active("cancel")
+
+    def _preflight_dispatch(
         self,
         *,
         server_name: str,
         session_id: str,
         abort_signal: ProviderAbortSignal | None,
         operation: str,
-        target: str,
-        make_coroutine: Callable[[_CallAttempt], Coroutine[Any, Any, T]],
-    ) -> T:
+    ) -> None:
         if self._configuration.servers.get(server_name) is None:
             message = f"MCP[{server_name}]: server not found in configuration"
             self._set_server_state_owned(key=(session_id, server_name), status="failed", error=message)
@@ -252,6 +347,51 @@ class _DispatchMixin(_ManagerState):
                 request_may_have_started=False,
                 cancelled=True,
             )
+
+    @staticmethod
+    def _raise_mapped_dispatch_error(exc: BaseException, *, attempt: _CallAttempt, operation: str) -> NoReturn:
+        if isinstance(exc, FutureCancelledError):
+            raise McpCallError(
+                f"MCP {operation} was cancelled",
+                boundary="cancelled",
+                request_may_have_started=attempt.request_may_have_started,
+                cancelled=True,
+            ) from exc
+        if isinstance(exc, McpCallError):
+            raise exc
+        if isinstance(exc, TimeoutError):
+            started = attempt.request_may_have_started
+            raise McpCallError(
+                str(exc) or f"MCP {operation} timed out",
+                boundary="in_flight" if started else "pre_send",
+                request_may_have_started=started,
+                timed_out=True,
+            ) from exc
+        if isinstance(exc, ValueError):
+            started = attempt.request_may_have_started
+            raise McpCallError(
+                str(exc),
+                boundary="in_flight" if started else "pre_send",
+                request_may_have_started=started,
+            ) from exc
+        raise exc
+
+    def _dispatch_operation[T](
+        self,
+        *,
+        server_name: str,
+        session_id: str,
+        abort_signal: ProviderAbortSignal | None,
+        operation: str,
+        target: str,
+        make_coroutine: Callable[[_CallAttempt], Coroutine[Any, Any, T]],
+    ) -> T:
+        self._preflight_dispatch(
+            server_name=server_name,
+            session_id=session_id,
+            abort_signal=abort_signal,
+            operation=operation,
+        )
         attempt = _CallAttempt()
         try:
             future = asyncio.run_coroutine_threadsafe(make_coroutine(attempt), self._loop)
@@ -263,30 +403,8 @@ class _DispatchMixin(_ManagerState):
             ) from exc
         try:
             return self._await_call_future(future, abort_signal=abort_signal, attempt=attempt, operation=operation)
-        except FutureCancelledError as exc:
-            raise McpCallError(
-                f"MCP {operation} was cancelled",
-                boundary="cancelled",
-                request_may_have_started=attempt.request_may_have_started,
-                cancelled=True,
-            ) from exc
-        except McpCallError:
-            raise
-        except TimeoutError as exc:
-            started = attempt.request_may_have_started
-            raise McpCallError(
-                str(exc) or f"MCP {operation} timed out",
-                boundary="in_flight" if started else "pre_send",
-                request_may_have_started=started,
-                timed_out=True,
-            ) from exc
-        except ValueError as exc:
-            started = attempt.request_may_have_started
-            raise McpCallError(
-                str(exc),
-                boundary="in_flight" if started else "pre_send",
-                request_may_have_started=started,
-            ) from exc
+        except (FutureCancelledError, McpCallError, TimeoutError, ValueError) as exc:
+            self._raise_mapped_dispatch_error(exc, attempt=attempt, operation=operation)
 
     @staticmethod
     def _await_call_future[T](
@@ -327,6 +445,7 @@ class _DispatchMixin(_ManagerState):
         session_id: str,
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
+        elicitation_bridge: ElicitationBridge | None = None,
     ) -> McpToolCallResult:
         for retry in range(2):
             running = await self._ensure_running_owned(
@@ -364,8 +483,12 @@ class _DispatchMixin(_ManagerState):
                 if self._running_servers.get(key) is not running or running.surface_epochs["tools"] != surface_epoch:
                     raise _SurfaceChanged("tools changed before dispatch")
 
-            def _call_remote(running=running):
-                return running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=self._request_timeout_seconds)
+            async def _call_remote(running: _RunningMcpServer = running) -> Any:
+                running.active_elicitation_bridge = elicitation_bridge
+                try:
+                    return await running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=self._request_timeout_seconds)
+                finally:
+                    running.active_elicitation_bridge = None
 
             try:
                 result = await self._call_sdk_owned(

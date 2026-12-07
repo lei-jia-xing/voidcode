@@ -353,8 +353,17 @@ class InteractiveAskManager:
             raise StoreConflict("checkpoint lost its captured finite root authorization")
         if session.parent_session_id is not None:
             self._host.child_captured_root_id(session_id)
-        execution = _Execution(session, cursor, bound_session_events(self._host.store, session), run_abort_id)
-        self._host.project_messages(execution, allow_pending=True)
+        effective_run_id = (
+            cursor.foreground_resume_run_id
+            if (cursor.deferred_only and cursor.foreground_resume_payload is not None and cursor.foreground_resume_run_id)
+            else run_abort_id
+        )
+        execution = _Execution(session, cursor, bound_session_events(self._host.store, session), effective_run_id)
+        if cursor.deferred_only and cursor.foreground_resume_payload is not None:
+            parent_cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
+            self._host.project_messages(_Execution(session, parent_cursor, execution.events, effective_run_id), allow_pending=True)
+        else:
+            self._host.project_messages(execution, allow_pending=True)
         binding = self.resolve_ask_binding(execution, cursor)
         if binding.request.request_id != request_id:
             raise AskError(f"ask {request_id!r} is not the live parked ask of session {session_id!r}")

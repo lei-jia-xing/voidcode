@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 
+from ._auth import validate_remote_http_auth
+
 if TYPE_CHECKING:
     from voidcode.sdk.provider import ProviderAbortSignal
     from voidcode.sdk.services import ProcessServices
@@ -418,6 +420,8 @@ class McpServerConfig(BaseModel):
     command: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict, repr=False)
     url: str | None = None
+    bearer_token_env: str | None = Field(default=None, repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="after")
     def _transport_fields(self) -> Self:
@@ -426,11 +430,14 @@ class McpServerConfig(BaseModel):
                 raise ValueError("stdio command must contain non-empty argv strings")
             if self.url is not None:
                 raise ValueError("stdio servers do not accept url")
+            if self.bearer_token_env is not None or self.headers:
+                raise ValueError("stdio servers do not accept bearer_token_env or headers")
         else:
             if self.command or self.env:
                 raise ValueError("remote-http servers do not accept command or env")
             if self.url is None or urlsplit(self.url).scheme not in {"http", "https"} or not urlsplit(self.url).hostname:
                 raise ValueError("remote-http url must be an absolute HTTP(S) URL")
+            validate_remote_http_auth(bearer_token_env=self.bearer_token_env, headers=self.headers)
         return self
 
 
