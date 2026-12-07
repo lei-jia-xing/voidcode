@@ -31,8 +31,31 @@ class StreamActions:
     def _record_user_prompt_history(self: CoreTuiApp, prompt: str) -> None:
         self.composer._push_history(prompt)
 
-    def _record_model_turn(self: CoreTuiApp, input_tokens: int | None, output_tokens: int | None) -> None:
-        self._stream_controller.record_model_turn(input_tokens, output_tokens)
+    def _record_model_turn(
+        self: CoreTuiApp,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        cost_usd: float | None = None,
+        elapsed_ms: int | None = None,
+        ttft_ms: int | None = None,
+    ) -> None:
+        self._stream_controller.record_model_turn(
+            input_tokens,
+            output_tokens,
+            cost_usd=cost_usd,
+            elapsed_ms=elapsed_ms,
+            ttft_ms=ttft_ms,
+        )
+
+    def _record_model_query(
+        self: CoreTuiApp,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        cost_usd: float | None = None,
+    ) -> None:
+        self._stream_controller.record_model_query(input_tokens, output_tokens, cost_usd=cost_usd)
 
     def _record_tool_artifact(self: CoreTuiApp, target: TranscriptTool | ToolResult) -> None:
         self._stream_controller.record_tool_artifact(target)

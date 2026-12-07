@@ -17,11 +17,14 @@ from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_p
 from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.client import SessionClient
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
+from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .events import (
     AbortToken,
     CommandInputReadyEvent,
+    CopySnippetsFailedEvent,
+    CopySnippetsLoadedEvent,
     FollowupsLoadedEvent,
     FollowupsLoadFailedEvent,
     FollowupWithdrawFailedEvent,
@@ -40,6 +43,16 @@ from .events import (
     SessionsFailedEvent,
     SessionsLoadedEvent,
     ThemeSavedEvent,
+    TraceFailedEvent,
+    TraceLoadedEvent,
+    TranscriptExportedEvent,
+    TranscriptExportFailedEvent,
+)
+from .output_reuse import (
+    export_transcript_jsonl,
+    export_transcript_markdown,
+    extract_copy_snippets,
+    write_transcript_export,
 )
 from .views import InteractiveModelPicker
 
@@ -138,6 +151,66 @@ def load_live_views(client: SessionClient, *, session_id: str, generation: int) 
     except Exception as exc:
         return LiveViewsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return LiveViewsLoadedEvent(revision_id=snapshot.revision_id, views=snapshot.views, session_id=session_id, generation=generation)
+
+
+def load_trace(client: SessionClient, *, session_id: str, generation: int) -> TraceLoadedEvent | TraceFailedEvent:
+    try:
+        report = client.trace(session_id, include_children=True)
+    except Exception as exc:
+        return TraceFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return TraceLoadedEvent(report=report, session_id=session_id, generation=generation)
+
+
+def _read_full_transcript(client: SessionClient, session_id: str) -> tuple[TranscriptEntry, ...]:
+    entries: list[TranscriptEntry] = []
+    after = 0
+    while True:
+        page = client.transcript(session_id, after_sequence=after, limit=200)
+        entries.extend(page.entries)
+        if not page.has_more or page.next_sequence <= after:
+            break
+        after = page.next_sequence
+    return tuple(entries)
+
+
+def load_copy_snippets(client: SessionClient, *, session_id: str, generation: int) -> CopySnippetsLoadedEvent | CopySnippetsFailedEvent:
+    try:
+        entries = _read_full_transcript(client, session_id)
+        snippets = extract_copy_snippets(entries)
+    except Exception as exc:
+        return CopySnippetsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return CopySnippetsLoadedEvent(snippets=snippets, session_id=session_id, generation=generation)
+
+
+def export_transcript(
+    client: SessionClient,
+    *,
+    session_id: str,
+    fmt: Literal["markdown", "jsonl"],
+    target_path: str | None,
+    base_dir: Path,
+    generation: int,
+) -> TranscriptExportedEvent | TranscriptExportFailedEvent:
+    try:
+        entries = _read_full_transcript(client, session_id)
+        body = export_transcript_jsonl(entries) if fmt == "jsonl" else export_transcript_markdown(session_id, entries)
+        written_path, byte_len = write_transcript_export(
+            body,
+            session_id=session_id,
+            fmt=fmt,
+            base_dir=base_dir,
+            target_path=target_path,
+        )
+    except Exception as exc:
+        return TranscriptExportFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return TranscriptExportedEvent(
+        path=str(written_path),
+        fmt=fmt,
+        entries_count=len(entries),
+        byte_len=byte_len,
+        session_id=session_id,
+        generation=generation,
+    )
 
 
 def load_followups(client: SessionClient, *, session_id: str, generation: int) -> FollowupsLoadedEvent | FollowupsLoadFailedEvent:

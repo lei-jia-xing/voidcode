@@ -18,6 +18,7 @@ from voidcode.sdk.client import (
     HealthStatus,
     QueuedFollowup,
     SessionRow,
+    SessionTraceReport,
 )
 from voidcode.sdk.commands import ConfirmationRequest
 from voidcode.sdk.provider import ImageAttachment
@@ -28,6 +29,7 @@ from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import PendingImage
 from .formatting import NoticeTone
 from .gates import ApprovalGate
+from .output_reuse import CopyableSnippet, InteractiveCopyPicker
 from .term import TerminalKittyReply
 from .views import (
     InteractiveAsk,
@@ -62,6 +64,7 @@ type InteractiveOverlay = (
     | InteractiveMarkdown
     | InteractiveUiOverlay
     | InteractiveThemePicker
+    | InteractiveCopyPicker
     | InteractiveArtifactViewer
 )
 
@@ -351,6 +354,39 @@ class LiveViewsFailedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TraceLoadedEvent(TuiEvent):
+    report: SessionTraceReport
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TraceFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CopySnippetsLoadedEvent(TuiEvent):
+    snippets: tuple[CopyableSnippet, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CopySnippetsFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TranscriptExportedEvent(TuiEvent):
+    path: str
+    fmt: str
+    entries_count: int
+    byte_len: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TranscriptExportFailedEvent(TuiEvent):
+    error: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ModelChoicesLoadedEvent(TuiEvent):
     picker: InteractiveModelPicker
     models: tuple[str, ...] = ()
@@ -460,6 +496,12 @@ type TuiFrame = (
     | SessionCreateFailedEvent
     | LiveViewsLoadedEvent
     | LiveViewsFailedEvent
+    | TraceLoadedEvent
+    | TraceFailedEvent
+    | CopySnippetsLoadedEvent
+    | CopySnippetsFailedEvent
+    | TranscriptExportedEvent
+    | TranscriptExportFailedEvent
     | ModelChoicesLoadedEvent
     | ModelSwitchDoneEvent
     | ThemeSavedEvent

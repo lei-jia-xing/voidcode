@@ -197,6 +197,7 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
 CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
     {
         "artifacts.open",
+        "copy.picker",
         "followup.withdraw",
         "image.attach_path",
         "image.attach_clipboard",
@@ -328,6 +329,36 @@ def short_workspace(path: str, *, local: bool) -> str:
     if home and home != "~" and (path == home or path.startswith(home + os.sep)):
         return "~" + path[len(home) :]
     return path
+
+
+def format_cost_usd(cost_usd: float, *, approx: bool = False, compact: bool = False) -> str:
+    """Format a non-negative USD cost with adaptive precision and optional ``~`` prefix."""
+    prefix = "~" if approx else ""
+    value = max(0.0, float(cost_usd))
+    if compact:
+        if value == 0.0:
+            return f"{prefix}$0"
+        if value < 0.01:
+            return f"{prefix}${value:.3f}"
+        if value < 10.0:
+            return f"{prefix}${value:.2f}"
+        return f"{prefix}${value:.1f}"
+    if value == 0.0:
+        return f"{prefix}$0.00"
+    if value < 0.01:
+        return f"{prefix}${value:.4f}"
+    if value < 1.0:
+        return f"{prefix}${value:.3f}"
+    return f"{prefix}${value:.2f}"
+
+
+def format_tokens_per_second(tps: float, *, compact: bool = False) -> str:
+    """Format a measured positive token/second rate without inventing missing readings."""
+    if tps <= 0.0:
+        return ""
+    if compact:
+        return f"{tps:.0f}/s" if tps >= 10.0 else f"{tps:.1f}/s"
+    return f"{tps:.0f} tok/s" if tps >= 100.0 else f"{tps:.1f} tok/s"
 
 
 def footer_row(

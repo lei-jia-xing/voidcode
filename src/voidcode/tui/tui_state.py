@@ -204,7 +204,11 @@ class TuiState:
     latest_input_tokens: int | None = None
     cumulative_input_tokens: int = 0
     cumulative_output_tokens: int = 0
+    cumulative_cost_usd: float | None = None
+    has_unknown_cost: bool = False
+    latest_output_tps: float | None = None
     latest_tool_artifacts: tuple[str, tuple[ArtifactSource, ...]] | None = None
+    tool_artifact_history: list[tuple[str, tuple[ArtifactSource, ...]]] = field(default_factory=list)
     quit_armed_at: float = float("-inf")
     session_cursors: dict[str, int] = field(default_factory=dict)
     session_histories: dict[str, tuple[str, ...]] = field(default_factory=dict)

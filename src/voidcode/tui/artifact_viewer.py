@@ -448,6 +448,10 @@ class InteractiveArtifactViewer:
             offset = self.select_source(1)
             if offset is not None:
                 return ArtifactPageRequested(offset=offset)
+        elif key.name == "shift+tab":
+            offset = self.select_source(-1)
+            if offset is not None:
+                return ArtifactPageRequested(offset=offset)
         elif key.name == "o":
             return ArtifactOpenRequested()
         return None
@@ -481,7 +485,7 @@ class InteractiveArtifactViewer:
             rows.append(resolved.fg("error", f"Artifact page load failed: {escape_terminal_controls(self.load_error)}"))
         else:
             rows.append("Artifact page not loaded")
-        rows.append("↑/↓ scroll · PgUp/P prev · PgDn/N next · Tab source · O open · Esc close")
+        rows.append("↑/↓ scroll · PgUp/P prev · PgDn/N next · Tab/Shift+Tab source · O open · Esc close")
         if self.revision_notice:
             rows.append(resolved.fg("warning", escape_terminal_controls(self.revision_notice)))
         if self.connection_notice:

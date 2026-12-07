@@ -102,7 +102,9 @@
 - [x] **万级事件 SQLite 性能治理与离线基准。**
   - `[x]` 借 Schema v7 补充 `sessions(workspace, updated_at)` 索引（`sessions_workspace_updated_idx`），用 `session_metas` 批量索引探测消除 `session_meta` 的 `1 + 2N` N+1 查询（覆盖 `RPC`、`LocalCoreClient` 与 `cli.py sessions`），并将 `UsageProjector`（SQLite `json_extract` 轻量提取，跳过历史消息编解码）与 `TraceProjector`（区间 SQL `sequence > ? AND sequence <= ?` 下推）优化落地，建立 10,200 事件离线压测基准（`tests/unit/core/test_schema_v7_overlays_and_scale.py`）。
 - [ ] **TUI 日常体验与观测能力升级。**
-  - `[x]` 完成 `/context` 只读面板闭环（`compaction` 持久化 `PrePruneSummary` + 累计节省、`WindowSegment.cache_scope` 静态/动态分片、`capabilities/context_queries.py` `ContextStatsReport`/`context.stats`、`compaction.context` 视图及 TUI `/context` `UiViewData` 浮层）。
-  - `[ ]` 补齐 `/cost` 与 `/trace` 只读面板、历史/代码块/Diff 复制与导出、多工具实时进度、跨平台剪贴板图片兜底。
+  - `[x]` 完成 `/context`、状态栏 Cost/`tok/s` 整合与 `/trace` 只读面板（`/trace` 消费 `session.trace` 展现 Run/Turn/Tool/Child Span 树、TTFT、Decode `tok/s` 与截断恢复率；状态栏直接整合真实 `$cost` 与可选 `speed` 段，不增设冗余 `/cost` 命令）。
+  - `[x]` 完成历史/代码块/Diff 复制与导出（`/copy`、`/export`、`copy.picker` 动作）、`Ctrl+O` 会话工具 Artifact 历史浏览与并发工具实时进度均分展示。
+  - `[ ]` 跨平台剪贴板图片兜底（Windows PowerShell / macOS `osascript`，按需）。
+  - `[ ]` 产品形态待定项（TUI 细节留待后续评估）：工具卡片排版微调、长会话分页恢复，以及用户误输入 `/rewind` 回退（需结合 append-only 约束评估按截断点派生新会话 vs 追加上下文回溯点，及磁盘文件改动边界）。
 - [ ] **外部自动化与 Remote MCP 接入。**
   - `voidcode run` 增加 `--stream-jsonl` 与 stdin (`-`)；Remote MCP 支持 Env-Ref 鉴权与 `elicitation` → `ask` 映射；`hooks` 支持按规则 matcher 分组。

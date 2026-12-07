@@ -8,6 +8,7 @@ single-method implementation.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -54,6 +55,32 @@ def _valid_token_count(value: object) -> int | None:
     return value if type(value) is int else None
 
 
+def _valid_duration_ms(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _valid_cost_usd(value: object) -> float | None:
+    if (type(value) is int or type(value) is float) and math.isfinite(value) and value >= 0.0:
+        return float(value)
+    return None
+
+
+def _decode_usage_fields(usage: object) -> tuple[int | None, int | None, float | None]:
+    if isinstance(usage, ProviderTokenUsage):
+        return (
+            _valid_token_count(usage.input_tokens),
+            _valid_token_count(usage.output_tokens),
+            _valid_cost_usd(usage.cost_usd),
+        )
+    if isinstance(usage, Mapping):
+        return (
+            _valid_token_count(usage.get("input_tokens")),
+            _valid_token_count(usage.get("output_tokens")),
+            _valid_cost_usd(usage.get("cost_usd")),
+        )
+    return (None, None, None)
+
+
 @dataclass(frozen=True, slots=True)
 class _UserMessagePayload:
     continuation_id: str | None
@@ -79,6 +106,9 @@ class _FollowupWithdrawnPayload:
 class _ModelTurnUsagePayload:
     input_tokens: int | None
     output_tokens: int | None
+    cost_usd: float | None = None
+    elapsed_ms: int | None = None
+    ttft_ms: int | None = None
 
     @staticmethod
     def from_event(payload: Mapping[str, object], entry_content: object) -> _ModelTurnUsagePayload:
@@ -91,16 +121,30 @@ class _ModelTurnUsagePayload:
                 usage = raw_result.get("usage")
         if usage is None:
             usage = payload.get("usage")
-        if isinstance(usage, ProviderTokenUsage):
-            in_tok = _valid_token_count(usage.input_tokens)
-            out_tok = _valid_token_count(usage.output_tokens)
-        elif isinstance(usage, Mapping):
-            in_tok = _valid_token_count(usage.get("input_tokens"))
-            out_tok = _valid_token_count(usage.get("output_tokens"))
-        else:
-            in_tok = None
-            out_tok = None
-        return _ModelTurnUsagePayload(input_tokens=in_tok, output_tokens=out_tok)
+        in_tok, out_tok, usage_cost = _decode_usage_fields(usage)
+        cost_usd = _valid_cost_usd(payload.get("cost_usd"))
+        if cost_usd is None:
+            cost_usd = usage_cost
+        return _ModelTurnUsagePayload(
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=cost_usd,
+            elapsed_ms=_valid_duration_ms(payload.get("elapsed_ms")),
+            ttft_ms=_valid_duration_ms(payload.get("ttft_ms")),
+        )
+
+    @staticmethod
+    def from_model_query(payload: Mapping[str, object]) -> _ModelTurnUsagePayload:
+        in_tok, out_tok, usage_cost = _decode_usage_fields(payload.get("usage"))
+        cost_usd = _valid_cost_usd(payload.get("cost_usd"))
+        if cost_usd is None:
+            cost_usd = usage_cost
+        return _ModelTurnUsagePayload(
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=cost_usd,
+            elapsed_ms=_valid_duration_ms(payload.get("elapsed_ms")),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +388,16 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             _followup_withdrawn(app, _FollowupWithdrawnPayload.from_payload(payload))
         case EventType.MODEL_TURN:
             usage = _ModelTurnUsagePayload.from_event(payload, entry.content if entry else None)
-            app._record_model_turn(usage.input_tokens, usage.output_tokens)
+            app._record_model_turn(
+                usage.input_tokens,
+                usage.output_tokens,
+                cost_usd=usage.cost_usd,
+                elapsed_ms=usage.elapsed_ms,
+                ttft_ms=usage.ttft_ms,
+            )
+        case EventType.MODEL_QUERY:
+            usage = _ModelTurnUsagePayload.from_model_query(payload)
+            app._record_model_query(usage.input_tokens, usage.output_tokens, cost_usd=usage.cost_usd)
         case EventType.TOOL_INTENT:
             if intent := _ToolIntent.from_payload(payload):
                 _tool_intent(app, event, intent)

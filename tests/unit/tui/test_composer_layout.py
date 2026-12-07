@@ -55,7 +55,7 @@ def test_more_tools_than_space_uses_the_compact_summary_and_newest_headers() -> 
     assert "third" in plain[1]
 
 
-def test_only_the_latest_tool_receives_the_remaining_tail_budget() -> None:
+def test_concurrent_tools_share_remaining_tail_budget_when_both_have_output() -> None:
     region = LiveRegion(
         remaining=4,
         tools=(
@@ -66,8 +66,24 @@ def test_only_the_latest_tool_receives_the_remaining_tail_budget() -> None:
     plain = _plain(layout_live_region(region, width=80, styles=Styles(None)))
 
     assert len(plain) == 4
-    assert "first" in plain[0] and "latest" in plain[1]
-    assert "first tail" not in "\n".join(plain)
+    assert "first" in plain[0]
+    assert "first tail" in plain[1]
+    assert "latest" in plain[2]
+    assert "latest three" in plain[3]
+
+
+def test_silent_concurrent_tool_yields_tail_budget_to_active_tool() -> None:
+    region = LiveRegion(
+        remaining=4,
+        tools=(
+            _tool("quiet"),
+            _tool("latest", ("latest one", "latest two", "latest three")),
+        ),
+    )
+    plain = _plain(layout_live_region(region, width=80, styles=Styles(None)))
+
+    assert len(plain) == 4
+    assert "quiet" in plain[0] and "latest" in plain[1]
     assert "latest two" in plain[2] and "latest three" in plain[3]
 
 

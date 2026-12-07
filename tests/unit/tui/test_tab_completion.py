@@ -67,7 +67,7 @@ def test_typing_slash_opens_and_filters_without_tab() -> None:
     assert app.composer.completion == ("/effort",)
     app._handle_composer_key(Key("backspace"))
     assert app.composer.value == "/e"
-    assert app.composer.completion == ("/effort",)
+    assert app.composer.completion == ("/effort", "/export")
 
 
 def test_no_match_closes_and_editing_reopens() -> None:

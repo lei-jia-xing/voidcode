@@ -9,13 +9,16 @@ from __future__ import annotations
 import queue
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from voidcode.sdk import ui
 from voidcode.sdk.client import (
     ApprovalPolicyRule,
+    ClientCapability,
     CommandCatalog,
     SessionRow,
+    SessionTraceReport,
 )
 from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandDescriptor
@@ -43,6 +46,8 @@ from .formatting import (
 from .formatting import (
     safe as _safe,
 )
+from .output_reuse import CopyableSnippet, InteractiveCopyPicker, parse_export_args
+from .trace_view import build_trace_view
 from .views import (
     InteractiveChoices,
     InteractiveConfirmation,
@@ -110,6 +115,76 @@ class SessionActions:
             shortcut_conflicts=self._shortcut_conflicts,
         )
         self._overlays.show(InteractiveUiOverlay(view_data, revision_id=catalog.displayed_revision(self), title="Keyboard Shortcuts (/hotkeys)"))
+
+    def _show_trace(self: CoreTuiApp) -> None:
+        """Load session span trace off the UI thread and present read-only /trace overlay."""
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Loading trace...")
+        client = self.client
+
+        self._work.submit(
+            "CoreTrace",
+            lambda: self.event_queue.put(operations.load_trace(client, session_id=session_id, generation=generation)),
+        )
+
+    def _present_trace(self: CoreTuiApp, report: SessionTraceReport) -> None:
+        catalog.get(self)
+        view_data = build_trace_view(report)
+        short_sid = _safe(report.session_id[:8]) if report.session_id else "session"
+        self._overlays.show(
+            InteractiveUiOverlay(
+                view_data,
+                revision_id=catalog.displayed_revision(self),
+                title=f"Session Trace (/trace · {short_sid})",
+            )
+        )
+
+    def _show_copy_picker(self: CoreTuiApp) -> None:
+        """Load session copyable snippets off the UI thread and open the copy picker."""
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status("Loading copyable outputs...")
+        client = self.client
+
+        self._work.submit(
+            "CoreCopy",
+            lambda: self.event_queue.put(operations.load_copy_snippets(client, session_id=session_id, generation=generation)),
+        )
+
+    def _present_copy_picker(self: CoreTuiApp, snippets: Sequence[CopyableSnippet]) -> None:
+        if not snippets:
+            self.terminal.commit_rows([self.styles.fg("dim", "No copyable code blocks, diffs, or replies in this session yet.")])
+            return
+        self._overlays.show(InteractiveCopyPicker(snippets))
+
+    def _export_transcript(self: CoreTuiApp, arg: str) -> None:
+        """Parse /export args and export committed transcript off the UI thread."""
+        try:
+            fmt, target_path = parse_export_args(arg)
+        except ValueError as exc:
+            self.terminal.commit_rows([self.styles.fg("error", f"Export error: {_safe(exc)}")])
+            return
+        base_dir = (
+            Path(self._workspace_dir)
+            if self._workspace_dir is not None and self.client.capabilities.supports(ClientCapability.EMBEDDED)
+            else Path.cwd()
+        )
+        session_id, generation = self.session_id, self._generation
+        self.set_loading_status(f"Exporting {fmt} transcript...")
+        client = self.client
+
+        self._work.submit(
+            "CoreExport",
+            lambda: self.event_queue.put(
+                operations.export_transcript(
+                    client,
+                    session_id=session_id,
+                    fmt=fmt,
+                    target_path=target_path,
+                    base_dir=base_dir,
+                    generation=generation,
+                )
+            ),
+        )
 
     def _revoke_permission(self: CoreTuiApp, rule_id: str) -> None:
         session_id, generation = self.session_id, self._generation

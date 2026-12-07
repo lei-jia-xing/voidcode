@@ -129,12 +129,16 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - 默认 `classic` 预设直接替换为无框现代样式（`border="rail"`、`panel_box="borderless"`、`▎ ❯` 强调栏输入、`PanelNode` 无框分节标题线与两列对齐命令补全菜单），`boxed` / `dense` 保留传统方框样式。
   - 新增 `[tui].surfaces = "transparent" | "outputs" | "tinted"`（默认 `"transparent"`，不向 Kitty 等透明终端写入背景色块；`"outputs"` 仅对 Diff 与代码块提供柔和对比底色，`"tinted"` 对状态栏、浮层、用户消息、代码块与 Diff 行统一着底）；`edit` 调用头与 `▎ Diff:` 变更卡采用独立配色、变更统计徽标与左栏线条区分。
   - 工具调用采用通用紧凑 `key=value` 参数行；`read` 成功态显式置空人类视图（`presentation=""`）仅保留调用摘要（失败仍完整报错，完整内容仍供模型及 `Ctrl+O` 访问），`glob`/`grep`/`edit`/`write` 输出同步收敛为极简摘要与 Diff 卡，Markdown `H1` 改为左对齐排版。
-- [ ] **新增零成本只读观测面板：`/context`、`/cost` 与 `/trace`。**
+- [x] **状态栏费用与速率指示、只读 `/trace` 观测面板：**
   - `[x]` `/context`：通过 `/context`（`command.input` 只读 `UiViewData` 浮层）消费 `compaction` 持久化与实时统计暴露的 `RequestWindow` 分片占用（含静/动态系统前缀与 Top 工具占用）、Prompt Cache 指标、`PrePruneSummary` / `shake` 裁剪节省与在线可回收预估。
-  - `[ ]` `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。
-  - `[ ]` `/trace`：基于现有 `session.trace` 渲染 Turn/Tool Span 树、TTFT 与截断重读率。
-- [ ] **输出复用与多工具实时进度。**
-  - 增加历史消息/代码块/Diff 快捷复制（复用已有 OSC 52 能力）以及会话导出（Markdown / JSONL）。
-  - 统一呈现从 `eval`/`workflows`/`subagents` 扩充来的 `ActiveToolProgress` 实时进度，并补齐历史区长工具结果的折叠/展开切换。
+  - `[x]` 状态栏 Cost / `tok/s` 整合（替代独立 `/cost` 命令）：`statusline` 的 `usage` 段在已知模型单价时内联呈现累计费用（如 `16.8k · $0.042`，混合未知单价时加 `~` 前缀，未定价会话维持 `X.Xk total` 不虚构 `$0.00`）；同步开放可配置 `cost` / `speed` 状态段（`speed` 按真实 Decode `tok/s` 呈现，TTFT 缺失时退回 E2E 口径，无有效耗时返回隐藏）。
+  - `[x]` `/trace`：新增本地 `/trace` 触发只读 `InteractiveUiOverlay` 浮层，异步拉取 `session.trace`（含子会话树）呈现 Run → Turn → Tool/Child 层次树、`elapsed_ms`、TTFT、真实 `tok/s`、Token 与 Cost 合计及 `TruncationMetrics` 截断重读恢复率。
+- [x] **输出复用与多工具实时进度。**
+  - 新增 `/copy`（含可配置客户动作 `copy.picker`）从持久 `transcript` 提取代码块、结构化 Diff 与助手回复并带实时高亮预览写入 OSC 52 剪贴板；新增 `/export [md|jsonl] [path]` 无覆写导出会话记录。
+  - `layout_live_region` 支持多工具并发时按有输出的工具公平分配实时尾部显示行；`Ctrl+O` 升级为可 `Tab`/`Shift+Tab` 切换当次会话全部工具 Artifact 的历史浏览器（契合 commit-once inline scrollback，不破坏终端滚屏不变式）。
 - [ ] **补齐跨平台剪贴板图片兜底。**
   - 为 `clipboard_image.py` 补充 Windows PowerShell 剪贴板图像读取与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。
+- [ ] **产品形态待定项（后续决策：排版细节、长会话快速恢复与 `/rewind`）。**
+  - `shell_exec`/`eval`/`read` 多连续输出卡的视觉微调（退出码/耗时微标、连续 `read` 分组节奏等）。
+  - 长会话开启/切会话分页恢复优化（仅重放可视尾部窗口并从 `SessionUsageReport` 水合页脚用量，降低万级事件冷启动延迟）。
+  - `/rewind` 错话/误发送回退能力（需结合 Core append-only 事件流约束设计：例如新建基于截止序号的派生会话或追加只读回溯边界事件、同步预填待修改的 user prompt，并明确工作区文件副作用边界与与 `非目标：直接篡改历史表` 的取舍）。

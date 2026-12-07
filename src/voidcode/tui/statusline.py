@@ -19,6 +19,8 @@ from .chrome import ChromeConfig
 from .formatting import (
     effort_segment,
     footer_row,
+    format_cost_usd,
+    format_tokens_per_second,
     model_segment,
     safe,
     short_workspace,
@@ -48,6 +50,25 @@ class StatuslineSnapshot:
     shell_input: bool
     live_views: tuple[PluginViewDescriptor, ...] = ()
     custom_configured: bool = False
+    cumulative_cost_usd: float | None = None
+    has_unknown_cost: bool = False
+    latest_output_tps: float | None = None
+
+
+def _usage_text(snap: StatuslineSnapshot, *, include_cost: bool, compact: bool = False) -> str | None:
+    total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
+    cost_text = (
+        format_cost_usd(snap.cumulative_cost_usd, approx=snap.has_unknown_cost, compact=compact)
+        if include_cost and snap.cumulative_cost_usd is not None
+        else None
+    )
+    if total > 0 and cost_text is not None:
+        return f"{total / 1000.0:.1f}k · {cost_text}"
+    if cost_text is not None:
+        return cost_text
+    if total > 0:
+        return f"{total / 1000.0:.1f}k" if compact else f"{total / 1000.0:.1f}k total"
+    return None
 
 
 def _mode_label(snap: StatuslineSnapshot) -> tuple[str, str]:
@@ -126,8 +147,18 @@ def _render_segment(
             return _status_span(styles, slot, context_text), 20
         return _status_span(styles, "statusline_muted", f"{used_str} ctx"), 20
     if name == "usage":
-        total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
-        return (_status_span(styles, "statusline_muted", f"{total / 1000.0:.1f}k total"), 60) if total > 0 else None
+        usage_text = _usage_text(snap, include_cost=("cost" not in snap.chrome.statusline_segments))
+        return (_status_span(styles, "statusline_muted", usage_text), 60) if usage_text is not None else None
+    if name == "cost":
+        if snap.cumulative_cost_usd is None:
+            return None
+        cost_text = format_cost_usd(snap.cumulative_cost_usd, approx=snap.has_unknown_cost)
+        return _status_span(styles, "statusline_accent", cost_text), 55
+    if name == "speed":
+        if snap.latest_output_tps is None:
+            return None
+        speed_text = format_tokens_per_second(snap.latest_output_tps)
+        return (_status_span(styles, "statusline_muted", speed_text), 65) if speed_text else None
     if name == "theme":
         return _status_span(styles, "statusline_accent", f"thm:{styles.theme_name}"), 70
     if name == "style":
@@ -170,6 +201,32 @@ def _shrink_elastic_segment(
         candidate = _status_span(styles, slot, compact_ctx)
         if visible_width(candidate) < visible_width(rendered):
             return candidate
+    if name == "usage":
+        include_cost = "cost" not in snap.chrome.statusline_segments
+        compact_usage = _usage_text(snap, include_cost=include_cost, compact=True)
+        if compact_usage is not None:
+            cand = _status_span(styles, "statusline_muted", compact_usage)
+            if visible_width(cand) < visible_width(rendered) and (
+                visible_width(cand) <= room or not include_cost or snap.cumulative_cost_usd is None
+            ):
+                return cand
+        total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
+        if total > 0:
+            tokens_only = _status_span(styles, "statusline_muted", f"{total / 1000.0:.1f}k")
+            if visible_width(tokens_only) < visible_width(rendered):
+                return tokens_only
+    if name == "cost" and snap.cumulative_cost_usd is not None:
+        compact_cost = _status_span(
+            styles, "statusline_accent", format_cost_usd(snap.cumulative_cost_usd, approx=snap.has_unknown_cost, compact=True)
+        )
+        if visible_width(compact_cost) < visible_width(rendered):
+            return compact_cost
+    if name == "speed" and snap.latest_output_tps is not None:
+        compact_speed_text = format_tokens_per_second(snap.latest_output_tps, compact=True)
+        if compact_speed_text:
+            compact_speed = _status_span(styles, "statusline_muted", compact_speed_text)
+            if visible_width(compact_speed) < visible_width(rendered):
+                return compact_speed
     return None
 
 
@@ -197,7 +254,7 @@ def _fit_segments(
         while visible_width(join_text(active)) > width:
             highest = max(active, key=lambda entry: entry[2])
             target: tuple[str, str, int] | None = None
-            if highest[0] in ("workspace", "context", "model") and highest[0] not in compacted:
+            if highest[0] in ("workspace", "context", "model", "usage", "cost", "speed") and highest[0] not in compacted:
                 target = highest
             elif highest[2] < 20 and "context" not in compacted and any(entry[0] == "context" for entry in active):
                 target = next(entry for entry in active if entry[0] == "context")
@@ -264,8 +321,7 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
                     context_segment = context_text
             else:
                 context_segment = f"{used_str} ctx"
-        total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
-        usage_segment = f"{total / 1000.0:.1f}k total" if total > 0 else None
+        usage_segment = _usage_text(snap, include_cost=True)
         raw = footer_row(
             workspace,
             model_segment(model),

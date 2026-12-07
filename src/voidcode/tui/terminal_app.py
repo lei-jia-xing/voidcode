@@ -427,12 +427,40 @@ class CoreTuiApp(
         self.state.cumulative_output_tokens = value
 
     @property
+    def cumulative_cost_usd(self) -> float | None:
+        return self.state.cumulative_cost_usd
+
+    @cumulative_cost_usd.setter
+    def cumulative_cost_usd(self, value: float | None) -> None:
+        self.state.cumulative_cost_usd = value
+
+    @property
+    def has_unknown_cost(self) -> bool:
+        return self.state.has_unknown_cost
+
+    @has_unknown_cost.setter
+    def has_unknown_cost(self, value: bool) -> None:
+        self.state.has_unknown_cost = value
+
+    @property
+    def latest_output_tps(self) -> float | None:
+        return self.state.latest_output_tps
+
+    @latest_output_tps.setter
+    def latest_output_tps(self, value: float | None) -> None:
+        self.state.latest_output_tps = value
+
+    @property
     def _latest_tool_artifacts(self) -> tuple[str, tuple[ArtifactSource, ...]] | None:
         return self.state.latest_tool_artifacts
 
     @_latest_tool_artifacts.setter
     def _latest_tool_artifacts(self, value: tuple[str, tuple[ArtifactSource, ...]] | None) -> None:
         self.state.latest_tool_artifacts = value
+
+    @property
+    def _tool_artifact_history(self) -> tuple[tuple[str, tuple[ArtifactSource, ...]], ...]:
+        return tuple(self.state.tool_artifact_history)
 
     @property
     def _status_line(self) -> str:
@@ -581,6 +609,9 @@ class CoreTuiApp(
             latest_input_tokens=self.latest_input_tokens,
             cumulative_input_tokens=self.cumulative_input_tokens,
             cumulative_output_tokens=self.cumulative_output_tokens,
+            cumulative_cost_usd=self.cumulative_cost_usd,
+            has_unknown_cost=self.has_unknown_cost,
+            latest_output_tps=self.latest_output_tps,
             run_active=self._run_active,
             gate_open=self.pending_approval is not None or isinstance(self.active_overlay, InteractiveConfirmation),
             shell_input=self.composer.value.startswith("!"),

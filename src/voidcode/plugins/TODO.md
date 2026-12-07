@@ -69,12 +69,12 @@
 - [x] **接通 `subagents` 按配置角色路由模型并扩展工具进度上报。**
   - 放开 `profiles/registry.py` 仅允许 `model == "inherit"` 的限制，在 `child.py` 调用 `spawn_child(..., model=...)`（并在 `workflows/nodes.py` 复用）支持各子代理角色路由至 `[model.roles]`（侦察 `smol`、规划 `plan`/`slow`、评审 `judge`/`slow`）或显式 `<provider>/<model>`。
   - 将 `emit_tool_progress` 从 `shell_exec` 扩展到 `eval`、`workflows`、`subagents`（`Core` 后台/前台执行同步透传 `progress_callback`）。
-- [ ] **补齐内置插件契约与遗留死代码/边界缺口。**
+- [x] **补齐内置插件契约与遗留死代码/边界缺口。**
   - `[x]` 为持状态的 `eval` 与 `mcp` 补齐 `prepare_deactivate`（满足 `AGENTS.md` 规范）。
   - `[x]` 将 `archive`（`archive://`）与 `sqlite`（`sqlite://`）通过默认禁用的可选官方插件列表（`OPTIONAL_BUNDLED_PLUGIN_IDS`）接入 `bootstrap.py`（支持在 `voidcode.toml` 直接开启，不影响 `zero-plugins`）。
   - `[x]` 为 `compaction` 持久化并公开 `PrePruneSummary`、`cumulative` 节省统计与分片占用明细（`CompactionState` v3、`context_compacted`、`compaction.context` 视图、`context.stats` 查询及 `/context` 面板）。
   - `[x]` 为 `web_search` 补齐流式响应增量解压内存上限（`_bounded_decode.read_bounded_http_bytes`），并清理未在生产启用的死代码（`capabilities/judgment.py`、`apply_edits_then_rename`、`runtime_file_rule_contexts`）。
-  - `[ ]` 规划拆分超千行插件文件（如 `_schema.py`、`subagents/tools.py`、`read_tool.py`、`lsp_tool.py`）。
+  - `[x]` 已拆分超千行插件与共享能力文件：`capabilities/providers/native/_schema.py`（→ `_schema_common.py` / `_schema_providers.py` / `_schema_strict.py`）、`subagents/tools.py`（→ `task_tool.py` / `task_batch_tool.py` / `wait_tool.py`）、`capabilities/files/read_tool.py`（→ `_read_paging.py` / `_read_io.py`）、`lsp/lsp_tool.py`（→ `rendering.py` / `apply_tool.py`）。
 - [ ] **外部集成增强（按产品主轴优先级安排）。**
   - `mcp`：为 `remote-http` 增加引用环境变量的 Header/Bearer 鉴权（密钥不进持久化事件），将 MCP `elicitation` 映射到 Core `ask` 挂起契约。
   - `hooks`：支持按工具与路径/模式规则组配置精细 matcher。

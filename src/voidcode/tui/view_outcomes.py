@@ -91,3 +91,12 @@ class ThemeCancelled:
     """Cancelled theme picker; restore ``restore`` theme."""
 
     restore: str
+
+
+@dataclass(frozen=True, slots=True)
+class CopySnippetSelected:
+    """Confirmed transcript snippet to copy to clipboard via OSC 52."""
+
+    text: str
+    label: str
+    byte_len: int

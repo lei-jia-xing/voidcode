@@ -32,6 +32,7 @@ from .views import (
     InteractiveAsk,
     InteractiveChoices,
     InteractiveConfirmation,
+    InteractiveCopyPicker,
     InteractiveForm,
     InteractiveMarkdown,
     InteractiveThemePicker,
@@ -176,6 +177,26 @@ class LiveRegion:
     key_resolver: Callable[[str], str] | None = None
 
 
+def _allocate_live_tool_tails(tools: Sequence[LiveToolSnapshot], budget: int) -> list[int]:
+    """Share remaining live-band rows across concurrent tools that have active output."""
+    counts = [0] * len(tools)
+    if budget <= 0 or not tools:
+        return counts
+    remaining = budget
+    while remaining > 0:
+        progressed = False
+        for idx in range(len(tools) - 1, -1, -1):
+            if counts[idx] < len(tools[idx].tail):
+                counts[idx] += 1
+                remaining -= 1
+                progressed = True
+                if remaining == 0:
+                    break
+        if not progressed:
+            break
+    return counts
+
+
 def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tuple[str, ...]:
     """Lay out the live rows above the composer from a frozen snapshot.
 
@@ -216,9 +237,8 @@ def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tup
                     )
             else:
                 remaining_tail_space = live_space - len(region.tools)
-                for index, tool in enumerate(region.tools):
-                    is_latest = index == len(region.tools) - 1
-                    tail_budget = remaining_tail_space if is_latest else 0
+                budgets = _allocate_live_tool_tails(region.tools, remaining_tail_space)
+                for tool, tail_budget in zip(region.tools, budgets, strict=True):
                     live_tail = list(tool.tail[-tail_budget:]) if tail_budget > 0 else []
                     live.extend(
                         render_active_tool(
@@ -531,7 +551,7 @@ def render_frame(app: CoreTuiApp) -> None:
                 panel_box=panel_box,
                 key_resolver=app.effective_shortcut_for,
             )
-        elif isinstance(overlay, InteractiveThemePicker):
+        elif isinstance(overlay, (InteractiveThemePicker, InteractiveCopyPicker)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         elif isinstance(overlay, (InteractiveMarkdown, InteractiveChoices)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)

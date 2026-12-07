@@ -17,6 +17,7 @@ from voidcode.capabilities.images import prepare_kitty_image
 
 from . import catalog, events
 from .artifact_viewer import (
+    ArtifactSource,
     InteractiveArtifactViewer,
     read_artifact_bytes,
 )
@@ -36,7 +37,10 @@ class _ArtifactContext(TypedDict):
 
 class ArtifactActions:
     def _show_truncated_output(self: CoreTuiApp) -> None:
-        if self._latest_tool_artifacts is None:
+        entries = list(self._tool_artifact_history)
+        if self._latest_tool_artifacts is not None and (not entries or entries[-1] != self._latest_tool_artifacts):
+            entries.append(self._latest_tool_artifacts)
+        if not entries:
             self.terminal.commit_rows(
                 [
                     self.styles.fg(
@@ -46,11 +50,24 @@ class ArtifactActions:
                 ]
             )
             return
-        title, sources = self._latest_tool_artifacts
+        newest_tool, newest_sources = entries[-1]
+        if len(entries) == 1:
+            merged_sources = newest_sources
+            title = f"Tool artifacts: {newest_tool}"
+        else:
+            seen_digests: set[str] = set()
+            collected: list[ArtifactSource] = []
+            for tool_name, item_sources in reversed(entries):
+                for src in item_sources:
+                    if src.sha256 in seen_digests:
+                        continue
+                    seen_digests.add(src.sha256)
+                    label = src.label if src.label.startswith(f"{tool_name}:") else f"{tool_name}: {src.label}"
+                    collected.append(ArtifactSource(label, src.sha256, src.reference))
+            merged_sources = tuple(collected)
+            title = f"Tool artifacts ({len(merged_sources)} across session · latest: {newest_tool})"
         self._close_live_input()
-        viewer = InteractiveArtifactViewer(
-            sources, revision_id=catalog.displayed_revision(self), session_id=self.session_id, title=f"Tool artifacts: {title}"
-        )
+        viewer = InteractiveArtifactViewer(merged_sources, revision_id=catalog.displayed_revision(self), session_id=self.session_id, title=title)
         self._overlays.show(viewer)
         self._load_artifact_page(viewer, 0)
 

@@ -32,6 +32,8 @@ from .events import (
     CommandInputReadyEvent,
     CommandPresentationEvent,
     ConfirmationEvent,
+    CopySnippetsFailedEvent,
+    CopySnippetsLoadedEvent,
     DecisionDoneEvent,
     FollowupFailedEvent,
     FollowupQueuedEvent,
@@ -69,6 +71,10 @@ from .events import (
     StreamEventEvent,
     StreamHeadEvent,
     ThemeSavedEvent,
+    TraceFailedEvent,
+    TraceLoadedEvent,
+    TranscriptExportedEvent,
+    TranscriptExportFailedEvent,
     WakeEvent,
 )
 from .formatting import command_result_rows, model_segment, notice_row, prefixed_rows, safe
@@ -195,6 +201,18 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_live_views_loaded(app, frame, rows_to_commit)
             case LiveViewsFailedEvent():
                 _handle_live_views_failed(app, frame, rows_to_commit)
+            case TraceLoadedEvent():
+                _handle_trace_loaded(app, frame)
+            case TraceFailedEvent():
+                _handle_trace_failed(app, frame, rows_to_commit)
+            case CopySnippetsLoadedEvent():
+                _handle_copy_snippets_loaded(app, frame)
+            case CopySnippetsFailedEvent():
+                _handle_copy_snippets_failed(app, frame, rows_to_commit)
+            case TranscriptExportedEvent():
+                _handle_transcript_exported(app, frame, rows_to_commit)
+            case TranscriptExportFailedEvent():
+                _handle_transcript_export_failed(app, frame, rows_to_commit)
             case ModelChoicesLoadedEvent():
                 _handle_model_choices_loaded(app, frame, rows_to_commit)
             case ModelSwitchDoneEvent():
@@ -590,6 +608,41 @@ def _handle_permissions_loaded(app: CoreTuiApp, frame: PermissionsLoadedEvent) -
 def _handle_permissions_failed(app: CoreTuiApp, frame: PermissionsFailedEvent, rows: list[str]) -> None:
     app.status_line = ""
     rows.append(app.styles.fg("error", f"Failed to load permissions: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_trace_loaded(app: CoreTuiApp, frame: TraceLoadedEvent) -> None:
+    app.clear_loading_status()
+    app._present_trace(frame.report)
+
+
+def _handle_trace_failed(app: CoreTuiApp, frame: TraceFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to load trace: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_copy_snippets_loaded(app: CoreTuiApp, frame: CopySnippetsLoadedEvent) -> None:
+    app.clear_loading_status()
+    app._present_copy_picker(frame.snippets)
+
+
+def _handle_copy_snippets_failed(app: CoreTuiApp, frame: CopySnippetsFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to load copyable snippets: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_transcript_exported(app: CoreTuiApp, frame: TranscriptExportedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(
+        app.styles.fg(
+            "success",
+            f"Exported {frame.entries_count} entries ({frame.byte_len:,} bytes, {safe(frame.fmt)}) -> {safe(frame.path)}",
+        )
+    )
+
+
+def _handle_transcript_export_failed(app: CoreTuiApp, frame: TranscriptExportFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to export transcript: {safe(frame.error or 'unknown error')}"))
 
 
 def _handle_permission_revoked(app: CoreTuiApp, frame: PermissionRevokedEvent, rows: list[str]) -> None:

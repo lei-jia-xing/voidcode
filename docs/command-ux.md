@@ -63,10 +63,14 @@ Do not replace the catalog with a client-side list of plugin command names.
 ## Local TUI controls
 
 The client-owned routes are exactly `/session [id]`, `/new`, `/model
-[provider/model]`, `/effort [level|off]`, `/theme [name]`, and `/quit`. Bare
+[provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
+`/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`. Bare
 `/theme` opens a live-preview colorscheme picker (`↑`/`↓` previews, `Enter`
 applies and saves to `voidcode.toml`, `Esc` reverts); `/theme <name>` switches
-directly. Artifact browsing stays on `Ctrl+O`; image attachment uses
+directly, `/trace` opens a read-only span timing, TTFT, `tok/s`, cost, and
+truncation-recovery overlay over `session.trace`, `/copy` browses and copies
+code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
+committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); image attachment uses
 `Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image (customizable via
 `[tui.keys]`). `Esc` cancels active work. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.

@@ -122,3 +122,24 @@ class SessionTraceReport:
 
 
 _TRACE_ADAPTER: TypeAdapter[SessionTraceReport] = TypeAdapter(SessionTraceReport)
+
+
+def compute_output_tps(
+    output_tokens: int | None,
+    *,
+    elapsed_ms: int | None,
+    ttft_ms: int | None = None,
+) -> float | None:
+    """Compute decode (or E2E when TTFT is absent/invalid) output tokens/second.
+
+    Returns ``None`` when tokens or duration cannot sustain a real measurement.
+    """
+    if type(output_tokens) is not int or output_tokens <= 0:
+        return None
+    if type(elapsed_ms) is not int or elapsed_ms <= 0:
+        return None
+    if type(ttft_ms) is int and 0 < ttft_ms < elapsed_ms:
+        duration_ms = elapsed_ms - ttft_ms
+    else:
+        duration_ms = elapsed_ms
+    return output_tokens / (duration_ms / 1000.0)

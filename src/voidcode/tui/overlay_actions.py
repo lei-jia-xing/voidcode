@@ -42,14 +42,17 @@ from .formatting import (
     slash_display as _slash_display,
 )
 from .keys import Key
+from .term_clipboard import copy_to_clipboard
 from .views import (
     AskAnswered,
     AskCancelled,
     ConfirmationDecided,
+    CopySnippetSelected,
     InteractiveApproval,
     InteractiveAsk,
     InteractiveChoices,
     InteractiveConfirmation,
+    InteractiveCopyPicker,
     InteractiveForm,
     InteractiveMarkdown,
     InteractiveModelPicker,
@@ -283,6 +286,17 @@ class OverlayActions:
                 pass
             self.status_line = ""
             self._present_queued_confirmation()
+            return
+        if isinstance(outcome, CopySnippetSelected) and isinstance(overlay, InteractiveCopyPicker):
+            self._overlays.clear_active()
+            self._present_queued_confirmation()
+            try:
+                copy_to_clipboard(outcome.text)
+            except (ValueError, OSError) as exc:
+                self.terminal.commit_rows([self.styles.fg("warning", f"Copy unavailable ({_safe(outcome.label)}): {_safe(exc)}")])
+                self.status_line = f"Copy failed: {_safe(exc)}"
+            else:
+                self.status_line = f"Copied {outcome.byte_len} bytes ({_safe(outcome.label)}) to clipboard"
             return
         if isinstance(outcome, OverlayActionSelected) and isinstance(
             overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown, InteractiveUiOverlay)

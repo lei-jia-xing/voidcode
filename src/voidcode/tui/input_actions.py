@@ -147,6 +147,9 @@ class InputActions:
         if client_action == "theme.picker":
             self._tui_theme("")
             return
+        if client_action == "copy.picker":
+            self._show_copy_picker()
+            return
         if not self.catalog_revision and "+" in chord and client_action is None and not self.composer.owns_key(chord):
             # A modified chord the composer does not own can only be a catalog
             # shortcut; with no catalog it must say so instead of doing nothing.

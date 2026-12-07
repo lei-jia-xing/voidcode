@@ -71,7 +71,7 @@ Optional. Read by the terminal client only (embedded: the workspace file; remote
 | `surfaces` | string | `transparent` (default, keeps terminal transparency clean with zero background color blocks), `outputs` (keeps chrome/overlays transparent while adding subtle shading only to Diff cards and code blocks), or `tinted` (optional subtle surface shading across statusline, overlays, user prompts, diffs, and code blocks). |
 | `show_session` | boolean | Default `false`. `true` adds the short session id to the full footer. `--show-session` forces true. |
 | `banner` | table or `false` | Empty-session welcome artwork and palette; `false` disables it. Default: a Unicode V in blue-violet/cyan. |
-| `statusline` | table | Declarative statusline: `segments` (`mode`, `workspace`, `session`, `model`, `effort`, `context`, `usage`, `theme`, `style`, `revision`, or `<owner>.<view>`) and `separator`. |
+| `statusline` | table | Declarative statusline: `segments` (`mode`, `workspace`, `session`, `model`, `effort`, `context`, `usage`, `cost`, `speed`, `theme`, `style`, `revision`, or `<owner>.<view>`) and `separator`. |
 | `palette` | table | Named `#RRGGBB` or ANSI-16 color variables referenced as `$name` in `[tui.highlights]`. |
 | `highlights` | table | Neovim-style highlight overrides layered over the active theme (`fg`, `bg`, `bold`, `italic`, `underline`, `dim`, `strike`, `reverse`, or mutually exclusive `link = "<group>"`). |
 | `themes` | table | Named custom themes (`[tui.themes.<name>]` with `background`, optional `base`, `palette`, and `highlights`). |

@@ -178,6 +178,12 @@ class CommandActions:
             self._tui_theme(arg_str.strip())
         elif name == "hotkeys":
             self._show_hotkeys()
+        elif name == "trace":
+            self._show_trace()
+        elif name == "copy":
+            self._show_copy_picker()
+        elif name == "export":
+            self._export_transcript(arg_str)
         elif name == "quit":
             self.running = False
 
@@ -195,6 +201,10 @@ class CommandActions:
             raw_themes = ()
         if raw_themes:
             choices["theme"] = tuple((theme_name, f"{bg} · {src}") for theme_name, bg, src in raw_themes)
+        choices["export"] = (
+            ("markdown", "Export session transcript as readable Markdown"),
+            ("jsonl", "Export raw transcript entries as JSONL"),
+        )
         return choices
 
     def _tui_theme_config_dir(self: CoreTuiApp) -> Path | None:

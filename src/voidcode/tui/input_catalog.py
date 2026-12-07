@@ -26,6 +26,9 @@ _TUI_CONTROLS = (
     TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
     TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords."),
+    TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
+    TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
+    TuiControl("export", "export [md|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
     TuiControl("quit", "quit", "Exit the TUI."),
 )
 

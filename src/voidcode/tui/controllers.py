@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from voidcode.sdk import ui
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.tools import ToolResult
+from voidcode.sdk.trace import compute_output_tps
 from voidcode.sdk.transcript import TranscriptTool
 
 from .artifact_viewer import artifact_sources
@@ -18,6 +19,7 @@ from .tui_state import TuiState
 #: Friendly labels for built-in client key actions displayed in /hotkeys.
 _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "artifacts.open": "Inspect latest tool artifacts",
+    "copy.picker": "Browse and copy code, diff, or reply",
     "followup.withdraw": "Withdraw last queued follow-up",
     "image.attach_path": "Attach image by file path",
     "image.attach_clipboard": "Paste image from clipboard",
@@ -32,7 +34,22 @@ class StreamController:
     def __init__(self, state: TuiState) -> None:
         self._state = state
 
-    def record_model_turn(self, input_tokens: int | None, output_tokens: int | None) -> None:
+    def _accumulate_cost(self, cost_usd: float | None) -> None:
+        if cost_usd is None:
+            self._state.has_unknown_cost = True
+            return
+        previous = self._state.cumulative_cost_usd
+        self._state.cumulative_cost_usd = cost_usd if previous is None else (previous + cost_usd)
+
+    def record_model_turn(
+        self,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        cost_usd: float | None = None,
+        elapsed_ms: int | None = None,
+        ttft_ms: int | None = None,
+    ) -> None:
         if input_tokens is not None:
             self._state.latest_input_tokens = input_tokens
             self._state.cumulative_input_tokens += input_tokens
@@ -40,6 +57,26 @@ class StreamController:
             self._state.latest_input_tokens = None
         if output_tokens is not None:
             self._state.cumulative_output_tokens += output_tokens
+        self._accumulate_cost(cost_usd)
+        self._state.latest_output_tps = compute_output_tps(
+            output_tokens,
+            elapsed_ms=elapsed_ms,
+            ttft_ms=ttft_ms,
+        )
+
+    def record_model_query(
+        self,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        cost_usd: float | None = None,
+    ) -> None:
+        """Record standalone model query totals without overwriting main context-window or decode-speed gauges."""
+        if input_tokens is not None:
+            self._state.cumulative_input_tokens += input_tokens
+        if output_tokens is not None:
+            self._state.cumulative_output_tokens += output_tokens
+        self._accumulate_cost(cost_usd)
 
     def record_tool_artifact(self, target: TranscriptTool | ToolResult) -> None:
         if isinstance(target, TranscriptTool):
@@ -50,7 +87,13 @@ class StreamController:
             result = target
         sources = artifact_sources(result)
         if sources:
-            self._state.latest_tool_artifacts = (tool_name, sources)
+            entry = (tool_name, sources)
+            self._state.latest_tool_artifacts = entry
+            history = self._state.tool_artifact_history
+            if not history or history[-1] != entry:
+                history.append(entry)
+                if len(history) > 64:
+                    del history[: len(history) - 64]
 
     def mark_run_active(self) -> None:
         working = self._state.working
@@ -153,7 +196,11 @@ class SessionController:
         self._state.latest_input_tokens = None
         self._state.cumulative_input_tokens = 0
         self._state.cumulative_output_tokens = 0
+        self._state.cumulative_cost_usd = None
+        self._state.has_unknown_cost = False
+        self._state.latest_output_tps = None
         self._state.latest_tool_artifacts = None
+        self._state.tool_artifact_history.clear()
         self._state.working.stream_ready = False
         return self._state.session_histories.get(new_session_id, ())
 

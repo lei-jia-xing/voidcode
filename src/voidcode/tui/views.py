@@ -9,6 +9,7 @@ module re-exports the public surface used by ``CoreTuiApp``, plugins, and tests.
 
 from __future__ import annotations
 
+from .output_reuse import InteractiveCopyPicker
 from .theme_picker import InteractiveThemePicker, ThemeEntry
 from .ui_layout import InteractiveUiOverlay, render_ui_view
 from .view_dispatch import UnsupportedViewError, render_plugin_view
@@ -19,6 +20,7 @@ from .view_outcomes import (
     AskCancelled,
     AskValue,
     ConfirmationDecided,
+    CopySnippetSelected,
     FormValue,
     OverlayActionSelected,
     OverlayCancelled,
@@ -59,11 +61,13 @@ __all__ = [
     "AskCancelled",
     "AskValue",
     "ConfirmationDecided",
+    "CopySnippetSelected",
     "FormValue",
     "InteractiveApproval",
     "InteractiveAsk",
     "InteractiveChoices",
     "InteractiveConfirmation",
+    "InteractiveCopyPicker",
     "InteractiveForm",
     "InteractiveMarkdown",
     "InteractiveModelPicker",
