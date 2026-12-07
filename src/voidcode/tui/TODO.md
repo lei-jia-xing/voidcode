@@ -126,9 +126,9 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **接入新版主对话 `/plan` 视觉指示与确认交接交互。**
   - 在 `statusline` / Live 视图清晰呈现 `PLAN` 标识及当前活跃规划模型名（通过通用 `PluginViewDescriptor` 消费，不硬编码插件名）；命令完成后自动刷新 Live 视图并流畅呈现 `/plan` Markdown 草案预览与“Approve & Execute / Exit Plan Mode”一键动作。
 - [ ] **新增零成本只读观测面板：`/context`、`/cost` 与 `/trace`。**
-  - `/context`：消费 `compaction` 持久化/查询暴露的分片占用、`PrePruneSummary` 与 `shake` 裁剪节省统计。
-  - `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。
-  - `/trace`：基于现有 `session.trace` 渲染 Turn/Tool Span 树、TTFT 与截断重读率。
+  - `[x]` `/context`：通过 `/context`（`command.input` 只读 `UiViewData` 浮层）消费 `compaction` 持久化与实时统计暴露的 `RequestWindow` 分片占用（含静/动态系统前缀与 Top 工具占用）、Prompt Cache 指标、`PrePruneSummary` / `shake` 裁剪节省与在线可回收预估。
+  - `[ ]` `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。
+  - `[ ]` `/trace`：基于现有 `session.trace` 渲染 Turn/Tool Span 树、TTFT 与截断重读率。
 - [ ] **输出复用与多工具实时进度。**
   - 增加历史消息/代码块/Diff 快捷复制（复用已有 OSC 52 能力）以及会话导出（Markdown / JSONL）。
   - 统一呈现从 `eval`/`workflows`/`subagents` 扩充来的 `ActiveToolProgress` 实时进度，并补齐历史区长工具结果的折叠/展开切换。

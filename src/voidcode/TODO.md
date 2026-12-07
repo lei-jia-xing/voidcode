@@ -102,6 +102,7 @@
 - [x] **万级事件 SQLite 性能治理与离线基准。**
   - `[x]` 借 Schema v7 补充 `sessions(workspace, updated_at)` 索引（`sessions_workspace_updated_idx`），用 `session_metas` 批量索引探测消除 `session_meta` 的 `1 + 2N` N+1 查询（覆盖 `RPC`、`LocalCoreClient` 与 `cli.py sessions`），并将 `UsageProjector`（SQLite `json_extract` 轻量提取，跳过历史消息编解码）与 `TraceProjector`（区间 SQL `sequence > ? AND sequence <= ?` 下推）优化落地，建立 10,200 事件离线压测基准（`tests/unit/core/test_schema_v7_overlays_and_scale.py`）。
 - [ ] **TUI 日常体验与观测能力升级。**
-  - 后端持久化 `compaction` 构成明细后在 TUI 推出 `/context`、`/cost` 与 `/trace` 面板；补齐历史/代码块/Diff 复制与导出、多工具实时进度、跨平台剪贴板图片兜底。
+  - `[x]` 完成 `/context` 只读面板闭环（`compaction` 持久化 `PrePruneSummary` + 累计节省、`WindowSegment.cache_scope` 静态/动态分片、`capabilities/context_queries.py` `ContextStatsReport`/`context.stats`、`compaction.context` 视图及 TUI `/context` `UiViewData` 浮层）。
+  - `[ ]` 补齐 `/cost` 与 `/trace` 只读面板、历史/代码块/Diff 复制与导出、多工具实时进度、跨平台剪贴板图片兜底。
 - [ ] **外部自动化与 Remote MCP 接入。**
   - `voidcode run` 增加 `--stream-jsonl` 与 stdin (`-`)；Remote MCP 支持 Env-Ref 鉴权与 `elicitation` → `ask` 映射；`hooks` 支持按规则 matcher 分组。

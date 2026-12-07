@@ -273,6 +273,16 @@ def _measured_optional_int(value: object, field: str) -> int | None:
     return value
 
 
+def _measured_cache_scope(value: object) -> ContributionCacheScope | None:
+    if value is None:
+        return None
+    if value == "static":
+        return "static"
+    if value == "dynamic":
+        return "dynamic"
+    raise ValueError("measured window field cache_scope must be 'static', 'dynamic', or None")
+
+
 @dataclass(frozen=True, slots=True)
 class WindowSegment:
     """One measured segment of a dispatched provider request.
@@ -292,6 +302,7 @@ class WindowSegment:
     reasoning_characters: int = 0
     image_count: int | None = None
     image_bytes: int | None = None
+    cache_scope: ContributionCacheScope | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.role, str) or not self.role:
@@ -302,6 +313,8 @@ class WindowSegment:
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 0):
                 raise ValueError(f"window segment {name} must be a non-negative integer or None")
+        if self.cache_scope is not None and self.cache_scope not in ("static", "dynamic"):
+            raise ValueError("window segment cache_scope must be 'static', 'dynamic', or None")
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -313,6 +326,7 @@ class WindowSegment:
             "reasoning_characters": self.reasoning_characters,
             "image_count": self.image_count,
             "image_bytes": self.image_bytes,
+            "cache_scope": self.cache_scope,
         }
 
     @staticmethod
@@ -326,6 +340,7 @@ class WindowSegment:
             reasoning_characters=_measured_int(payload.get("reasoning_characters", 0), "reasoning_characters"),
             image_count=_measured_optional_int(payload.get("image_count"), "image_count"),
             image_bytes=_measured_optional_int(payload.get("image_bytes"), "image_bytes"),
+            cache_scope=_measured_cache_scope(payload.get("cache_scope")),
         )
 
 

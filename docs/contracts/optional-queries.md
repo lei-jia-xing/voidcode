@@ -58,6 +58,13 @@ Clients reach it through the typed `workspace.complete_paths` RPC method; `Query
 `QueryContractError` survive that transport as typed exceptions, so a consumer
 never classifies a failure from message text.
 
+`voidcode.capabilities.context_queries` exposes the optional `context.stats`
+query (`CONTEXT_STATS.ask`/`bind`) returning typed `ContextStatsReport` telemetry,
+window segment breakdowns, gate headroom, and persisted `PrePruneStats` savings;
+`QueryUnavailable` signals no admitted context-stats provider and `None` signals
+no cached snapshot for the session yet. Its breakdown semantics and persistence
+are canonical in the [compaction](../../src/voidcode/plugins/compaction/README.md) README.
+
 ## Distinct outcomes
 
 - `QueryUnavailable`: no admitted implementation. The consumer chooses its documented

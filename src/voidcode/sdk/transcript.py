@@ -14,6 +14,7 @@ from .codec import ToolResultWire
 from .hooks import RequestWindow, StopCause
 from .icons import Icon
 from .provider import ProviderMessage, ProviderTurnResult
+from .services.common import ContributionCacheScope
 from .tools import ToolCall, ToolResult
 
 
@@ -136,6 +137,7 @@ class WindowSegmentWire(TranscriptWireModel):
     reasoning_characters: int
     image_count: int | None = None
     image_bytes: int | None = None
+    cache_scope: ContributionCacheScope | None = None
 
 
 class RequestWindowWire(TranscriptWireModel):

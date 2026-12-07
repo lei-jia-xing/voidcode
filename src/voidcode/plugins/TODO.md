@@ -72,7 +72,7 @@
 - [ ] **补齐内置插件契约与遗留死代码/边界缺口。**
   - `[x]` 为持状态的 `eval` 与 `mcp` 补齐 `prepare_deactivate`（满足 `AGENTS.md` 规范）。
   - `[x]` 将 `archive`（`archive://`）与 `sqlite`（`sqlite://`）通过默认禁用的可选官方插件列表（`OPTIONAL_BUNDLED_PLUGIN_IDS`）接入 `bootstrap.py`（支持在 `voidcode.toml` 直接开启，不影响 `zero-plugins`）。
-  - `[ ]` 为 `compaction` 持久化并公开 `PrePruneSummary` 与分片占用明细（供 TUI `/context`、`/cost` 消费）。
+  - `[x]` 为 `compaction` 持久化并公开 `PrePruneSummary`、`cumulative` 节省统计与分片占用明细（`CompactionState` v3、`context_compacted`、`compaction.context` 视图、`context.stats` 查询及 `/context` 面板）。
   - `[x]` 为 `web_search` 补齐流式响应增量解压内存上限（`_bounded_decode.read_bounded_http_bytes`），并清理未在生产启用的死代码（`capabilities/judgment.py`、`apply_edits_then_rename`、`runtime_file_rule_contexts`）。
   - `[ ]` 规划拆分超千行插件文件（如 `_schema.py`、`subagents/tools.py`、`read_tool.py`、`lsp_tool.py`）。
 - [ ] **外部集成增强（按产品主轴优先级安排）。**

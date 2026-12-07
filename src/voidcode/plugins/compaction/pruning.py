@@ -67,6 +67,8 @@ class PrePruneSummary:
     shaken_results: int = 0
     shaken_blocks: int = 0
     estimated_tokens_saved: int = 0
+    pruned_tokens_saved: int = 0
+    shaken_tokens_saved: int = 0
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -431,6 +433,8 @@ def prepare_summary_inputs(
         shaken_results=shake_report.shaken_results,
         shaken_blocks=shake_report.shaken_blocks,
         estimated_tokens_saved=prune_report.tokens_saved + shake_report.tokens_saved,
+        pruned_tokens_saved=prune_report.tokens_saved,
+        shaken_tokens_saved=shake_report.tokens_saved,
     )
     return merged, summary
 

@@ -30,6 +30,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.plugins.compaction import SCHEMA_VERSION
 from voidcode.sdk.json_values import json_wire_object
 
 _COMPACTION_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "compaction"
@@ -371,7 +372,7 @@ def test_manual_compact_projects_on_demand_then_noops(tmp_path: Path) -> None:
         state_schema = create_compaction_plugin(None).state.schema
         assert state_schema is not None
         jsonschema.Draft202012Validator(json_wire_object(state_schema)).validate(json_wire_object(stored))
-        assert stored["schema_version"] == 2
+        assert stored["schema_version"] == SCHEMA_VERSION
         assert stored["cursor_sequence"] >= row.covered_to_sequence
         assert stored["last_projection"]["covered_bytes"] == row.covered_bytes
         assert stored["last_projection"]["dropped_bytes"] == row.dropped_bytes

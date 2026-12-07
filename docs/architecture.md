@@ -123,7 +123,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `subagents` | `task`, `task_batch` (agent-facing delegation) plus `alt+a` subagent monitor |
 | `btw` | `/btw` side question |
 | `cron` | `cron_create`, `cron_delete`, `cron_list`, `/loop` |
-| `compaction` | `/compact` context compaction |
+| `compaction` | `/compact` compaction, `/context` inspection command & view |
 | `hooks` | lifecycle hook execution |
 | `user_shell` | `!` user shell escape (command id `shell`, not a slash command) |
 | `goal` | thread goal tools and `/goal*` commands |

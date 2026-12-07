@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStats
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore
 from voidcode.sdk.arguments import NoArguments
@@ -34,7 +35,7 @@ from .projection import (
     summary_prompt,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 #: STABLE cumulative fact: staged via ``services.stage_event`` as
 #: ``plugin.compaction.context_compacted``, one event per applied projection (threshold or
 #: manual) carrying core-measured accounting. Consumers count these events for the cumulative
@@ -43,11 +44,37 @@ CONTEXT_COMPACTED_EVENT = "context_compacted"
 #: Source records per prefix page; the reader pages until the session end, with no fixed cap.
 _EVENT_PAGE_SIZE = 600
 
-_PROJECTION_KEYS: frozenset[str] = frozenset({"covered_from_sequence", "covered_to_sequence", "covered_bytes", "dropped_bytes", "summary_kind"})
+_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "cursor_sequence", "last_projection", "cumulative"})
+_PROJECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "covered_from_sequence",
+        "covered_to_sequence",
+        "covered_bytes",
+        "dropped_bytes",
+        "summary_kind",
+        "covered_events",
+        "replacement_bytes",
+        "reason",
+        "pre_prune",
+    }
+)
 
 ProjectionReason = Literal["threshold", "manual"]
 ProjectionOutcomeReason = ProjectionReason | Literal["nothing_new_to_cover"]
 CompactReceiptReason = ProjectionOutcomeReason | Literal["no_events"]
+
+
+def pre_prune_stats(summary: PrePruneSummary) -> PrePruneStats:
+    """Convert internal pruning summary dataclass into durable public stats."""
+    return PrePruneStats(
+        superseded_reads_pruned=summary.superseded_reads_pruned,
+        cache_protected_skips=summary.cache_protected_skips,
+        shaken_results=summary.shaken_results,
+        shaken_blocks=summary.shaken_blocks,
+        pruned_tokens_saved=summary.pruned_tokens_saved,
+        shaken_tokens_saved=summary.shaken_tokens_saved,
+        estimated_tokens_saved=summary.estimated_tokens_saved,
+    )
 
 
 # --- Durable session state ---
@@ -62,6 +89,10 @@ class LastProjection:
     covered_bytes: int
     dropped_bytes: int
     summary_kind: SummaryKind
+    covered_events: int = 0
+    replacement_bytes: int = 0
+    reason: ProjectionReason = "threshold"
+    pre_prune: PrePruneStats = PrePruneStats()
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -70,30 +101,43 @@ class LastProjection:
             "covered_bytes": self.covered_bytes,
             "dropped_bytes": self.dropped_bytes,
             "summary_kind": self.summary_kind,
+            "covered_events": self.covered_events,
+            "replacement_bytes": self.replacement_bytes,
+            "reason": self.reason,
+            "pre_prune": self.pre_prune.as_payload(),
         }
 
 
 @dataclass(frozen=True, slots=True)
 class CompactionState:
-    """This plugin's session-scope state: how far it observed, and what it last projected."""
+    """This plugin's session-scope state: cursor, latest projection, and cumulative savings."""
 
     cursor_sequence: int = 0
     last_projection: LastProjection | None = None
+    cumulative: CompactionTotals = CompactionTotals()
 
     def to_payload(self) -> dict[str, object]:
         return {
             "schema_version": SCHEMA_VERSION,
             "cursor_sequence": self.cursor_sequence,
             "last_projection": None if self.last_projection is None else self.last_projection.to_payload(),
+            "cumulative": self.cumulative.as_payload(),
         }
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CompactionState:
+        unknown = sorted(set(payload) - _STATE_KEYS)
+        if unknown:
+            raise ValueError(f"compaction state has unsupported field: {unknown[0]}")
+        missing = sorted(_STATE_KEYS - set(payload))
+        if missing:
+            raise ValueError(f"compaction state is missing field: {missing[0]}")
         if payload["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"compaction state schema_version must be {SCHEMA_VERSION}")
         return CompactionState(
             cursor_sequence=_non_negative_int(payload["cursor_sequence"], field="cursor_sequence"),
             last_projection=_projection_from_payload(payload["last_projection"]),
+            cumulative=CompactionTotals.from_payload(payload["cumulative"], label="compaction state cumulative"),
         )
 
 
@@ -101,6 +145,14 @@ def _non_negative_int(value: object, *, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise ValueError(f"compaction state field '{field}' must be a non-negative integer")
     return value
+
+
+def _projection_reason(value: object) -> ProjectionReason:
+    if value == "threshold":
+        return "threshold"
+    if value == "manual":
+        return "manual"
+    raise ValueError("compaction last_projection reason must be 'threshold' or 'manual'")
 
 
 def _projection_from_payload(raw: object) -> LastProjection | None:
@@ -122,6 +174,10 @@ def _projection_from_payload(raw: object) -> LastProjection | None:
         covered_bytes=_non_negative_int(raw["covered_bytes"], field="covered_bytes"),
         dropped_bytes=_non_negative_int(raw["dropped_bytes"], field="dropped_bytes"),
         summary_kind="model",
+        covered_events=_non_negative_int(raw["covered_events"], field="covered_events"),
+        replacement_bytes=_non_negative_int(raw["replacement_bytes"], field="replacement_bytes"),
+        reason=_projection_reason(raw["reason"]),
+        pre_prune=PrePruneStats.from_payload(raw["pre_prune"], label="compaction last_projection pre_prune"),
     )
 
 
@@ -129,7 +185,7 @@ def _store(services: StateServices) -> PluginStateStore[CompactionState]:
     """This plugin's session-state store: strict keys, typed parse, CAS save."""
     return PluginStateStore(
         services,
-        keys=frozenset({"schema_version", "cursor_sequence", "last_projection"}),
+        keys=frozenset({"schema_version", "cursor_sequence", "last_projection", "cumulative"}),
         parse=CompactionState.from_payload,
         serialize=CompactionState.to_payload,
         empty=CompactionState,
@@ -297,6 +353,26 @@ def apply_projection(
         measured_input_tokens=measured_input_tokens,
         pre_prune=plan.pre_prune,
     )
+    pre_prune = pre_prune_stats(plan.pre_prune)
+    prev_total = state.cumulative
+    prev_pre = prev_total.pre_prune
+    next_cumulative = CompactionTotals(
+        compaction_count=prev_total.compaction_count + 1,
+        manual_count=prev_total.manual_count + (1 if reason == "manual" else 0),
+        threshold_count=prev_total.threshold_count + (1 if reason == "threshold" else 0),
+        covered_bytes=prev_total.covered_bytes + covered_bytes,
+        dropped_bytes=prev_total.dropped_bytes + dropped_bytes,
+        replacement_bytes=prev_total.replacement_bytes + replacement_bytes,
+        pre_prune=PrePruneStats(
+            superseded_reads_pruned=prev_pre.superseded_reads_pruned + pre_prune.superseded_reads_pruned,
+            cache_protected_skips=prev_pre.cache_protected_skips + pre_prune.cache_protected_skips,
+            shaken_results=prev_pre.shaken_results + pre_prune.shaken_results,
+            shaken_blocks=prev_pre.shaken_blocks + pre_prune.shaken_blocks,
+            pruned_tokens_saved=prev_pre.pruned_tokens_saved + pre_prune.pruned_tokens_saved,
+            shaken_tokens_saved=prev_pre.shaken_tokens_saved + pre_prune.shaken_tokens_saved,
+            estimated_tokens_saved=prev_pre.estimated_tokens_saved + pre_prune.estimated_tokens_saved,
+        ),
+    )
     tip = max(state.cursor_sequence, events[-1].sequence)
     projected = CompactionState(
         cursor_sequence=tip,
@@ -306,7 +382,12 @@ def apply_projection(
             covered_bytes=covered_bytes,
             dropped_bytes=dropped_bytes,
             summary_kind="model",
+            covered_events=plan.covered_event_count,
+            replacement_bytes=replacement_bytes,
+            reason=reason,
+            pre_prune=pre_prune,
         ),
+        cumulative=next_cumulative,
     )
     _store(services).save(projected, version)
     services.stage_event(
@@ -316,6 +397,7 @@ def apply_projection(
             "reason": reason,
             "measured_input_tokens": measured_input_tokens,
             "replacement_bytes": replacement_bytes,
+            "pre_prune": pre_prune.as_payload(),
         },
     )
     return outcome
@@ -330,6 +412,7 @@ def compaction_observer(
     services: PluginServices,
     *,
     config: CompactionConfig,
+    on_update: Callable[[str], None] | None = None,
 ) -> None:
     """Project the covered prefix once the newest dispatch's measured prompt crossed the gate.
 
@@ -343,7 +426,11 @@ def compaction_observer(
     doing nothing.
     """
     _ = context
-    if not isinstance(fact, (UsageFact, RunFinishedFact)) or not config.enabled:
+    if not isinstance(fact, (UsageFact, RunFinishedFact)):
+        return
+    if on_update is not None:
+        on_update(fact.session_id)
+    if not config.enabled:
         return
     context_window = (fact.context_window or fact.input_limit_tokens) if isinstance(fact, UsageFact) else None
     budget = resolve_compaction_budget(
@@ -464,8 +551,9 @@ class CompactCommand(PydanticCommand[NoArguments]):
 
     args_model = NoArguments
 
-    def __init__(self, config: CompactionConfig) -> None:
+    def __init__(self, config: CompactionConfig, *, on_update: Callable[[str], None] | None = None) -> None:
         self._config = config
+        self._on_update = on_update
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="compact",
@@ -500,6 +588,8 @@ class CompactCommand(PydanticCommand[NoArguments]):
             measured_input_tokens=measured_input,
         )
         if outcome.status == "projected":
+            if self._on_update is not None:
+                self._on_update(services.session_info().session_id)
             return _compact_receipt(
                 output=(
                     f"Compacted events {outcome.covered_from_sequence}-{outcome.covered_to_sequence}: "
@@ -559,4 +649,6 @@ __all__ = [
     "apply_projection",
     "compaction_observer",
     "parse_compaction_config",
+    "pre_prune_stats",
+    "prepare_compaction_deactivation",
 ]

@@ -109,7 +109,7 @@ Every client dispatches commands from the admitted catalog. `entry` declares a s
 | `review` | `/review` |
 | `btw` | `/btw` |
 | `cron` | `/loop`, `/loop list`, `/loop delete` |
-| `compaction` | `/compact` |
+| `compaction` | `/compact`, `/context` |
 | `lsp` | `/lsp` |
 | `mcp` | `/mcp` |
 | `workflows` | `/workflow run`, `/workflow status` (`workflow.pause`, `workflow.resume`, `workflow.cancel` via canonical IDs / panel actions) |

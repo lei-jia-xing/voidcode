@@ -614,9 +614,20 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
                 "reason": "threshold",
                 "measured_input_tokens": 9_000,
                 "replacement_bytes": len(services.row["replacement"].encode("utf-8")),
+                "pre_prune": {
+                    "superseded_reads_pruned": 0,
+                    "cache_protected_skips": 0,
+                    "shaken_results": 0,
+                    "shaken_blocks": 0,
+                    "pruned_tokens_saved": 0,
+                    "shaken_tokens_saved": 0,
+                    "estimated_tokens_saved": 0,
+                },
             },
         )
     ]
+    from voidcode.capabilities.context_queries import CompactionTotals
+
     assert compaction_plugin._store(services).load()[0] == CompactionState(
         cursor_sequence=8,
         last_projection=LastProjection(
@@ -625,6 +636,16 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
             covered_bytes=outcome.covered_bytes,
             dropped_bytes=outcome.dropped_bytes,
             summary_kind="model",
+            covered_events=8,
+            replacement_bytes=len(services.row["replacement"].encode("utf-8")),
+            reason="threshold",
+        ),
+        cumulative=CompactionTotals(
+            compaction_count=1,
+            threshold_count=1,
+            covered_bytes=outcome.covered_bytes,
+            dropped_bytes=outcome.dropped_bytes,
+            replacement_bytes=len(services.row["replacement"].encode("utf-8")),
         ),
     )
 
@@ -944,31 +965,68 @@ def test_compact_command_declares_a_busy_gated_session_effect() -> None:
 
 
 def test_state_round_trips_and_rejects_unknown_keys() -> None:
-    state = CompactionState(cursor_sequence=7, last_projection=LastProjection(1, 6, 4_096, 1_024, "model"))
+    from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStats
+
+    pre = PrePruneStats(
+        superseded_reads_pruned=2,
+        cache_protected_skips=1,
+        shaken_results=1,
+        shaken_blocks=3,
+        pruned_tokens_saved=120,
+        shaken_tokens_saved=340,
+        estimated_tokens_saved=460,
+    )
+    state = CompactionState(
+        cursor_sequence=7,
+        last_projection=LastProjection(
+            1,
+            6,
+            4_096,
+            1_024,
+            "model",
+            covered_events=6,
+            replacement_bytes=3_072,
+            reason="manual",
+            pre_prune=pre,
+        ),
+        cumulative=CompactionTotals(
+            compaction_count=1,
+            manual_count=1,
+            covered_bytes=4_096,
+            dropped_bytes=1_024,
+            replacement_bytes=3_072,
+            pre_prune=pre,
+        ),
+    )
     payload = state.to_payload()
     assert payload["schema_version"] == SCHEMA_VERSION
     assert CompactionState.from_payload(payload) == state
     assert _loaded(None) == CompactionState()
-    assert CompactionState.from_payload({"schema_version": SCHEMA_VERSION, "cursor_sequence": 0, "last_projection": None}) == CompactionState()
-    with pytest.raises(ValueError, match="unsupported field"):
-        _loaded({"schema_version": SCHEMA_VERSION, "cursor_sequence": 0, "last_projection": None, "extra": 1})
-    with pytest.raises(ValueError, match="schema_version"):
-        CompactionState.from_payload({"schema_version": SCHEMA_VERSION + 1, "cursor_sequence": 0, "last_projection": None})
-    with pytest.raises(ValueError, match="cursor_sequence"):
-        CompactionState.from_payload({"schema_version": SCHEMA_VERSION, "cursor_sequence": True, "last_projection": None})
+    assert CompactionState.from_payload(CompactionState().to_payload()) == CompactionState()
     with pytest.raises(ValueError, match="missing field"):
-        CompactionState.from_payload({"schema_version": SCHEMA_VERSION, "cursor_sequence": 0, "last_projection": {"summary_kind": "model"}})
+        CompactionState.from_payload({"schema_version": SCHEMA_VERSION, "cursor_sequence": 0, "last_projection": None})
+    with pytest.raises(ValueError, match="unsupported field"):
+        _loaded({**CompactionState().to_payload(), "extra": 1})
+    with pytest.raises(ValueError, match="schema_version"):
+        CompactionState.from_payload({**CompactionState().to_payload(), "schema_version": SCHEMA_VERSION + 1})
+    with pytest.raises(ValueError, match="cursor_sequence"):
+        CompactionState.from_payload({**CompactionState().to_payload(), "cursor_sequence": True})
+    with pytest.raises(ValueError, match="missing field"):
+        CompactionState.from_payload({**CompactionState().to_payload(), "last_projection": {"summary_kind": "model"}})
     with pytest.raises(ValueError, match="summary_kind"):
         CompactionState.from_payload(
             {
-                "schema_version": SCHEMA_VERSION,
-                "cursor_sequence": 0,
+                **CompactionState().to_payload(),
                 "last_projection": {
                     "covered_from_sequence": 1,
                     "covered_to_sequence": 2,
                     "covered_bytes": 3,
                     "dropped_bytes": 1,
                     "summary_kind": "guessed",
+                    "covered_events": 1,
+                    "replacement_bytes": 2,
+                    "reason": "manual",
+                    "pre_prune": PrePruneStats().as_payload(),
                 },
             }
         )
@@ -1007,7 +1065,9 @@ def test_config_parsing_uses_legacy_defaults_and_rejects_unknown_keys() -> None:
 
 def test_create_plugin_registers_the_command_and_the_observer() -> None:
     plugin = create_plugin({"threshold_tokens": 1_000})
-    assert [command.definition.name for command in plugin.commands] == ["compact"]
+    assert [command.definition.name for command in plugin.commands] == ["compact", "context"]
+    assert [view.name for view in plugin.views] == ["context"]
+    assert [query.name for query in plugin.queries] == ["context.stats"]
     assert plugin.observer is not None
     assert plugin.tools == ()
     assert plugin.context is None

@@ -159,6 +159,7 @@ def request_window(
                 reasoning_characters=len(message.reasoning or ""),
                 image_count=len(message.images),
                 image_bytes=sum(len(image.data.encode("utf-8")) for image in message.images),
+                cache_scope=message.cache_scope,
             )
         )
     schema_chars = tool_schema_characters(tools)

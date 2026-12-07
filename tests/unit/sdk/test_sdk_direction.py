@@ -44,6 +44,7 @@ def test_semantic_consumers_use_public_facts_instead_of_private_event_parsers() 
         "todo/observer.py",
         "cron/cron_plugin.py",
         "compaction/compaction_plugin.py",
+        "compaction/context_stats.py",
         "compaction/projection.py",
     ):
         for node in ast.walk(ast.parse((plugins / name).read_text(encoding="utf-8"))):
