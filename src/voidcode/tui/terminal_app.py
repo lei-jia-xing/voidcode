@@ -128,16 +128,18 @@ class CoreTuiApp(
         self._stream_controller = StreamController(self.state)
         self._session_controller = SessionController(self.state, self._stream_controller)
         theme_name = theme if theme is not None else (tui_config.theme if tui_config is not None else "native")
+        surfaces = tui_config.surfaces if tui_config is not None else "transparent"
         resolved_theme = (
             None
             if (
                 theme_name == "native"
+                and surfaces == "transparent"
                 and themes_dir is None
                 and (tui_config is None or (not tui_config.palette and not tui_config.highlights and "native" not in tui_config.themes))
             )
-            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=themes_dir)
+            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=themes_dir, surfaces=surfaces)
         )
-        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs)
+        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs, surfaces=surfaces)
         self.composer = Composer(
             styles=self.styles,
             width=self.terminal.width,
@@ -646,7 +648,12 @@ class CoreTuiApp(
 
     def _apply_theme(self, name: str) -> str:
         """Resolve and apply ``name`` across ``styles``, ``composer``, and ``completion``."""
-        resolved = resolve_theme(name, tui_config=self._tui_config, themes_dir=self._themes_dir)
+        resolved = resolve_theme(
+            name,
+            tui_config=self._tui_config,
+            themes_dir=self._themes_dir,
+            surfaces=self.styles.surfaces,
+        )
         self.styles = self.styles.with_theme(resolved)
         self.composer.set_styles(self.styles)
         self._completion.set_styles(self.styles)

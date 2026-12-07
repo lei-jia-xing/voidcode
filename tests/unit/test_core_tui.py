@@ -1146,7 +1146,7 @@ def test_model_turn_renders_markdown_and_structured_tool_rows() -> None:
     text = "\n".join(plain)
     assert "Title" in text and "bold" in text
     assert any("read" in row for row in plain)
-    assert any('"path"' in row for row in plain)
+    assert any("path=a.txt" in row for row in plain)
     assert any("file body" in row for row in plain)
     assert any("truncated" in row for row in plain)
 
@@ -1518,7 +1518,7 @@ def test_multiline_user_message_preserves_line_breaks() -> None:
 
     text = "first\n\n第二行 <literal>"
     rows = _content_rows(ProviderMessage("user", text), 80, Styles(None))
-    assert "\n".join(row.rstrip() for row in rows).strip() == text
+    assert "\n".join(row.rstrip() for row in rows).strip() == "▎ first\n▎\n▎ 第二行 <literal>"
 
 
 def test_system_context_is_hidden_without_replaying_visible_messages() -> None:
@@ -1674,7 +1674,7 @@ def test_short_terminal_reserves_input_and_bounds_completion() -> None:
     app._stream_buffers["dispatch"] = ["stream\n" * 30]
     app._render_frame()
     assert len(terminal.frames[-1]) <= terminal.height
-    assert terminal.frames[-1][-3].strip() == ""
+    assert terminal.frames[-1][-2].rstrip() == "▎ ❯"
 
 
 def test_ctrl_d_edits_nonempty_draft(monkeypatch: pytest.MonkeyPatch) -> None:

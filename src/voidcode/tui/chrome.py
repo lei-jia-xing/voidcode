@@ -21,9 +21,9 @@ __all__ = [
 ]
 
 type FooterMode = Literal["full", "compact", "off"]
-type PanelBoxName = Literal["rounded", "square", "heavy", "minimal", "horizontals"]
+type PanelBoxName = Literal["borderless", "rounded", "square", "heavy", "minimal", "horizontals"]
 
-_RICH_BOXES: Final[Mapping[PanelBoxName, Box]] = MappingProxyType(
+_RICH_BOXES: Final[Mapping[str, Box]] = MappingProxyType(
     {
         "rounded": ROUNDED,
         "square": SQUARE,
@@ -69,8 +69,8 @@ class ChromeConfig:
     status_in_composer: bool = False
 
     @property
-    def rich_box(self) -> Box:
-        return _RICH_BOXES[self.panel_box]
+    def rich_box(self) -> Box | None:
+        return None if self.panel_box == "borderless" else _RICH_BOXES[self.panel_box]
 
 
 _DEFAULT_SEGMENTS: Final[tuple[str, ...]] = ("workspace", "session", "model", "effort", "context", "usage")
@@ -79,15 +79,16 @@ CHROME_PRESETS: Final[Mapping[str, ChromeConfig]] = MappingProxyType(
     {
         "classic": ChromeConfig(
             style="classic",
-            border="lines",
-            composer_style="claude",
-            gutter="none",
+            border="rail",
+            composer_style="rail",
+            gutter="prompt",
             padding="compact",
             footer="full",
-            panel_box="rounded",
+            panel_box="borderless",
             statusline_segments=_DEFAULT_SEGMENTS,
             statusline_separator=" · ",
-            glyphs=MappingProxyType({}),
+            glyphs=MappingProxyType({"nav.cursor": "❯", "rail": "▎"}),
+            status_in_composer=True,
         ),
         "boxed": ChromeConfig(
             style="boxed",

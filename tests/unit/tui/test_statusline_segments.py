@@ -208,16 +208,21 @@ def test_default_composer_is_compact_and_has_no_prompt_or_placeholder() -> None:
     app.status_line = ""
     app._render_frame()
     rows = terminal.frames[-1]
-    assert len(rows) == 4
-    assert rows[0] == rows[2] == "─" * terminal.width
-    assert rows[1].strip() == ""
-    assert app.composer.cursor_position == (1, 0)
+    assert len(rows) == 2
+    assert rows[0].startswith("▎ ❯ ")
+    assert app.composer.cursor_position == (0, 4)
 
     app.composer.set_text("hello\nworld")
     app._render_frame()
-    assert terminal.frames[-1][1].rstrip() == "hello"
-    assert terminal.frames[-1][2].rstrip() == "world"
-    assert len(terminal.frames[-1]) == 5
+    assert terminal.frames[-1][0].rstrip() == "▎ ❯ hello"
+    assert terminal.frames[-1][1].rstrip() == "▎   world"
+    assert len(terminal.frames[-1]) == 3
+
+    # Explicit lines border still preserves top and bottom horizontal rules.
+    boxed_lines = CoreTuiApp(_StubClient(), session_id="s2", terminal=terminal, border="lines")  # type: ignore[arg-type]
+    boxed_lines.status_line = ""
+    boxed_lines._render_frame()
+    assert terminal.frames[-1][0] == terminal.frames[-1][2] == "─" * terminal.width
 
 
 def test_borderless_composer_has_no_vertical_padding() -> None:
@@ -226,8 +231,8 @@ def test_borderless_composer_has_no_vertical_padding() -> None:
     app.status_line = ""
     app._render_frame()
     assert len(terminal.frames[-1]) == 1
-    assert terminal.frames[-1][0].strip() == ""
-    assert app.composer.cursor_position == (0, 0)
+    assert terminal.frames[-1][0].strip() == "❯"
+    assert app.composer.cursor_position == (0, 2)
 
 
 def test_footer_uses_terminal_default_foreground_at_standard_color_depth() -> None:

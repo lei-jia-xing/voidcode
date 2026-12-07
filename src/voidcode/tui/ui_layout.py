@@ -118,7 +118,7 @@ def _layout_row(
     *,
     spinner_char: str,
     key_resolver: Callable[[str], str] | None,
-    panel_box: rich_box.Box,
+    panel_box: rich_box.Box | None,
 ) -> list[str]:
     children = node.children
     if not children or width <= 0:
@@ -206,7 +206,7 @@ def render_ui_node(
     *,
     spinner_char: str = SPINNER_FRAMES[0],
     key_resolver: Callable[[str], str] | None = None,
-    panel_box: rich_box.Box = rich_box.ROUNDED,
+    panel_box: rich_box.Box | None = None,
 ) -> list[str]:
     """Render one declarative ``UiNode`` tree into ANSI row strings at ``width``."""
     if width <= 0:
@@ -250,6 +250,26 @@ def render_ui_node(
 
     if isinstance(node, PanelNode):
         target_w = min(width, node.width) if isinstance(node.width, int) else width
+        if panel_box is None:
+            pad_str = " " * max(0, node.padding)
+            inner_w = max(1, target_w - node.padding)
+            child_rows = render_ui_node(node.child, inner_w, styles, spinner_char=spinner_char, key_resolver=key_resolver, panel_box=None)
+            rows: list[str] = []
+            if node.title:
+                rule_ch = styles.symbol("divider") or "─"
+                header = Text(escape_terminal_controls(node.title), style=styles.style(node.title_highlight, bold=True))
+                if node.subtitle:
+                    header.append(f" · {escape_terminal_controls(node.subtitle)}", style=styles.style("dim"))
+                rule_room = max(0, target_w - visible_width(header.plain) - 2)
+                if rule_room >= 3:
+                    header.append(f"  {rule_ch * rule_room}", style=styles.style("border", dim=True))
+                rows.extend(render_lines(header, target_w, theme=styles.rich_theme(), color_system=styles.color_system, no_wrap=True))
+            elif node.subtitle:
+                sub = Text(escape_terminal_controls(node.subtitle), style=styles.style("dim"))
+                rows.extend(render_lines(sub, target_w, theme=styles.rich_theme(), color_system=styles.color_system, no_wrap=True))
+            for child_row in child_rows:
+                rows.append(clamp_row(f"{pad_str}{child_row}" if child_row else "", target_w))
+            return rows
         inner_w = max(1, target_w - 2 - node.padding * 2)
         child_rows = render_ui_node(node.child, inner_w, styles, spinner_char=spinner_char, key_resolver=key_resolver, panel_box=panel_box)
         body = Text.from_ansi("\n".join(child_rows)) if child_rows else Text("")
@@ -394,7 +414,7 @@ def render_ui_view(
     *,
     spinner_char: str = SPINNER_FRAMES[0],
     key_resolver: Callable[[str], str] | None = None,
-    panel_box: rich_box.Box = rich_box.ROUNDED,
+    panel_box: rich_box.Box | None = None,
 ) -> list[str]:
     """Render one validated ``UiViewData`` payload into ANSI lines."""
     resolved = styles if styles is not None else Styles()
@@ -442,7 +462,7 @@ class InteractiveUiOverlay:
         styles: Styles | None = None,
         *,
         max_rows: int = 22,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
         key_resolver: Callable[[str], str] | None = None,
     ) -> list[str]:
         resolved = styles if styles is not None else Styles()

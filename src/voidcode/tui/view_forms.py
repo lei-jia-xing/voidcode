@@ -164,7 +164,7 @@ class InteractiveForm:
         width: int,
         styles: Styles | None = None,
         *,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
@@ -367,7 +367,7 @@ class InteractiveAsk:
         width: int,
         styles: Styles | None = None,
         *,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         cursor_glyph = resolved.symbol("nav.cursor") or "❯"

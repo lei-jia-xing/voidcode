@@ -31,7 +31,7 @@ from voidcode.config import dumps_toml
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
 
-_RULE = "─"
+_RAIL_PROMPT = "▎ ❯"
 _STREAM_WORDS = tuple(f"STREAM-TOKEN-{index:03d}" for index in range(80))
 _STREAM_CONTENT = " ".join(_STREAM_WORDS) + " STREAM-COMPLETE-MARKER"
 
@@ -91,10 +91,10 @@ def _lines(screen: AnsiScreen) -> list[str]:
     return screen.visible().splitlines()
 
 
-def _has_rule(width: int) -> Callable[[AnsiScreen], bool]:
+def _has_composer(width: int) -> Callable[[AnsiScreen], bool]:
     # The PTY peer answers no DECRQM queries, so the writer reserves the last
     # cell as an autowrap-safe fallback: an N-cell terminal renders N-1 cells.
-    return lambda screen: any(line == _RULE * (width - 1) for line in _lines(screen))
+    return lambda screen: any(line.startswith(_RAIL_PROMPT) and len(line) == width - 1 for line in _lines(screen))
 
 
 def _assert_cursor_on(term: TuiPty, line_text: str, offset: int) -> None:
@@ -126,7 +126,7 @@ def test_resize_during_live_stream_reanchors_and_commits_each_row_once(tmp_path:
                 assert "STREAM-COMPLETE-MARKER" not in term.screen.document, "stream finished before its resize window"
                 pending = next(word for word in _STREAM_WORDS if word not in term.screen.document)
                 term.resize(width, height)
-                term.until_screen(_has_rule(width), f"{width}-cell composer rule after resize", timeout=8)
+                term.until_screen(_has_composer(width), f"{width}-cell composer frame after resize", timeout=8)
                 term.until(pending, timeout=20)
                 visible = term.screen.visible()
                 assert "working" in visible, f"stream did not stay live after resize to {width}x{height}:\n{visible}"
@@ -142,11 +142,11 @@ def test_resize_during_live_stream_reanchors_and_commits_each_row_once(tmp_path:
             positions = [document.index(word) for word in _STREAM_WORDS]
             assert positions == sorted(positions), "committed answer lost token order"
             # The answer was committed after the last resize, so every committed
-            # row (prompt through the composer rule) fits the final 52-cell width.
+            # row (prompt through the composer frame) fits the final 52-cell width.
             lines = term.screen.lines
-            prompt_row = next(index for index, line in enumerate(lines) if line.strip() == "go streaming")
-            rule_row = next(index for index in range(prompt_row + 1, len(lines)) if lines[index] == _RULE * 51)
-            overflow = [(index, line) for index, line in enumerate(lines[prompt_row:rule_row]) if len(line) > 52]
+            prompt_row = next(index for index, line in enumerate(lines) if "go streaming" in line)
+            composer_row = next(index for index in range(prompt_row + 1, len(lines)) if lines[index].startswith(_RAIL_PROMPT))
+            overflow = [(index, line) for index, line in enumerate(lines[prompt_row:composer_row]) if len(line) > 52]
             assert not overflow, f"committed rows exceed the final width: {overflow}"
         finally:
             term.close()
@@ -171,7 +171,7 @@ def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Pat
         inserted = ""
         for width, height, digit in ((37, 12, "1"), (120, 26, "2"), (44, 11, "3")):
             term.resize(width, height)
-            term.until_screen(_has_rule(width), f"{width}-cell composer rule after resize", timeout=8)
+            term.until_screen(_has_composer(width), f"{width}-cell composer frame after resize", timeout=8)
             expected = f"bravo-{inserted}TWO target"
             assert expected in term.screen.visible(), f"draft not re-rendered at {width}x{height}:\n{term.screen.visible()}"
             _assert_cursor_on(term, expected, 6 + len(inserted))
@@ -215,7 +215,7 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
         term.settle(0.2)
         for width, height in ((37, 12), (110, 28), (46, 11)):
             term.resize(width, height)
-            term.until_screen(_has_rule(width), f"{width}-cell composer rule after resize", timeout=8)
+            term.until_screen(_has_composer(width), f"{width}-cell composer frame after resize", timeout=8)
             visible = term.screen.visible()
             lines = visible.splitlines()
             assert "Image path:" in visible, f"image path row lost at {width}x{height}:\n{visible}"
@@ -229,7 +229,7 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
         _assert_cursor_on(term, "describe", 8)
         for width, height in ((37, 13), (110, 28), (46, 10)):
             term.resize(width, height)
-            term.until_screen(_has_rule(width), f"{width}-cell composer rule after resize", timeout=8)
+            term.until_screen(_has_composer(width), f"{width}-cell composer frame after resize", timeout=8)
             visible = term.screen.visible()
             assert "[1]" in visible, f"image badge lost at {width}x{height}:\n{visible}"
             assert "image/png" in visible, f"image media type lost at {width}x{height}:\n{visible}"
@@ -245,7 +245,7 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
         assert "image/png" not in term.screen.visible(), term.screen.visible()
         _assert_cursor_on(term, "describe", 8)
         term.resize(60, 18)
-        term.until_screen(_has_rule(60), "60-cell composer rule after detach resize", timeout=8)
+        term.until_screen(_has_composer(60), "60-cell composer frame after detach resize", timeout=8)
         assert "image/png" not in term.screen.visible(), term.screen.visible()
         _assert_cursor_on(term, "describe", 8)
 
@@ -336,7 +336,9 @@ def test_resize_keeps_long_scrollback_in_order_and_at_the_bottom(tmp_path: Path)
             visible = term.screen.visible()
             lines = visible.splitlines()
             assert lines[-1].endswith("no model"), f"footer not anchored at the bottom at {width}x{height}:\n{visible}"
-            assert any(line == _RULE * (width - 1) for line in lines), f"composer frame missing at {width}x{height}:\n{visible}"
+            assert any(line.startswith(_RAIL_PROMPT) and len(line) == width - 1 for line in lines), (
+                f"composer frame missing at {width}x{height}:\n{visible}"
+            )
             assert "Unknown command: /bogus-039" in visible, f"newest committed row not visible at {width}x{height}:\n{visible}"
             assert "Unknown command: /bogus-000" not in visible, f"oldest row did not remain in scrollback at {width}x{height}:\n{visible}"
 

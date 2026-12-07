@@ -296,7 +296,7 @@ def test_composer_popup_keys_use_arrows_and_unicode_mark() -> None:
     assert composer.completion == ()
     composer.set_completion(("/shout", "/show"))
     rows = composer.completion_rows()
-    assert rows[0].startswith(symbol("nav.cursor"))
+    assert rows[0].startswith(f"{symbol('rail')} {symbol('nav.cursor')} /shout")
     assert composer.handle_key(Key("escape")).action == ComposerAction.NONE
     assert composer.completion == ()
 
@@ -406,10 +406,10 @@ def test_required_arguments_open_revision_bound_form_without_invocation() -> Non
 def test_completion_rows_distinguish_catalog_and_local_descriptions() -> None:
     app, _ = _app()
     _type(app, "/shou")
-    assert any("/shout — shout" in row for row in app.composer.completion_rows())
+    assert any("/shout" in row and "shout" in row and "—" not in row for row in app.composer.completion_rows())
     app.composer.clear()
     _type(app, "/eff")
-    assert any("/effort — [level|off] — Show or set the reasoning effort." in row for row in app.composer.completion_rows())
+    assert any("/effort" in row and "[level|off] — Show or set the reasoning effort." in row for row in app.composer.completion_rows())
 
 
 def test_live_command_presentation_mounts_under_its_revision_only() -> None:

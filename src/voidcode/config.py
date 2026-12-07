@@ -183,6 +183,7 @@ class BannerConfig(BaseModel):
 
 TuiStyleName = Literal["classic", "boxed", "minimal", "zen", "rail", "dense"]
 TuiBorderName = Literal["lines", "box", "borderless", "rail", "rule", "band", "pi", "field"]
+TuiSurfacesMode = Literal["transparent", "outputs", "tinted"]
 _THEME_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
 _PALETTE_KEY_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
 _SEGMENT_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")]
@@ -280,8 +281,9 @@ class TuiConfig(BaseModel):
 
     theme: _THEME_NAME_FIELD = "native"
     style: TuiStyleName = "classic"
-    border: TuiBorderName = "lines"
+    border: TuiBorderName = "rail"
     footer: Literal["full", "compact", "off"] = "full"
+    surfaces: TuiSurfacesMode = "transparent"
     show_session: bool = False
     banner: BannerConfig | None = Field(default_factory=BannerConfig)
     statusline: StatuslineConfig = Field(default_factory=StatuslineConfig)

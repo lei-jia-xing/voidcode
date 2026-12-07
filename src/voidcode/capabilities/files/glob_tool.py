@@ -262,8 +262,9 @@ class GlobTool(PydanticTool[GlobArgs]):
                 ),
             )
 
+        presentation = f"{len(relative_matches)} match(es)" + (" (truncated)" if truncated else "") if relative_matches else "No files found."
         return ToolSuccess(
             tool_name=self.definition.name,
-            output=TextOutput(output, bounds=OutputBounds(truncated=truncated, partial=truncated)),
+            output=TextOutput(output, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
             body=body,
         )

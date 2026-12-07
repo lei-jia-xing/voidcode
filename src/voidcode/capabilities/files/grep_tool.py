@@ -330,9 +330,15 @@ class GrepTool(PydanticTool[GrepArgs]):
             skipped_undecodable=skipped_undecodable,
             next_offset=next_offset,
         )
+        file_count = len({match.file for match in matches})
+        presentation = (
+            f"{total_occurrences} match(es) in {file_count} file(s)" + (" (truncated)" if truncated else "")
+            if total_occurrences
+            else "No matches found."
+        )
         return ToolSuccess(
             tool_name="grep",
-            output=TextOutput(summary, bounds=OutputBounds(truncated=truncated, partial=truncated)),
+            output=TextOutput(summary, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
             body=body,
         )
 

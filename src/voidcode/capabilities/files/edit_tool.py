@@ -298,9 +298,11 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
         for warn in syntax_warnings:
             content += f"\nWarning: {warn}"
 
+        presentation = "\n".join(f"Warning: {warn}" for warn in syntax_warnings)
+
         return ToolSuccess(
             self.definition.name,
-            output=TextOutput(content),
+            output=TextOutput(content, presentation=presentation),
             changes=(make_file_change(display_path, content_hash=final_disk_hash),),
             body=EditResultBody(
                 path=display_path,

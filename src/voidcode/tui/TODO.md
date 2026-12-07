@@ -125,6 +125,10 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 
 - [x] **接入新版主对话 `/plan` 视觉指示与确认交接交互。**
   - 在 `statusline` / Live 视图清晰呈现 `PLAN` 标识及当前活跃规划模型名（通过通用 `PluginViewDescriptor` 消费，不硬编码插件名）；命令完成后自动刷新 Live 视图并流畅呈现 `/plan` Markdown 草案预览与“Approve & Execute / Exit Plan Mode”一键动作。
+- [x] **无框现代默认桌面体验（`classic` 升级）、透明终端安全与极简工具输出。**
+  - 默认 `classic` 预设直接替换为无框现代样式（`border="rail"`、`panel_box="borderless"`、`▎ ❯` 强调栏输入、`PanelNode` 无框分节标题线与两列对齐命令补全菜单），`boxed` / `dense` 保留传统方框样式。
+  - 新增 `[tui].surfaces = "transparent" | "outputs" | "tinted"`（默认 `"transparent"`，不向 Kitty 等透明终端写入背景色块；`"outputs"` 仅对 Diff 与代码块提供柔和对比底色，`"tinted"` 对状态栏、浮层、用户消息、代码块与 Diff 行统一着底）；`edit` 调用头与 `▎ Diff:` 变更卡采用独立配色、变更统计徽标与左栏线条区分。
+  - 工具调用采用通用紧凑 `key=value` 参数行；`read` 成功态显式置空人类视图（`presentation=""`）仅保留调用摘要（失败仍完整报错，完整内容仍供模型及 `Ctrl+O` 访问），`glob`/`grep`/`edit`/`write` 输出同步收敛为极简摘要与 Diff 卡，Markdown `H1` 改为左对齐排版。
 - [ ] **新增零成本只读观测面板：`/context`、`/cost` 与 `/trace`。**
   - `[x]` `/context`：通过 `/context`（`command.input` 只读 `UiViewData` 浮层）消费 `compaction` 持久化与实时统计暴露的 `RequestWindow` 分片占用（含静/动态系统前缀与 Top 工具占用）、Prompt Cache 指标、`PrePruneSummary` / `shake` 裁剪节省与在线可回收预估。
   - `[ ]` `/cost`：按模型分项展示输入、输出、Cache 命中节省及费用统计。

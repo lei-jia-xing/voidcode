@@ -62,22 +62,29 @@ def _mode_label(snap: StatuslineSnapshot) -> tuple[str, str]:
     return "IDLE", "statusline_mode"
 
 
+def _status_span(styles: Styles, slot: str, text: str) -> str:
+    if styles.surfaces == "tinted":
+        bg = styles.surface_bg("panel")
+        return styles.render(slot, text, background=bg) if bg is not None else styles.render(slot, text)
+    return styles.fg(slot, text)
+
+
 def _plugin_segment_text(view: PluginViewDescriptor, styles: Styles, *, max_width: int) -> str:
     try:
         parsed = parse_view_data(view.view_type, view.data)
     except ValueError:
         return ""
     if isinstance(parsed, StatusViewData):
-        return styles.fg("statusline_accent", clamp_row(f"{safe(parsed.label)}: {safe(parsed.value)}", max_width))
+        return _status_span(styles, "statusline_accent", clamp_row(f"{safe(parsed.label)}: {safe(parsed.value)}", max_width))
     if isinstance(parsed, NoticeViewData):
-        return styles.fg("statusline_accent", clamp_row(safe(parsed.message), max_width))
+        return _status_span(styles, "statusline_accent", clamp_row(safe(parsed.message), max_width))
     if isinstance(parsed, FieldsViewData) and parsed.rows:
         first = parsed.rows[0]
-        return styles.fg("statusline_accent", clamp_row(f"{safe(first.label)}: {safe(first.value)}", max_width))
+        return _status_span(styles, "statusline_accent", clamp_row(f"{safe(first.label)}: {safe(first.value)}", max_width))
     if isinstance(parsed, UiViewData):
         rows = render_ui_view(parsed, max_width, styles)
         return clamp_row(rows[0], max_width) if rows else ""
-    return styles.fg("statusline_accent", clamp_row(safe(view.title), max_width))
+    return _status_span(styles, "statusline_accent", clamp_row(safe(view.title), max_width))
 
 
 def _render_segment(
@@ -93,19 +100,20 @@ def _render_segment(
     model = snap.upgrade.model if snap.upgrade is not None else None
     if name == "mode":
         label, slot = _mode_label(snap)
-        return styles.render(slot, f" {label} ", bold=True), 50
+        rendered = styles.render(slot, label if styles.surfaces == "transparent" else f" {label} ", bold=True)
+        return rendered, 50
     if name == "workspace":
-        return (styles.fg("statusline_muted", workspace_full), 30) if workspace_full else None
+        return (_status_span(styles, "statusline_muted", workspace_full), 30) if workspace_full else None
     if name == "session":
         show = snap.show_session or snap.custom_configured
         if show and snap.session_id:
-            return styles.fg("statusline_muted", snap.session_id[:8]), 40
+            return _status_span(styles, "statusline_muted", snap.session_id[:8]), 40
         return None
     if name == "model":
-        return styles.fg("statusline", model_segment(model)), 0
+        return _status_span(styles, "statusline", model_segment(model)), 0
     if name == "effort":
         effort = effort_segment(model)
-        return (styles.fg("statusline_accent", effort), 10) if effort else None
+        return (_status_span(styles, "statusline_accent", effort), 10) if effort else None
     if name == "context":
         if snap.latest_input_tokens is None:
             return None
@@ -115,17 +123,17 @@ def _render_segment(
             context_text = f"{used_str}/{window / 1000.0:.0f}k"
             ratio = snap.latest_input_tokens / window if window > 0 else 0.0
             slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
-            return styles.fg(slot, context_text), 20
-        return styles.fg("statusline_muted", f"{used_str} ctx"), 20
+            return _status_span(styles, slot, context_text), 20
+        return _status_span(styles, "statusline_muted", f"{used_str} ctx"), 20
     if name == "usage":
         total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
-        return (styles.fg("statusline_muted", f"{total / 1000.0:.1f}k total"), 60) if total > 0 else None
+        return (_status_span(styles, "statusline_muted", f"{total / 1000.0:.1f}k total"), 60) if total > 0 else None
     if name == "theme":
-        return styles.fg("statusline_accent", f"thm:{styles.theme_name}"), 70
+        return _status_span(styles, "statusline_accent", f"thm:{styles.theme_name}"), 70
     if name == "style":
-        return styles.fg("statusline_muted", f"ui:{snap.chrome.style}"), 80
+        return _status_span(styles, "statusline_muted", f"ui:{snap.chrome.style}"), 80
     if name == "revision":
-        return (styles.fg("statusline_muted", snap.catalog_revision[:8]), 85) if snap.catalog_revision else None
+        return (_status_span(styles, "statusline_muted", snap.catalog_revision[:8]), 85) if snap.catalog_revision else None
     key = name.removeprefix("plugin:")
     if key in plugin_views:
         rendered = _plugin_segment_text(plugin_views[key], styles, max_width=max(8, width // 3))
@@ -145,13 +153,13 @@ def _shrink_elastic_segment(
     """Try elastically compacting a segment before dropping it on narrow terminals."""
     model = snap.upgrade.model if snap.upgrade is not None else None
     if name == "workspace" and workspace_full and room >= 8 and visible_width(rendered) > room:
-        return styles.fg("statusline_muted", crop_row_right(workspace_full, room))
+        return _status_span(styles, "statusline_muted", crop_row_right(workspace_full, room))
     if name == "model" and model is not None:
         full_text = model_segment(model)
         if "/" in full_text:
             short_model = full_text.split("/", 1)[1]
             if visible_width(short_model) < visible_width(full_text):
-                return styles.fg("statusline", short_model)
+                return _status_span(styles, "statusline", short_model)
     if name == "context" and snap.latest_input_tokens is not None:
         compact_ctx = f"{snap.latest_input_tokens // 1000}k" if snap.latest_input_tokens >= 1000 else f"{snap.latest_input_tokens}"
         window = model.context_window if model is not None else None
@@ -159,7 +167,7 @@ def _shrink_elastic_segment(
         if window is not None and window > 0:
             ratio = snap.latest_input_tokens / window
             slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
-        candidate = styles.fg(slot, compact_ctx)
+        candidate = _status_span(styles, slot, compact_ctx)
         if visible_width(candidate) < visible_width(rendered):
             return candidate
     return None
@@ -174,7 +182,7 @@ def _fit_segments(
     snap: StatuslineSnapshot,
     styles: Styles,
 ) -> str:
-    sep = styles.fg("statusline_muted", separator)
+    sep = _status_span(styles, "statusline_muted", separator)
     sep_w = visible_width(separator)
 
     def join_text(entries: Sequence[tuple[str, str, int]]) -> str:
@@ -183,38 +191,44 @@ def _fit_segments(
     active = list(items)
     joined = join_text(active)
     if visible_width(joined) <= width:
-        return joined
-
-    compacted: set[str] = set()
-    while visible_width(join_text(active)) > width:
-        highest = max(active, key=lambda entry: entry[2])
-        target: tuple[str, str, int] | None = None
-        if highest[0] in ("workspace", "context", "model") and highest[0] not in compacted:
-            target = highest
-        elif highest[2] < 20 and "context" not in compacted and any(entry[0] == "context" for entry in active):
-            target = next(entry for entry in active if entry[0] == "context")
-        elif len(active) <= 2 and highest[2] <= 10 and "model" not in compacted and any(entry[0] == "model" for entry in active):
-            target = next(entry for entry in active if entry[0] == "model")
-        if target is not None:
-            seg_name = target[0]
-            other_w = sum(visible_width(item[1]) for item in active if item[0] != seg_name) + sep_w * max(0, len(active) - 1)
-            room = width - other_w
-            smaller = _shrink_elastic_segment(
-                seg_name,
-                target[1],
-                snap=snap,
-                styles=styles,
-                workspace_full=workspace_full,
-                room=room,
-            )
-            compacted.add(seg_name)
-            if smaller is not None and visible_width(smaller) < visible_width(target[1]):
-                active = [(n, smaller if n == seg_name else r, p) for n, r, p in active]
-                continue
-        if len(active) <= 1:
-            break
-        active.remove(highest)
-    return clamp_row(join_text(active), width)
+        fitted = joined
+    else:
+        compacted: set[str] = set()
+        while visible_width(join_text(active)) > width:
+            highest = max(active, key=lambda entry: entry[2])
+            target: tuple[str, str, int] | None = None
+            if highest[0] in ("workspace", "context", "model") and highest[0] not in compacted:
+                target = highest
+            elif highest[2] < 20 and "context" not in compacted and any(entry[0] == "context" for entry in active):
+                target = next(entry for entry in active if entry[0] == "context")
+            elif len(active) <= 2 and highest[2] <= 10 and "model" not in compacted and any(entry[0] == "model" for entry in active):
+                target = next(entry for entry in active if entry[0] == "model")
+            if target is not None:
+                seg_name = target[0]
+                other_w = sum(visible_width(item[1]) for item in active if item[0] != seg_name) + sep_w * max(0, len(active) - 1)
+                room = width - other_w
+                smaller = _shrink_elastic_segment(
+                    seg_name,
+                    target[1],
+                    snap=snap,
+                    styles=styles,
+                    workspace_full=workspace_full,
+                    room=room,
+                )
+                compacted.add(seg_name)
+                if smaller is not None and visible_width(smaller) < visible_width(target[1]):
+                    active = [(n, smaller if n == seg_name else r, p) for n, r, p in active]
+                    continue
+            if len(active) <= 1:
+                break
+            active.remove(highest)
+        fitted = clamp_row(join_text(active), width)
+    if styles.surfaces == "tinted":
+        bg = styles.surface_bg("panel")
+        pad_w = max(0, width - visible_width(fitted))
+        if bg is not None and pad_w > 0:
+            fitted = f"{fitted}{styles.render('statusline', ' ' * pad_w, background=bg)}"
+    return fitted
 
 
 def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Styles) -> str:
@@ -226,8 +240,15 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
     workspace = short_workspace(snap.upgrade.workspace, local=local) if snap.upgrade is not None and snap.upgrade.workspace else ""
 
     statusline_views = {f"{view.owner}.{view.name}": view for view in snap.live_views if view.placement == "statusline"}
-    # Keep classic default identical to footer_row unless customized or plugin statusline views exist.
-    if snap.chrome.style == "classic" and not snap.custom_configured and not statusline_views:
+    # Keep transparent native classic clean without bright_black chrome or opaque bg slabs;
+    # named palettes and surface-tinted classic use rich segment styling directly.
+    if (
+        snap.chrome.style == "classic"
+        and styles.theme_name == "native"
+        and styles.surfaces == "transparent"
+        and not snap.custom_configured
+        and not statusline_views
+    ):
         context_segment: str | None = None
         if snap.latest_input_tokens is not None:
             used_str = f"{snap.latest_input_tokens / 1000.0:.1f}k"

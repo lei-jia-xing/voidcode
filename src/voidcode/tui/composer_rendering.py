@@ -54,14 +54,15 @@ class ComposerRendering:
     def _input_row(self: Composer, gutter: str, content: str, layout_width: int, width: int) -> str:
         frame = _FRAMES[self._style]
         vertical = self._styles.symbol("boxRound.vertical")
+        rail_glyph = self._styles.symbol("rail") or vertical
         content = pad_visible_row(content, layout_width)
         parts = []
         if frame.sides or frame.sidebar:
             parts.append(self._styles.fg("border", vertical))
         elif frame.rail:
-            parts.append(self._styles.fg("accent", vertical))
+            parts.append(self._styles.fg("accent", rail_glyph) + " ")
         if gutter:
-            parts.append(self._styles.fg("border", gutter))
+            parts.append(self._styles.fg("accent" if (frame.rail or not frame.sides) else "border", gutter))
         if frame.sidebar:
             parts.append(self._styles.fg("border", vertical))
         parts.append(content)
@@ -87,6 +88,7 @@ class ComposerRendering:
         frame = _FRAMES[self._style]
         width = self.status_width()
         vertical = self._styles.symbol("boxRound.vertical")
+        rail_glyph = self._styles.symbol("rail") or vertical
         row = clamp_row(status, width)
         if frame.status_dock == "band":
             row = pad_visible_row(row, width)
@@ -94,6 +96,8 @@ class ComposerRendering:
             return clamp_row(row, self._width)
         if frame.sides:
             row = self._styles.fg("border", vertical) + row + self._styles.fg("border", vertical)
+        elif frame.rail:
+            row = self._styles.fg("accent", rail_glyph) + " " + self._styles.fg("dim", row)
         elif frame.sidebar:
             row = self._styles.fg("border", vertical) + row
         return clamp_row(row, self._width)
@@ -103,7 +107,13 @@ class ComposerRendering:
         status_row = self._status_row(status)
         padded = self._padding == "normal"
         vertical = self._styles.symbol("boxRound.vertical")
-        padding_row = self._styles.fg("border", vertical + " " * max(0, self._width - 2) + vertical) if frame.sides else ""
+        rail_glyph = self._styles.symbol("rail") or vertical
+        if frame.sides:
+            padding_row = self._styles.fg("border", vertical + " " * max(0, self._width - 2) + vertical)
+        elif frame.rail:
+            padding_row = self._styles.fg("accent", rail_glyph)
+        else:
+            padding_row = ""
         output: list[str] = []
         if frame.top_rule:
             output.append(self._horizontal_rule(corners=frame.sides, overlay=border_status))
@@ -135,13 +145,13 @@ class ComposerRendering:
             output.append(self._horizontal_rule())
         if self._cursor_position is not None:
             row, column = self._cursor_position
-            inset = int(frame.sides or frame.sidebar or frame.rail) + int(frame.sidebar)
+            inset = int(frame.sides or frame.sidebar) + int(frame.sidebar) + int(frame.rail) * 2
             self._cursor_position = row + input_start, min(self._width - 1, column + inset)
         return [clamp_row(row, self._width) for row in output]
 
     def _input_rows(self: Composer, status: str, border_status: str = "") -> list[str]:
         frame = _FRAMES[self._style]
-        inset = int(frame.sides) * 2 + int(frame.sidebar) * 2 + int(frame.rail)
+        inset = int(frame.sides) * 2 + int(frame.sidebar) * 2 + int(frame.rail) * 2
         width = max(1, self._width - inset)
         gutter = self._prompt_gutter()
         gutter_width = min(visible_width(gutter), max(0, width - 2))
@@ -200,16 +210,32 @@ class ComposerRendering:
         return self._input_rows(status, border_status)
 
     def completion_rows(self: Composer, *, max_rows: int = 6) -> Sequence[str]:
-        """Popup rows above the composer (chrome only, never committed)."""
+        """Aligned borderless popup rows above the composer (chrome only, never committed)."""
+        if not self._completion:
+            return []
         rows: list[str] = []
         start = max(0, self._completion_index - max(1, max_rows) + 1)
-        for index in range(start, min(len(self._completion), start + max(1, max_rows))):
-            candidate = self._completion[index]
-            description = self.completion_descriptions.get(candidate, "")
-            group = " ›" if candidate in self.completion_groups else ""
-            label = escape_terminal_controls(candidate + group + (f" — {description}" if description else ""))
+        end = min(len(self._completion), start + max(1, max_rows))
+        visible = self._completion[start:end]
+        labels = [escape_terminal_controls(candidate + (" ›" if candidate in self.completion_groups else "")) for candidate in visible]
+        col_width = min(max(12, self._width // 2), max((visible_width(label) for label in labels), default=12))
+        rail_glyph = self._styles.symbol("rail") or "▎"
+        cursor_glyph = self._styles.symbol("nav.cursor") or "❯"
+        use_bg = self._styles.surfaces == "tinted"
+        for offset, candidate in enumerate(visible):
+            index = start + offset
+            label = labels[offset]
+            description = escape_terminal_controls(self.completion_descriptions.get(candidate, ""))
+            gap = " " * max(2, col_width - visible_width(label) + 2) if description and self._width >= 36 else ("  " if description else "")
             if index == self._completion_index:
-                rows.append(self._styles.render("selection", f"{self._styles.symbol('nav.cursor')} {label}", bold=True))
+                prefix = self._styles.fg("accent", rail_glyph) + " " + self._styles.render("accent", cursor_glyph, bold=True) + " "
+                if use_bg:
+                    body = self._styles.render("selection", f"{label}{gap}{description}" if description else label, bold=True)
+                else:
+                    body = self._styles.render("accent", label, bold=True) + (self._styles.fg("muted", gap + description) if description else "")
+                rows.append(prefix + body)
             else:
-                rows.append(self._styles.fg("text", f"  {label}"))
+                prefix = "    "
+                body = self._styles.fg("text", label) + (self._styles.fg("dim", gap + description) if description else "")
+                rows.append(prefix + body)
         return [clamp_row(row, self._width) for row in rows]

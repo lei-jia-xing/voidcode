@@ -209,7 +209,7 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.until("Edit Goal")
         terminal.send(b"\x1b")
         # Wait for the composer redraw, not just the erasure of an overlay row.
-        composer_row = "\n" + "─" * 20
+        composer_row = "▎ ❯"
         terminal.until_screen(lambda screen: composer_row in screen.visible() and "Edit Goal" not in screen.visible(), "composer after edit")
 
         terminal.send(b"/goal\r")
@@ -245,7 +245,8 @@ def test_prefix_feedback_and_safe_shell_path_completion_in_real_terminal(tmp_pat
 
         terminal.send(b"!cat shell")
         terminal.send(b"\t")
-        terminal.until("❯ shell completion.txt — file")
+        terminal.until("▎ ❯ shell completion.txt")
+        assert any("shell completion.txt" in line and "file" in line for line in terminal.screen.visible().splitlines())
         assert "FILE-COMPLETION-OK" not in terminal.screen.visible()
         terminal.send(b"\t")
         terminal.until_screen(

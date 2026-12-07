@@ -23,7 +23,7 @@ from voidcode.sdk.ui import (
 )
 
 if TYPE_CHECKING:
-    from voidcode.config import CustomThemeConfig, HighlightRuleConfig, TuiConfig
+    from voidcode.config import CustomThemeConfig, HighlightRuleConfig, TuiConfig, TuiSurfacesMode
 
 __all__ = [
     "BUILTIN_THEME_NAMES",
@@ -567,19 +567,75 @@ def _merge_inheritance(name: str, catalog: Mapping[str, ThemeSpec]) -> tuple[The
     return chain[0].background, palette, highlights
 
 
+def _hex_rgb(color: str) -> tuple[int, int, int] | None:
+    if not color.startswith("#") or len(color) != 7:
+        return None
+    try:
+        return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+    except ValueError:
+        return None
+
+
+def _blend_hex(base: str, overlay: str, *, weight: float) -> str | None:
+    base_rgb = _hex_rgb(base)
+    over_rgb = _hex_rgb(overlay)
+    if base_rgb is None or over_rgb is None:
+        return None
+    r = round(base_rgb[0] * (1.0 - weight) + over_rgb[0] * weight)
+    g = round(base_rgb[1] * (1.0 - weight) + over_rgb[1] * weight)
+    b = round(base_rgb[2] * (1.0 - weight) + over_rgb[2] * weight)
+    return f"#{min(255, max(0, r)):02x}{min(255, max(0, g)):02x}{min(255, max(0, b)):02x}"
+
+
+def subtle_diff_backgrounds(theme: ResolvedTheme) -> tuple[str | None, str | None]:
+    """Return subtle (added_bg, removed_bg) for truecolor themes when surface tinting is enabled."""
+    surface = theme.palette.get("surface")
+    if surface is None:
+        return None, None
+    weight = 0.14 if theme.background == "dark" else 0.12
+    added_fg = theme.get("diff_added").fg
+    removed_fg = theme.get("diff_removed").fg
+    added_bg = _blend_hex(surface, added_fg, weight=weight) if added_fg is not None else None
+    removed_bg = _blend_hex(surface, removed_fg, weight=weight) if removed_fg is not None else None
+    return added_bg, removed_bg
+
+
 def resolve_theme(
     name: str,
     *,
     tui_config: TuiConfig | None = None,
     themes_dir: Path | None = None,
+    surfaces: TuiSurfacesMode = "transparent",
 ) -> ResolvedTheme:
     """Resolve theme inheritance, user overrides, ``$palette`` refs, and ``link`` chains."""
     catalog = discover_themes(tui_config, themes_dir=themes_dir)
     background, palette, raw_rules = _merge_inheritance(name, catalog)
+    explicit_highlights = set(tui_config.highlights) if tui_config is not None else set()
     if tui_config is not None:
         palette.update(tui_config.palette)
         for group, rule in tui_config.highlights.items():
             raw_rules[group] = _spec_from_rule(rule)
+
+    if surfaces != "tinted":
+        # Keep transparent terminal chrome clean in transparent/outputs modes unless explicitly overridden.
+        for bar_group in ("statusline", "statusline_accent", "statusline_muted"):
+            if bar_group not in explicit_highlights and bar_group in raw_rules:
+                bar_rule = raw_rules[bar_group]
+                if bar_rule.link is None and bar_rule.bg is not None:
+                    raw_rules[bar_group] = HighlightSpec(
+                        fg=bar_rule.fg,
+                        bg=None,
+                        bold=bar_rule.bold,
+                        italic=bar_rule.italic,
+                        underline=bar_rule.underline,
+                        dim=bar_rule.dim,
+                        strike=bar_rule.strike,
+                        reverse=bar_rule.reverse,
+                    )
+        if "statusline_mode" not in explicit_highlights and "statusline_mode" in raw_rules:
+            mode_rule = raw_rules["statusline_mode"]
+            if mode_rule.link is None and mode_rule.bg == "$accent":
+                raw_rules["statusline_mode"] = HighlightSpec(fg="$accent", bg=None, bold=True)
 
     resolved: dict[str, ResolvedHighlight] = {}
     resolving: list[str] = []

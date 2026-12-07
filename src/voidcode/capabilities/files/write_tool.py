@@ -310,9 +310,10 @@ class WriteTool(PydanticTool[_WriteArgs]):
             additions=additions,
             deletions=deletions,
         )
+        presentation = "" if diff_text is not None else f"Wrote {len(content_bytes)} bytes to {display_path}"
         return ToolSuccess(
             self.definition.name,
-            output=TextOutput(output_text),
+            output=TextOutput(output_text, presentation=presentation),
             body=body,
             changes=(make_file_change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash),),
         )

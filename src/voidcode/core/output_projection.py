@@ -108,6 +108,7 @@ class ResultProjector:
             text = projection.get("text", "")
             output = TextOutput(
                 text if isinstance(text, str) else "",
+                presentation=output.presentation,
                 bounds=replace(output.bounds, reference=reference, partial=output.bounds.partial or clipped),
             )
         elif isinstance(output, CompositeOutput):

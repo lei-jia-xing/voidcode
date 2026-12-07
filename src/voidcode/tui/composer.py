@@ -122,7 +122,7 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
     def status_width(self) -> int:
         """Width reserved for the single app-owned statusline row."""
         frame = _FRAMES[self._style]
-        inset = 2 if frame.sides or frame.status_dock == "band" else 1 if frame.sidebar else 0
+        inset = 2 if (frame.sides or frame.status_dock == "band" or frame.rail) else 1 if frame.sidebar else 0
         return max(1, self._width - inset)
 
     def input_height(self, terminal_height: int, *, status_visible: bool = True) -> int:

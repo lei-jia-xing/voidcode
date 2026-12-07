@@ -5,9 +5,9 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from rich.markdown import Markdown
+from rich.markdown import Heading, Markdown
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
@@ -39,9 +39,26 @@ from voidcode.sdk.views import (
     TableViewData,
 )
 
-from .formatting import tone_prefix, tone_slot
+from .formatting import pad_visible_row, tone_prefix, tone_slot
 from .styles import Styles, render_icon, resolve_component
-from .term import escape_terminal_controls, render_lines, visible_width
+from .term import clamp_row, escape_terminal_controls, render_lines, visible_width
+
+
+class _LeftHeading(Heading):
+    """Left-aligned editorial markdown heading (no awkward H1 centering)."""
+
+    LEVEL_ALIGN = {
+        "h1": "left",
+        "h2": "left",
+        "h3": "left",
+        "h4": "left",
+        "h5": "left",
+        "h6": "left",
+    }
+
+
+class _EditorialMarkdown(Markdown):
+    elements = {**Markdown.elements, "heading_open": _LeftHeading}
 
 
 def _styles_arg(styles: Styles | None) -> Styles:
@@ -72,55 +89,127 @@ def render_assistant_markdown(text: str, width: int, styles: Styles | None = Non
 
 
 def render_user_message(text: str, width: int, styles: Styles | None = None) -> list[str]:
-    """User text verbatim (newlines/code/HTML-like syntax intact); no role label."""
+    """User prompt anchored by a slim left accent rail (optional tint when surfaces=tinted)."""
     resolved = _styles_arg(styles)
+    if width <= 0:
+        return []
     clean = escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True)
-    return render_lines(
-        Text(clean, style=resolved.style("user", bold=True)),
-        width,
+    surface_bg = resolved.surface_bg("user")
+    rail_glyph = resolved.symbol("rail") or "▎"
+    rail = resolved.render("accent", rail_glyph, background=surface_bg)
+    rail_prefix = f"{rail} " if width >= 3 else rail
+    inner_w = max(1, width - visible_width(rail_prefix))
+    lines = render_lines(
+        Text(clean, style=resolved.style("user", background=surface_bg, bold=True)),
+        inner_w,
         theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )
+    rows: list[str] = []
+    for line in lines:
+        inner = pad_visible_row(line, inner_w) if surface_bg is not None else line
+        rows.append(clamp_row(f"{rail_prefix}{inner}", width))
+    return rows
 
 
 def render_thinking(text: str, width: int, styles: Styles | None = None, *, collapsed: bool = True) -> list[str]:
-    """Reasoning trace as compact summary by default, or full muted italic text."""
+    """Reasoning trace as subtle single-line summary by default, or rail-guided muted italic prose."""
     resolved = _styles_arg(styles)
     clean = escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True)
+    glyph = resolved.symbol("thought.glyph") or "◇"
     if collapsed:
         first_line = clean.strip().splitlines()[0] if clean.strip() else ""
         if len(first_line) > 60:
             first_line = first_line[:57] + "…"
-        summary = f"Thought ({len(clean)} chars) · {first_line}" if first_line else f"Thought ({len(clean)} chars)"
-        return [resolved.fg("dim", summary)]
-    return render_lines(
+        summary = f"{glyph} Thought ({len(clean)} chars) · {first_line}" if first_line else f"{glyph} Thought ({len(clean)} chars)"
+        return [clamp_row(resolved.render("thinking", summary), width)]
+    rail_glyph = resolved.symbol("rail") or "▎"
+    prefix = f"{resolved.fg('dim', rail_glyph)} " if width >= 3 else ""
+    inner_w = max(1, width - visible_width(prefix))
+    lines = render_lines(
         Text(clean, style=resolved.style("thinking")),
-        width,
+        inner_w,
         theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )
+    return [clamp_row(f"{prefix}{line}", width) for line in lines]
+
+
+def _format_scalar_arg(value: object) -> tuple[str, bool]:
+    if value is None:
+        return "null", False
+    if isinstance(value, bool):
+        return ("true" if value else "false"), False
+    if isinstance(value, (int, float)):
+        return str(value), False
+    if isinstance(value, str):
+        if "\n" in value or "\r" in value or len(value) > 72:
+            return f"…({len(value)} chars)", True
+        clean = escape_terminal_controls(value)
+        if len(clean) > 40 and not any(ch.isspace() for ch in clean) and "/" not in clean:
+            return f"{clean[:8]}…", False
+        if not clean or any(ch.isspace() for ch in clean):
+            return f'"{clean}"', False
+        return clean, False
+    if isinstance(value, (list, tuple)):
+        return f"[{len(value)} items]", True
+    if isinstance(value, Mapping):
+        return f"{{{len(value)} keys}}", True
+    return escape_terminal_controls(str(value)[:32]), True
+
+
+def _format_compact_args(arguments: object) -> tuple[str, bool]:
+    """Minimalist key=value formatting for arbitrary tool arguments (zero tool-name guessing)."""
+    wire = json_wire_value(arguments)
+    if isinstance(wire, Mapping):
+        if not wire:
+            return "", False
+        tokens: list[str] = []
+        shortened = False
+        for key, value in wire.items():
+            clean_key = escape_terminal_controls(str(key))
+            rendered_val, was_clipped = _format_scalar_arg(value)
+            shortened = shortened or was_clipped
+            tokens.append(f"{clean_key}={rendered_val}")
+        return "  ".join(tokens), shortened
+    dumped = json.dumps(wire, ensure_ascii=False, default=str)
+    if dumped in ("{}", "[]", "null", ""):
+        return "", False
+    return escape_terminal_controls(dumped), len(dumped) > 72
 
 
 def render_tool_call(name: str, arguments: object, width: int, styles: Styles | None = None, icon: Icon | None = None) -> list[str]:
-    """Compact tool intent with a bounded argument preview; history keeps full data."""
+    """Minimalist tool call header with inline compact args; huge inputs keep bounded preview + /show hint."""
     resolved = _styles_arg(styles)
-    pretty = json.dumps(json_wire_value(arguments), ensure_ascii=False, default=str)
     glyph = render_icon(icon)
+    clean_name = escape_terminal_controls(name)
+    inline_args, shortened = _format_compact_args(arguments)
+
+    if inline_args and not shortened:
+        single_line = Text.assemble(
+            ((f"{glyph} " if glyph else ""), resolved.style("tool_icon")),
+            (clean_name, resolved.style("tool", bold=True)),
+            (f"  {inline_args}", resolved.style("dim")),
+        )
+        single_rows = render_lines(single_line, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+        if len(single_rows) == 1:
+            return single_rows
+
     header = Text.assemble(
         ((f"{glyph} " if glyph else ""), resolved.style("tool_icon")),
-        (escape_terminal_controls(name), resolved.style("tool", bold=True)),
+        (clean_name, resolved.style("tool", bold=True)),
     )
     rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
-    if pretty and pretty != "{}":
+    if inline_args:
         preview = render_lines(
-            Text(escape_terminal_controls(pretty), style=resolved.style("dim")),
+            Text(f"  {inline_args}", style=resolved.style("dim")),
             width,
             theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
         rows.extend(preview[:2])
-        if len(preview) > 2:
-            rows.append(resolved.fg("dim", '… arguments shortened · /show {"events":true}'))
+        if shortened or len(preview) > 2:
+            rows.append(clamp_row(resolved.fg("dim", '… shortened · /show {"events":true}'), width))
     return rows
 
 
@@ -212,7 +301,7 @@ def _content_part_has_reference(part: ContentPart) -> bool:
 
 _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 #: Bound the gutter for hostile hunk headers: valid diffs never need more.
-_MAX_DIFF_LINE_DIGITS = 6
+_MAX_DIFF_LINE_DIGITS = 5
 
 
 def _diff_line_layout(diff_lines: Sequence[str]) -> list[tuple[str, str]]:
@@ -307,15 +396,33 @@ def _append_unified_diff(
     *,
     styles: Styles,
     context_style: Style,
+    gutter_prefix: bool = False,
 ) -> None:
     """Append hunk/line-numbered diff rows with word-level emphasis on paired changes."""
     layout = _diff_line_layout(diff_lines)
-    removed_base = styles.style("diff_removed")
-    added_base = styles.style("diff_added")
-    removed_emph = styles.style("diff_removed", bold=True, underline=True)
-    added_emph = styles.style("diff_added", bold=True, underline=True)
+    added_bg = styles.surface_bg("diff_added")
+    removed_bg = styles.surface_bg("diff_removed")
+    removed_base = styles.style("diff_removed", background=removed_bg)
+    added_base = styles.style("diff_added", background=added_bg)
+    removed_emph = styles.style("diff_removed", background=removed_bg, bold=True, underline=True)
+    added_emph = styles.style("diff_added", background=added_bg, bold=True, underline=True)
     lineno_style = styles.style("diff_lineno")
     hunk_style = styles.style("diff_hunk")
+    rail_glyph = styles.symbol("rail") or "▎"
+    guide_glyph = styles.symbol("boxRound.vertical") or "│"
+    guide_style = styles.style("border", dim=True)
+    add_rail_style = styles.style("diff_added", background=added_bg, bold=True)
+    rem_rail_style = styles.style("diff_removed", background=removed_bg, bold=True)
+
+    def _emit_prefix(kind: str) -> None:
+        if not gutter_prefix:
+            return
+        if kind == "added":
+            target.append(f"{rail_glyph} ", style=add_rail_style)
+        elif kind == "removed":
+            target.append(f"{rail_glyph} ", style=rem_rail_style)
+        else:
+            target.append(f"{guide_glyph} ", style=guide_style)
 
     idx = 0
     total = len(diff_lines)
@@ -355,6 +462,7 @@ def _append_unified_diff(
                         new_hi.clear()
                     rem_gutter = layout[idx + offset][0]
                     target.append("\n")
+                    _emit_prefix("removed")
                     if rem_gutter:
                         target.append(rem_gutter, style=lineno_style)
                     _append_word_diff_line(
@@ -369,6 +477,7 @@ def _append_unified_diff(
                 for offset, (new_toks, new_hi) in enumerate(paired_added_tokens):
                     add_gutter = layout[add_start + offset][0]
                     target.append("\n")
+                    _emit_prefix("added")
                     if add_gutter:
                         target.append(add_gutter, style=lineno_style)
                     _append_word_diff_line(
@@ -383,6 +492,7 @@ def _append_unified_diff(
                 continue
 
         target.append("\n")
+        _emit_prefix(kind)
         if gutter:
             target.append(gutter, style=lineno_style)
         clean = escape_terminal_controls(line)
@@ -398,14 +508,13 @@ def _append_unified_diff(
 
 
 def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list[str] | None:
-    """Single-file edit semantics as a diff card, or None without complete shape.
+    """Single-file edit semantics as a distinct diff card, or None without complete shape.
 
     Shape dispatch only (path/diff/additions/deletions with strict types): no
-    tool-name guessing, no plugin imports. Hunk styling reuses the DiffViewData
-    slots; complete structured data stays on the existing result_reference and
-    artifact entries, never a second full-text copy. Incomplete shapes return
-    None so output-only rendering is preserved; diff text is escaped so
-    scrollback stays readable.
+    tool-name guessing, no plugin imports. Visual styling highlights +/- counts,
+    omits redundant ---/+++ file headers already named on the card header, and
+    anchors each row with a thin guide/change rail so diffs read cleanly apart
+    from the tool invocation header above them.
     """
     if body is None:
         return None
@@ -422,9 +531,33 @@ def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list
         return None
     if type(deletions) is not int or deletions < 0:
         return None
+
+    clean_path = escape_terminal_controls(path)
+    rail_glyph = styles.symbol("rail") or "▎"
+    rule_glyph = styles.symbol("divider") or "─"
+    surface_bg = styles.surface_bg("panel")
+
     card = Text()
-    card.append(f"Diff: {escape_terminal_controls(path)} (+{additions} -{deletions})", style=styles.style("text", bold=True))
-    _append_unified_diff(card, diff_text.splitlines(), styles=styles, context_style=styles.style("diff_context"))
+    card.append(f"{rail_glyph} ", style=styles.style("accent", background=surface_bg, bold=True))
+    card.append("Diff: ", style=styles.style("accent", background=surface_bg, bold=True))
+    card.append(clean_path, style=styles.style("text", background=surface_bg, bold=True))
+    card.append(" (", style=styles.style("dim", background=surface_bg))
+    card.append(f"+{additions}", style=styles.style("diff_added", background=surface_bg, bold=True))
+    card.append(" ", style=styles.style("dim", background=surface_bg))
+    card.append(f"-{deletions}", style=styles.style("diff_removed", background=surface_bg, bold=True))
+    card.append(")", style=styles.style("dim", background=surface_bg))
+    rule_room = max(0, width - visible_width(card.plain) - 2)
+    if rule_room >= 3:
+        card.append(f"  {rule_glyph * rule_room}", style=styles.style("border", dim=True))
+
+    filtered_lines = [line for line in diff_text.splitlines() if not line.startswith(("--- ", "+++ "))]
+    _append_unified_diff(
+        card,
+        filtered_lines,
+        styles=styles,
+        context_style=styles.style("diff_context"),
+        gutter_prefix=True,
+    )
     return render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
 
 
@@ -435,7 +568,7 @@ def render_tool_result(
     *,
     interrupted: bool = False,
 ) -> list[str]:
-    """Preserve selected inline output; immutable source paging is a separate action."""
+    """Preserve selected inline output; explicit empty ``presentation`` stays quiet on success."""
     resolved = _styles_arg(styles)
     failed = interrupted or isinstance(result, ToolFailure)
     rows: list[str] = []
@@ -443,10 +576,12 @@ def render_tool_result(
     bodies: list[str] = []
     suffix = ""
     artifact_available = result.result_reference is not None
+    quiet_success = not failed and not isinstance(output, CompositeOutput) and output.presentation == ""
     if isinstance(output, TextOutput):
-        bodies.append(output.presentation if output.presentation else output.text)
+        bodies.append(output.presentation if output.presentation is not None else output.text)
     elif isinstance(output, AttachmentOutput):
-        bodies.append(f"[{output.mime}]")
+        if not quiet_success:
+            bodies.append(f"[{output.mime}]")
     elif isinstance(output, EmptyOutput):
         bodies.append(output.presentation or "")
     elif isinstance(output, CompositeOutput):
@@ -455,6 +590,9 @@ def render_tool_result(
             artifact_available = artifact_available or _content_part_has_reference(part)
     else:
         raise ValueError(f"unsupported tool output: {type(output).__name__}")
+    if quiet_success:
+        diff_rows = _render_diff_body(result.body, width, resolved)
+        return diff_rows or []
     bounds = output.bounds
     flags = [name for name, value in (("truncated", bounds.truncated), ("partial", bounds.partial)) if value]
     artifact_available = artifact_available or bounds.reference is not None
@@ -487,8 +625,9 @@ def render_tool_result(
             )
         )
     elif body:
+        panel_bg = resolved.surface_bg("panel")
         preview = render_lines(
-            Text(escape_terminal_controls(body, preserve_newlines=True, preserve_tabs=True), style=resolved.style("dim")),
+            Text(escape_terminal_controls(body, preserve_newlines=True, preserve_tabs=True), style=resolved.style("dim", background=panel_bg)),
             width,
             theme=resolved.rich_theme(),
             color_system=resolved.color_system,
@@ -506,14 +645,14 @@ def render_tool_result(
 
 
 def render_markdown(data: MarkdownViewData, width: int, styles: Styles | None = None) -> list[str]:
-    """Render plugin markdown.
+    """Render plugin markdown with left-aligned headings and optional surface tinting.
 
     Control bytes are escaped first, so plugin text cannot emit terminal
     commands; rich's Markdown then owns headings, lists, tables and code.
     """
     resolved = _styles_arg(styles)
     content = escape_terminal_controls(data.content, preserve_newlines=True, preserve_tabs=True)
-    document = Markdown(content)
+    document = _EditorialMarkdown(content)
     # rich names ``code_theme`` str but hands it straight to ``Syntax(theme=...)``,
     # which takes a SyntaxTheme: set it post-construction instead of lying in the call.
     document.__dict__["code_theme"] = resolved.syntax_theme()

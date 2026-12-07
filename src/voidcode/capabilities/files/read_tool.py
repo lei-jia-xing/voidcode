@@ -8,7 +8,7 @@ import json
 import mimetypes
 from collections.abc import Iterator
 from concurrent.futures import CancelledError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import DEFAULT_BUFFER_SIZE
 from pathlib import Path
 from typing import BinaryIO, ClassVar, NoReturn, final
@@ -25,6 +25,7 @@ from voidcode.sdk.tools import (
     RASTER_IMAGE_MIMES,
     AttachmentOutput,
     ConfirmedStop,
+    EmptyOutput,
     OpaqueToolBody,
     OutputBounds,
     PydanticTool,
@@ -791,7 +792,10 @@ def _render_file(
 
 
 def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | ReadHashBody | OpaqueToolBody]:
-    return ToolSuccess("read", output=outcome.output, body=outcome.body, coverage=outcome.coverage)
+    output = outcome.output
+    if isinstance(output, (TextOutput, EmptyOutput)):
+        output = replace(output, presentation="")
+    return ToolSuccess("read", output=output, body=outcome.body, coverage=outcome.coverage)
 
 
 @final

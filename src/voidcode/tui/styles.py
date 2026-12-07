@@ -21,7 +21,7 @@ from rich.theme import Theme as RichTheme
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.ui import ComponentStyle, HighlightGroup
 
-from .themes import HIGHLIGHT_GROUPS, ResolvedHighlight, ResolvedTheme
+from .themes import HIGHLIGHT_GROUPS, ResolvedHighlight, ResolvedTheme, subtle_diff_backgrounds
 
 __all__ = [
     "SPINNER_FRAMES",
@@ -60,6 +60,9 @@ def color_system_name(system: ColorSystem | None) -> ColorSystemName | None:
 SYMBOLS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "nav.cursor": "❯",
+        "rail": "▎",
+        "tool.glyph": "⬡",
+        "thought.glyph": "◇",
         "boxRound.topLeft": "╭",
         "boxRound.topRight": "╮",
         "boxRound.bottomLeft": "╰",
@@ -227,8 +230,8 @@ def _build_markdown_theme(theme: ResolvedTheme) -> RichTheme:
             "markdown.hr": style_for("border", theme=theme),
             "markdown.h1": style_for("heading", bold=True, theme=theme),
             "markdown.h1.border": style_for("border", theme=theme),
-            "markdown.h2": style_for("heading", underline=True, theme=theme),
-            "markdown.h3": style_for("heading", bold=True, theme=theme),
+            "markdown.h2": style_for("heading", bold=True, theme=theme),
+            "markdown.h3": style_for("title", bold=True, theme=theme),
             "markdown.h4": style_for("heading", italic=True, theme=theme),
             "markdown.h5": style_for("muted", italic=True, theme=theme),
             "markdown.h6": style_for("muted", dim=True, theme=theme),
@@ -255,9 +258,10 @@ def markdown_theme() -> RichTheme:
 class _ThemeSyntaxTheme(SyntaxTheme):
     """``rich.syntax.SyntaxTheme`` backed by a resolved theme's syntax groups."""
 
-    __slots__ = ("_styles",)
+    __slots__ = ("_background", "_styles")
 
-    def __init__(self, theme: ResolvedTheme) -> None:
+    def __init__(self, theme: ResolvedTheme, *, background: str | None = None) -> None:
+        self._background = background
         self._styles = {
             "default": style_for("text", theme=theme),
             "comment": style_for("syntax_comment", theme=theme),
@@ -297,8 +301,8 @@ class _ThemeSyntaxTheme(SyntaxTheme):
         return self._styles["default"]
 
     def get_background_style(self) -> Style:
-        """No background: rows carry their own styling."""
-        return Style()
+        """Keep transparent terminals clean unless tinted surface shading is enabled."""
+        return Style() if self._background is None else Style(bgcolor=Color.parse(self._background))
 
 
 _SYNTAX_THEME = _ThemeSyntaxTheme(_DEFAULT_THEME)
@@ -315,31 +319,54 @@ class Styles:
     ``None`` color system strips every SGR code (``NO_COLOR`` / non-tty path).
     """
 
-    __slots__ = ("_glyphs", "_rich_theme", "_syntax_theme", "color_system", "theme")
+    __slots__ = ("_diff_added_bg", "_diff_removed_bg", "_glyphs", "_rich_theme", "_surfaces", "_syntax_theme", "color_system", "theme")
 
     def __init__(
         self,
         color_system: ColorSystem | None = ColorSystem.TRUECOLOR,
         theme: ResolvedTheme | None = None,
         glyphs: Mapping[str, str] | None = None,
+        *,
+        surfaces: Literal["transparent", "outputs", "tinted"] = "transparent",
     ) -> None:
         self.color_system = color_system
         self.theme = _DEFAULT_THEME if theme is None else theme
+        self._surfaces: Literal["transparent", "outputs", "tinted"] = surfaces
         self._glyphs: Mapping[str, str] = SYMBOLS if glyphs is None else MappingProxyType({**SYMBOLS, **glyphs})
         self._rich_theme = _MARKDOWN_THEME if self.theme is _DEFAULT_THEME else _build_markdown_theme(self.theme)
-        self._syntax_theme: SyntaxTheme = _SYNTAX_THEME if self.theme is _DEFAULT_THEME else _ThemeSyntaxTheme(self.theme)
+        code_surface = self.theme.palette.get("surface") if surfaces in ("outputs", "tinted") else None
+        self._syntax_theme: SyntaxTheme = (
+            _SYNTAX_THEME if (self.theme is _DEFAULT_THEME and code_surface is None) else _ThemeSyntaxTheme(self.theme, background=code_surface)
+        )
+        self._diff_added_bg, self._diff_removed_bg = subtle_diff_backgrounds(self.theme) if surfaces in ("outputs", "tinted") else (None, None)
+
+    @property
+    def surfaces(self) -> Literal["transparent", "outputs", "tinted"]:
+        return self._surfaces
 
     @property
     def theme_name(self) -> str:
         return self.theme.name
 
+    def surface_bg(self, kind: Literal["panel", "user", "code", "diff_added", "diff_removed"] = "panel") -> str | None:
+        """Optional surface background hex/color for transparent vs output-only vs full-tinted modes."""
+        if self._surfaces == "transparent":
+            return None
+        if kind == "diff_added":
+            return self._diff_added_bg
+        if kind == "diff_removed":
+            return self._diff_removed_bg
+        if self._surfaces == "outputs":
+            return self.theme.palette.get("surface") if kind == "code" else None
+        return self.theme.palette.get("surface")
+
     def with_theme(self, theme: ResolvedTheme) -> Styles:
-        """Return a handle sharing color depth and glyphs with a new theme."""
-        return Styles(self.color_system, theme=theme, glyphs=self._glyphs)
+        """Return a handle sharing color depth, surfaces mode, and glyphs with a new theme."""
+        return Styles(self.color_system, theme=theme, glyphs=self._glyphs, surfaces=self._surfaces)
 
     def with_glyphs(self, glyphs: Mapping[str, str]) -> Styles:
-        """Return a handle sharing color depth and theme with updated glyphs."""
-        return Styles(self.color_system, theme=self.theme, glyphs=glyphs)
+        """Return a handle sharing color depth, surfaces mode, and theme with updated glyphs."""
+        return Styles(self.color_system, theme=self.theme, glyphs=glyphs, surfaces=self._surfaces)
 
     def symbol(self, key: str) -> str:
         """Resolve a semantic glyph for the active style preset."""

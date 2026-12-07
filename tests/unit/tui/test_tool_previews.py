@@ -8,9 +8,9 @@ from voidcode.tui.views import render_tool_call, render_tool_result
 
 def test_arguments_have_a_bounded_preview_with_history_access() -> None:
     rows = render_tool_call("write", {"path": "a.py", "content": "content " * 100}, 40, Styles(None))
-    assert len(rows) == 4
-    assert '"path": "a.py"' in "\n".join(rows)
-    assert "arguments shortened" in rows[-1]
+    assert len(rows) <= 3
+    assert "path=a.py" in "\n".join(rows)
+    assert "shortened" in rows[-1]
     assert '/show {"events":true}' in rows[-1]
 
 

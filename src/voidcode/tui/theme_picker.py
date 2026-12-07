@@ -144,7 +144,7 @@ class InteractiveThemePicker:
         styles: Styles | None = None,
         *,
         max_rows: int = 22,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = styles if styles is not None else Styles()
         filtered = self.filtered_entries

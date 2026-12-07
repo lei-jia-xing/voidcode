@@ -65,9 +65,10 @@ Optional. Read by the terminal client only (embedded: the workspace file; remote
 | Field | Type | Description |
 |---|---|---|
 | `theme` | string | Color theme (`native` default, `void`, `tokyonight`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox`, `nord`, `mono`, workspace `[tui.themes.<name>]`, or `$XDG_CONFIG_HOME/voidcode/themes/*.toml`). `--theme` overrides. |
-| `style` | string | Chrome preset: `classic` (default), `boxed`, `minimal`, `zen`, `rail`, or `dense`. Controls composer frame, gutter, overlay box style, glyphs, and default statusline. `--style` overrides. |
-| `border` | string | Optional explicit composer border override: `lines`, `box`, `borderless`, `rail`, `rule`, `band`, `pi`, or `field` (`--no-border` forces `borderless`). |
+| `style` | string | Chrome preset: `classic` (default borderless rail), `boxed`, `minimal`, `zen`, `rail`, or `dense`. Controls composer frame, gutter, overlay frame style, glyphs, and default statusline. `--style` overrides. |
+| `border` | string | Optional explicit composer border override: `rail` (default), `lines`, `box`, `borderless`, `rule`, `band`, `pi`, or `field` (`--no-border` forces `borderless`). |
 | `footer` | string | `full`, `compact`, or `off` (preset sets the default; `--footer` overrides). |
+| `surfaces` | string | `transparent` (default, keeps terminal transparency clean with zero background color blocks), `outputs` (keeps chrome/overlays transparent while adding subtle shading only to Diff cards and code blocks), or `tinted` (optional subtle surface shading across statusline, overlays, user prompts, diffs, and code blocks). |
 | `show_session` | boolean | Default `false`. `true` adds the short session id to the full footer. `--show-session` forces true. |
 | `banner` | table or `false` | Empty-session welcome artwork and palette; `false` disables it. Default: a Unicode V in blue-violet/cyan. |
 | `statusline` | table | Declarative statusline: `segments` (`mode`, `workspace`, `session`, `model`, `effort`, `context`, `usage`, `theme`, `style`, `revision`, or `<owner>.<view>`) and `separator`. |

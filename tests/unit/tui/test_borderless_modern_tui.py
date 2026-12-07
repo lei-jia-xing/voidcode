@@ -1,0 +1,266 @@
+"""Modern borderless classic preset, optional transparent vs tinted surfaces, and minimalist tool rendering."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+
+from rich import box as rich_box
+from rich.color import ColorSystem
+from rich.text import Text
+
+from voidcode.config import parse_config
+from voidcode.plugins.files import create_plugin as create_files_plugin
+from voidcode.sdk import ui
+from voidcode.sdk.client import ClientCapabilities, HealthModel, HealthStatus
+from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.services import ArtifactReference
+from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.views import DiffViewData, MarkdownViewData
+from voidcode.tui.chrome import resolve_chrome
+from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
+from voidcode.tui.styles import Styles
+from voidcode.tui.themes import resolve_theme
+from voidcode.tui.ui_layout import render_ui_node
+from voidcode.tui.view_overlays import frame_overlay_panel
+from voidcode.tui.view_renderers import (
+    render_diff,
+    render_markdown,
+    render_tool_call,
+    render_tool_result,
+    render_user_message,
+)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(rows: list[str] | str) -> str:
+    joined = rows if isinstance(rows, str) else "\n".join(rows)
+    return _ANSI_RE.sub("", joined)
+
+
+def _has_bg_sgr(rows: list[str] | str) -> bool:
+    joined = rows if isinstance(rows, str) else "\n".join(rows)
+    text = Text.from_ansi(joined)
+    return any(span.style is not None and not isinstance(span.style, str) and span.style.bgcolor is not None for span in text.spans)
+
+
+class _StubClient:
+    capabilities = ClientCapabilities()
+
+
+class _StubServices:
+    def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
+        raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        return ArtifactReference(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw), media_type=media_type)
+
+    def spill_artifact_stream(self, chunks: Any, *, media_type: str = "application/octet-stream") -> ArtifactReference:
+        return self.spill_artifact(b"".join(chunks), media_type=media_type)
+
+
+def _services() -> Any:
+    return _StubServices()
+
+
+def _ctx(workspace: Path) -> ToolContext:
+    return ToolContext(
+        workspace=workspace,
+        session_id="s-tui",
+        run_id="r-1",
+        invocation_id="inv-1",
+        revision_id="rev-1",
+        actor="model",
+    )
+
+
+def test_classic_preset_is_borderless_rail_by_default() -> None:
+    cfg = parse_config({})
+    assert cfg.tui.style == "classic"
+    assert cfg.tui.border == "rail"
+    assert cfg.tui.surfaces == "transparent"
+
+    chrome = resolve_chrome(cfg.tui)
+    assert chrome.border == "rail"
+    assert chrome.composer_style == "rail"
+    assert chrome.gutter == "prompt"
+    assert chrome.panel_box == "borderless"
+    assert chrome.rich_box is None
+
+    # Explicit boxed preset retains traditional rounded boxes.
+    boxed = resolve_chrome(parse_config({"tui": {"style": "boxed"}}).tui)
+    assert boxed.panel_box == "rounded"
+    assert boxed.rich_box is rich_box.ROUNDED
+
+
+def test_transparent_surfaces_avoid_bg_blocks_while_tinted_opts_in() -> None:
+    transparent_theme = resolve_theme("tokyonight", themes_dir=Path("/nonexistent"), surfaces="transparent")
+    tinted_theme = resolve_theme("tokyonight", themes_dir=Path("/nonexistent"), surfaces="tinted")
+    transparent = Styles(ColorSystem.TRUECOLOR, theme=transparent_theme, surfaces="transparent")
+    tinted = Styles(ColorSystem.TRUECOLOR, theme=tinted_theme, surfaces="tinted")
+
+    snap_cfg = resolve_chrome(parse_config({"tui": {"theme": "tokyonight"}}).tui)
+    health = HealthStatus(
+        status="ok",
+        stage="serving",
+        pid=1,
+        workspace="/srv/project",
+        revision_id="rev-1",
+        launch_protocol=1,
+        core_version="test",
+        generation=1,
+        active_upgrade=None,
+        model=HealthModel(
+            raw="openai/gpt-5",
+            provider="openai",
+            model="gpt-5",
+            reasoning_effort="high",
+            reasoning_levels=("low", "high"),
+            context_window=200000,
+        ),
+    )
+    status_snap = StatuslineSnapshot(
+        chrome=snap_cfg,
+        upgrade=health,
+        client=_StubClient(),  # type: ignore[arg-type]
+        session_id="s-1",
+        show_session=False,
+        catalog_revision="rev-1",
+        latest_input_tokens=5000,
+        cumulative_input_tokens=5000,
+        cumulative_output_tokens=1000,
+        run_active=False,
+        gate_open=False,
+        shell_input=False,
+        live_views=(),
+        custom_configured=False,
+    )
+
+    assert not _has_bg_sgr(render_statusline_row(status_snap, width=100, styles=transparent))
+    assert _has_bg_sgr(render_statusline_row(status_snap, width=100, styles=tinted))
+
+    assert not _has_bg_sgr(render_user_message("hello", 60, transparent))
+    assert _has_bg_sgr(render_user_message("hello", 60, tinted))
+
+    assert not _has_bg_sgr(frame_overlay_panel(Text("body"), title="Panel", width=40, styles=transparent, panel_box=None))
+    assert _has_bg_sgr(frame_overlay_panel(Text("body"), title="Panel", width=40, styles=tinted, panel_box=None))
+
+    diff_data = DiffViewData(before="a = 1\n", after="a = 2\n", path="a.py")
+    assert not _has_bg_sgr(render_diff(diff_data, 60, transparent))
+    assert _has_bg_sgr(render_diff(diff_data, 60, tinted))
+
+    code_md = MarkdownViewData(content="```python\nx = 1\n```")
+    assert not _has_bg_sgr(render_markdown(code_md, 60, transparent))
+    assert _has_bg_sgr(render_markdown(code_md, 60, tinted))
+
+    # surfaces = "outputs" keeps statusline/user/overlays transparent while shading diffs and code blocks.
+    outputs_theme = resolve_theme("tokyonight", themes_dir=Path("/nonexistent"), surfaces="outputs")
+    outputs_only = Styles(ColorSystem.TRUECOLOR, theme=outputs_theme, surfaces="outputs")
+    assert not _has_bg_sgr(render_statusline_row(status_snap, width=100, styles=outputs_only))
+    assert not _has_bg_sgr(render_user_message("hello", 60, outputs_only))
+    assert not _has_bg_sgr(frame_overlay_panel(Text("body"), title="Panel", width=40, styles=outputs_only, panel_box=None))
+    assert _has_bg_sgr(render_diff(diff_data, 60, outputs_only))
+    assert _has_bg_sgr(render_markdown(code_md, 60, outputs_only))
+
+
+def test_borderless_overlays_and_panels_have_no_box_borders_and_left_aligned_h1() -> None:
+    styles = Styles(ColorSystem.STANDARD)
+    overlay_rows = frame_overlay_panel(Text("item 1\nitem 2"), title="Options", width=40, styles=styles, panel_box=None)
+    overlay_text = _plain(overlay_rows)
+    assert not any(ch in overlay_text for ch in "╭╮╰╯┌┐└┘")
+    assert "▎ Options" in _plain(overlay_rows[0])
+
+    panel_node = ui.panel(ui.text("hello"), title="Section", subtitle="meta")
+    panel_rows = render_ui_node(panel_node, 40, styles, panel_box=None)
+    panel_text = _plain(panel_rows)
+    assert not any(ch in panel_text for ch in "╭╮╰╯┌┐└┘")
+    assert "Section" in panel_rows[0]
+
+    md_rows = render_markdown(MarkdownViewData(content="# Title\n\nBody"), 50, styles)
+    assert _plain(md_rows[0]).startswith("Title")
+
+
+def test_read_tool_has_zero_tui_result_rows_on_success_and_visible_errors(tmp_path: Path) -> None:
+    plugin = create_files_plugin({})
+    tools: dict[str, Any] = {tool.definition.name: tool for tool in plugin.tools}
+    services = _services()
+
+    sample = tmp_path / "sample.py"
+    sample.write_text("alpha = 1\nbeta = 2\n", encoding="utf-8")
+
+    read_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "sample.py"}), context=_ctx(tmp_path), services=services)
+    assert isinstance(read_res, ToolSuccess)
+    assert "alpha = 1" in read_res.output.text
+    assert render_tool_result(read_res, 80, Styles(None)) == []
+
+    hash_res = tools["read"].invoke(
+        ToolCall(tool_name="read", arguments={"path": "sample.py", "hash_only": True}),
+        context=_ctx(tmp_path),
+        services=services,
+    )
+    assert isinstance(hash_res, ToolSuccess)
+    assert "SHA-256" in hash_res.output.text
+    assert render_tool_result(hash_res, 80, Styles(None)) == []
+
+    blob = tmp_path / "data.bin"
+    blob.write_bytes(b"\x00\x01\x02\x03")
+    bin_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "data.bin"}), context=_ctx(tmp_path), services=services)
+    assert isinstance(bin_res, ToolSuccess)
+    assert render_tool_result(bin_res, 80, Styles(None)) == []
+
+    fail_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "missing.py"}), context=_ctx(tmp_path), services=services)
+    assert isinstance(fail_res, ToolFailure)
+    assert any("missing.py" in row for row in render_tool_result(fail_res, 80, Styles(None)))
+
+
+def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> None:
+    plugin = create_files_plugin({})
+    tools: dict[str, Any] = {tool.definition.name: tool for tool in plugin.tools}
+    services = _services()
+
+    (tmp_path / "a.py").write_text("hello = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("hello = 2\n", encoding="utf-8")
+
+    call_rows = render_tool_call("read", {"path": "a.py", "offset": 1, "limit": 50}, 80, Styles(None))
+    assert len(call_rows) == 1
+    assert "path=a.py" in call_rows[0] and "limit=50" in call_rows[0]
+    assert "{" not in call_rows[0]
+
+    glob_res = tools["glob"].invoke(ToolCall(tool_name="glob", arguments={"pattern": "*.py"}), context=_ctx(tmp_path), services=services)
+    assert isinstance(glob_res, ToolSuccess)
+    assert "a.py" in glob_res.output.text and "b.py" in glob_res.output.text
+    assert render_tool_result(glob_res, 80, Styles(None)) == ["2 match(es)"]
+
+    grep_res = tools["grep"].invoke(ToolCall(tool_name="grep", arguments={"pattern": "hello"}), context=_ctx(tmp_path), services=services)
+    assert isinstance(grep_res, ToolSuccess)
+    assert "hello = 1" in grep_res.output.text
+    assert render_tool_result(grep_res, 80, Styles(None)) == ["2 match(es) in 2 file(s)"]
+
+    read_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "a.py"}), context=_ctx(tmp_path), services=services)
+    content_hash = read_res.body.content_hash  # type: ignore[union-attr]
+    edit_res = tools["edit"].invoke(
+        ToolCall(
+            tool_name="edit",
+            arguments={"path": "a.py", "expectedHash": content_hash, "oldString": "hello = 1", "newString": "hello = 9"},
+        ),
+        context=_ctx(tmp_path),
+        services=services,
+    )
+    assert isinstance(edit_res, ToolSuccess)
+    assert "SHA-256" in edit_res.output.text
+    edit_call_rows = render_tool_call(
+        "edit",
+        {"path": "a.py", "expectedHash": content_hash, "oldString": "hello = 1", "newString": "hello = 9"},
+        90,
+        Styles(ColorSystem.STANDARD),
+    )
+    assert len(edit_call_rows) == 1
+    assert content_hash[:8] + "…" in _plain(edit_call_rows[0])
+    assert content_hash not in _plain(edit_call_rows[0])
+
+    edit_tui = _plain(render_tool_result(edit_res, 80, Styles(ColorSystem.STANDARD)))
+    assert "▎ Diff: a.py (+1 -1)" in edit_tui
+    assert "--- a.py" not in edit_tui and "+++ a.py" not in edit_tui
+    assert "SHA-256" not in edit_tui
+    assert "Edit applied successfully" not in edit_tui

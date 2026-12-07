@@ -523,7 +523,7 @@ def _tui_prefs(args: argparse.Namespace, *, workspace: Path) -> _TuiPrefs:
     border_override: TuiBorderName | None = "borderless" if args.no_border else None
     chrome = resolve_chrome(parsed.tui, style_override=style, border_override=border_override, footer_override=args.footer)
     try:
-        resolve_theme(theme, tui_config=parsed.tui)
+        resolve_theme(theme, tui_config=parsed.tui, surfaces=parsed.tui.surfaces)
     except ValueError as exc:
         raise ValueError(f"cannot resolve TUI theme from {source / CONFIG_FILE_NAME}: {exc}") from exc
     show_session = True if args.show_session else parsed.tui.show_session

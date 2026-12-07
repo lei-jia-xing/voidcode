@@ -24,6 +24,7 @@ from voidcode.sdk.views import (
 )
 from voidcode.tui.gates import ApprovalGate
 
+from .formatting import pad_visible_row
 from .keys import Key
 from .styles import Styles, render_icon, resolve_component
 from .term import clamp_row, escape_terminal_controls, grapheme_spans, render_lines, visible_width
@@ -42,22 +43,53 @@ def frame_overlay_panel(
     title: str,
     width: int,
     styles: Styles,
-    panel_box: rich_box.Box = rich_box.ROUNDED,
+    panel_box: rich_box.Box | None = None,
     border_slot: str = "border_active",
     border_color: str | None = None,
     border_bg: str | None = None,
     max_rows: int | None = None,
 ) -> list[str]:
-    """Wrap overlay content in one consistently styled bordered Panel and clip to ``max_rows``."""
-    panel = Panel(
-        content,
-        title=Text(escape_terminal_controls(title), style=styles.style("title")),
-        box=panel_box,
-        border_style=styles.style(border_slot, color=border_color, background=border_bg),
-        expand=True,
-    )
-    rows = render_lines(panel, width, theme=styles.rich_theme(), color_system=styles.color_system)
+    """Frame overlay content as a borderless accent-rail panel (or boxed Panel when configured) and clip to ``max_rows``."""
+    if panel_box is not None:
+        panel = Panel(
+            content,
+            title=Text(escape_terminal_controls(title), style=styles.style("title")),
+            box=panel_box,
+            border_style=styles.style(border_slot, color=border_color, background=border_bg),
+            expand=True,
+        )
+        rows = render_lines(panel, width, theme=styles.rich_theme(), color_system=styles.color_system)
+        if max_rows is not None and len(rows) > max_rows:
+            rows = rows[: max_rows - 1] + [rows[-1]]
+        return rows
+
+    if width <= 0:
+        return []
+    rail_glyph = styles.symbol("rail") or "▎"
+    surface_bg = styles.surface_bg("panel")
+    rail = styles.render(border_slot, rail_glyph, color=border_color, background=surface_bg)
+    rail_prefix = f"{rail} " if width >= 3 else rail
+    inner_width = max(1, width - visible_width(rail_prefix))
+
+    clean_title = escape_terminal_controls(title)
+    title_text = Text(clean_title, style=styles.style("title", background=surface_bg, bold=True))
+    title_lines = render_lines(title_text, inner_width, theme=styles.rich_theme(), color_system=styles.color_system)
+    head_inner = title_lines[0] if title_lines else ""
+    if surface_bg is not None:
+        head_inner = pad_visible_row(head_inner, inner_width)
+
+    body_lines = render_lines(content, inner_width, theme=styles.rich_theme(), color_system=styles.color_system)
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+
+    rows = [clamp_row(f"{rail_prefix}{head_inner}", width)]
+    for line in body_lines:
+        rendered_line = pad_visible_row(line, inner_width) if surface_bg is not None else line
+        rows.append(clamp_row(f"{rail_prefix}{rendered_line}", width))
+
     if max_rows is not None and len(rows) > max_rows:
+        if max_rows <= 1:
+            return rows[:1]
         rows = rows[: max_rows - 1] + [rows[-1]]
     return rows
 
@@ -139,7 +171,7 @@ class InteractiveMarkdown:
         styles: Styles | None = None,
         *,
         max_rows: int = OVERLAY_MAX_ROWS,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         body = render_markdown(self.view, max(1, width - 4), resolved)
@@ -264,7 +296,7 @@ class InteractiveChoices:
         styles: Styles | None = None,
         *,
         max_rows: int | None = None,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
@@ -398,7 +430,7 @@ class InteractiveConfirmation:
         width: int,
         styles: Styles | None = None,
         *,
-        panel_box: rich_box.Box = rich_box.ROUNDED,
+        panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
