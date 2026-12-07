@@ -190,6 +190,7 @@ class SubscribeParams(SessionParams):
     subscription_id: str = Field(min_length=1, max_length=128)
     after_sequence: int = Field(default=0, ge=0)
     follow: bool = True
+    tail_limit: int | None = Field(default=None, ge=1)
 
 
 class UnsubscribeParams(RpcModel):

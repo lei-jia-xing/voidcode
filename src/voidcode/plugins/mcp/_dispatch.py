@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
@@ -486,7 +489,14 @@ class _DispatchMixin(_ManagerState):
             async def _call_remote(running: _RunningMcpServer = running) -> Any:
                 running.active_elicitation_bridge = elicitation_bridge
                 try:
-                    return await running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=self._request_timeout_seconds)
+                    if elicitation_bridge is None:
+                        return await running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=self._request_timeout_seconds)
+                    return await self._call_tool_with_paused_budget(
+                        running=running,
+                        tool_name=tool_name,
+                        arguments=arguments,
+                        bridge=elicitation_bridge,
+                    )
                 finally:
                     running.active_elicitation_bridge = None
 
@@ -532,6 +542,42 @@ class _DispatchMixin(_ManagerState):
             is_error=result.is_error,
             safety=descriptor.safety,
         )
+
+    async def _call_tool_with_paused_budget(
+        self,
+        *,
+        running: _RunningMcpServer,
+        tool_name: str,
+        arguments: dict[str, object],
+        bridge: ElicitationBridge,
+    ) -> Any:
+        """Enforce ``request_timeout_seconds`` across active server execution while pausing during human ``ask``."""
+        task = asyncio.create_task(running.session.call_tool(tool_name, dict(arguments), read_timeout_seconds=math.inf))
+        budget = self._request_timeout_seconds
+        last_tick = time.monotonic()
+        try:
+            while not task.done():
+                paused = bridge.has_pending_elicitation()
+                step = 0.05 if paused else min(0.05, max(0.005, budget))
+                done, _ = await asyncio.wait({task}, timeout=step)
+                if done:
+                    break
+                now = time.monotonic()
+                if not paused and not bridge.has_pending_elicitation():
+                    budget -= now - last_tick
+                last_tick = now
+                if budget <= 0:
+                    task.cancel()
+                    with suppress(BaseException):
+                        await task
+                    raise TimeoutError(f"MCP server timed out after {self._request_timeout_seconds:.1f}s. The server may be unresponsive.")
+            return await task
+        except BaseException:
+            if not task.done():
+                task.cancel()
+                with suppress(BaseException):
+                    await task
+            raise
 
     async def _read_resource_owned(
         self,

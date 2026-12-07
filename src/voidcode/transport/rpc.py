@@ -23,6 +23,7 @@ from voidcode.sdk.client import (
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
+    HeadHydration,
     RewindReceipt,
     RunResult,
     SessionRow,
@@ -45,7 +46,7 @@ from .models import (
     RPC_QUEUE_MESSAGES,
     RpcRequest,
 )
-from .projection import FOLLOW_TAIL_LIMIT, core_error_status, event_payload, safe_projection_error, session_payload
+from .projection import FOLLOW_TAIL_LIMIT, core_error_status, event_payload, resolve_head_stream_start, safe_projection_error, session_payload
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,7 @@ class SubscriptionWindow:
     sent: int
     acknowledged: int
     changed: asyncio.Event = field(default_factory=asyncio.Event)
+    hydration: HeadHydration | None = None
 
 
 class RpcConnection:
@@ -412,22 +414,36 @@ class RpcConnection:
         self.subscription_starts[params.subscription_id] = cancelled
         try:
             record = await asyncio.to_thread(self.core.session, params.session_id)
+            start_cursor, hydration = await asyncio.to_thread(
+                resolve_head_stream_start,
+                self.core,
+                params.session_id,
+                after_sequence=params.after_sequence,
+                tail_limit=params.tail_limit,
+            )
             if self.closed or cancelled.is_set():
                 raise ValueError("subscription cancelled before attachment")
         finally:
             self.subscription_starts.pop(params.subscription_id, None)
         ready = asyncio.Event()
-        self.windows[params.subscription_id] = SubscriptionWindow(params.after_sequence, params.after_sequence)
+        self.windows[params.subscription_id] = SubscriptionWindow(start_cursor, start_cursor, hydration=hydration)
         task = asyncio.create_task(self._events(params, _project_session(self.core, record), ready))
         self.subscriptions[params.subscription_id] = (task, ready)
         return {"subscription_id": params.subscription_id}
 
-    async def _events(self, params: m.SubscribeParams, session: dict[str, object], ready: asyncio.Event) -> None:
-        cursor = params.after_sequence
+    async def _events(
+        self,
+        params: m.SubscribeParams,
+        session: dict[str, object],
+        ready: asyncio.Event,
+    ) -> None:
+        window = self.windows[params.subscription_id]
+        cursor = window.sent
+        hydration = window.hydration
+        window.hydration = None
         tip = session["last_event_sequence"]
         assert isinstance(tip, int)
         first = True
-        window = self.windows[params.subscription_id]
         generation = self.core.commit_generation
         try:
             await ready.wait()
@@ -471,7 +487,10 @@ class RpcConnection:
                 if selected:
                     window.sent = selected[-1].sequence
                 if first:
-                    self._frame(params.subscription_id, {"session": session, "events": frames})
+                    head_payload: dict[str, object] = {"session": session, "events": frames}
+                    if hydration is not None:
+                        head_payload["hydration"] = hydration.as_payload()
+                    self._frame(params.subscription_id, head_payload)
                     first = False
                 else:
                     for event in frames:

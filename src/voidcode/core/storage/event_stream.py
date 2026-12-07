@@ -56,6 +56,75 @@ class _EventStreamMixin(_ConnectionStore):
         """Bounded tail read of stored events for continuous SSE streaming."""
         return self.events(session_id, after_sequence=after_sequence, limit=limit)
 
+    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
+        """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` events after ``after_sequence``."""
+        if type(tail_limit) is not int or tail_limit < 1:
+            raise ValueError("tail_limit must be a positive integer")
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            rows = self._connection.execute(
+                """
+                SELECT sequence
+                FROM session_events
+                WHERE session_id = ? AND sequence > ?
+                ORDER BY sequence DESC
+                LIMIT ?
+                """,
+                (session_id, after_sequence, tail_limit),
+            ).fetchall()
+            if len(rows) < tail_limit:
+                return after_sequence, 0
+            cutoff_sequence = int(rows[-1][0])
+            count_row = self._connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM session_events
+                WHERE session_id = ? AND sequence > ? AND sequence < ?
+                """,
+                (session_id, after_sequence, cutoff_sequence),
+            ).fetchone()
+            skipped = int(count_row[0]) if count_row is not None else 0
+            return (cutoff_sequence - 1 if skipped > 0 else after_sequence), skipped
+
+    def recent_user_prompts(self, session_id: str, *, until_sequence: int, limit: int = 100) -> tuple[str, ...]:
+        """Return up to ``limit`` newest non-empty user prompts at or before ``until_sequence`` in chronological order."""
+        if until_sequence <= 0 or limit < 1:
+            return ()
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            rows = self._connection.execute(
+                """
+                SELECT json_extract(payload_json, '$.content')
+                FROM session_events
+                WHERE session_id = ? AND event_type = ? AND sequence <= ?
+                ORDER BY sequence DESC
+                LIMIT ?
+                """,
+                (session_id, EventType.USER_MESSAGE, until_sequence, limit),
+            ).fetchall()
+            return tuple(str(row[0]).strip() for row in reversed(rows) if isinstance(row[0], str) and row[0].strip())
+
+    def latest_model_turn_before(self, session_id: str, *, until_sequence: int) -> StoredEvent | None:
+        """Return the newest committed ``MODEL_TURN`` event at or before ``until_sequence``."""
+        if until_sequence <= 0:
+            return None
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            row = self._connection.execute(
+                """
+                SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
+                FROM session_events
+                WHERE session_id = ? AND event_type = ? AND sequence <= ?
+                ORDER BY sequence DESC
+                LIMIT 1
+                """,
+                (session_id, EventType.MODEL_TURN, until_sequence),
+            ).fetchone()
+            return None if row is None else _decode_event(row)
+
     def latest_event(self, session_id: str, event_type: str, run_id: str | None = None) -> StoredEvent | None:
         """Newest event of one type (optionally one run), or None when absent."""
         with self._lock:

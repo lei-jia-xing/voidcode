@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import queue
 import threading
 from collections.abc import Callable
 
-from voidcode.sdk.client import CoreClientError, ErrorFrame, EventFrame, HeadFrame, RestartFrame, SessionClient, StreamCancellation
+from voidcode.sdk.client import (
+    DEFAULT_HEAD_TAIL_LIMIT,
+    CoreClientError,
+    ErrorFrame,
+    EventFrame,
+    HeadFrame,
+    RestartFrame,
+    SessionClient,
+    StreamCancellation,
+)
 
 from .events import (
     AbortToken,
@@ -45,6 +55,7 @@ class SessionFollower:
         cursors: dict[str, int],
         on_reconnect: Callable[[], None],
         work: WorkGroup,
+        tail_limit: int | None = DEFAULT_HEAD_TAIL_LIMIT,
     ) -> None:
         self._client = client
         self._queue = queue
@@ -52,6 +63,12 @@ class SessionFollower:
         self._cursors = cursors
         self._on_reconnect = on_reconnect
         self._work = work
+        self._tail_limit = tail_limit
+        events_stream = getattr(client, "events_stream", None)
+        try:
+            self._supports_tail_limit = callable(events_stream) and "tail_limit" in inspect.signature(events_stream).parameters
+        except TypeError, ValueError:
+            self._supports_tail_limit = False
         self._epoch = 0
         self._interaction_token = AbortToken()
         self._live_token = AbortToken()
@@ -130,9 +147,12 @@ class SessionFollower:
                     self._on_reconnect()
                 first_connection = False
                 try:
-                    async with contextlib.aclosing(
-                        self._client.events_stream(session_id, after_sequence=after_seq, follow=True, cancel=cancel)
-                    ) as stream:
+                    stream = (
+                        self._client.events_stream(session_id, after_sequence=after_seq, follow=True, cancel=cancel, tail_limit=self._tail_limit)
+                        if self._supports_tail_limit and self._tail_limit is not None
+                        else self._client.events_stream(session_id, after_sequence=after_seq, follow=True, cancel=cancel)
+                    )
+                    async with contextlib.aclosing(stream) as stream:
                         async for frame in stream:
                             if self._stop_event.is_set() or epoch != self._epoch:
                                 return

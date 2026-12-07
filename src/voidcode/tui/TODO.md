@@ -140,6 +140,8 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - 为 `clipboard_image.py` 补充 Windows PowerShell 剪贴板图像读取与 macOS `osascript` PNG 读取兜底（保留“纯文本不误作路径”边界）。
 - [x] **`/rewind [turn|last]` 对话衍生分叉回退与输入预填。**
   - Core 在保持原会话 `session_events` 严格 append-only 不可变（不改 Schema v7 与触发器）前提下提供 `rewind_points` / `rewind_session`（`fork_session_prefix` 复制有效前缀及匹配的 `observer_receipts` / `window_projections` 并写入 `core.session_rewound` 溯源事件）；TUI 提供 `/rewind [turn|last]` 交互选择器与直达跳转，切换至派生会话并自动预填原 prompt 与图片附件；文件级快照回滚按需作为 Phase 2 官方插件叠加。
-- [ ] **产品形态待定项（后续决策：排版细节与长会话快速恢复）。**
+- [x] **长会话尾部窗口重放与用量水合。**
+  - `SessionFollower` 默认以 `DEFAULT_HEAD_TAIL_LIMIT = 200` 发起初始订阅，`SqliteStore` 经由 `tail_window`、`recent_user_prompts`、`latest_model_turn_before` 仅重放尾部事件，并通过 `HeadFrame.hydration`（`HeadHydration`）水合被省略前缀的 `SessionUsageReport`（累计 Token/Cost）、最新上下文 Token / Decode `tok/s`、Composer 输入历史与“已省略早期事件”滚动区提示；`after_sequence > 0` 断线重连与切换回会话保持无损事件与完整累计用量，RPC 端同步推进 `SubscriptionWindow` 避免流控窗口卡死。
+- [ ] **产品形态待定项（后续决策：排版细节与扩展文件回滚）。**
   - `shell_exec`/`eval`/`read` 多连续输出卡的视觉微调（退出码/耗时微标、连续 `read` 分组节奏等）。
-  - 长会话开启/切会话分页恢复优化（仅重放可视尾部窗口并从 `SessionUsageReport` 水合页脚用量，降低万级事件冷启动延迟）。
+  - 按需扩展工作区文件快照回滚插件（`/rewind` Phase 2 文件级撤销边界）。

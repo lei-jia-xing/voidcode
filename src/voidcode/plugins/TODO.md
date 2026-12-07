@@ -78,3 +78,8 @@
 - [x] **外部集成增强（按产品主轴优先级安排）。**
   - `[x]` `mcp`：为 `remote-http` 增加引用环境变量的 `bearer_token_env` / `headers` (`${ENV_VAR}`) 鉴权（密钥不进持久化状态/事件/digest）；通过 `ElicitationBridge` 与泛化 `CompositionDraft` 将 `elicitation/create` 映射到 Core `ask` 挂起契约（unattended/nested/`ask` 禁用时自动 decline）。
   - `[x]` `hooks`：新增 `pre_tool_rules` / `post_tool_rules`，支持按工具 glob、工作区相对路径 glob（含 `**`）与参数 glob 规则组配置精细 matcher。
+
+- [x] **`plugins/mcp`: Decouple `request_timeout_seconds` from interactive `elicitation` wait time.**
+  - `ElicitationBridge.has_pending_elicitation()` and `_call_tool_with_paused_budget()` pass `read_timeout_seconds=math.inf` into MCP SDK `call_tool(...)` and pause `request_timeout_seconds` decay while a human `ask` approval (`elicitation/create`) is pending.
+- [ ] **Phase 2 extension: Optional workspace file snapshot undo plugin for `/rewind`.**
+  - Add file-level working-tree checkpoint/restore alongside the existing append-only conversation fork `/rewind` when product direction selects file-level rollback boundaries.

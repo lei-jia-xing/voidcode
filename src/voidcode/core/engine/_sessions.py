@@ -25,7 +25,7 @@ from ...sdk.client import (
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
-from ...sdk.trace import SessionTraceReport
+from ...sdk.trace import SessionTraceReport, compute_output_tps
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
@@ -373,6 +373,37 @@ class CoreSessions(CoreLifecycle):
         self.session(session_id)
         return self.store.events_after(session_id, after_sequence=after_sequence, limit=limit)
 
+    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
+        """Return ``(start_after_sequence, skipped_events)`` covering at most ``tail_limit`` newest events."""
+        self.ensure_open()
+        self.session(session_id)
+        return self.store.tail_window(session_id, after_sequence=after_sequence, tail_limit=tail_limit)
+
+    def recent_user_prompts(self, session_id: str, *, until_sequence: int, limit: int = 100) -> tuple[str, ...]:
+        """Return recent non-empty user prompts at or before ``until_sequence``."""
+        self.ensure_open()
+        self.session(session_id)
+        return self.store.recent_user_prompts(session_id, until_sequence=until_sequence, limit=limit)
+
+    def latest_model_turn_metrics(self, session_id: str, *, until_sequence: int) -> tuple[int | None, float | None]:
+        """Return ``(input_tokens, output_tps)`` for the newest ``MODEL_TURN`` at or before ``until_sequence``."""
+        self.ensure_open()
+        self.session(session_id)
+        row = self.store.latest_model_turn_before(session_id, until_sequence=until_sequence)
+        if row is None:
+            return None, None
+        raw_result = row.payload.get("result")
+        usage = raw_result.get("usage") if isinstance(raw_result, Mapping) else None
+        raw_in = usage.get("input_tokens") if isinstance(usage, Mapping) else None
+        raw_out = usage.get("output_tokens") if isinstance(usage, Mapping) else None
+        input_tokens = raw_in if type(raw_in) is int and raw_in >= 0 else None
+        output_tokens = raw_out if type(raw_out) is int and raw_out >= 0 else None
+        raw_elapsed = row.payload.get("elapsed_ms")
+        raw_ttft = row.payload.get("ttft_ms")
+        elapsed_ms = raw_elapsed if type(raw_elapsed) is int and raw_elapsed >= 0 else None
+        ttft_ms = raw_ttft if type(raw_ttft) is int and raw_ttft >= 0 else None
+        return input_tokens, compute_output_tps(output_tokens, elapsed_ms=elapsed_ms, ttft_ms=ttft_ms)
+
     def transcript_page(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
         """One bounded transcript page; advance to next_sequence while has_more, even when empty."""
         self.ensure_open()
@@ -407,6 +438,12 @@ class CoreSessions(CoreLifecycle):
     ) -> SessionUsageReport:
         resolved = self.session(session_id) if session is None else session
         return self._usage.report(resolved, since_sequence=since_sequence, until_sequence=until_sequence)
+
+    def prefix_usage(self, session_id: str, *, through_sequence: int) -> SessionUsageReport:
+        """Compute cumulative usage for completion/query events at or before ``through_sequence``."""
+        self.ensure_open()
+        session = self.session(session_id)
+        return self._usage.committed_prefix_report(session, through_sequence=through_sequence)
 
     def get_session_usage(
         self,

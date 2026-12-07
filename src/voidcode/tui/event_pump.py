@@ -271,7 +271,10 @@ def _report_stream_event_error(app: CoreTuiApp, event: StreamEvent, rows: list[s
 
 
 def _handle_stream_head(app: CoreTuiApp, frame: StreamHeadEvent, rows: list[str]) -> None:
-    if frame.frame.events:
+    hydration = frame.frame.hydration
+    if hydration is not None:
+        app._apply_head_hydration(hydration, visible_count=len(frame.frame.events), rows=rows)
+    if frame.frame.events or (hydration is not None and hydration.skipped_events > 0):
         app._welcomed_sessions.add(app.session_id)
     for event in frame.frame.events:
         try:

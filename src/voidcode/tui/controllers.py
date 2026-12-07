@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from voidcode.sdk import ui
 from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.services import SessionUsageReport
 from voidcode.sdk.tools import ToolResult
 from voidcode.sdk.trace import compute_output_tps
 from voidcode.sdk.transcript import TranscriptTool
@@ -77,6 +78,31 @@ class StreamController:
         if output_tokens is not None:
             self._state.cumulative_output_tokens += output_tokens
         self._accumulate_cost(cost_usd)
+
+    def hydrate_prefix_usage(
+        self,
+        report: SessionUsageReport | None,
+        *,
+        latest_input_tokens: int | None = None,
+        latest_output_tps: float | None = None,
+    ) -> None:
+        """Hydrate cumulative and latest-turn gauges cleanly from pre-tail core usage totals."""
+        if report is not None:
+            self._state.cumulative_input_tokens = report.input_tokens or 0
+            self._state.cumulative_output_tokens = report.output_tokens or 0
+            if report.total_cost_usd is not None:
+                self._state.cumulative_cost_usd = report.total_cost_usd
+                self._state.has_unknown_cost = False
+            elif report.turn_count > 0:
+                self._state.cumulative_cost_usd = None
+                self._state.has_unknown_cost = True
+            else:
+                self._state.cumulative_cost_usd = None
+                self._state.has_unknown_cost = False
+        if latest_input_tokens is not None:
+            self._state.latest_input_tokens = latest_input_tokens
+        if latest_output_tps is not None:
+            self._state.latest_output_tps = latest_output_tps
 
     def record_tool_artifact(self, target: TranscriptTool | ToolResult) -> None:
         if isinstance(target, TranscriptTool):

@@ -463,7 +463,13 @@ class CoreRpcClient(SessionClient):
         return decode_context_history(self._call("session.context", {"session_id": session_id, "limit": limit}))
 
     async def events_stream(
-        self, session_id: str, after_sequence: int = 0, *, follow: bool = True, cancel: StreamCancellation | None = None
+        self,
+        session_id: str,
+        after_sequence: int = 0,
+        *,
+        follow: bool = True,
+        cancel: StreamCancellation | None = None,
+        tail_limit: int | None = None,
     ) -> AsyncGenerator[SessionFrame]:
         identity = uuid4().hex
         sink: queue.Queue[Any] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
@@ -478,16 +484,15 @@ class CoreRpcClient(SessionClient):
             with self._lock:
                 self._streams[identity] = sink
             subscribed = True
-            await asyncio.to_thread(
-                self._call,
-                "session.subscribe",
-                {
-                    "subscription_id": identity,
-                    "session_id": session_id,
-                    "after_sequence": after_sequence,
-                    "follow": follow,
-                },
-            )
+            subscribe_params: dict[str, object] = {
+                "subscription_id": identity,
+                "session_id": session_id,
+                "after_sequence": after_sequence,
+                "follow": follow,
+            }
+            if tail_limit is not None:
+                subscribe_params["tail_limit"] = tail_limit
+            await asyncio.to_thread(self._call, "session.subscribe", subscribe_params)
             while True:
                 try:
                     frame = await asyncio.to_thread(sink.get, True, 0.2)
@@ -498,8 +503,11 @@ class CoreRpcClient(SessionClient):
                 if isinstance(frame, Exception):
                     raise frame
                 yield frame
+                default_head_cursor = (
+                    frame.hydration.through_sequence if isinstance(frame, HeadFrame) and frame.hydration is not None else after_sequence
+                )
                 cursor = (
-                    max((event.sequence for event in frame.events), default=after_sequence)
+                    max((event.sequence for event in frame.events), default=default_head_cursor)
                     if isinstance(frame, HeadFrame)
                     else (frame.event.sequence if isinstance(frame, EventFrame) else None)
                 )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server
@@ -67,7 +68,15 @@ def _configure_workspace(
     server_script: Path,
     llm_port: int,
     ask_enabled: bool = True,
+    request_timeout_seconds: float | None = None,
 ) -> None:
+    mcp_cfg: dict[str, object] = {
+        "servers": {
+            "demo": {"transport": "stdio", "command": [sys.executable, str(server_script)]},
+        },
+    }
+    if request_timeout_seconds is not None:
+        mcp_cfg["request_timeout_seconds"] = request_timeout_seconds
     cfg = {
         "schema_version": 1,
         "model": {"model": "endpoint/test-model"},
@@ -79,11 +88,7 @@ def _configure_workspace(
             "ask": {"enabled": ask_enabled},
             "mcp": {
                 "enabled": True,
-                "config": {
-                    "servers": {
-                        "demo": {"transport": "stdio", "command": [sys.executable, str(server_script)]},
-                    },
-                },
+                "config": mcp_cfg,
             },
         },
     }
@@ -211,3 +216,44 @@ def test_mcp_elicitation_declines_without_parking_when_unattended_or_ask_disable
             assert res2.status == "completed", res2
             assert not any(ev.event_type == EventType.ASK_REQUESTED for ev in core2.store.events("s-no-ask"))
             assert any("aborted:worker:decline" in item for item in _completed_tool_texts(core2, "s-no-ask"))
+
+
+def test_mcp_elicitation_pauses_request_timeout_while_awaiting_human_ask(tmp_path: Path) -> None:
+    server_script = tmp_path / "elicit_server.py"
+    _write_elicit_server(server_script)
+    ws = tmp_path / "ws_timeout"
+    ws.mkdir()
+    with loopback_server(
+        [
+            _tool_turn("c-disc", "mcp_discover", {}),
+            _tool_turn("c-dep", "mcp__demo__deploy", {"service": "slow-human"}),
+            _final_turn("slow human succeeded"),
+        ]
+    ) as llm:
+        # MCP call timeout (2.0s): human waits 2.5s before answering ask, yet MCP call must not time out.
+        _configure_workspace(ws, server_script=server_script, llm_port=llm.server_port, request_timeout_seconds=2.0)
+        with open_core(ws, state_dir=tmp_path / "state_timeout") as core:
+            core.create_session("s-slow-human")
+            parked = core.run("deploy slow-human", session_id="s-slow-human")
+            assert parked.status == "waiting"
+
+            def _ask_req_id() -> str | None:
+                reqs = [ev for ev in core.store.events("s-slow-human") if ev.event_type == EventType.ASK_REQUESTED]
+                return None if not reqs else str(reqs[-1].payload["request"]["request_id"])
+
+            wait_for(lambda: _ask_req_id() is not None, what="ASK_REQUESTED for slow-human test")
+            req_id = _ask_req_id()
+            assert req_id is not None
+            time.sleep(2.5)
+            core.answer_ask(
+                "s-slow-human",
+                req_id,
+                {"env": "staging", "replicas": 2, "approve": True},
+                expected_revision=core.revision_id,
+            )
+            wait_for(lambda: core.session("s-slow-human").status == "completed", what="slow-human session completion")
+            events = core.store.events("s-slow-human")
+            assert any("deployed:slow-human:staging:2:True" in item for item in _completed_tool_texts(core, "s-slow-human"))
+            assert any(
+                ev.event_type == EventType.MODEL_TURN and ev.payload.get("result", {}).get("output") == "slow human succeeded" for ev in events
+            )

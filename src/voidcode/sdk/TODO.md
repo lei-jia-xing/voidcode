@@ -32,3 +32,7 @@
 - [x] **收紧持状态插件校验与 `compaction` 统计暴露契约。**
   - `[x]` 梳理持状态内置插件（`eval`、`mcp`、`plan`）对 `prepare_deactivate` 的必需契约并对齐实现。
   - `[x]` 补齐 `WindowSegment.cache_scope`（静态系统前缀 vs 动态尾部上下文）及 `compaction` 预裁剪/机械压缩节省与分片占用结构的类型化视图/查询结果形状（`capabilities/context_queries.py`、`compaction.context` `UiViewData`），供 `/context` 等前端直接消费。
+
+- [x] **Split `sdk/client.py` & add `HeadHydration` stream tail-window contract.**
+  - Split `src/voidcode/sdk/client.py` into internal `src/voidcode/sdk/_client_models.py` (wire/DTO schemas & ingress validators) and `src/voidcode/sdk/client.py` (`SessionClient`, `HeadFrame`, `HeadHydration`, frames, capability gates) while preserving 100% public re-exports and SDK layer purity (`tests/unit/sdk/test_sdk_direction.py`).
+  - Added `DEFAULT_HEAD_TAIL_LIMIT = 200`, `HeadHydration` / `HeadHydrationWire`, `HeadFrame.hydration`, and `SessionClient.events_stream(..., tail_limit: int | None = None)`.

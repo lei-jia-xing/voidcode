@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from voidcode import __version__
 from voidcode.core.artifacts import ArtifactError
@@ -25,14 +25,55 @@ from voidcode.core.storage.store import (
     UnknownWorkspace,
 )
 from voidcode.core.transcript import transcript_entry
+from voidcode.sdk.client import HeadHydration
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.suspend import ParkRevisionError
 from voidcode.sdk.transcript import encode_transcript_entry
 
+if TYPE_CHECKING:
+    from voidcode.core.engine import Core
+
 LAUNCH_PROTOCOL_VERSION = 1
 
 FOLLOW_TAIL_LIMIT = 100
+
+
+def resolve_head_stream_start(
+    core: Core,
+    session_id: str,
+    *,
+    after_sequence: int,
+    tail_limit: int | None,
+) -> tuple[int, HeadHydration | None]:
+    """Resolve starting sequence cursor plus ``HeadHydration`` summary when ``tail_limit`` is set.
+
+    Truncation applies only when attaching at sequence 0; resuming from a positive
+    cursor never skips events, and still returns ``HeadHydration`` so session switches
+    and reconnects re-hydrate cumulative usage cleanly.
+    """
+    if tail_limit is None:
+        return after_sequence, None
+    if after_sequence == 0:
+        cursor, skipped = core.tail_window(session_id, after_sequence=0, tail_limit=tail_limit)
+    else:
+        cursor, skipped = after_sequence, 0
+    if cursor <= 0:
+        return 0, None
+    prefix_usage = core.prefix_usage(session_id, through_sequence=cursor)
+    latest_input_tokens, latest_output_tps = core.latest_model_turn_metrics(session_id, until_sequence=cursor)
+    recent_prompts = core.recent_user_prompts(session_id, until_sequence=cursor, limit=100)
+    return (
+        cursor,
+        HeadHydration(
+            through_sequence=cursor,
+            skipped_events=skipped,
+            prefix_usage=prefix_usage,
+            latest_input_tokens=latest_input_tokens,
+            latest_output_tps=latest_output_tps,
+            recent_prompts=recent_prompts,
+        ),
+    )
 
 
 def session_payload(

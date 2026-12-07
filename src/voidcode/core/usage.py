@@ -153,6 +153,26 @@ class UsageProjector:
         until_sequence: int | None = None,
     ) -> SessionUsageReport:
         """Calculate truthful token usage metrics strictly from immutable core facts."""
+        return self._report(session, since_sequence=since_sequence, until_sequence=until_sequence, by_completion=False)
+
+    def committed_prefix_report(self, session: SessionRecord, *, through_sequence: int) -> SessionUsageReport:
+        """Calculate cumulative usage from completion/query events at or before ``through_sequence``.
+
+        Unlike :meth:`report` (which attributes turns to ``PROVIDER_INTENT`` sequence
+        for budget windows), stream prefix hydration must partition cleanly at completion
+        sequence so replayed tail events never double-count an in-flight turn.
+        """
+        effective_until = min(max(0, through_sequence), session.last_event_sequence)
+        return self._report(session, since_sequence=0, until_sequence=effective_until, by_completion=True)
+
+    def _report(
+        self,
+        session: SessionRecord,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        by_completion: bool = False,
+    ) -> SessionUsageReport:
         session_id = session.session_id
         effective_until = session.last_event_sequence
         if until_sequence is not None and until_sequence < effective_until:
@@ -176,28 +196,32 @@ class UsageProjector:
         rows = self._store.provider_usage_rows(
             session_id,
             after_sequence=since_sequence,
-            until_sequence=session.last_event_sequence,
+            until_sequence=effective_until if by_completion else session.last_event_sequence,
         )
-        dispatches_in_window: list[int] = []
-        queries_in_window: list[ProviderUsageEventRow] = []
-        completions_by_dispatch: dict[int, ProviderUsageEventRow] = {}
+        if by_completion:
+            dispatches = [self._dispatch_usage(row) for row in rows if row.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED)]
+            dispatches.extend(self._model_query_usage(row) for row in rows if row.event_type == EventType.MODEL_QUERY)
+        else:
+            dispatches_in_window: list[int] = []
+            queries_in_window: list[ProviderUsageEventRow] = []
+            completions_by_dispatch: dict[int, ProviderUsageEventRow] = {}
 
-        for row in rows:
-            if row.event_type == EventType.PROVIDER_INTENT:
-                seq = row.sequence
-                if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
-                    dispatches_in_window.append(seq)
-            elif row.event_type == EventType.MODEL_QUERY:
-                seq = row.sequence
-                if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
-                    queries_in_window.append(row)
-            elif row.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
-                disp_seq = row.dispatch_sequence
-                if disp_seq is not None and isinstance(disp_seq, (int, float)) and not isinstance(disp_seq, bool):
-                    completions_by_dispatch[int(disp_seq)] = row
+            for row in rows:
+                if row.event_type == EventType.PROVIDER_INTENT:
+                    seq = row.sequence
+                    if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
+                        dispatches_in_window.append(seq)
+                elif row.event_type == EventType.MODEL_QUERY:
+                    seq = row.sequence
+                    if seq > since_sequence and (until_sequence is None or seq <= until_sequence):
+                        queries_in_window.append(row)
+                elif row.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
+                    disp_seq = row.dispatch_sequence
+                    if disp_seq is not None and isinstance(disp_seq, (int, float)) and not isinstance(disp_seq, bool):
+                        completions_by_dispatch[int(disp_seq)] = row
 
-        dispatches = [self._dispatch_usage(completions_by_dispatch.get(seq)) for seq in dispatches_in_window]
-        dispatches.extend(self._model_query_usage(row) for row in queries_in_window)
+            dispatches = [self._dispatch_usage(completions_by_dispatch.get(seq)) for seq in dispatches_in_window]
+            dispatches.extend(self._model_query_usage(row) for row in queries_in_window)
         if not dispatches:
             return SessionUsageReport(
                 session_id=session_id,

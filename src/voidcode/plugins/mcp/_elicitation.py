@@ -341,6 +341,10 @@ class ElicitationBridge:
         with self._cond:
             return self._pending
 
+    def has_pending_elicitation(self) -> bool:
+        with self._cond:
+            return self._pending is not None
+
     def resolve_elicitation(self, pending: PendingElicitation, result: types.ElicitResult) -> None:
         with self._cond:
             if self._pending is pending:

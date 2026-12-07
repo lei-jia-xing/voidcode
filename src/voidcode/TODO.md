@@ -105,9 +105,13 @@
   - `[x]` 完成 `/context`、状态栏 Cost/`tok/s` 整合与 `/trace` 只读面板（`/trace` 消费 `session.trace` 展现 Run/Turn/Tool/Child Span 树、TTFT、Decode `tok/s` 与截断恢复率；状态栏直接整合真实 `$cost` 与可选 `speed` 段，不增设冗余 `/cost` 命令）。
   - `[x]` 完成历史/代码块/Diff 复制与导出（`/copy`、`/export`、`copy.picker` 动作）、`Ctrl+O` 会话工具 Artifact 历史浏览与并发工具实时进度均分展示。
   - `[x]` 完成 `/rewind [turn|last]` 衍生分叉会话回退（Core 通过 `fork_session_prefix` + `core.session_rewound` 保持原会话事件流与触发器严格 append-only 不可变，安全校验批边界与 `window_projections`/`observer_receipts`，暴露 RPC `session.rewind_points`/`session.rewind`、`voidcode rewind` CLI，并在 TUI 切换至派生会话时自动重放保留前缀与预填误发输入/图片）。
+  - `[x]` 完成长会话尾部窗口重放与前缀用量水合（初始 `after_sequence=0` 订阅默认以 `DEFAULT_HEAD_TAIL_LIMIT=200` 经 Core SQL `tail_window` 仅重放尾部事件，经 `HeadFrame.hydration` 水合 `prefix_usage` / `latest_input_tokens` / `latest_output_tps` / `recent_prompts` 并提示早期事件已省略；`after_sequence > 0` 重连与切回会话保持无损与完整累计用量）。
   - `[ ]` 跨平台剪贴板图片兜底（Windows PowerShell / macOS `osascript`，按需）。
-  - `[ ]` 产品形态待定项（TUI 细节留待后续评估）：工具卡片排版微调、长会话分页恢复，以及按需扩展工作区文件快照回滚插件（`/rewind` 文件撤销边界）。
+  - `[ ]` 产品形态待定项（TUI 与回滚细节留待后续评估）：`shell_exec`/`eval`/`read` 工具卡片排版微调，以及按需扩展工作区文件快照回滚插件（`/rewind` Phase 2 文件撤销边界）。
 - [x] **外部自动化与 Remote MCP 接入。**
   - `[x]` `cli.py`：`voidcode run -` 从 UTF-8 stdin 读取 prompt（空输入在创建状态库前 fail closed），`voidcode run --stream-jsonl` 结合 `wait_for_commit`/`events_after` 实时 flush 新增事件行与终端 `run_result` 载荷并保持 `0`/`1`/`130` 退出码。
   - `[x]` `plugins/mcp`：`remote-http` 新增 `bearer_token_env` 与 `headers`（`${ENV_VAR}` 运行时解析，密钥仅在建连时传入 HTTP 客户端、不落盘）；结合 `ToolContext.interactive` 与泛化 `CompositionDraft`（`action`+`payload`），在交互且 `ask` 可见时将 `elicitation/create` 映射至 Core `ask` 并在重启后按 `replay_policy="never"` fail closed（同时修正 `interactive_ask.py` 恢复 `foreground_composition` 嵌套 `ask` 时的批次校验与 `run_id` 保持）。
   - `[x]` `plugins/hooks`：新增 `pre_tool_rules` / `post_tool_rules` 规则组 matcher，支持工具 glob、`PurePosixPath.full_match` 工作区路径（含 `**`）及参数 glob 组合，兼容既有扁平配置。
+- [x] **工程质量收敛与 MCP 交互审批超时解耦。**
+  - `[x]` `sdk/client.py` 拆分为 `sdk/_client_models.py` 与 `sdk/client.py`，收敛单文件复杂度并保持公开导出 100% 向后兼容。
+  - `[x]` `plugins/mcp`：通过 `ElicitationBridge.has_pending_elicitation()` 与 `_call_tool_with_paused_budget()`，在工具执行触发 `elicitation` 挂起等待 `ask` 审批期间暂停消耗 `request_timeout_seconds` 预算，避免人类思考耗时导致 MCP 工具调用误超时。

@@ -59,6 +59,7 @@ from voidcode.transport.projection import (
     LAUNCH_PROTOCOL_VERSION,
     core_error_status,
     model_payload,
+    resolve_head_stream_start,
     safe_projection_error,
 )
 
@@ -420,8 +421,11 @@ class CoreLocalClient(SessionClient):
         *,
         follow: bool = True,
         cancel: StreamCancellation | None = None,
+        tail_limit: int | None = None,
     ) -> AsyncGenerator[SessionFrame]:
         self._validated(session_id)
+        if tail_limit is not None and (type(tail_limit) is not int or tail_limit < 1):
+            raise ValueError("tail_limit must be a positive integer or null")
         if cancel is not None:
             task = asyncio.current_task()
             if task is not None:
@@ -429,8 +433,14 @@ class CoreLocalClient(SessionClient):
         try:
             record = await asyncio.to_thread(self._session_record, session_id)
             initial: list[StreamEvent] = []
-            cursor = after_sequence
             generation = self._core.commit_generation
+            cursor, hydration = await asyncio.to_thread(
+                resolve_head_stream_start,
+                self._core,
+                session_id,
+                after_sequence=after_sequence,
+                tail_limit=tail_limit,
+            )
             while True:
                 chunk = await asyncio.to_thread(self._core.events_after, session_id, after_sequence=cursor, limit=FOLLOW_TAIL_LIMIT)
                 if not chunk:
@@ -444,7 +454,7 @@ class CoreLocalClient(SessionClient):
                 cursor = chunk[-1].sequence
                 if len(chunk) < FOLLOW_TAIL_LIMIT:
                     break
-            yield HeadFrame(session=self._session_row(record), events=tuple(initial))
+            yield HeadFrame(session=self._session_row(record), events=tuple(initial), hydration=hydration)
             if not follow:
                 return
             loop = asyncio.get_running_loop()

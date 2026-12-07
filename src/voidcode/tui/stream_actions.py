@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from voidcode.sdk.client import HeadHydration
 from voidcode.sdk.tools import (
     ToolResult,
 )
@@ -30,6 +31,23 @@ if TYPE_CHECKING:
 class StreamActions:
     def _record_user_prompt_history(self: CoreTuiApp, prompt: str) -> None:
         self.composer._push_history(prompt)
+
+    def _apply_head_hydration(self: CoreTuiApp, hydration: HeadHydration, *, visible_count: int, rows: list[str]) -> None:
+        committed = self._session_cursors.get(self.session_id, 0)
+        if hydration.through_sequence > committed:
+            self._session_cursors[self.session_id] = hydration.through_sequence
+        self._stream_controller.hydrate_prefix_usage(
+            hydration.prefix_usage,
+            latest_input_tokens=hydration.latest_input_tokens,
+            latest_output_tps=hydration.latest_output_tps,
+        )
+        if hydration.recent_prompts and not self.composer.history:
+            self.composer.load_history(hydration.recent_prompts)
+        if hydration.skipped_events > 0:
+            notice = (
+                f"Showing recent {visible_count} events ({hydration.skipped_events} earlier events omitted from scrollback; use /trace or /export)."
+            )
+            rows.append(self.styles.fg("dim", notice))
 
     def _record_model_turn(
         self: CoreTuiApp,
