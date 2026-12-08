@@ -23,6 +23,7 @@ from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import loopback_server as _provider
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.rpc_client import request as _request
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
 from voidcode.transport.http import create_core_app
 
@@ -159,12 +160,14 @@ def create_plugin(config):
 
 
 def _configure(workspace: Path, server: OpenAILoopbackServer, source: Path, **policy: object) -> None:
+    plugins: dict[str, object] = {name: {"enabled": name in {"providers", "files"}} for name in BUNDLED_PLUGIN_IDS}
+    plugins[_HELLO_ID] = {"path": str(source)}
     config = {
         "schema_version": 1,
         "model": {"model": "endpoint/exact-model"},
         "policy": policy or {"approval_mode": "yolo"},
         "providers": {"endpoint": {"api_key": "loopback-secret-not-for-storage", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-        "plugins": {_HELLO_ID: {"path": str(source)}},
+        "plugins": plugins,
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 

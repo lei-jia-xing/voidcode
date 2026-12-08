@@ -188,6 +188,7 @@ class Core(
             # Initialization work still owns the resources: a failure here unwinds the stack
             # (runtime, store, workspace lease) instead of leaking an already-detached core.
             self._background_started = False
+            self._shutdown_event = threading.Event()
             self._background_workers: list[threading.Thread] = []
             self._wakeup_workers: list[threading.Thread] = []
             self._wakeup_tick_lock = Lock()

@@ -221,3 +221,76 @@ def test_session_picker_renders_derived_branch_tree_and_selects_current() -> Non
     # Selecting another branch switches sessions cleanly.
     app._handle_overlay_action(overlay, OverlayActionSelected(action="tui.switch_session", arguments={"session_id": "fork1111cccc"}))
     assert app.session_id == "fork1111cccc"
+
+
+def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> None:
+    from voidcode.sdk.client import IrreversibleEffectSummary, RewindEffectSummary, RewindPlanReceipt
+    from voidcode.tui.events import RewindFilePreviewEvent, SessionRewoundEvent
+    from voidcode.tui.operations import prepare_rewind
+    from voidcode.tui.views import InteractiveUiOverlay
+
+    class _ReadOnlyNetStub(_RewindStubClient):
+        def __init__(self, summary: RewindEffectSummary) -> None:
+            super().__init__(points=(RewindPoint(sequence=1, through_sequence=0, turn_index=1, prompt="search web"),))
+            self._summary = summary
+
+        def rewind_plan(
+            self,
+            session_id: str,
+            *,
+            before_sequence: int | None = None,
+            through_sequence: int | None = None,
+        ) -> RewindPlanReceipt:
+            _ = (before_sequence, through_sequence)
+            return RewindPlanReceipt(
+                session_id=session_id,
+                through_sequence=0,
+                rewound_user_sequence=1,
+                restored_prompt="search web",
+                effects=self._summary,
+            )
+
+        def rewind(self, session_id: str, **kwargs: object) -> RewindReceipt:
+            receipt = super().rewind(session_id, before_sequence=kwargs.get("before_sequence"))  # type: ignore[arg-type]
+            return RewindReceipt(
+                session=receipt.session,
+                source_session_id=receipt.source_session_id,
+                through_sequence=receipt.through_sequence,
+                rewound_user_sequence=receipt.rewound_user_sequence,
+                restored_prompt=receipt.restored_prompt,
+                effects=self._summary,
+            )
+
+    net_only = RewindEffectSummary(
+        external_reads=(IrreversibleEffectSummary(session_id="orig", tool_name="web_search", effects=("network_read",), count=1),)
+    )
+    stub = _ReadOnlyNetStub(net_only)
+    # No files/children/irreversible mutations -> prepare_rewind fast-paths without a warning dialog!
+    ev = prepare_rewind(stub, session_id="orig", generation=0, before_sequence=1, check_snapshots=False, expected_revision="rev-1")
+    assert isinstance(ev, SessionRewoundEvent)
+
+    terminal = StubTerminal(width=100, height=24)
+    app = CoreTuiApp(stub, session_id="orig", terminal=terminal)  # type: ignore[arg-type]
+    app.event_queue.put(ev)
+    settle_app(app)
+    committed = plain_rows(terminal.committed)
+    assert "Read-only external lookups after cut: web_search" in committed
+    assert "External side-effect boundary" not in committed
+
+    # When modal IS shown (e.g. a file was restored), external_reads render calmly without Irreversible badge.
+    app._present_rewind_file_preview(
+        RewindFilePreviewEvent(
+            before_sequence=1,
+            through_sequence=0,
+            preview_data={"restorable_count": 1, "conflict_count": 0},
+            presentation=None,
+            plan=stub.rewind_plan("orig"),
+            session_id="orig",
+            generation=0,
+        )
+    )
+    overlay = app.active_overlay
+    assert isinstance(overlay, InteractiveUiOverlay)
+    overlay_text = repr(overlay.view.root)
+    assert "Read-only external lookups (unaffected by rewind): web_search (x1)" in overlay_text
+    assert "Irreversible External Side Effects" not in overlay_text

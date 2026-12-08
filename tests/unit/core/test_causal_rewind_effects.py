@@ -672,3 +672,94 @@ def create_plugin(_config=None):
     ) as bad_rt:
         with pytest.raises(RuntimeError, match="invalid summary item"):
             bad_rt.inspect_fork_effects(SessionForkContext("a", "b", 0))
+
+
+def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effects(tmp_path: Path) -> None:
+    """READ+NETWORK tools report under external_reads rather than irreversible_effects."""
+    from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
+    from voidcode.core.engine import Core
+    from voidcode.sdk.tools import ToolEffect
+
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+    core = Core(
+        workspace=workspace,
+        state_dir=tmp_path / "state",
+        config=ExecutionConfig(policy=ExecutionPolicy()),
+        plugins=(),
+        revision_id="rev-net",
+        revision_payload={},
+        auto_drain=False,
+    )
+    try:
+        sid = core.create_session("net-taxonomy").session_id
+        # Turn 1 baseline user prompt
+        rec = core.store.commit_staged(
+            sid,
+            expected_sequence=0,
+            run_id="r1",
+            revision_id="rev-net",
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
+            status=SessionStatus.COMPLETED,
+        )
+
+        # Turn 2 contains: web_search (READ+NETWORK), web_fetch (READ+NETWORK),
+        # mutating mcp_tool (WRITE+NETWORK), and bare_net (NETWORK without READ).
+        def _tool_event(tool_name: str, effects: tuple[ToolEffect, ...]) -> EventDraft:
+            return EventDraft(
+                EventType.TOOL_COMPLETED,
+                "core",
+                "tool",
+                {
+                    "call": {"tool_name": tool_name, "arguments": {}, "call_id": f"c-{tool_name}"},
+                    "result": {"status": "ok", "output": "ok", "tool_name": tool_name},
+                    "fact_metadata": {"effects": [eff.value for eff in effects]},
+                },
+            )
+
+        core.store.commit_staged(
+            sid,
+            expected_sequence=rec.last_event_sequence,
+            run_id="r2",
+            revision_id="rev-net",
+            events=(
+                EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 2 network"}),
+                _tool_event("web_search", (ToolEffect.READ, ToolEffect.NETWORK)),
+                _tool_event("web_fetch", (ToolEffect.READ, ToolEffect.NETWORK)),
+                _tool_event("mcp_write", (ToolEffect.WRITE, ToolEffect.NETWORK)),
+                _tool_event("bare_net", (ToolEffect.NETWORK,)),
+            ),
+            status=SessionStatus.COMPLETED,
+        )
+
+        # Before Turn 2: web_search & web_fetch live in external_reads; mcp_write & bare_net in irreversible_effects.
+        plan = core.rewind_plan(sid, before_sequence=2)
+        ext_map = {(e.tool_name, e.effects): e.count for e in plan.effects.irreversible_effects}
+        reads_map = {(e.tool_name, e.effects): e.count for e in plan.effects.external_reads}
+        assert ext_map == {("bare_net", ("network",)): 1, ("mcp_write", ("network",)): 1}
+        assert reads_map == {("web_fetch", ("network_read",)): 1, ("web_search", ("network_read",)): 1}
+
+        receipt = core.rewind_session(sid, before_sequence=2, new_session_id="net-fork")
+        assert receipt.effects is not None
+        assert {(e.tool_name, e.effects): e.count for e in receipt.effects.external_reads} == reads_map
+        assert {(e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects} == ext_map
+
+        # Separate session with ONLY web_search -> has_side_effects() stays False!
+        s2 = core.create_session("read-only-net").session_id
+        core.store.commit_staged(
+            s2,
+            expected_sequence=0,
+            run_id="r-ro",
+            revision_id="rev-net",
+            events=(
+                EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "search only"}),
+                _tool_event("web_search", (ToolEffect.READ, ToolEffect.NETWORK)),
+            ),
+            status=SessionStatus.COMPLETED,
+        )
+        ro_plan = core.rewind_plan(s2, before_sequence=1)
+        assert ro_plan.effects.irreversible_effects == ()
+        assert [(e.tool_name, e.effects) for e in ro_plan.effects.external_reads] == [("web_search", ("network_read",))]
+        assert ro_plan.effects.has_side_effects() is False
+    finally:
+        core.close()

@@ -149,5 +149,5 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - 新增 `session.rewind_plan`（Transport/RPC、`CoreRpcClient`/`CoreLocalClient` 及 CLI `--plan` / `--no-cancel-active`），在 `/rewind` 提交前统一预览级联分叉的子会话、`pruned_children`、自动中止的活动子代理/进程、受影响的插件状态转换、`execute`/`network` 不可逆外部副作用边界与传入 `child_cuts` 后的工作区 `snapshots` 撤销清单；确认回退后在对话流提交简洁结构化回滚摘要行。
 - [x] **`/session` 衍生分叉树状展示与来源溯源标识。**
   - [`_order_session_tree`](./session_actions.py) 与 `_present_sessions` 消费 `SessionRow.forked_from_session_id` / `forked_through_sequence`，在保留原始相对排序的前提下按父分叉深度缩进（`└ <id> (from <src>@seq<T>)`）并精准高亮重排后的 `[current]` 节点。
-- [ ] **拆薄接近千行的渲染与事件泵模块。**
-  - `[ ]` 拆分 [`view_renderers.py`](./view_renderers.py)（941 行）与 [`event_pump.py`](./event_pump.py)（892 行）为职责正交的紧凑子模块。
+- [x] **拆薄接近千行的渲染与事件泵模块。**
+  - `[x]` 已将 [`view_renderers.py`](./view_renderers.py)（941 → 246 行）拆分为 [`_diff_render.py`](./_diff_render.py)（306 行）与 [`_tool_render.py`](./_tool_render.py)（424 行），并将 [`event_pump.py`](./event_pump.py)（895 → 301 行）拆分为 [`_pump_runtime.py`](./_pump_runtime.py)（380 行）与 [`_pump_session.py`](./_pump_session.py)（366 行），完整保留既有公共与测试内部导出。

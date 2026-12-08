@@ -45,6 +45,7 @@ import uvicorn
 from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import loopback_server as _provider
 from tests.provider_loopback import OpenAILoopbackServer, _OpenAILoopbackHandler, openai_response
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
 from voidcode.transport.http import create_core_app
@@ -671,7 +672,8 @@ def _configure(
     observer_source: Path | None = None,
     **policy: object,
 ) -> None:
-    plugins = {_GOV_PLUGIN_ID: {"path": str(source)}}
+    plugins: dict[str, object] = {name: {"enabled": name in {"providers", "files"}} for name in BUNDLED_PLUGIN_IDS}
+    plugins[_GOV_PLUGIN_ID] = {"path": str(source)}
     if observer_source is not None:
         plugins[_OBSERVER_PLUGIN_ID] = {"path": str(observer_source)}
     config = {
@@ -2709,7 +2711,10 @@ def test_internal_session_effects_need_no_read_only_waiver_or_approval(tmp_path:
             "model": {"model": "endpoint/exact-model"},
             "policy": {"approval_mode": "ask", "read_only": policy == "read-only"},
             "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-            "plugins": {"goal": {"path": str(goal_source)}},
+            "plugins": {
+                **{name: {"enabled": name in {"providers", "files"}} for name in BUNDLED_PLUGIN_IDS},
+                "goal": {"path": str(goal_source), "enabled": True},
+            },
         }
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         _cli(workspace, state, "create-session", "--session-id", "session-effects-goal")

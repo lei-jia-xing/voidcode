@@ -95,6 +95,6 @@
 - [x] **通用 Fork 副作用检查/清理流水线与零 Schema 改动分叉谱系批量投影。**
   - `PluginRuntime` 与 `_rewind_plan.py` / `_sessions.py` 接入泛化 `inspect_fork_effects`（只读预览）与 `settle_fork_effects`（`fork_session_tree` 事务提交后执行，清理可逆外部资源并汇总保留冲突），并对未声明 `write` 却报告 `fact_metadata["changes"]` 的工具统一标注 `"workspace_merge"` 副作用边界（零 Core-to-Plugin 耦合）。
   - `session_queries.py` 新增按 500 切块的 `session_fork_origins` / `session_fork_origin` 索引探测查询，从 `core.session_rewound` 投影 `forked_from_session_id` 与 `forked_through_sequence` 至 `RewindReceipt.session`。
-- [ ] **拆薄 `core/engine` 大文件并细化不可逆外部副作用分级。**
-  - `[ ]` 拆分接近 900 行的 [`_lifecycle.py`](./engine/_lifecycle.py)（889 行）与 [`run_coordinator.py`](./engine/run_coordinator.py)（847 行），保持协调逻辑单一职责与浅层嵌套。
-  - `[ ]` 配合 SDK `ToolEffect` 细化 `_external_effects_in_events` 对只读外部查询与不可逆外部写入/命令执行的分类报告。
+- [x] **拆薄 `core/engine` 大文件并细化不可逆外部副作用分级。**
+  - `[x]` 已将 [`_lifecycle.py`](./engine/_lifecycle.py) 拆分为 [`_lifecycle_contracts.py`](./engine/_lifecycle_contracts.py)（281 行）、[`_lifecycle_cancel.py`](./engine/_lifecycle_cancel.py)（209 行）与 [`_lifecycle.py`](./engine/_lifecycle.py)（492 行）；已将 [`run_coordinator.py`](./engine/run_coordinator.py) 拆分为 [`_run_contracts.py`](./engine/_run_contracts.py)（273 行）、[`_resume_flow.py`](./engine/_resume_flow.py)（420 行）与外观入口 [`run_coordinator.py`](./engine/run_coordinator.py)（274 行）；并在 `CoreWakeups._wakeup_loop` 引入 `_shutdown_event.wait(1.0)` 消除每个 `Core.close()` 1s 退出阻塞。
+  - `[x]` 配合 SDK `classify_external_tool_effects` 重构 `_external_effects_in_events` 与 `RewindEffectSummary.external_reads`，将纯只读外网查询（`READ + NETWORK`）与不可逆外部副作用清晰分离。

@@ -230,8 +230,9 @@ def test_mcp_elicitation_pauses_request_timeout_while_awaiting_human_ask(tmp_pat
             _final_turn("slow human succeeded"),
         ]
     ) as llm:
-        # MCP call timeout (2.0s): human waits 2.5s before answering ask, yet MCP call must not time out.
-        _configure_workspace(ws, server_script=server_script, llm_port=llm.server_port, request_timeout_seconds=2.0)
+        # MCP call timeout (5.0s, generous enough for cold Python server boot under parallel load):
+        # human waits 5.5s before answering ask, yet MCP call must not time out.
+        _configure_workspace(ws, server_script=server_script, llm_port=llm.server_port, request_timeout_seconds=5.0)
         with open_core(ws, state_dir=tmp_path / "state_timeout") as core:
             core.create_session("s-slow-human")
             parked = core.run("deploy slow-human", session_id="s-slow-human")
@@ -244,7 +245,7 @@ def test_mcp_elicitation_pauses_request_timeout_while_awaiting_human_ask(tmp_pat
             wait_for(lambda: _ask_req_id() is not None, what="ASK_REQUESTED for slow-human test")
             req_id = _ask_req_id()
             assert req_id is not None
-            time.sleep(2.5)
+            time.sleep(5.5)
             core.answer_ask(
                 "s-slow-human",
                 req_id,

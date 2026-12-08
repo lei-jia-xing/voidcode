@@ -1,88 +1,60 @@
 """Core state, lifecycle, dispatch fence, session locks, and shutdown.
 
 This is the private base every engine responsibility mixin extends. It declares
-the mutable facade state and the internal operations responsible mixins provide,
-then implements store access, locks, the commit clock, dispatch accounting, and
-shutdown. Public `Core` in `engine/__init__.py` owns construction and is the
-only supported entry point.
+the mutable facade state and inherits internal mixin contracts from
+``_LifecycleContracts``, then implements store access, locks, the commit clock,
+dispatch accounting, and shutdown. Public ``Core`` in ``engine/__init__.py``
+owns construction and is the only supported entry point.
 """
 
 from __future__ import annotations
 
 import os
 import threading
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 
 if TYPE_CHECKING:
     from ._turn_contracts import TurnExecutionSnapshot
 
-from ...sdk.client import BudgetExhaustion
-from ...sdk.codec import encode_tool_result
 from ...sdk.hooks import ObservedFactKind, StopCause
-from ...sdk.json_values import json_wire_object
 from ...sdk.plugin import StateScope
-from ...sdk.provider import ProviderAbortSignal, ProviderReasoningEffort
-from ...sdk.services import (
-    CancelSubtreeReceipt,
-    ChildOutcome,
-    ChildSendReceipt,
-    DescendantNode,
-    PluginBudget,
-    SessionUsageReport,
-    StructuredModelResult,
-)
-from ...sdk.tools import ToolCall, ToolFailure
-from ...sdk.trace import SessionTraceReport
-from .._snapshot_contracts import ToolVisibilitySnapshot
+from ...sdk.provider import ProviderReasoningEffort
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
-from ..cancellation import CURRENT, Cancellation, CancellationCoordinator, CancelTarget, RunBoundTarget
-from ..child_contracts import ChildRunStatus, ChildSpawnRequest
+from ..cancellation import CURRENT, Cancellation, CancellationCoordinator, CancelTarget
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
-from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events
+from ..execution import _Execution
 from ..fact_delivery import FactDelivery
 from ..output_projection import ResultProjector
-from ..plugins import LeaseContext, PluginRuntime, PluginSource
+from ..plugins import PluginRuntime
 from ..processes import ProcessHost
-from ..sandbox import SandboxBackend
 from ..storage.store import (
     Checkpoint,
     CheckpointKind,
-    ContinuationStatus,
-    EventDraft,
     InvalidRevision,
-    ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
-    StagedBudgetUpdate,
-    StagedCancellation,
-    StagedConfirmation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StaleRevision,
-    StoreConflict,
     StoredEvent,
 )
 from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
+from ._lifecycle_cancel import cancel_session_run, parked_run_id, settle_parked_cancel
+from ._lifecycle_contracts import _LifecycleContracts
 from .command_runtime import CommandRuntime
-from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
+from .commit_pipeline import CommitPipeline
 from .continuation_scheduler import ContinuationScheduler
 from .followup import FollowupManager
 from .governance import ToolGovernance
@@ -93,7 +65,7 @@ from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
 
 
-class CoreLifecycle(ABC):
+class CoreLifecycle(_LifecycleContracts):
     """Own the facade state and the activation/shutdown fence."""
 
     auto_drain: bool
@@ -138,6 +110,7 @@ class CoreLifecycle(ABC):
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
     _background_started: bool
+    _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]
     _wakeup_workers: list[threading.Thread]
     _wakeup_tick_lock: Lock
@@ -193,6 +166,7 @@ class CoreLifecycle(ABC):
         self._background.park("core shutdown")
         with self._session_locks_guard:
             self._closed = True
+            self._shutdown_event.set()
             workers, self._background_workers = self._background_workers, []
             wakeup_workers, self._wakeup_workers = self._wakeup_workers, []
         self._background.notify()
@@ -346,170 +320,21 @@ class CoreLifecycle(ABC):
         return self._cancel_session_run(session_id, reason, cause=cause, target=target)
 
     def _cancel_session_run(self, session_id: str, reason: str, *, cause: StopCause, target: CancelTarget) -> bool:
-        """Signal one session only when the live run matches ``target``.
-
-        ``RUN_BOUND(None)`` is a REAL binding (a reserved, never-started run)
-        and stays distinct from ``CURRENT``, which names only the session. The
-        target's long-held session lock is never taken, so a blocked provider
-        run stays signallable. Ordering is ownership, bound durable run, live
-        target selection/signals, durable continuation cancel, delegation
-        notify, then parked settle; a stale bound request touches no signal,
-        including beside-running commands.
-        """
-        self.ensure_open()
-        # Ownership first: a session id from another workspace sharing this
-        # database may never be signalled or settled.
-        self.session(session_id)
-        if isinstance(target, RunBoundTarget):
-            bound: str | None = target.run_id
-            is_bound = True
-            if (self.store.session(session_id).run_id or None) != bound:
-                return False
-        else:
-            bound = None
-            is_bound = False
-        selection = self._cancellations.signal(session_id, target, reason=reason, cause=cause)
-        if selection.blocked:
-            return False
-        checkpoint = self.store.checkpoint(session_id)
-        if checkpoint is not None and checkpoint.kind is not CheckpointKind.TERMINAL and isinstance(checkpoint.payload, Mapping):
-            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-            if cursor.composition_id is not None and cursor.composition_owner is not None:
-                self._background.cancel_action(session_id, cursor.composition_owner, cursor.composition_id, reason)
-        self.store.cancel_pending_continuations(session_id, "core")
-        self._delegation.notify_child_state_changed()
-        # A bound call with no live abort for the bound run falls through to
-        # the pinned parked settle; an unbound call settles whatever parked
-        # work the session currently holds.
-        settled = (
-            self._settle_parked_cancel(session_id, reason, cause, expected_run_id=bound, is_bound=is_bound) if selection.abort is None else False
-        )
-        return bool(selection.signalled) or settled
+        return cancel_session_run(self, session_id, reason, cause=cause, target=target)
 
     def _settle_parked_cancel(
-        self, session_id: str, reason: str, cause: StopCause, *, expected_run_id: str | None = None, is_bound: bool = False
+        self,
+        session_id: str,
+        reason: str,
+        cause: StopCause,
+        *,
+        expected_run_id: str | None = None,
+        is_bound: bool = False,
     ) -> bool:
-        """Settle parked work (e.g. approval waits or interruptions) on cancellation."""
-        session = self.session(session_id)
-        if is_bound and (session.run_id or None) != expected_run_id:
-            return False
-        checkpoint = self.store.checkpoint(session_id)
-        parked_run_id = self._parked_run_id(session, checkpoint)
-        if parked_run_id is None:
-            return False
-        if is_bound and parked_run_id != expected_run_id:
-            return False
-        cursor = _Cursor()
-        if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
-            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        execution = _Execution(session, cursor, bound_session_events(self.store, session), parked_run_id)
-        try:
-            if cursor.foreground_resume_payload is not None:
-                parent_payload = cursor.foreground_resume_payload
-                cursor.stop_cause = cause
-                if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
-                    self._interrupt_batch(execution, pinned_run_id=expected_run_id if is_bound else None, enforce_pin=is_bound)
-                cursor = _Cursor.model_validate(parent_payload)
-                execution.cursor = cursor
-            cursor.stop_cause = cause
-            composition_id = cursor.composition_id
-            composition_sequence = cursor.composition_sequence
-            logical_turn = cursor.logical_turn
-            parked_claim = (
-                next((c for c in self.store.claimed_continuations(session_id, limit=100) if c.continuation_id == cursor.continuation_id), None)
-                if cursor.continuation_id is not None
-                else None
-            )
-            if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
-                # The parked batch is never replayed: report its members as interrupted first.
-                self._interrupt_batch(execution, pinned_run_id=expected_run_id if is_bound else None, enforce_pin=is_bound)
-            lifecycle_events = self._governance.lifecycle_events(
-                execution,
-                self.snapshot,
-                "session_end",
-                status="interrupted",
-                error=reason,
-            )
-            cursor = execution.cursor
-            terminal_events: list[EventDraft] = []
-            if composition_id is not None and composition_sequence is not None:
-                already_settled = any(
-                    event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == composition_id
-                    for event in execution.events
-                )
-                if not already_settled:
-                    request = next(
-                        (
-                            event
-                            for event in execution.events
-                            if event.sequence == composition_sequence and event.event_type == EventType.COMPOSITION_REQUESTED
-                        ),
-                        None,
-                    )
-                    if request is None or request.payload.get("composition_id") != composition_id:
-                        raise StoreConflict("parked foreground composition lost its request event")
-                    tool_name = request.payload.get("tool_name")
-                    if not isinstance(tool_name, str) or not tool_name:
-                        raise StoreConflict("parked foreground composition has no tool identity")
-                    terminal_events.append(
-                        EventDraft(
-                            EventType.COMPOSITION_SETTLED,
-                            "core",
-                            "core",
-                            {
-                                "composition_id": composition_id,
-                                "owner": request.payload.get("owner", ""),
-                                "revision_id": request.payload.get("revision_id", ""),
-                                "tool_name": tool_name,
-                                "status": "cancelled" if cause in ("user_stop", "owner_cancel") else "interrupted",
-                                "result": encode_tool_result(ToolFailure(tool_name, reason)),
-                            },
-                        )
-                    )
-            if not any(event.event_type == EventType.RUN_INTERRUPTED and event.run_id == parked_run_id for event in execution.events):
-                interruption: dict[str, object] = {
-                    "reason": reason,
-                    "stop_cause": cause,
-                    "logical_turn": logical_turn,
-                }
-                if composition_id is not None:
-                    interruption["foreground_composition_id"] = composition_id
-                terminal_events.append(EventDraft(EventType.RUN_INTERRUPTED, "core", "core", interruption))
-            terminal_events.extend(lifecycle_events)
-            self._commit(
-                execution,
-                SessionStatus.INTERRUPTED,
-                CheckpointKind.TERMINAL,
-                *terminal_events,
-                staged_cancellations=(
-                    (StagedCancellation(owner=parked_claim.owner, continuation_id=parked_claim.continuation_id),) if parked_claim is not None else ()
-                ),
-                pinned_run_id=expected_run_id if is_bound else None,
-                enforce_pin=is_bound,
-            )
-        except StoreConflict:
-            # The parked session moved on under another writer; settling is moot.
-            return False
-        return True
+        return settle_parked_cancel(self, session_id, reason, cause, expected_run_id=expected_run_id, is_bound=is_bound)
 
     def _parked_run_id(self, session: SessionRecord, checkpoint: Checkpoint | None) -> str | None:
-        """The run identity of parked work this session may safely settle, else None.
-
-        Parked work is an approval wait or a recoverable interruption, and it must
-        carry the session's own durable run identity with a non-terminal checkpoint
-        of that same run. A terminal checkpoint (or a finished session) holds
-        nothing to settle, but a session that still claims parked work without an
-        authentic identity is a corrupt state and fails visibly here - before any
-        write - instead of being reported as an ordinary no-work cancellation.
-        """
-        if session.status not in (SessionStatus.WAITING, SessionStatus.INTERRUPTED):
-            return None
-        if checkpoint is not None and checkpoint.kind is CheckpointKind.TERMINAL:
-            return None
-        run_id = session.run_id
-        if not run_id or checkpoint is None or checkpoint.run_id != run_id:
-            raise ValueError(f"session {session.session_id!r} reports parked {session.status.value} work without its authentic run identity")
-        return run_id
+        return parked_run_id(session, checkpoint)
 
     def admits_fresh_work(self, session: SessionRecord) -> bool:
         """Whether a session accepts a fresh user turn or auto-driven follow-up work.
@@ -541,6 +366,7 @@ class CoreLifecycle(ABC):
             if self._closed:
                 return
             self._closed = True
+            self._shutdown_event.set()
         self._background.signal_stop("core shutdown")
         self._delegation.close()
         # No new session work can start (run/resume check `_closed` under their lock), so
@@ -664,226 +490,3 @@ class CoreLifecycle(ABC):
 
     def _drive_pending_activations(self) -> None:
         self._run_coordinator.drive_pending_activations()
-
-    @abstractmethod
-    def session(self, session_id: str) -> SessionRecord: ...
-
-    @abstractmethod
-    def _get_session_usage(
-        self, session_id: str, since_sequence: int = 0, until_sequence: int | None = None, *, session: SessionRecord | None = None
-    ) -> SessionUsageReport: ...
-
-    @abstractmethod
-    def _get_owner_budget(self, session_id: str, owner: str) -> PluginBudget | None: ...
-
-    @abstractmethod
-    def _spawn_child_callback(self, request: ChildSpawnRequest) -> str: ...
-
-    @abstractmethod
-    def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome: ...
-
-    @abstractmethod
-    def send_child(
-        self,
-        parent_session_id: str,
-        child_id: str,
-        prompt: str,
-        *,
-        label: str = "",
-        notify_on_completion: bool = True,
-        admission_guard: Callable[[], bool] | None = None,
-    ) -> ChildSendReceipt: ...
-
-    @abstractmethod
-    def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool: ...
-
-    @abstractmethod
-    def list_descendants(self, session_id: str) -> tuple[DescendantNode, ...]: ...
-
-    @abstractmethod
-    def cancel_descendant_subtree(
-        self, bound_session_id: str, target_session_id: str, *, expected_run_id: str | None, reason: str = "owner cancellation"
-    ) -> CancelSubtreeReceipt: ...
-
-    @abstractmethod
-    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
-
-    @abstractmethod
-    def publish_child_terminal(
-        self,
-        parent_session_id: str,
-        child_session_id: str,
-        *,
-        run_id: str,
-        status: ChildRunStatus,
-        output: str | None,
-        error: str | None,
-        stop_cause: StopCause | None,
-        label: str,
-        notify: bool,
-        deliver: bool,
-        budget_exhaustion: BudgetExhaustion | None,
-    ) -> None: ...
-
-    @abstractmethod
-    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
-
-    @abstractmethod
-    def notify_child_state_changed(self) -> None: ...
-
-    @abstractmethod
-    def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool: ...
-
-    @abstractmethod
-    def governed_model_query(
-        self,
-        session_id: str,
-        prompt: str,
-        model: str | None = None,
-        max_output_tokens: int | None = None,
-        include_context: bool = False,
-        owner: str | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> str: ...
-
-    @abstractmethod
-    def governed_model_query_structured(
-        self,
-        session_id: str,
-        prompt: str,
-        result_schema: Mapping[str, object],
-        model: str | None = None,
-        max_output_tokens: int | None = None,
-        include_context: bool = False,
-        owner: str | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> StructuredModelResult: ...
-
-    @abstractmethod
-    def _report_progress(self, lease: LeaseContext, payload: Mapping[str, object]) -> None: ...
-
-    @abstractmethod
-    def commit_public_staged(
-        self,
-        session_id: str,
-        *,
-        events: Sequence[EventDraft],
-        run_id: str | None = None,
-        status: SessionStatus | None = None,
-        revision_id: str | None = None,
-        checkpoint_kind: CheckpointKind | None = None,
-        checkpoint_payload: Mapping[str, object] | None = None,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        staged_confirmations: Sequence[StagedConfirmation] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        root_action_id: str | None = None,
-        initial_root_budget: int | None = None,
-    ) -> SessionRecord: ...
-
-    @abstractmethod
-    def _commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        start_turn: bool = False,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]: ...
-
-    @abstractmethod
-    def _interrupt_batch(
-        self, execution: _Execution, *, budget_exhaustion: BudgetExhaustion | None = None, pinned_run_id: str | None = None, enforce_pin: bool = False
-    ) -> None: ...
-
-    @staticmethod
-    @abstractmethod
-    def measured_run_elapsed_fields(execution: _Execution) -> dict[str, int]: ...
-
-    @abstractmethod
-    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]: ...
-
-    @abstractmethod
-    def session_read_only(self, session_id: str) -> bool: ...
-
-    @abstractmethod
-    def _wakeup_loop(self) -> None: ...
-
-    @abstractmethod
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None: ...
-
-    @abstractmethod
-    def cancel_foreground_tool_requests(
-        self,
-        session_id: str,
-        composition_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None: ...
-
-    @abstractmethod
-    def drain_deferred_requests(
-        self,
-        session_id: str,
-        *,
-        background_action_id: str | None = None,
-        foreground_composition_id: str | None = None,
-        action_abort: threading.Event | None = None,
-    ) -> None: ...
-
-    @abstractmethod
-    def show(self, session_id: str, *, events: bool = False) -> dict[str, object]: ...
-
-    @abstractmethod
-    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
-
-    @abstractmethod
-    def trace(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int = 0,
-        until_sequence: int | None = None,
-        include_children: bool = True,
-    ) -> SessionTraceReport: ...
-
-    @abstractmethod
-    def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]: ...
-
-    @abstractmethod
-    def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime: ...
-
-    @abstractmethod
-    def _bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
-
-    @abstractmethod
-    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]: ...

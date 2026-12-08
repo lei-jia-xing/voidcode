@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -100,11 +100,50 @@ def denied_under_restriction(effects: frozenset[ToolEffect]) -> bool:
     return not effects.isdisjoint(RESTRICTED_DENIAL_EFFECTS)
 
 
+_MUTATING_OR_STATE_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION})
+
+
 def is_read_tier(effects: frozenset[ToolEffect]) -> bool:
     """Declared external read scope, independent of execution/resource effects."""
     if not effects or ToolEffect.WRITE in effects or ToolEffect.SESSION in effects:
         return False
     return ToolEffect.READ in effects or not has_external_mutations(effects)
+
+
+def is_read_only_network_query(effects: frozenset[ToolEffect] | Sequence[ToolEffect]) -> bool:
+    """Whether declared ``NETWORK`` usage is strictly paired with ``READ`` and free of mutations/state changes."""
+    effect_set = frozenset(effects)
+    return ToolEffect.NETWORK in effect_set and ToolEffect.READ in effect_set and effect_set.isdisjoint(_MUTATING_OR_STATE_EFFECTS)
+
+
+def classify_external_tool_effects(
+    effect_names: frozenset[str] | Sequence[str],
+    *,
+    has_non_write_changes: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Partition committed tool effects into ``(irreversible_effects, read_only_network_effects)``."""
+    names = frozenset(effect_names)
+    irreversible: set[str] = set()
+    read_network: set[str] = set()
+    if ToolEffect.EXECUTE.value in names:
+        irreversible.add(ToolEffect.EXECUTE.value)
+    if ToolEffect.NETWORK.value in names:
+        has_read = ToolEffect.READ.value in names
+        has_non_read = not names.isdisjoint(
+            {
+                ToolEffect.WRITE.value,
+                ToolEffect.EXECUTE.value,
+                ToolEffect.SPAWN.value,
+                ToolEffect.SESSION.value,
+            }
+        )
+        if has_read and not has_non_read:
+            read_network.add("network_read")
+        else:
+            irreversible.add(ToolEffect.NETWORK.value)
+    if has_non_write_changes and ToolEffect.WRITE.value not in names:
+        irreversible.add("workspace_merge")
+    return tuple(sorted(irreversible)), tuple(sorted(read_network))
 
 
 def _freeze_diagnostic_value(value: object, *, depth: int = 0) -> object:

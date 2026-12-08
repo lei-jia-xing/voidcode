@@ -5,7 +5,13 @@ import pytest
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderMessage
 from voidcode.sdk.services import BudgetExhaustion, ChildSendReceipt, TerminalRunCapture
-from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect
+from voidcode.sdk.tools import (
+    ToolCall,
+    ToolDefinition,
+    ToolEffect,
+    classify_external_tool_effects,
+    is_read_only_network_query,
+)
 
 
 def test_call_and_reasoning_snapshots_do_not_change_with_their_inputs() -> None:
@@ -36,6 +42,29 @@ def test_implicit_replay_requires_unambiguously_read_only_effects(effects: froze
     # The name and arguments cannot turn an executable tool into a safe read.
     definition = ToolDefinition("ast_grep", "search", effects=effects)
     assert definition.effective_replay_policy == replay
+
+
+def test_external_effect_classification_distinguishes_read_only_network_queries() -> None:
+    from voidcode.sdk.client import IrreversibleEffectSummary, RewindEffectSummary
+
+    assert is_read_only_network_query({ToolEffect.READ, ToolEffect.NETWORK}) is True
+    assert is_read_only_network_query({ToolEffect.NETWORK}) is False
+    assert is_read_only_network_query({ToolEffect.READ, ToolEffect.WRITE, ToolEffect.NETWORK}) is False
+    assert is_read_only_network_query({ToolEffect.READ}) is False
+
+    assert classify_external_tool_effects({"read", "network"}) == ((), ("network_read",))
+    assert classify_external_tool_effects({"network"}) == (("network",), ())
+    assert classify_external_tool_effects({"write", "network"}) == (("network",), ())
+    assert classify_external_tool_effects({"execute"}) == (("execute",), ())
+    assert classify_external_tool_effects({"spawn"}, has_non_write_changes=True) == (("workspace_merge",), ())
+    assert classify_external_tool_effects({"write"}, has_non_write_changes=True) == ((), ())
+
+    read_only_summary = RewindEffectSummary(
+        external_reads=(IrreversibleEffectSummary(session_id="s1", tool_name="web_search", effects=("network_read",), count=2),)
+    )
+    assert read_only_summary.has_side_effects() is False
+    decoded = RewindEffectSummary.from_payload(read_only_summary.as_payload())
+    assert decoded == read_only_summary
 
 
 def _budget_payload() -> dict[str, object]:

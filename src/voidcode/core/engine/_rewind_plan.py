@@ -18,6 +18,7 @@ from ...sdk.codec import decode_provider_result, encode_tool_call
 from ...sdk.json_values import json_wire_object
 from ...sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkContext
 from ...sdk.provider import ImageAttachment
+from ...sdk.tools import classify_external_tool_effects
 from ..events import EventType
 from ..execution import bound_session_events, wire_object
 from ..plugins import PluginRuntime
@@ -30,8 +31,6 @@ from ..storage.store import (
     StoredEvent,
 )
 from ._rewind import resolve_rewind_target, rewind_turn_count, validate_prefix_batch_boundary
-
-_EXTERNAL_EFFECTS: frozenset[str] = frozenset({"execute", "network"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +72,7 @@ class CausalRewindPlan:
     child_prepared_states: Mapping[str, tuple[ForkPreparedStateSpec, ...]]
     state_actions: tuple[RewindStateAction, ...]
     irreversible_effects: tuple[IrreversibleEffectSummary, ...]
+    external_reads: tuple[IrreversibleEffectSummary, ...] = ()
 
     def to_root_fork_context(
         self,
@@ -109,17 +109,7 @@ class CausalRewindPlan:
             )
             for child in self.surviving_children
         )
-        merged: dict[tuple[str, str, tuple[str, ...]], int] = {}
-        for item in self.irreversible_effects:
-            merged[(item.session_id, item.tool_name, item.effects)] = item.count
-        for item in extra_irreversible_effects:
-            key = (item.session_id, item.tool_name, item.effects)
-            prior = merged.get(key)
-            merged[key] = item.count if prior is None else max(prior, item.count)
-        irreversible = tuple(
-            IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
-            for (sid, tool_name, effects), cnt in sorted(merged.items())
-        )
+        irreversible = _merge_effect_summaries(self.irreversible_effects, extra_irreversible_effects)
         return RewindEffectSummary(
             forked_children=forked,
             pruned_children=self.pruned_logical_children,
@@ -127,6 +117,7 @@ class CausalRewindPlan:
             cancelled_processes=self.active_processes if cancelled_processes is None else cancelled_processes,
             state_actions=self.state_actions,
             irreversible_effects=irreversible,
+            external_reads=self.external_reads,
         )
 
     def to_plan_receipt(self) -> RewindPlanReceipt:
@@ -218,8 +209,47 @@ def _child_prefix_status(events: Sequence[StoredEvent], through_sequence: int) -
     return SessionStatus.INTERRUPTED, last_run_id
 
 
-def _external_effects_in_events(session_id: str, events: Sequence[StoredEvent]) -> list[tuple[str, str, tuple[str, ...]]]:
-    found: list[tuple[str, str, tuple[str, ...]]] = []
+def _summarize_effect_entries(
+    raw_entries: Sequence[tuple[str, str, tuple[str, ...]]],
+    extra_summaries: Sequence[IrreversibleEffectSummary] = (),
+) -> tuple[IrreversibleEffectSummary, ...]:
+    counts: dict[tuple[str, str, tuple[str, ...]], int] = {}
+    for key in raw_entries:
+        counts[key] = counts.get(key, 0) + 1
+    for summary in extra_summaries:
+        key = (summary.session_id, summary.tool_name, summary.effects)
+        counts[key] = counts.get(key, 0) + summary.count
+    return tuple(
+        IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
+        for (sid, tool_name, effects), cnt in sorted(counts.items())
+    )
+
+
+def _merge_effect_summaries(
+    base: Sequence[IrreversibleEffectSummary],
+    extra: Sequence[IrreversibleEffectSummary],
+) -> tuple[IrreversibleEffectSummary, ...]:
+    if not extra:
+        return tuple(base)
+    merged: dict[tuple[str, str, tuple[str, ...]], int] = {}
+    for item in base:
+        merged[(item.session_id, item.tool_name, item.effects)] = item.count
+    for item in extra:
+        key = (item.session_id, item.tool_name, item.effects)
+        prior = merged.get(key)
+        merged[key] = item.count if prior is None else max(prior, item.count)
+    return tuple(
+        IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
+        for (sid, tool_name, effects), cnt in sorted(merged.items())
+    )
+
+
+def _external_effects_in_events(
+    session_id: str,
+    events: Sequence[StoredEvent],
+) -> tuple[list[tuple[str, str, tuple[str, ...]]], list[tuple[str, str, tuple[str, ...]]]]:
+    irreversible: list[tuple[str, str, tuple[str, ...]]] = []
+    reads: list[tuple[str, str, tuple[str, ...]]] = []
     for event in events:
         if event.event_type not in (EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED):
             continue
@@ -231,14 +261,15 @@ def _external_effects_in_events(session_id: str, events: Sequence[StoredEvent]) 
         if not isinstance(tool_name, str) or not tool_name:
             continue
         raw_effects = meta.get("effects")
-        effect_names = {str(eff) for eff in raw_effects} if isinstance(raw_effects, (list, tuple)) else set()
-        ext_set = {name for name in effect_names if name in _EXTERNAL_EFFECTS}
+        effect_names = frozenset(str(eff) for eff in raw_effects) if isinstance(raw_effects, (list, tuple)) else frozenset()
         raw_changes = meta.get("changes")
-        if "write" not in effect_names and isinstance(raw_changes, (list, tuple)) and len(raw_changes) > 0:
-            ext_set.add("workspace_merge")
-        if ext_set:
-            found.append((session_id, tool_name, tuple(sorted(ext_set))))
-    return found
+        has_non_write_changes = isinstance(raw_changes, (list, tuple)) and len(raw_changes) > 0
+        ext, read_ext = classify_external_tool_effects(effect_names, has_non_write_changes=has_non_write_changes)
+        if ext:
+            irreversible.append((session_id, tool_name, ext))
+        if read_ext:
+            reads.append((session_id, tool_name, read_ext))
+    return irreversible, reads
 
 
 def _build_root_fork_context(
@@ -303,7 +334,7 @@ def build_causal_rewind_plan(
     seen_pruned_physical: set[str] = set()
     active_descendants: list[str] = []
     seen_active: set[str] = set()
-    raw_ext_effects: list[tuple[str, str, tuple[str, ...]]] = _external_effects_in_events(
+    raw_ext_effects, raw_ext_reads = _external_effects_in_events(
         source.session_id,
         store.events(source.session_id, after_sequence=target_through),
     )
@@ -349,7 +380,9 @@ def build_causal_rewind_plan(
                 if child_row.status in (SessionStatus.RUNNING, SessionStatus.WAITING) and physical_id not in seen_active:
                     seen_active.add(physical_id)
                     active_descendants.append(physical_id)
-                raw_ext_effects.extend(_external_effects_in_events(logical_id, store.events(physical_id, after_sequence=child_cut)))
+                child_ext, child_reads = _external_effects_in_events(logical_id, store.events(physical_id, after_sequence=child_cut))
+                raw_ext_effects.extend(child_ext)
+                raw_ext_reads.extend(child_reads)
                 queue.append((physical_id, child_cut, child_fork_id, depth + 1))
             else:
                 pruned_logical.append(logical_id)
@@ -364,7 +397,9 @@ def build_causal_rewind_plan(
                         logical_child_id=node_logical,
                         source_child_id=node.session_id,
                     )
-                    raw_ext_effects.extend(_external_effects_in_events(node.session_id, store.events(node.session_id)))
+                    pruned_ext, pruned_reads = _external_effects_in_events(node.session_id, store.events(node.session_id))
+                    raw_ext_effects.extend(pruned_ext)
+                    raw_ext_reads.extend(pruned_reads)
                     if (
                         node.status in (SessionStatus.RUNNING, SessionStatus.WAITING) or (node.status is SessionStatus.IDLE and node.run_id is None)
                     ) and node.session_id not in seen_active:
@@ -435,9 +470,6 @@ def build_causal_rewind_plan(
             is_child=True,
         )
 
-    counts: dict[tuple[str, str, tuple[str, ...]], int] = {}
-    for key in raw_ext_effects:
-        counts[key] = counts.get(key, 0) + 1
     root_fork_ctx = _build_root_fork_context(
         source_session_id=source.session_id,
         target_session_id=target_fork_root,
@@ -447,13 +479,9 @@ def build_causal_rewind_plan(
         cancelled_children=active_descendants,
         workspace=workspace,
     )
-    for summary in runtime.inspect_fork_effects(root_fork_ctx):
-        key = (summary.session_id, summary.tool_name, summary.effects)
-        counts[key] = counts.get(key, 0) + summary.count
-    irreversible = tuple(
-        IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
-        for (sid, tool_name, effects), cnt in sorted(counts.items())
-    )
+    inspected_ext = runtime.inspect_fork_effects(root_fork_ctx)
+    irreversible = _summarize_effect_entries(raw_ext_effects, inspected_ext)
+    external_reads = _summarize_effect_entries(raw_ext_reads)
 
     return CausalRewindPlan(
         source_session_id=source.session_id,
@@ -474,6 +502,7 @@ def build_causal_rewind_plan(
         child_prepared_states=child_prepared,
         state_actions=tuple(state_actions),
         irreversible_effects=irreversible,
+        external_reads=external_reads,
     )
 
 

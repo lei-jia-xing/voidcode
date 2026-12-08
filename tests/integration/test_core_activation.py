@@ -16,6 +16,7 @@ import pytest
 from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.reload_plugin import PROBE_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
 
 PLUGIN_ID = "reload-fixture"
@@ -34,12 +35,14 @@ def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, obj
 
 def _configure(workspace: Path, server: OpenAILoopbackServer, plugin_path: Path, *, enabled: bool = True) -> None:
     workspace.mkdir(parents=True, exist_ok=True)
+    plugins: dict[str, object] = {name: {"enabled": name in {"providers", "files"}} for name in BUNDLED_PLUGIN_IDS}
+    plugins[PLUGIN_ID] = {"path": str(plugin_path), "enabled": enabled}
     config = {
         "schema_version": 1,
         "model": {"model": "endpoint/exact-model"},
         "policy": {"approval_mode": "yolo", "read_only": False},
         "providers": {"endpoint": {"api_key": "loopback-secret-not-for-storage", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-        "plugins": {PLUGIN_ID: {"path": str(plugin_path), "enabled": enabled}},
+        "plugins": plugins,
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 

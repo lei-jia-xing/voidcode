@@ -86,5 +86,5 @@
 - [x] **Isolated `subagents` worktree `/rewind` ledger & complete `lsp_apply` / `ast_grep_replace` snapshot capture.**
   - `WorktreeMergeResult.created_files` and `subagents` (`task`/`task_batch`/`wait`) emit exact `Change(operation="create"|"update")` on merged isolated child worktrees so `snapshots` auto-deletes child-created files on rewind while Core flags uncaptured `workspace_merge` updates; `subagents` implements `inspect_fork_effects` / `settle_fork_effects` to clean non-conflict pruned/cancelled worktrees after fork commit and preserve/report `conflict` worktrees (`worktree_conflict_preserved`).
   - `snapshots/models.py` adds `file://` URI decoding (`urlsplit`/`url2pathname`), `uri`/`oldUri`/`newUri` fields, nested `targets`/`workspace_edit`/`documentChanges`/`textDocument`/`expected_hashes`, and mapping keys inside `changes`/`expected_hashes` for complete pre-image capture across `lsp_apply` and `ast_grep_replace`.
-- [ ] **Split large workflow node module (`plugins/workflows/nodes.py`).**
-  - Split [`plugins/workflows/nodes.py`](./workflows/nodes.py) (875 lines) into cohesive node-kind runners/planners.
+- [x] **Split large workflow node module (`plugins/workflows/nodes.py`).**
+  - Split [`plugins/workflows/nodes.py`](./workflows/nodes.py) (875 -> 362 lines) into [`_node_planning.py`](./workflows/_node_planning.py) (292 lines) and [`_node_completion.py`](./workflows/_node_completion.py) (269 lines) with preserved re-exports.

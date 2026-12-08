@@ -44,6 +44,6 @@
 - [x] **Isolated worktree rewind hook contracts & derived session lineage on `SessionRow`.**
   - Added `ForkPrunedChildContext`, `pruned_children`, `cancelled_children`, and `workspace` on `SessionForkContext`, plus generic `Plugin.inspect_fork_effects` and `Plugin.settle_fork_effects` callbacks (`Plugin` -> `IrreversibleEffectSummary`).
   - Added optional `forked_from_session_id` and `forked_through_sequence` on `SessionRow` for client-side branch tree projection.
-- [ ] **Split oversized SDK contract files & refine read-only vs mutating external effect taxonomy.**
-  - [ ] Split `sdk/_client_models.py` (~894 lines) and `sdk/services/protocols.py` (~858 lines) into cohesive focused contract modules with preserved public re-exports.
-  - [ ] Distinguish read-only external network queries (e.g. search/fetch reads) from irreversible external mutations (`execute` / remote writes / `workspace_merge`) so rewind effect summaries separate benign reads from true external side effects.
+- [x] **Split oversized SDK contract files & refine read-only vs mutating external effect taxonomy.**
+  - `[x]` Split `sdk/_client_models.py` (894 -> 55 lines facade over `_client_common.py` / `_client_run_models.py` / `_client_rewind_models.py`) and `sdk/services/protocols.py` (858 -> 57 lines facade over `_state_protocols.py` / `_read_protocols.py` / `_exec_protocols.py`) with preserved public re-exports and SDK layer purity.
+  - `[x]` Added `is_read_only_network_query` and `classify_external_tool_effects` in `sdk/tools.py` (exported from `sdk/__init__.py`) so `READ + NETWORK` queries (`network_read`) are distinguished from bare `network`, `write + network`, `execute`, and `workspace_merge` irreversible external side effects.

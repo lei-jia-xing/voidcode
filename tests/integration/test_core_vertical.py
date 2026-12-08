@@ -11,6 +11,7 @@ import pytest
 
 from tests.fixtures.core_factory import loopback_server as _server
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
 from voidcode.core.workspace_lock import workspace_lease
@@ -36,6 +37,7 @@ def _configure(workspace: Path, server: OpenAILoopbackServer, **policy: object) 
         "model": {"model": "deepseek/exact-model"},
         "policy": policy,
         "providers": {"deepseek": {"api_key": "loopback-secret-not-for-storage", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+        "plugins": {name: {"enabled": name in {"providers", "files"}} for name in BUNDLED_PLUGIN_IDS},
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
     return config
@@ -255,7 +257,7 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
         ]
     ) as server:
         config = _configure(workspace, server, approval_mode="yolo")
-        config["plugins"] = {"counter": {"path": str(source)}}
+        config["plugins"]["counter"] = {"path": str(source)}  # type: ignore[index]
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
             _command(workspace, state, "run", "exercise real effects", "--session-id", "crash-session"),
@@ -313,7 +315,7 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
     (workspace / "input.txt").write_text("before crash\n", encoding="utf-8")
     with _server([_turn(_call("read", "counter", path="input.txt")), _turn(output="safe recovery complete")]) as server:
         config = _configure(workspace, server, approval_mode="ask")
-        config["plugins"] = {"counter": {"path": str(source)}}
+        config["plugins"]["counter"] = {"path": str(source)}  # type: ignore[index]
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
             _command(workspace, state, "run", "read input", "--session-id", "safe-session"),

@@ -223,13 +223,15 @@ class CoreWakeups(CoreLifecycle):
                     if message != last_error:
                         logger.warning("wakeup tick failed: %s", message)
                         last_error = message
-                    time.sleep(1.0)
+                    if self._shutdown_event.wait(1.0):
+                        return
                     continue
                 last_error = None
                 if outcome.get("fired") is not None:
                     continue
                 with self._session_locks_guard:
                     self._wakeup_workers = [item for item in self._wakeup_workers if item.is_alive()]
-                time.sleep(1.0)
+                if self._shutdown_event.wait(1.0):
+                    return
         finally:
             self._wakeup_tick_mode.async_dispatch = False

@@ -426,6 +426,9 @@ class SessionActions:
                 ext = ", ".join(f"{e.tool_name} ({'/'.join(e.effects)} x{e.count})" for e in eff.irreversible_effects[:6])
                 effect_nodes.append(ui.badge("Irreversible External Side Effects", highlight="warning"))
                 effect_nodes.append(ui.text(f"Recorded actions after cut cannot be auto-undone: {ext}", highlight="warning"))
+            if eff.external_reads:
+                reads = ", ".join(f"{e.tool_name} (x{e.count})" for e in eff.external_reads[:6])
+                effect_nodes.append(ui.text(f"Read-only external lookups (unaffected by rewind): {reads}", highlight="dim"))
 
         snapshot_root: ui.UiNode | None = None
         if event.presentation is not None:
