@@ -19,6 +19,7 @@ from .workflows_plugin import (
     drive_workflow_action,
     parse_workflows_config,
     prepare_workflows_deactivation,
+    prepare_workflows_fork,
 )
 
 
@@ -36,5 +37,6 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         views=(WorkflowStatusView(), WorkflowRunFormView(workflows)),
         state=StateSchema(version=SCHEMA_VERSION, schema=WORKFLOW_STATE_SCHEMA),
         prepare_deactivate=prepare_workflows_deactivation,
+        prepare_fork=prepare_workflows_fork,
         background_action=partial(drive_workflow_action, workflows=workflows),
     )

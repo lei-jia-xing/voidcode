@@ -61,6 +61,15 @@ class ProcessServices(ServiceLease):
             media_type=normalize_media_type(media_type),
         )
 
+    def _current_session_sequence(self, session_id: str) -> int | None:
+        store = self._runtime.store
+        if store is None:
+            return None
+        try:
+            return store.session(session_id).last_event_sequence
+        except KeyError:
+            return None
+
     def _stage_observations(self, lease: LeaseContext, effects: ObservedEffects | None) -> None:
         """Append confined changes to the lease; the engine merges them into result.changes.
 
@@ -212,6 +221,7 @@ class ProcessServices(ServiceLease):
             process_id=identifier,
             sandbox=self._runtime.sandbox_backend,
             workspace=lease.identity.workspace,
+            spawn_sequence=self._current_session_sequence(lease.identity.session_id),
         )
 
     def _spawn_service(
@@ -253,6 +263,7 @@ class ProcessServices(ServiceLease):
             live_stdio=live_stdio,
             sandbox=sandbox,
             workspace=lease.identity.workspace,
+            spawn_sequence=self._current_session_sequence(lease.identity.session_id),
         )
         self._mark_active_process(handle.process_id)
         return handle

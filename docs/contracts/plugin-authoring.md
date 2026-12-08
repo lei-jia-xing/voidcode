@@ -224,6 +224,13 @@ Conventions that keep state debuggable:
   historic rows are preserved unchanged and ignored, never read by the
   dropped plugin. A declared transform that fails refuses the switch
   visibly. See `docs/contracts/hot-activation.md` for the full transaction.
+- Session-tree fork state preparation is also pure:
+  `prepare_fork(payload_at_cut, fork_context) -> Mapping | None` (arity 2)
+  runs during `rewind_plan` / `rewind_session` against each session-scoped
+  owner's `session_state_history` snapshot at `fork_context.through_sequence`.
+  Returning a mapping installs the transformed state on the derived fork
+  (version `1`); returning `None` omits the state from the fork; omitting
+  `prepare_fork` restores the pre-cut snapshot verbatim.
 - Observers declare `observed_facts` (`usage`, `invocation_finished`,
   `run_finished`); the registration must provide an observer callback
   exactly when that tuple is non-empty.

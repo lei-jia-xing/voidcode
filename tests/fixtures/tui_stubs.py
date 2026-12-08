@@ -15,6 +15,8 @@ from voidcode.sdk.client import (
     ClientCapabilities,
     CommandCatalog,
     FollowupListReceipt,
+    RewindEffectSummary,
+    RewindPlanReceipt,
     SessionRow,
     StreamEvent,
 )
@@ -165,6 +167,21 @@ class StubClient:
 
     def rewind_points(self, session_id: str) -> tuple[Any, ...]:
         return ()
+
+    def rewind_plan(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> RewindPlanReceipt:
+        _ = (before_sequence, through_sequence)
+        return RewindPlanReceipt(
+            session_id=session_id,
+            through_sequence=0 if through_sequence is None else through_sequence,
+            rewound_user_sequence=before_sequence,
+            effects=RewindEffectSummary(),
+        )
 
     def health(self) -> Any:
         return None

@@ -115,6 +115,14 @@ before the runtime loads it.
   and a `running`/`waiting` child refuses the switch through the ordinary session blockers,
   naming its session, before any transform runs.
 
+## Causal fork state transforms (`prepare_fork`)
+
+- Derived-session rewind (`Core.rewind_plan` / `Core.rewind_session`) follows a symmetric pure
+  pattern via optional `Plugin.prepare_fork(payload_at_cut, SessionForkContext) -> Mapping | None`:
+  Core reconstructs each session owner's point-in-time state from append-only `session_state_history`,
+  executes `prepare_fork` in memory with surviving `forked_children` lineage, and atomically installs
+  the prepared states on the newly forked root and surviving child sessions inside `fork_session_tree`.
+
 ## The activation transaction
 
 `SqliteStore.commit_activation` performs one `BEGIN IMMEDIATE` transaction:

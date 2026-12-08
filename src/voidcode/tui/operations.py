@@ -187,32 +187,67 @@ def prepare_rewind(
     check_snapshots: bool = False,
     expected_revision: str = "",
 ) -> RewindFilePreviewEvent | SessionRewoundEvent | SessionRewindFailedEvent:
-    """Preview snapshot file changes before forking when available, else fork immediately."""
+    """Preview causal cascade effects and workspace file changes before forking when present."""
+    try:
+        plan = client.rewind_plan(session_id, before_sequence=before_sequence)
+    except Exception as exc:
+        return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+
+    eff = plan.effects
+    child_cuts = {child.source_child_id: child.through_sequence for child in eff.forked_children}
+    target_before = before_sequence if before_sequence is not None else plan.rewound_user_sequence
+    target_through = plan.through_sequence
+
+    preview_data: Mapping[str, object] = {}
+    presentation = None
+    actionable = 0
     if check_snapshots and expected_revision:
         try:
-            points = client.rewind_points(session_id)
-            target = points[-1] if before_sequence is None and points else next((pt for pt in points if pt.sequence == before_sequence), None)
-            if target is not None:
+            if target_before is None:
+                points = client.rewind_points(session_id)
+                target = points[-1] if points else None
+                if target is not None:
+                    target_before = target.sequence
+                    target_through = target.through_sequence
+            if target_before is not None:
                 preview = client.invoke_command(
                     session_id,
                     "snapshots.preview",
-                    {"through_sequence": target.through_sequence},
+                    {
+                        "through_sequence": target_through,
+                        **({"child_cuts": child_cuts} if child_cuts else {}),
+                    },
                     expected_revision=expected_revision,
                 )
                 if preview.status == "ok" and isinstance(preview.data, Mapping):
-                    actionable = preview.data.get("actionable_count")
-                    if type(actionable) is int and actionable > 0:
-                        return RewindFilePreviewEvent(
-                            before_sequence=target.sequence,
-                            through_sequence=target.through_sequence,
-                            preview_data=preview.data,
-                            presentation=preview.presentation,
-                            session_id=session_id,
-                            generation=generation,
-                        )
+                    preview_data = preview.data
+                    presentation = preview.presentation
+                    raw_actionable = preview_data.get("actionable_count")
+                    if type(raw_actionable) is int:
+                        actionable = raw_actionable
         except Exception:
-            # Preview failure must never block conversation-only /rewind fallback.
-            pass
+            # Preview failure must never block conversation/cascade /rewind fallback.
+            preview_data = {}
+            presentation = None
+
+    has_cascade_or_risks = bool(
+        eff.forked_children
+        or eff.pruned_children
+        or eff.cancelled_children
+        or eff.cancelled_processes
+        or eff.irreversible_effects
+        or any(action.action != "restored" for action in eff.state_actions)
+    )
+    if (actionable > 0 or has_cascade_or_risks) and target_before is not None:
+        return RewindFilePreviewEvent(
+            before_sequence=target_before,
+            through_sequence=target_through,
+            preview_data=preview_data,
+            presentation=presentation,
+            plan=plan if has_cascade_or_risks else None,
+            session_id=session_id,
+            generation=generation,
+        )
     return rewind_session(client, session_id=session_id, generation=generation, before_sequence=before_sequence)
 
 
@@ -232,6 +267,9 @@ def rewind_with_file_restore(
     file_restore: Mapping[str, object] | None = None
     file_restore_error: str | None = None
     if restore_mode in ("safe", "force"):
+        child_cuts = (
+            {child.source_child_id: child.through_sequence for child in receipt.effects.forked_children} if receipt.effects is not None else {}
+        )
         try:
             res = client.invoke_command(
                 receipt.session.session_id,
@@ -240,6 +278,7 @@ def rewind_with_file_restore(
                     "through_sequence": receipt.through_sequence,
                     "source_session_id": receipt.source_session_id,
                     "include_conflicts": restore_mode == "force",
+                    **({"child_cuts": child_cuts} if child_cuts else {}),
                 },
                 expected_revision=receipt.session.active_revision_id,
             )

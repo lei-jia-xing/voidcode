@@ -94,6 +94,7 @@ class ProcessHost:
         process_id: str | None = None,
         sandbox: SandboxBackend | None = None,
         workspace: Path | None = None,
+        spawn_sequence: int | None = None,
     ) -> ProcessHandle:
         """Start one detached background job whose identity and logs survive a reload."""
         command = _decode_argv(argv, caller="spawn_process")
@@ -172,6 +173,7 @@ class ProcessHost:
             own_group=True,
             effects_path=effects_path,
             sandbox_stage_dir=stage_dir,
+            spawn_sequence=spawn_sequence,
         )
         with self._lock:
             self._jobs.pop(identifier, None)
@@ -213,6 +215,33 @@ class ProcessHost:
         """Stop one owner- and session-scoped job and its owned descendants."""
         entry = self.background(process_id, owner=owner, session_id=session_id)
         return _cancel_entry(entry)
+
+    def running_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
+        """Ids of currently running background jobs bound to ``session_id`` (optionally past ``after_sequence``)."""
+        with self._lock:
+            return tuple(
+                entry.process_id
+                for entry in self._jobs.values()
+                if entry.session_id == session_id
+                and entry.running()
+                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+            )
+
+    def cancel_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
+        """Stop running background jobs for ``session_id`` started after ``after_sequence`` (or all when None)."""
+        with self._lock:
+            targets = [
+                entry
+                for entry in self._jobs.values()
+                if entry.session_id == session_id
+                and entry.running()
+                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+            ]
+        cancelled: list[str] = []
+        for entry in targets:
+            if _cancel_entry(entry):
+                cancelled.append(entry.process_id)
+        return tuple(cancelled)
 
     def list_background(self, *, owner: str, session_id: str) -> tuple[ProcessHandle, ...]:
         with self._lock:

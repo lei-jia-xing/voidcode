@@ -25,7 +25,7 @@ from .commands import (
     CronLoopCommand,
     _LoopSummary,
 )
-from .lifecycle import prepare_cron_deactivation
+from .lifecycle import prepare_cron_deactivation, prepare_cron_fork
 from .observer import (
     _apply_finished,
     _apply_fired,
@@ -100,6 +100,7 @@ __all__ = [
     "ScheduleKind",
     "cron_observer",
     "prepare_cron_deactivation",
+    "prepare_cron_fork",
 ]
 
 #: Historical private aliases used by focused tests and diagnostics.

@@ -30,7 +30,7 @@ def test_historical_facts_cannot_be_rewritten_or_orphaned() -> None:
         assert connection.execute("SELECT payload_json FROM revisions").fetchall() == [("{}",)]
 
 
-def test_v6_database_refused_and_v7_database_boots(tmp_path: pytest.TempPathFactory) -> None:
+def test_v7_database_refused_and_v8_database_boots(tmp_path: pytest.TempPathFactory) -> None:
     from pathlib import Path
 
     from voidcode.core.storage.store import ForeignDatabaseError, SqliteStore
@@ -47,8 +47,8 @@ def test_v6_database_refused_and_v7_database_boots(tmp_path: pytest.TempPathFact
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(foreign_id_path)
 
-    # Wrong user_version: a legacy schema (v6) this build refuses to read.
-    legacy_path = Path(tmp_path) / "test_v6.db"
+    # Wrong user_version: a legacy schema (v7) this build refuses to read.
+    legacy_path = Path(tmp_path) / "test_v7.db"
     with sqlite3.connect(legacy_path) as conn:
         conn.executescript(schema_sql)
         conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
@@ -57,12 +57,14 @@ def test_v6_database_refused_and_v7_database_boots(tmp_path: pytest.TempPathFact
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(legacy_path)
 
-    v7_path = Path(tmp_path) / "test_v7.db"
-    with SqliteStore(v7_path):
+    v8_path = Path(tmp_path) / "test_v8.db"
+    with SqliteStore(v8_path):
         pass
-    assert v7_path.is_file()
-    with sqlite3.connect(v7_path) as conn:
+    assert v8_path.is_file()
+    with sqlite3.connect(v8_path) as conn:
         assert conn.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         indexes = {row[1] for row in conn.execute("PRAGMA index_list('sessions')").fetchall()}
         assert "sessions_workspace_updated_idx" in indexes
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+        assert {"session_state_history", "session_child_bindings"} <= tables

@@ -116,10 +116,11 @@ class ChildServices(ServiceLease):
         # the child may have been spawned before plan mode/read-only intent existed.
         if lease.identity.readonly:
             store = self._runtime.require_store()
-            child_record = store.session(child_session_id)
+            resolved_child_id = store.resolve_child_binding(lease.identity.session_id, child_session_id)
+            child_record = store.session(resolved_child_id)
             if child_record.parent_session_id != lease.identity.session_id:
                 raise PermissionError("child session does not belong to this parent session")
-            if "read-only" not in store.session_overlays(child_session_id):
+            if "read-only" not in store.session_overlays(resolved_child_id):
                 raise PermissionError("a read-only parent cannot steer a child that is not durably read-only")
         callback = self._runtime.send_child_callback
         if callback is None:

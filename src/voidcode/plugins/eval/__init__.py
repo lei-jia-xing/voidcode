@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, SessionForkContext, StateSchema
 from voidcode.sdk.services import (
     PluginServices,
     ProcessAlreadyRunningError,
@@ -422,6 +422,16 @@ def prepare_eval_deactivation(
     return {"namespaces": decoded.namespaces}
 
 
+def prepare_eval_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Validate serializable Python namespaces at the cut without inheriting live workers."""
+    if not state:
+        return state
+    return prepare_eval_deactivation(state, "session", fork_context.target_session_id, fork_context.through_sequence)
+
+
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     if config is not None and any(key != "providers" for key in config):
         raise ValueError("eval plugin accepts no configuration options")
@@ -430,6 +440,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         foreground_composition=_foreground_driver,
         state=StateSchema(schema=_STATE_SCHEMA),
         prepare_deactivate=prepare_eval_deactivation,
+        prepare_fork=prepare_eval_fork,
     )
 
 

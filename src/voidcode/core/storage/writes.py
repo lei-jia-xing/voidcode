@@ -75,6 +75,7 @@ def apply_state_updates_locked(
     *,
     default_revision_id: str,
     now: int,
+    session_sequences: Mapping[str, int] | None = None,
 ) -> None:
     """Apply owner state copies with their optimistic-concurrency obligation, inside an open transaction."""
     seen: set[tuple[str, str, str]] = set()
@@ -86,6 +87,7 @@ def apply_state_updates_locked(
         payload_json = canonical_json(st.payload)
         actual_rev_id = st.revision_id or default_revision_id
         if st.expected_version == 0:
+            new_version = 1
             try:
                 connection.execute(
                     """
@@ -97,6 +99,7 @@ def apply_state_updates_locked(
             except sqlite3.IntegrityError as exc:
                 raise StateVersionConflict(f"state already exists for owner {st.owner!r} in {st.scope}:{st.scope_key}") from exc
         else:
+            new_version = st.expected_version + 1
             c = connection.execute(
                 """
                 UPDATE plugin_state
@@ -109,6 +112,23 @@ def apply_state_updates_locked(
                 raise StateVersionConflict(
                     f"state CAS conflict for {st.owner!r} in {st.scope}:{st.scope_key}: expected version {st.expected_version}"
                 )
+        if st.scope == "session":
+            if session_sequences is not None and st.scope_key in session_sequences:
+                at_sequence = session_sequences[st.scope_key]
+            else:
+                seq_row = connection.execute(
+                    "SELECT last_event_sequence FROM sessions WHERE session_id = ?",
+                    (st.scope_key,),
+                ).fetchone()
+                at_sequence = 0 if seq_row is None else int(seq_row[0])
+            connection.execute(
+                """
+                INSERT INTO session_state_history (
+                    session_id, owner, at_sequence, version, schema_version, revision_id, payload_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (st.scope_key, st.owner, at_sequence, new_version, st.schema_version, actual_rev_id, payload_json, now),
+            )
 
 
 def read_session(connection: sqlite3.Connection, session_id: str) -> SessionRecord:

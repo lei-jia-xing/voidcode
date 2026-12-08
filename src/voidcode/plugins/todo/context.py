@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import StateScope
+from voidcode.sdk.plugin import SessionForkContext, StateScope
 from voidcode.sdk.services import PluginServices
 
 from .models import TODO_MID_RUN_KIND, TODO_REMINDER_KIND, ReminderPolicy
@@ -43,3 +43,13 @@ def prepare_todo_deactivation(
         invocations=0,
         cycle_run_id=None,
     ).to_payload()
+
+
+def prepare_todo_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Preserve todos at the cut while resetting mid-run reminder counters for the new branch."""
+    if not state:
+        return state
+    return prepare_todo_deactivation(state, "session", fork_context.target_session_id, fork_context.through_sequence)

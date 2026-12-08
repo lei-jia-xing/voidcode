@@ -171,7 +171,11 @@ def _stored_event(event_type: str, payload: dict[str, object], *, sequence: int 
 
 
 def _fact_manager(*events: StoredEvent) -> DelegationManager:
-    store = SimpleNamespace(events_by_types=lambda *_args: events)
+    store = SimpleNamespace(
+        events_by_types=lambda *_args: events,
+        logical_child_id=lambda _parent, cid: cid,
+        resolve_child_binding=lambda _parent, cid: cid,
+    )
     return DelegationManager(cast(Any, SimpleNamespace(store=store)))
 
 

@@ -38,3 +38,6 @@
   - Added `DEFAULT_HEAD_TAIL_LIMIT = 200`, `HeadHydration` / `HeadHydrationWire`, `HeadFrame.hydration`, and `SessionClient.events_stream(..., tail_limit: int | None = None)`.
 - [x] **Add optional effect filtering (`pre_tool_effects`, `post_tool_effects`) to `Plugin`.**
   - Allows plugins such as `snapshots` to scope tool hooks to declared `ToolEffect` sets (e.g. `(ToolEffect.WRITE,)`) without intercepting pure `READ` tools.
+- [x] **Functional side-effect management & causal cascade rewind contracts (`prepare_fork`, `RewindPlanReceipt`).**
+  - Added `ForkChildContext`, `SessionForkContext`, and `Plugin.prepare_fork` to `sdk/plugin.py`.
+  - Added `ForkedChildReceipt`, `RewindStateAction`, `IrreversibleEffectSummary`, `RewindEffectSummary`, `RewindPlanReceipt`, optional `RewindReceipt.effects`, `SessionClient.rewind_plan(...)`, and `SessionClient.rewind(..., cancel_active=True)`.

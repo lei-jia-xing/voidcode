@@ -53,7 +53,7 @@ from .constants import (
     OUTPUT_PAGE_BYTES,
     SCHEMA_VERSION,
 )
-from .lifecycle import prepare_subagents_deactivation
+from .lifecycle import prepare_subagents_deactivation, prepare_subagents_fork
 from .notices import _acknowledge, stage_batch_spawned, stage_task_spawned
 from .output import (
     _artifact_output_facts,
@@ -109,6 +109,7 @@ __all__ = [
     "WaitTool",
     "agent_definition",
     "prepare_subagents_deactivation",
+    "prepare_subagents_fork",
     "stage_batch_spawned",
     "stage_task_spawned",
     "subagents_tool_source",

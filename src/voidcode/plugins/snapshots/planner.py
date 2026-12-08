@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -170,21 +170,28 @@ def _descendant_sessions(state: SnapshotsState, spans: tuple[tuple[str, int, int
     children_by_parent: dict[str, list[tuple[str, int]]] = {}
     for child_sid, link in state.child_links.items():
         children_by_parent.setdefault(link.parent_session_id, []).append((child_sid, link.parent_sequence))
+    forks_of: dict[str, list[str]] = {}
+    for f_sid, f_link in state.fork_links.items():
+        forks_of.setdefault(f_link.source_session_id, []).append(f_sid)
 
     included: set[str] = set()
     queue: list[str] = []
+
+    def _enqueue(sid: str) -> None:
+        if sid not in included:
+            included.add(sid)
+            queue.append(sid)
+
     for sid, low_excl, high_incl in spans:
         for child_sid, parent_seq in children_by_parent.get(sid, ()):
             if parent_seq > low_excl and (high_incl is None or parent_seq <= high_incl):
-                if child_sid not in included:
-                    included.add(child_sid)
-                    queue.append(child_sid)
+                _enqueue(child_sid)
     while queue:
         parent_id = queue.pop(0)
         for child_sid, _ in children_by_parent.get(parent_id, ()):
-            if child_sid not in included:
-                included.add(child_sid)
-                queue.append(child_sid)
+            _enqueue(child_sid)
+        for forked_sid in forks_of.get(parent_id, ()):
+            _enqueue(forked_sid)
     return included
 
 
@@ -193,34 +200,51 @@ def _select_entries(
     *,
     session_id: str,
     through_sequence: int,
+    child_cuts: Mapping[str, int] | None = None,
 ) -> tuple[tuple[SnapshotFileEntry, ...], tuple[SnapshotExternalEntry, ...]]:
     spans = _active_spans(state, session_id=session_id, through_sequence=through_sequence)
     span_rank = {sid: idx for idx, (sid, _low, _high) in enumerate(spans)}
     span_bounds = {sid: (low, high) for sid, low, high in spans}
-    descendants = _descendant_sessions(state, spans)
+    all_child_spans: list[tuple[str, int, int | None]] = []
+    if child_cuts:
+        for child_sid, child_cut in child_cuts.items():
+            if child_sid == session_id or child_sid in span_bounds:
+                continue
+            c_spans = _active_spans(state, session_id=child_sid, through_sequence=child_cut)
+            c_len = len(c_spans)
+            for c_idx, (c_sid, c_low, c_high) in enumerate(c_spans):
+                if c_sid not in span_bounds:
+                    span_bounds[c_sid] = (c_low, c_high)
+                    span_rank[c_sid] = max(0, len(spans) - c_len + c_idx)
+                    all_child_spans.append((c_sid, c_low, c_high))
+    descendants = _descendant_sessions(state, (*spans, *all_child_spans))
+    descendants -= span_bounds.keys()
+    chronological = bool(child_cuts or descendants)
 
-    def _matches(sid: str, seq: int) -> tuple[int, int] | None:
+    def _matches(sid: str, seq: int, order_idx: int) -> tuple[int, int, int] | None:
         if sid in span_bounds:
             low, high = span_bounds[sid]
             if seq > low and (high is None or seq <= high):
-                return (span_rank[sid], seq)
+                rank = span_rank[sid]
+                return (rank, order_idx, seq) if chronological else (rank, seq, order_idx)
             return None
         if sid in descendants:
-            return (len(spans), seq)
+            rank = max(0, len(spans) - 1) if chronological else len(spans)
+            return (rank, order_idx, seq) if chronological else (rank, seq, order_idx)
         return None
 
     matched_files: list[tuple[tuple[int, int, int], SnapshotFileEntry]] = []
     for order_idx, entry in enumerate(state.file_entries):
-        key = _matches(entry.session_id, entry.sequence)
+        key = _matches(entry.session_id, entry.sequence, order_idx)
         if key is not None:
-            matched_files.append(((key[0], key[1], order_idx), entry))
+            matched_files.append((key, entry))
     matched_files.sort(key=lambda item: item[0])
 
     matched_ext: list[tuple[tuple[int, int, int], SnapshotExternalEntry]] = []
     for order_idx, ext in enumerate(state.external_entries):
-        key = _matches(ext.session_id, ext.sequence)
+        key = _matches(ext.session_id, ext.sequence, order_idx)
         if key is not None:
-            matched_ext.append(((key[0], key[1], order_idx), ext))
+            matched_ext.append((key, ext))
     matched_ext.sort(key=lambda item: item[0])
 
     return tuple(item[1] for item in matched_files), tuple(item[1] for item in matched_ext)
@@ -274,10 +298,16 @@ def plan_restore(
     session_id: str,
     through_sequence: int,
     include_conflicts: bool = False,
+    child_cuts: Mapping[str, int] | None = None,
 ) -> RestorePlan:
     """Compute per-file undo actions and external side-effect warnings since ``through_sequence``."""
     workspace_root = workspace.resolve()
-    file_entries, ext_entries = _select_entries(state, session_id=session_id, through_sequence=through_sequence)
+    file_entries, ext_entries = _select_entries(
+        state,
+        session_id=session_id,
+        through_sequence=through_sequence,
+        child_cuts=child_cuts,
+    )
 
     by_path: dict[str, list[SnapshotFileEntry]] = {}
     for entry in file_entries:

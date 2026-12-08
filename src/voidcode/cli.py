@@ -200,6 +200,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     rewind_cmd.add_argument("--through-sequence", type=int, default=None, metavar="SEQ", help="Fork through this exact event sequence")
     rewind_cmd.add_argument("--new-session-id", metavar="ID", default=None, help="Target session id, generated when absent")
     rewind_cmd.add_argument("--points", action="store_true", help="List available user-turn rewind points as JSON instead of forking")
+    rewind_cmd.add_argument("--plan", action="store_true", help="Preview causal subagent/process/state rewind effects as JSON instead of forking")
+    rewind_cmd.add_argument(
+        "--no-cancel-active",
+        action="store_true",
+        help="Refuse rewinding instead of auto-cancelling active descendant subagents or processes",
+    )
     rewind_cmd.add_argument("--restore-files", action="store_true", help="Also restore tracked workspace files via the snapshots plugin")
     rewind_cmd.add_argument(
         "--include-conflicts",
@@ -739,6 +745,14 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             points = core.rewind_points(args.session_id)
             print(json.dumps({"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}, ensure_ascii=False, allow_nan=False))
             return 0
+        if args.plan:
+            plan = core.rewind_plan(
+                args.session_id,
+                before_sequence=args.before_sequence,
+                through_sequence=args.through_sequence,
+            )
+            print(json.dumps(plan.as_payload(), ensure_ascii=False, allow_nan=False))
+            return 0
         if args.include_conflicts and not args.restore_files:
             raise ValueError("--include-conflicts requires --restore-files")
         catalog_snapshot = core.command_catalog()
@@ -749,9 +763,13 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             before_sequence=args.before_sequence,
             through_sequence=args.through_sequence,
             new_session_id=args.new_session_id,
+            cancel_active=not args.no_cancel_active,
         )
         payload = receipt.as_payload()
         if args.restore_files:
+            child_cuts = (
+                {child.source_child_id: child.through_sequence for child in receipt.effects.forked_children} if receipt.effects is not None else {}
+            )
             restore_res = core.invoke_command(
                 receipt.session.session_id,
                 "snapshots.restore",
@@ -759,6 +777,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                     "source_session_id": receipt.source_session_id,
                     "through_sequence": receipt.through_sequence,
                     "include_conflicts": args.include_conflicts,
+                    **({"child_cuts": child_cuts} if child_cuts else {}),
                 },
                 expected_revision=catalog_snapshot.revision_id,
             )

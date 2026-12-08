@@ -1,0 +1,534 @@
+"""Unit tests for v8 state history, child bindings, plugin prepare_fork hooks, and causal rewind planning."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from pathlib import Path
+from types import MappingProxyType
+
+import pytest
+
+from tests.fixtures.core_factory import discard_core, loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.reload_plugin import write_reload_plugin
+from tests.provider_loopback import openai_response
+from voidcode.cli import main as cli_main
+from voidcode.core.engine._rewind_plan import _child_causal_cut, safe_prefix_cut
+from voidcode.core.events import EventType
+from voidcode.core.storage.store import (
+    CheckpointKind,
+    EventDraft,
+    ForkChildSpec,
+    ForkPreparedStateSpec,
+    SessionStatus,
+    StagedStateUpdate,
+    StoredEvent,
+)
+from voidcode.plugins.compaction import SCHEMA_VERSION as COMPACTION_SCHEMA_VERSION
+from voidcode.plugins.compaction.compaction_plugin import prepare_compaction_fork
+from voidcode.plugins.cron import SCHEMA_VERSION as CRON_SCHEMA_VERSION
+from voidcode.plugins.cron.lifecycle import prepare_cron_fork
+from voidcode.plugins.eval import prepare_eval_fork
+from voidcode.plugins.goal.lifecycle import prepare_goal_fork
+from voidcode.plugins.goal.state import ActiveWindow, GoalState
+from voidcode.plugins.plan.plan_plugin import SCHEMA_VERSION as PLAN_SCHEMA_VERSION
+from voidcode.plugins.plan.plan_plugin import prepare_plan_fork
+from voidcode.plugins.subagents.constants import SCHEMA_VERSION as SUBAGENTS_SCHEMA_VERSION
+from voidcode.plugins.subagents.lifecycle import prepare_subagents_fork
+from voidcode.plugins.todo import SCHEMA_VERSION as TODO_SCHEMA_VERSION
+from voidcode.plugins.todo.context import prepare_todo_fork
+from voidcode.plugins.workflows.lifecycle import prepare_workflows_fork
+from voidcode.plugins.workflows.state import WorkflowNode, WorkflowRun, WorkflowState
+from voidcode.sdk.codec import encode_provider_result
+from voidcode.sdk.plugin import ForkChildContext, SessionForkContext
+from voidcode.sdk.provider import ProviderTurnResult
+from voidcode.sdk.tools import ToolCall
+from voidcode.transport.http import create_core_app
+from voidcode.tui.client import CoreRpcClient
+
+PLUGIN_ID = "rewind-effects-fixture"
+
+
+def _setup_core(tmp_path: Path):
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="ok")
+    workspace = tmp_path / "workspace"
+    replies = [openai_response(message={"role": "assistant", "content": "done"}, finish="stop")]
+    with loopback_server(replies) as server:
+        write_loopback_config(workspace, server, source, plugin_id=PLUGIN_ID)
+        return open_core_for_test(tmp_path), workspace
+
+
+def test_session_state_history_is_immutable_and_restores_point_in_time(tmp_path: Path) -> None:
+    core, _workspace = _setup_core(tmp_path)
+    rev = core.command_catalog().revision_id
+    sid = core.create_session("sess-state-hist").session_id
+
+    # Seq 1: save version 1 of state
+    core.store.commit_staged(
+        sid,
+        run_id="run-1",
+        revision_id=rev,
+        events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
+        status=SessionStatus.IDLE,
+        staged_state=(
+            StagedStateUpdate(
+                owner="todo",
+                scope="session",
+                scope_key=sid,
+                payload={"schema_version": 1, "step": "v1"},
+                expected_version=0,
+                schema_version=1,
+                revision_id=rev,
+            ),
+        ),
+    )
+    # Seq 2..3: update to version 2
+    core.store.commit_staged(
+        sid,
+        run_id="run-2",
+        revision_id=rev,
+        events=(
+            EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 2"}),
+            EventDraft(EventType.MODEL_TURN, "model", "model", {"content": "reply 2"}),
+        ),
+        status=SessionStatus.IDLE,
+        staged_state=(
+            StagedStateUpdate(
+                owner="todo",
+                scope="session",
+                scope_key=sid,
+                payload={"schema_version": 1, "step": "v2"},
+                expected_version=1,
+                schema_version=1,
+                revision_id=rev,
+            ),
+        ),
+    )
+
+    assert core.store.session_states_at(sid, 0) == ()
+    at_1 = core.store.session_states_at(sid, 1)
+    assert len(at_1) == 1
+    assert at_1[0].at_sequence == 1
+    assert at_1[0].payload == {"schema_version": 1, "step": "v1"}
+    at_3 = core.store.session_states_at(sid, 3)
+    assert len(at_3) == 1
+    assert at_3[0].at_sequence == 3
+    assert at_3[0].payload == {"schema_version": 1, "step": "v2"}
+
+    # History triggers forbid UPDATE or DELETE
+    for sql in (
+        "UPDATE session_state_history SET payload_json = '{}' WHERE session_id = ?",
+        "DELETE FROM session_state_history WHERE session_id = ?",
+    ):
+        with pytest.raises(sqlite3.DatabaseError):
+            core.store._connection.execute(sql, (sid,))  # noqa: SLF001
+
+
+def test_fork_session_tree_records_child_bindings_and_prepared_states(tmp_path: Path) -> None:
+    core, workspace = _setup_core(tmp_path)
+    rev = core.command_catalog().revision_id
+    parent = core.create_session("parent-orig").session_id
+    child_logical = "child-logical-1"
+    child_rec = core.store.create_child_session(
+        child_logical,
+        str(workspace),
+        rev,
+        parent_session_id=parent,
+        root_session_id=parent,
+        depth=1,
+        birth={"root_id": "root-act-1", "label": "worker"},
+    )
+    child_rec = core.store.commit_staged(
+        child_rec.session_id,
+        run_id="spawn-run",
+        revision_id=rev,
+        events=(
+            EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "do turn 1"}),
+            EventDraft(EventType.RUN_COMPLETED, "core", "core", {"result": "ok"}),
+        ),
+        status=SessionStatus.COMPLETED,
+        checkpoint_kind=CheckpointKind.TERMINAL,
+    )
+    core.store.commit_staged(
+        parent,
+        run_id="parent-run-1",
+        revision_id=rev,
+        events=(
+            EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),
+            EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", {"child_session_id": child_logical, "label": "worker"}),
+        ),
+        status=SessionStatus.IDLE,
+    )
+
+    fork_root = "parent-fork"
+    fork_child = "child-physical-fork"
+    forked = core.store.fork_session_tree(
+        source_session_id=parent,
+        new_session_id=fork_root,
+        workspace=str(workspace),
+        revision_id=rev,
+        through_sequence=2,
+        rewound_user_sequence=1,
+        turn_count=1,
+        expected_last_event_sequence=2,
+        root_prepared_states=(
+            ForkPreparedStateSpec(owner="todo", schema_version=1, revision_id=rev, payload={"schema_version": 1, "items": ["keep"]}),
+        ),
+        children=(
+            ForkChildSpec(
+                logical_child_id=child_logical,
+                physical_child_id=fork_child,
+                source_child_id=child_logical,
+                parent_session_id=fork_root,
+                root_session_id=fork_root,
+                depth=1,
+                through_sequence=child_rec.last_event_sequence,
+                turn_count=1,
+                status=SessionStatus.COMPLETED,
+                expected_last_event_sequence=child_rec.last_event_sequence,
+                last_run_id="spawn-run",
+                prepared_states=(),
+            ),
+        ),
+    )
+    assert forked.session_id == fork_root
+    assert core.store.resolve_child_binding(parent, child_logical) == child_logical
+    assert core.store.resolve_child_binding(fork_root, child_logical) == fork_child
+    assert core.store.logical_child_id(fork_root, fork_child) == child_logical
+    assert core.store.resolve_descendant_binding(fork_root, child_logical) == (fork_root, fork_child)
+    assert core.store.plugin_state("todo", "session", fork_root)[0] == {"schema_version": 1, "items": ("keep",)}
+
+
+def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
+    ctx = SessionForkContext(
+        source_session_id="src-root",
+        target_session_id="tgt-root",
+        through_sequence=10,
+        forked_children={
+            "child-keep": ForkChildContext(
+                logical_child_id="child-keep",
+                physical_child_id="fork-child-keep",
+                source_child_id="child-keep",
+                through_sequence=4,
+            )
+        },
+        is_child=False,
+    )
+
+    # 1. subagents
+    sub_state = {
+        "schema_version": SUBAGENTS_SCHEMA_VERSION,
+        "children": {
+            "child-keep": {"label": "keep", "group_id": "g1", "subagent_type": None, "result_schema": None},
+            "child-drop": {"label": "drop", "group_id": "g1", "subagent_type": None, "result_schema": None},
+            "child-drop2": {"label": "drop2", "group_id": "g2", "subagent_type": None, "result_schema": None},
+        },
+        "groups": {"g1": ["child-keep", "child-drop"], "g2": ["child-drop2"]},
+    }
+    sub_forked = prepare_subagents_fork(sub_state, ctx)
+    sub_children = sub_forked["children"]
+    assert isinstance(sub_children, Mapping)
+    assert list(sub_children) == ["child-keep"]
+    assert sub_forked["groups"] == {"g1": ["child-keep"]}
+
+    # 2. cron
+    cron_state = {
+        "schema_version": CRON_SCHEMA_VERSION,
+        "last_finished_sequence": 5,
+        "schedules": {
+            "s1": {
+                "schedule_text": "every 5m",
+                "kind": "every",
+                "prompt": "ping",
+                "enabled": True,
+                "expires_at": 9999999999,
+                "wakeup_id": "wk-99",
+                "next_fire_at": 123456,
+                "pending": None,
+            }
+        },
+    }
+    cron_forked = prepare_cron_fork(cron_state, ctx)
+    schedules = cron_forked["schedules"]
+    assert isinstance(schedules, Mapping)
+    s1 = schedules["s1"]
+    assert isinstance(s1, Mapping)
+    assert s1["enabled"] is False
+    assert s1["wakeup_id"] is None
+
+    # 3. eval
+    eval_forked = prepare_eval_fork({"namespaces": {"default": {"x": 7}}}, ctx)
+    assert eval_forked == {"namespaces": {"default": {"x": 7}}}
+
+    # 4. goal
+    goal_state = GoalState(
+        goal_id="g1",
+        status="active",
+        objective="Deliver",
+        created_at=1,
+        updated_at=2,
+        active_windows=(ActiveWindow(start_sequence=2, end_sequence=None),),
+    ).to_dict()
+    goal_forked = GoalState.from_dict(prepare_goal_fork(goal_state, ctx))
+    assert goal_forked is not None
+    assert goal_forked.status == "paused"
+    assert goal_forked.active_windows[0].end_sequence == 10
+
+    # 5. plan
+    plan_state = {
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "phase": "drafting",
+        "focus": None,
+        "goal": "Draft",
+        "steps": ["step 1"],
+        "files": ["a.py"],
+        "checks": ["pytest"],
+        "open_questions": [],
+        "approval_note": None,
+    }
+    assert prepare_plan_fork(plan_state, ctx) == plan_state
+
+    # 6. todo
+    todo_rem = {
+        "attempts": 2,
+        "awaiting_progress": True,
+        "progress_watermark": 5,
+        "mutations": 0,
+        "mutation_baseline": 0,
+        "cycle_run_id": "r1",
+    }
+    mid_rem = {
+        "attempts": 1,
+        "awaiting_progress": False,
+        "progress_watermark": 0,
+        "mutations": 1,
+        "mutation_baseline": 0,
+        "cycle_run_id": "r1",
+    }
+    todo_state = {
+        "schema_version": TODO_SCHEMA_VERSION,
+        "revision": 3,
+        "phases": [],
+        "reminders": {
+            "todo": todo_rem,
+            "todo_mid_run": mid_rem,
+            "invocations": 4,
+            "cursor_sequence": 9,
+            "cycle_run_id": "r1",
+        },
+    }
+    todo_forked = prepare_todo_fork(todo_state, ctx)
+    assert todo_forked["revision"] == 3
+    reminders = todo_forked["reminders"]
+    assert isinstance(reminders, Mapping)
+    assert reminders["invocations"] == 0
+    assert reminders["cycle_run_id"] is None
+
+    # 7. compaction
+    pre = {
+        "superseded_reads_pruned": 0,
+        "cache_protected_skips": 0,
+        "shaken_results": 0,
+        "shaken_blocks": 0,
+        "pruned_tokens_saved": 0,
+        "shaken_tokens_saved": 0,
+        "estimated_tokens_saved": 0,
+    }
+    comp_within = {
+        "schema_version": COMPACTION_SCHEMA_VERSION,
+        "cursor_sequence": 10,
+        "last_projection": {
+            "covered_from_sequence": 1,
+            "covered_to_sequence": 8,
+            "covered_bytes": 100,
+            "dropped_bytes": 50,
+            "summary_kind": "model",
+            "covered_events": 4,
+            "replacement_bytes": 50,
+            "reason": "manual",
+            "pre_prune": pre,
+        },
+        "cumulative": {
+            "compaction_count": 1,
+            "manual_count": 1,
+            "threshold_count": 0,
+            "covered_bytes": 100,
+            "dropped_bytes": 50,
+            "replacement_bytes": 50,
+            "pre_prune": pre,
+        },
+    }
+    assert prepare_compaction_fork(comp_within, ctx)["last_projection"] is not None
+    comp_past = {**comp_within, "last_projection": {**comp_within["last_projection"], "covered_to_sequence": 15}}
+    assert prepare_compaction_fork(comp_past, ctx)["last_projection"] is None
+
+    # 8. workflows
+    wf_run_active = WorkflowRun(
+        run_id="wf-1",
+        session_id="src-root",
+        workflow="w",
+        source_path="w.py",
+        source_sha256="a" * 64,
+        task="t",
+        input_sha256="b" * 64,
+        status="running",
+        nodes=(WorkflowNode(key="n1", status="running"),),
+    )
+    wf_run_done = WorkflowRun(
+        run_id="wf-2",
+        session_id="src-root",
+        workflow="w",
+        source_path="w.py",
+        source_sha256="a" * 64,
+        task="t",
+        input_sha256="b" * 64,
+        status="completed",
+    )
+    wf_state = WorkflowState(MappingProxyType({"wf-1": wf_run_active, "wf-2": wf_run_done})).to_payload()
+    wf_forked = WorkflowState.from_payload(prepare_workflows_fork(wf_state, ctx))
+    assert wf_forked.runs["wf-1"].status == "parked"
+    assert wf_forked.runs["wf-2"].status == "completed"
+
+
+def test_child_causal_cut_and_safe_prefix_cut() -> None:
+    def _ev(seq: int, et: EventType, payload: Mapping[str, object] | None = None) -> StoredEvent:
+        return StoredEvent("child-1", seq, "run", et, "core", "core", "rev-1", payload or {})
+
+    stop_turn: dict[str, object] = {"result": encode_provider_result(ProviderTurnResult(output="ok", done_reason="completed"))}
+    batch_turn: dict[str, object] = {
+        "result": encode_provider_result(
+            ProviderTurnResult(
+                tool_calls=(ToolCall(tool_name="echo", arguments={}, tool_call_id="c1"),),
+                done_reason="tool_calls",
+            )
+        )
+    }
+    events = [
+        _ev(1, EventType.CHILD_RESERVED),
+        _ev(2, EventType.USER_MESSAGE),
+        _ev(3, EventType.MODEL_TURN, stop_turn),
+        _ev(4, EventType.RUN_COMPLETED),
+        _ev(
+            5,
+            EventType.CONTINUATION_STARTED,
+            {"payload": {"kind": "child_followup", "origin_parent_sequence": 14}},
+        ),
+        _ev(6, EventType.MODEL_TURN, stop_turn),
+        _ev(7, EventType.RUN_COMPLETED),
+    ]
+    assert _child_causal_cut(events, parent_cut_sequence=10) == 4
+    assert _child_causal_cut(events, parent_cut_sequence=20) == 7
+    assert safe_prefix_cut(events, 4, minimum=1) == 4
+
+    # Safe prefix cut retreats before an incomplete tool batch
+    incomplete_batch_events = [
+        _ev(1, EventType.USER_MESSAGE),
+        _ev(2, EventType.MODEL_TURN, batch_turn),
+        _ev(3, EventType.TOOL_INTENT),
+    ]
+    assert safe_prefix_cut(incomplete_batch_events, 3, minimum=0) == 1
+
+
+def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="ok")
+    workspace = tmp_path / "workspace"
+    replies = [
+        openai_response(message={"role": "assistant", "content": "turn 1 done"}, finish="stop"),
+        openai_response(message={"role": "assistant", "content": "turn 2 done"}, finish="stop"),
+    ]
+
+    with loopback_server(replies) as server:
+        write_loopback_config(workspace, server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path)
+        sid = core.create_session("sess-rpc-plan").session_id
+        assert core.run("first", session_id=sid).status == "completed"
+        assert core.run("second", session_id=sid).status == "completed"
+
+        points = core.rewind_points(sid)
+        assert len(points) == 2
+
+        # Spawn a real background process launched in turn 2 (> points[1].through_sequence)
+        import socket
+        import sys
+        import threading
+        import time
+
+        import uvicorn
+
+        proc_handle = core.plugin_runtime.processes.spawn(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            workspace=workspace,
+            owner=PLUGIN_ID,
+            session_id=sid,
+            cwd=workspace,
+            env={},
+            stdin=False,
+            stdout_path=tmp_path / "proc.out",
+            stderr_path=tmp_path / "proc.err",
+            spawn_sequence=points[1].sequence,
+        )
+        proc_id = proc_handle.process_id
+        try:
+            plan = core.rewind_plan(sid, before_sequence=points[1].sequence)
+            assert plan.through_sequence == points[1].through_sequence
+            assert plan.effects.cancelled_processes == (proc_id,)
+
+            with pytest.raises(ValueError, match="cancel_active=True"):
+                core.rewind_session(sid, before_sequence=points[1].sequence, cancel_active=False)
+
+            # Commit with cancel_active=True -> auto-cancels live process
+            receipt = core.rewind_session(sid, before_sequence=points[1].sequence, cancel_active=True)
+            assert receipt.effects is not None
+            assert receipt.effects.cancelled_processes == (proc_id,)
+            assert core.plugin_runtime.processes.running_session_processes(sid) == ()
+        finally:
+            core.plugin_runtime.processes.cancel(proc_id, owner=PLUGIN_ID, session_id=sid)
+
+        core.close()
+        discard_core(core)
+
+        # Verify RPC method session.rewind_plan over create_core_app + CoreRpcClient
+        state_dir = tmp_path / "state"
+        app = create_core_app(workspace=workspace, state_dir=state_dir, bearer_token="tok")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+        thread = threading.Thread(target=srv.run, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 15.0
+            while not srv.started and time.monotonic() < deadline:
+                time.sleep(0.02)
+            with CoreRpcClient(f"http://127.0.0.1:{port}", token="tok") as rpc:
+                rpc_plan = rpc.rewind_plan(sid, before_sequence=points[1].sequence)
+                assert rpc_plan.through_sequence == plan.through_sequence
+                assert rpc_plan.rewound_user_sequence == points[1].sequence
+        finally:
+            srv.should_exit = True
+            thread.join(timeout=10.0)
+
+        # CLI --plan prints JSON matching rewind_plan
+        capsys.readouterr()
+        assert (
+            cli_main(
+                [
+                    "--workspace",
+                    str(workspace),
+                    "--state-dir",
+                    str(state_dir),
+                    "rewind",
+                    sid,
+                    "--before-sequence",
+                    str(points[1].sequence),
+                    "--plan",
+                ]
+            )
+            == 0
+        )
+        cli_payload = json.loads(capsys.readouterr().out)
+        assert cli_payload["through_sequence"] == points[1].through_sequence
+        assert cli_payload["session_id"] == sid

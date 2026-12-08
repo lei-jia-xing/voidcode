@@ -51,7 +51,7 @@ scope. See `docs/contracts/optional-queries.md`.
 | Governed turns, approvals, budgets, continuations | `src/voidcode/core/` | `engine/` (`Core`) |
 | Core generation & activation state | `src/voidcode/core/` | `activation.py` (`Admission`, `ExecutionConfig`) |
 | In-process plugin runtime, invocation leases | `src/voidcode/core/` | `plugins.py` (`PluginRuntime`), `services.py` |
-| Append-only session persistence (schema v7) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
+| Append-only session persistence (schema v8) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
 | Product config & voidcode.toml parser | `src/voidcode/` | `config.py` (`Config`, `parse_config`) |
 | Product wiring, admission, adoption | `src/voidcode/` | `bootstrap.py` (`open_core`, `adopt_generation`) |
 | CLI entry point and subcommands | `src/voidcode/` | `cli.py` (`main`) |
@@ -79,12 +79,12 @@ A plugin is a Python package directory whose `__init__.py` exports `create_plugi
 
 - **Reserved config key**: the product layer injects the resolved providers map into every factory as `config["providers"]` verbatim (pinned by the vendor-passthrough test: every trusted factory receives it, never into records). Strict plugin parsers accept and ignore it; plugins that register providers consume it. Never publish credentials from it into state, events, views, or errors.
 - **Revisions**: the admitted generation is the *revision*: an opaque UUID names the recorded config/composition, with the private snapshot digest remaining for config integrity. A restart imports the current source with the recorded configuration. Changed configuration is never admitted implicitly; `reload` re-admits the live file as a new revision in-session, and a hot reload never crosses an SDK or image change.
-- **Hot activation**: `reload` re-admits the live configuration and commits a new revision in-session. To remove a plugin, disable it via `reload` on the old core first so its real `prepare_deactivate` runs. Every state-owning bundled plugin declares one (see `docs/contracts/hot-activation.md`); child orchestration and monitoring ship inside `subagents`, which owns `task`/`task_batch`.
+- **Hot activation & fork lifecycle**: `reload` re-admits the live configuration and commits a new revision in-session. To remove a plugin, disable it via `reload` on the old core first so its real `prepare_deactivate` runs. Every state-owning bundled plugin declares one (see `docs/contracts/hot-activation.md`) and declares `prepare_fork` for causal session-tree rewind; child orchestration and monitoring ship inside `subagents`, which owns `task`/`task_batch`.
 
 ## Configuration & State
 
 - **Configuration**: `voidcode.toml` at the workspace root, and only that file. Only `voidcode.toml` is ever read; any other filename is ignored, not detected or converted. See [`docs/configuration.md`](./docs/configuration.md).
-- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v7; any other version is refused read-only), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace; `--state-dir` overrides it.
+- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v8; any other version is refused read-only), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace; `--state-dir` overrides it.
 - **Persistence**: session history is an append-only SQLite event stream. There is no fork, undo, revert, checkout, or import: clients are commit-once ledgers over durable facts.
 - **Credentials**: provider `api_key` values live only in the private snapshot; revisions and events carry digests, never secrets.
 

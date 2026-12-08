@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from voidcode.sdk.plugin import StateScope
+from voidcode.sdk.plugin import SessionForkContext, StateScope
 
 from .state import CronState
 
@@ -30,3 +30,13 @@ def prepare_cron_deactivation(
         schedule_id: replace(entry, enabled=False, wakeup_id=None, next_fire_at=None, pending=None) for schedule_id, entry in parsed.schedules.items()
     }
     return replace(parsed, schedules=parked).to_payload()
+
+
+def prepare_cron_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Disarm schedules in forked branches so wakeups never silently fire across branches."""
+    if not state:
+        return state
+    return prepare_cron_deactivation(state, "session", fork_context.target_session_id, fork_context.through_sequence)

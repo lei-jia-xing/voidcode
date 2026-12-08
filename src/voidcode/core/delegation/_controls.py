@@ -57,8 +57,10 @@ class _DelegationControls(_DelegationWait):
         self.core.ensure_open()
         parent = self.core.session(parent_session_id)
         child = self._owned_child(parent_session_id, child_id)
+        physical_child_id = child.session_id
+        logical_child_id = self.core.store.logical_child_id(parent_session_id, physical_child_id)
         self.core.check_session(child)
-        if self.core.session_read_only(parent.session_id) and not self.core.session_read_only(child.session_id):
+        if self.core.session_read_only(parent.session_id) and not self.core.session_read_only(physical_child_id):
             raise PermissionError("a read-only parent cannot steer a child that is not durably read-only")
         message_id = uuid4().hex
         attributed = "[Follow-up from your parent agent; delegated agent input, not a direct user message]\n\n" + prompt
@@ -67,14 +69,14 @@ class _DelegationControls(_DelegationWait):
         # happens inside the store transaction via _guard_fence.
         chain = self._chain_of(parent_session_id)
         with self._lifecycle_lock:
-            fenced = self._fence_holds(chain, child_id)
+            fenced = self._fence_holds(chain, physical_child_id)
             if fenced is not None:
-                raise PermissionError(f"session {child_id!r} is inside subtree {fenced!r} under cancellation")
+                raise PermissionError(f"session {logical_child_id!r} is inside subtree {fenced!r} under cancellation")
         try:
             self.core.store.enqueue_continuation(
                 message_id,
                 CHILD_MESSAGE_OWNER,
-                child_id,
+                physical_child_id,
                 "core",
                 run_id=parent.run_id or uuid4().hex,
                 revision_id=self.core.revision_id,
@@ -84,6 +86,7 @@ class _DelegationControls(_DelegationWait):
                     "prompt": prompt,
                     "label": label,
                     "notify_on_completion": notify_on_completion,
+                    "origin_parent_sequence": parent.last_event_sequence,
                 },
                 root_id=root_id,
                 role="user",
@@ -99,7 +102,7 @@ class _DelegationControls(_DelegationWait):
             run_id = uuid4().hex
             try:
                 claimed, _session = self.core.store.claim_and_start_continuation(
-                    child_id,
+                    physical_child_id,
                     run_id,
                     uuid4().hex,
                     revision_id=self.core.revision_id,
@@ -116,7 +119,7 @@ class _DelegationControls(_DelegationWait):
                 # A loss to a concurrent claim stays queued behind that run. An interrupted
                 # child with a non-terminal checkpoint cannot claim follow-ups without an
                 # explicit resume, so its receipt must not promise a future boundary.
-                current = self.core.store.session(child_id)
+                current = self.core.store.session(physical_child_id)
                 if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
                     delivery = "parked"
                 elif self.core.store.continuation_status(message_id) not in (
@@ -127,12 +130,12 @@ class _DelegationControls(_DelegationWait):
             else:
                 # The receipt names the run the store actually claimed, never an unused token.
                 delivery, started_run = "started", claimed.run_id
-        self._driver_executor.submit(self._deliver_child_messages, child_id, message_id)
-        status = "running" if delivery == "started" else self.core.store.session(child_id).status
-        self._clear_parent_await(child_id)
+        self._driver_executor.submit(self._deliver_child_messages, physical_child_id, message_id)
+        status = "running" if delivery == "started" else self.core.store.session(physical_child_id).status
+        self._clear_parent_await(physical_child_id)
         self.notify_child_state_changed()
         return ChildSendReceipt(
-            child_session_id=child_id,
+            child_session_id=logical_child_id,
             delivery=delivery,
             child_status=status,
             run_id=started_run,
@@ -171,8 +174,9 @@ class _DelegationControls(_DelegationWait):
         if parent.workspace != child.workspace:
             raise PermissionError("child and parent sessions must belong to the same workspace")
         self.core.check_session(parent)
+        logical_child_id = self.core.store.logical_child_id(parent_id, child_session_id)
         child_label = self._child_label(parent_id, child_session_id)
-        tag = f"{child_session_id} ({child_label})" if child_label else child_session_id
+        tag = f"{logical_child_id} ({child_label})" if child_label else logical_child_id
         if progress:
             kind: Literal["question", "progress", "note"] = "progress"
             header = f"[Progress update from delegated child session {tag}; interim status only, no reply needed]"
@@ -200,7 +204,7 @@ class _DelegationControls(_DelegationWait):
                 revision_id=self.core.revision_id,
                 payload={
                     "kind": "child_parent_message",
-                    "child_session_id": child_session_id,
+                    "child_session_id": logical_child_id,
                     "child_label": child_label,
                     "message_kind": kind,
                     "progress": progress,
@@ -295,23 +299,23 @@ class _DelegationControls(_DelegationWait):
         first run never started is claimed with an owner-cancel interruption, so a late
         driver thread can never start it afterwards.
         """
-        self._owned_child(parent_session_id, child_id)
-        target_run = self.core.store.session(child_id).run_id
-        if target_run is None and self._claim_reserved_child(child_id, reason):
+        physical_id = self._owned_child(parent_session_id, child_id).session_id
+        target_run = self.core.store.session(physical_id).run_id
+        if target_run is None and self._claim_reserved_child(physical_id, reason):
             return True
-        cancelled = self.core.cancel_session(child_id, reason, cause="owner_cancel")
-        pending = self.core.store.cancel_pending_continuations(child_id, CHILD_MESSAGE_OWNER)
+        cancelled = self.core.cancel_session(physical_id, reason, cause="owner_cancel")
+        pending = self.core.store.cancel_pending_continuations(physical_id, CHILD_MESSAGE_OWNER)
         if cancelled or pending > 0:
-            self._clear_parent_await(child_id)
+            self._clear_parent_await(physical_id)
             # The sweep above commits after cancel_session's notify; wake joiners past it.
             self.notify_child_state_changed()
-        child = self.core.store.session(child_id)
+        child = self.core.store.session(physical_id)
         if child.parent_session_id is not None and target_run and child.run_id == target_run:
             facts = self._reconstruct_child_outcome(child)
-            if facts is not None and not self._child_fact_exists(parent_session_id, child_id, target_run):
+            if facts is not None and not self._child_fact_exists(parent_session_id, physical_id, target_run):
                 self._publish_child_terminal(
                     parent_session_id,
-                    child_id,
+                    physical_id,
                     run_id=target_run,
                     status=facts.status,
                     output=facts.output,
@@ -331,10 +335,14 @@ class _DelegationControls(_DelegationWait):
         caller = self.core.session(session_id)
         timestamps = self.core.store.descendant_timestamps(session_id)
         now_ms = int(time.time() * 1000)
+        descendants = [child for child in self.core.store.descendant_sessions(session_id) if child.workspace == caller.workspace]
+        logical_by_physical = {
+            child.session_id: self.core.store.logical_child_id(child.parent_session_id or "", child.session_id) for child in descendants
+        }
         nodes: list[DescendantNode] = []
-        for child in self.core.store.descendant_sessions(session_id):
-            if child.workspace != caller.workspace:
-                continue
+        for child in descendants:
+            logical_id = logical_by_physical[child.session_id]
+            parent_logical_id = None if child.parent_session_id is None else logical_by_physical.get(child.parent_session_id, child.parent_session_id)
             label = self._child_label(child.parent_session_id or "", child.session_id) if child.parent_session_id else ""
             # latest_stop_cause(run_id) returns None for the "" bookkeeping
             # marker; a claimed-reserved node reports its committed owner_cancel.
@@ -351,8 +359,8 @@ class _DelegationControls(_DelegationWait):
                     elapsed_ms = max(0, updated_ms - created_ms)
             nodes.append(
                 DescendantNode(
-                    session_id=child.session_id,
-                    parent_session_id=child.parent_session_id,
+                    session_id=logical_id,
+                    parent_session_id=parent_logical_id,
                     depth=child.depth,
                     status=child.status.value,
                     # The reserved-claim bookkeeping marker ("") is not a real
@@ -393,15 +401,18 @@ class _DelegationControls(_DelegationWait):
         if initial_descendant is None:
             return None
 
-        # Use the first scoped projection for authorization and the stable parent lookup. The
-        # current-run projection is refreshed after reading committed publications so a result
-        # published between these reads cannot be presented as newer than the sampled run.
-        parent_session_id = initial_descendant.parent_session_id
+        # Use the physical parent session id for reading committed CHILD_FINISHED facts (handles forked intermediate parents).
+        parent_id = initial_descendant.parent_session_id
+        physical_parent_id = parent_id
+        if parent_id is not None and parent_id != caller_session_id:
+            parent_binding = self.core.store.resolve_descendant_binding(caller_session_id, parent_id)
+            if parent_binding is not None:
+                physical_parent_id = parent_binding[1]
 
         latest_outcome: ChildOutcome | None = None
         terminal_event: StoredEvent | None = None
-        if parent_session_id is not None:
-            finished = self.core.store.events_by_types(parent_session_id, (EventType.CHILD_FINISHED,))
+        if physical_parent_id is not None:
+            finished = self.core.store.events_by_types(physical_parent_id, (EventType.CHILD_FINISHED,))
             for event in reversed(finished):
                 payload = event.payload
                 if event.event_type != EventType.CHILD_FINISHED or payload.get("child_session_id") != child_session_id:

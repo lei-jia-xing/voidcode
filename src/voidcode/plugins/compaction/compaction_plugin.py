@@ -15,6 +15,7 @@ from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.transcript import ContextRecord
@@ -637,6 +638,21 @@ def prepare_compaction_deactivation(
     return {**state, "last_projection": None}
 
 
+def prepare_compaction_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Keep projection state when its covered range ends at or before ``through_sequence``."""
+    if not state:
+        return state
+    last = state.get("last_projection")
+    if isinstance(last, Mapping):
+        covered_to = last.get("covered_to_sequence")
+        if isinstance(covered_to, int) and not isinstance(covered_to, bool) and covered_to > fork_context.through_sequence:
+            return {**state, "last_projection": None}
+    return state
+
+
 __all__ = [
     "CONTEXT_COMPACTED_EVENT",
     "DEFAULT_KEEP_RECENT_TOKENS",
@@ -651,4 +667,5 @@ __all__ = [
     "parse_compaction_config",
     "pre_prune_stats",
     "prepare_compaction_deactivation",
+    "prepare_compaction_fork",
 ]

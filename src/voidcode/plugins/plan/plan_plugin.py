@@ -21,6 +21,7 @@ from voidcode.sdk.commands import (
 )
 from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     OpaqueToolBody,
@@ -614,3 +615,14 @@ def prepare_plan_deactivation(
     if state:
         PlanState.from_payload(state)
     return {}
+
+
+def prepare_plan_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Preserve validated plan draft/phase state at the causal fork sequence."""
+    _ = fork_context
+    if not state:
+        return state
+    return PlanState.from_payload(state).as_payload()

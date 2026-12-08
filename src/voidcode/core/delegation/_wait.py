@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import CancelledError
+from dataclasses import replace
 
 from ...sdk.services import (
     BudgetExhaustion,
@@ -86,15 +87,18 @@ class _DelegationWait(_DelegationCancellation):
         if isinstance(child_session_ids, (str, bytes)) or not isinstance(child_session_ids, Sequence):
             raise ValueError("child_session_ids must be a sequence of session ids")
         selected: list[str] = []
+        logical_by_physical: dict[str, str] = {}
         seen_children: set[str] = set()
-        for child_id in child_session_ids:
-            if not isinstance(child_id, str) or not child_id:
+        for req_child_id in child_session_ids:
+            if not isinstance(req_child_id, str) or not req_child_id:
                 raise ValueError("child_session_ids must contain non-empty strings")
-            if child_id in seen_children:
+            child_record = self._owned_child(parent_session_id, req_child_id)
+            physical_id = child_record.session_id
+            if physical_id in seen_children:
                 continue
-            self._owned_child(parent_session_id, child_id)
-            seen_children.add(child_id)
-            selected.append(child_id)
+            seen_children.add(physical_id)
+            selected.append(physical_id)
+            logical_by_physical[physical_id] = self.core.store.logical_child_id(parent_session_id, physical_id)
         if not selected:
             self._check_child_wait_interrupt(parent_session_id, admission_guard)
             return ()
@@ -108,9 +112,9 @@ class _DelegationWait(_DelegationCancellation):
         parent_events = list(self.core.store.events(parent_session_id))
         parent_seen_sequence = max((event.sequence for event in parent_events), default=0)
         spawned_ids = {
-            child_id
+            self.core.store.resolve_child_binding(parent_session_id, raw_id)
             for event in parent_events
-            if event.event_type == EventType.CHILD_SPAWNED and isinstance((child_id := event.payload.get("child_session_id")), str)
+            if event.event_type == EventType.CHILD_SPAWNED and isinstance((raw_id := event.payload.get("child_session_id")), str)
         }
 
         def bind_child_events(child_id: str, events: Sequence[StoredEvent]) -> set[str]:
@@ -205,17 +209,19 @@ class _DelegationWait(_DelegationCancellation):
                 for event in parent_events:
                     if event.event_type != EventType.CHILD_FINISHED:
                         continue
-                    child_id = event.payload.get("child_session_id")
+                    raw_child_id = event.payload.get("child_session_id")
                     run_id = event.payload.get("run_id")
-                    if child_id not in selected_set:
-                        continue
-                    if not isinstance(child_id, str) or not isinstance(run_id, str) or not run_id:
+                    if not isinstance(raw_child_id, str) or not isinstance(run_id, str) or not run_id:
                         raise StoreConflict("committed child completion fact has no exact child/run identity")
+                    physical_id = self.core.store.resolve_child_binding(parent_session_id, raw_child_id)
+                    if physical_id not in selected_set:
+                        continue
+                    logical_id = logical_by_physical[physical_id]
                     if self.core.store.has_observer_receipt(parent_session_id, event.sequence, CHILD_OUTCOME_RECEIPT_OWNER):
                         continue
                     notice_id = event.payload.get("notice_id")
                     if notice_id is None and event.payload.get("notify_on_completion") is True:
-                        notice_id = child_completion_notice_id(parent_session_id, child_id, run_id)
+                        notice_id = child_completion_notice_id(parent_session_id, logical_id, run_id)
                     if notice_id is not None and (not isinstance(notice_id, str) or not notice_id):
                         raise StoreConflict("committed child completion fact has an invalid notice identity")
                     if notice_id is not None and (
@@ -225,7 +231,7 @@ class _DelegationWait(_DelegationCancellation):
                     status = event.payload.get("status")
                     if status not in ("completed", "failed", "interrupted", "cancelled"):
                         raise StoreConflict(f"committed child completion fact has an unknown status: {status!r}")
-                    outcome = self._child_outcome(child_id, event.payload)
+                    outcome = self._child_outcome(logical_id, event.payload)
                     if outcome.run_id != run_id:
                         raise StoreConflict("committed child completion fact changed its run identity")
                     deliveries.append(
@@ -258,7 +264,7 @@ class _DelegationWait(_DelegationCancellation):
                         raise StoreConflict("committed child stop has malformed budget exhaustion facts")
                     reason = stop_event.payload.get("reason")
                     outcome = ChildOutcome(
-                        child_session_id=child_id,
+                        child_session_id=logical_by_physical[child_id],
                         status="interrupted",
                         error=reason if isinstance(reason, str) else None,
                         stop_cause=stop_cause if isinstance(stop_cause, str) else None,
@@ -384,7 +390,9 @@ class _DelegationWait(_DelegationCancellation):
     def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
         """Wait for the child's CURRENT run; never satisfy a newer join with an older fact."""
         self.core.ensure_open()
-        self._owned_child(parent_session_id, child_id)
+        child_record = self._owned_child(parent_session_id, child_id)
+        physical_id = child_record.session_id
+        logical_id = self.core.store.logical_child_id(parent_session_id, physical_id)
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         with self._child_finished_lock:
             generation = self._child_finished_generation
@@ -393,13 +401,9 @@ class _DelegationWait(_DelegationCancellation):
         def published_fact(run_id: str | None) -> dict[str, object] | None:
             """This run's published fact: memory cache first, then the parent history past its cursor."""
             nonlocal parent_seen_sequence
-            fact = self._latest_child_fact(child_id, run_id)
+            fact = self._latest_child_fact(physical_id, run_id)
             if fact is not None:
                 return fact
-            # The registry is only a cache: the durable parent fact is the restart truth.
-            # Past the first scan only new parent events can carry an uncached publish:
-            # a current run's fact cannot be evicted while it stays current, since 32
-            # newer same-child publishes would have advanced the run past it.
             fresh = self.core.store.events(parent_session_id, after_sequence=parent_seen_sequence or 0)
             if fresh:
                 parent_seen_sequence = max(event.sequence for event in fresh)
@@ -407,41 +411,36 @@ class _DelegationWait(_DelegationCancellation):
                 return None
             else:
                 parent_seen_sequence = 0
-            return self._durable_child_fact(parent_session_id, child_id, run_id)
+            return self._durable_child_fact(parent_session_id, physical_id, run_id)
 
         while True:
-            child = self.core.store.session(child_id)
+            child = self.core.store.session(physical_id)
             if child.status is SessionStatus.WAITING:
                 # Approval is not terminal and not something a parent wait can resolve.
-                return self._child_status_outcome(child)
+                return replace(self._child_status_outcome(child), child_session_id=logical_id)
             if child.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(child):
-                # A recoverable interruption needs an explicit public resume, not a join.
-                # A terminal cancellation still publishes a fact (error/history); prefer it.
                 fact = published_fact(child.run_id)
                 if fact is not None:
-                    return self._child_outcome(child_id, fact)
+                    return self._child_outcome(logical_id, fact)
                 with self._child_finished_lock:
-                    publishing = child.run_id is not None and (child_id, child.run_id) in self._child_publication_inflight
+                    publishing = child.run_id is not None and (physical_id, child.run_id) in self._child_publication_inflight
                 if publishing:
                     if deadline - time.monotonic() <= 0:
-                        return self._child_status_outcome(child)
+                        return replace(self._child_status_outcome(child), child_session_id=logical_id)
                     generation = self._await_child_wake(deadline, generation)
                     continue
-                return self._child_status_outcome(child)
+                return replace(self._child_status_outcome(child), child_session_id=logical_id)
             if not self._child_has_outstanding_work(child):
                 fact = published_fact(child.run_id)
                 if fact is not None:
-                    return self._child_outcome(child_id, fact)
+                    return self._child_outcome(logical_id, fact)
                 with self._child_finished_lock:
-                    publishing = child.run_id is not None and (child_id, child.run_id) in self._child_publication_inflight
+                    publishing = child.run_id is not None and (physical_id, child.run_id) in self._child_publication_inflight
                 terminal = child.status in (SessionStatus.COMPLETED, SessionStatus.FAILED)
                 if not publishing and not terminal:
-                    return self._child_status_outcome(child)
-                # A terminal session whose fact/artifacts are still in flight is not a
-                # completed outcome. Wait for the publisher; a deadline returns the honest
-                # nonterminal wait outcome instead of completed/output=None.
+                    return replace(self._child_status_outcome(child), child_session_id=logical_id)
             if deadline - time.monotonic() <= 0:
-                return self._child_wait_outcome(child)
+                return replace(self._child_wait_outcome(child), child_session_id=logical_id)
             generation = self._await_child_wake(deadline, generation)
 
     def _await_child_wake(self, deadline: float, generation: int) -> int:
@@ -463,10 +462,11 @@ class _DelegationWait(_DelegationCancellation):
     def acknowledge_child_completion(self, parent_session_id: str, child_id: str, run_id: str) -> ChildCompletionReceipt | None:
         """Stage common receipt identity only for this run's durable terminal fact."""
         self.core.ensure_open()
-        self._owned_child(parent_session_id, child_id)
+        physical_id = self._owned_child(parent_session_id, child_id).session_id
+        logical_id = self.core.store.logical_child_id(parent_session_id, physical_id)
         if not isinstance(run_id, str) or not run_id:
             raise ValueError("run_id must be a non-empty string")
-        event = self._child_fact_event(parent_session_id, child_id, run_id)
+        event = self._child_fact_event(parent_session_id, physical_id, run_id)
         if event is None:
             return None
         status = event.payload.get("status")
@@ -477,7 +477,7 @@ class _DelegationWait(_DelegationCancellation):
             raise StoreConflict("committed child completion fact changed its run identity")
         notice_id = event.payload.get("notice_id")
         if notice_id is None and event.payload.get("notify_on_completion") is True:
-            notice_id = child_completion_notice_id(parent_session_id, child_id, run_id)
+            notice_id = child_completion_notice_id(parent_session_id, logical_id, run_id)
         if notice_id is not None and (not isinstance(notice_id, str) or not notice_id):
             raise StoreConflict("committed child completion fact has an invalid notice identity")
         if notice_id is not None and self.core.store.continuation_started(parent_session_id, notice_id):

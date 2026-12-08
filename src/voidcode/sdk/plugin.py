@@ -8,7 +8,7 @@ what the plugin registers; there is no manifest to drift from.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, get_args
 
@@ -91,6 +91,27 @@ class PluginQuery:
 
 
 @dataclass(frozen=True, slots=True)
+class ForkChildContext:
+    """Lineage descriptor of one surviving child session forked alongside its parent."""
+
+    logical_child_id: str
+    physical_child_id: str
+    source_child_id: str
+    through_sequence: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionForkContext:
+    """Pure metadata handed to ``Plugin.prepare_fork`` when cloning session state at a rewind cut."""
+
+    source_session_id: str
+    target_session_id: str
+    through_sequence: int
+    forked_children: Mapping[str, ForkChildContext] = field(default_factory=dict)
+    is_child: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Plugin:
     tools: tuple[Tool, ...] = ()
     #: Passive session-scoped tool catalog. The callback must not perform I/O or mutate state;
@@ -139,6 +160,8 @@ class Plugin:
     state: StateSchema = StateSchema()
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
+    #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
+    prepare_fork: Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None] | None = None
     close: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:

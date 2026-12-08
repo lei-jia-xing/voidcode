@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
     from voidcode.sdk.invocation import ToolContext
-    from voidcode.sdk.plugin import Plugin, PluginQueryCaller, StateSchema, StateScope
+    from voidcode.sdk.plugin import Plugin, PluginQueryCaller, SessionForkContext, StateSchema, StateScope
     from voidcode.sdk.provider import ProviderAbortSignal, TurnProvider
     from voidcode.sdk.resources import ResourceReader
     from voidcode.sdk.services import (
@@ -115,6 +115,7 @@ class PluginRuntimeState:
     _background_actions: dict[str, Callable[[BackgroundContext], None]]
     _foreground_compositions: dict[str, Callable[[ForegroundContext], None]]
     _state_deactivators: dict[str, Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]]]
+    _state_forkers: dict[str, Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None]]
     _queries: dict[str, tuple[Callable[[Mapping[str, object], PluginQueryCaller], Mapping[str, object] | None], str]]
     _resource_readers: dict[str, tuple[ResourceReader, str]]
     _plugins: list[Plugin]

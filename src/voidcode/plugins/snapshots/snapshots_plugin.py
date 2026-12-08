@@ -78,6 +78,10 @@ class SnapshotPreviewArgs(Arguments):
         default=False,
         description="Whether externally modified files are marked for overwrite instead of skipped.",
     )
+    child_cuts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Optional causal child sequence cuts keyed by source child session id.",
+    )
 
 
 class SnapshotRestoreArgs(SnapshotPreviewArgs):
@@ -519,6 +523,7 @@ class _SnapshotsPreviewCommand(PydanticCommand[SnapshotPreviewArgs]):
             session_id=target_sid,
             through_sequence=args.through_sequence,
             include_conflicts=args.include_conflicts,
+            child_cuts=args.child_cuts or None,
         )
         preview_ui = build_preview_ui(plan)
         return CommandResult(
@@ -573,6 +578,7 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
             session_id=target_sid,
             through_sequence=args.through_sequence,
             include_conflicts=args.include_conflicts,
+            child_cuts=args.child_cuts or None,
         )
         if invocation.context.actor != "user" and plan.restorable_count > 0:
             request_id = uuid4().hex

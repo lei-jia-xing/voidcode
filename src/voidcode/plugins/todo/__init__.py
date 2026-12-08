@@ -21,6 +21,7 @@ from .todo_plugin import (
     TodoUpdateCommand,
     parse_todo_config,
     prepare_todo_deactivation,
+    prepare_todo_fork,
     todo_context,
     todo_observer,
 )
@@ -110,4 +111,5 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             },
         ),
         prepare_deactivate=prepare_todo_deactivation,
+        prepare_fork=prepare_todo_fork,
     )

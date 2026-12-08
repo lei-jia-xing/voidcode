@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import StateSchema, StateScope
+from voidcode.sdk.plugin import SessionForkContext, StateSchema, StateScope
 from voidcode.sdk.services import (
     EventView,
 )
@@ -186,4 +186,30 @@ class PluginState(PluginRuntimeState):
             raise RuntimeError(f"state deactivation of {owner} ({scope}:{scope_key}) failed: {exc}") from exc
         if not isinstance(prepared, Mapping):
             raise RuntimeError("prepare_deactivate must return a JSON object")
+        return json_wire_object(prepared)
+
+    def has_state_forker(self, owner: str) -> bool:
+        """Whether one loaded owner declares a pure session-fork state transform."""
+        return owner in self._state_forkers
+
+    def prepare_fork_owner_state(
+        self,
+        owner: str,
+        payload: Mapping[str, object],
+        fork_context: SessionForkContext,
+    ) -> dict[str, object] | None:
+        """Run one owner's pure fork transform on its historical session state, or return it unchanged."""
+        transform = self._state_forkers.get(owner)
+        if transform is None:
+            return json_wire_object(payload)
+        try:
+            prepared = transform(payload, fork_context)
+        except Exception as exc:
+            raise RuntimeError(
+                f"state fork transform of {owner} ({fork_context.source_session_id} -> {fork_context.target_session_id}) failed: {exc}"
+            ) from exc
+        if prepared is None:
+            return None
+        if not isinstance(prepared, Mapping):
+            raise RuntimeError("prepare_fork must return a JSON object or None")
         return json_wire_object(prepared)

@@ -42,7 +42,7 @@ from .context import (
     render_context_prompt,
 )
 from .continuations import _enqueue_pursuit
-from .lifecycle import prepare_goal_deactivation
+from .lifecycle import prepare_goal_deactivation, prepare_goal_fork
 from .objective import (
     OBJECTIVE_INLINE_CONTEXT_CHARS,
     read_full_objective,
@@ -102,6 +102,7 @@ __all__ = [
     "goal_context",
     "goal_observer",
     "prepare_goal_deactivation",
+    "prepare_goal_fork",
     "read_full_objective",
     "render_context_prompt",
     "spill_objective_if_needed",

@@ -380,7 +380,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v7; any other version is refused read-only);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v8; any other version is refused read-only);
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
 - `logs/voidcode.log` — rotating standard-library process log (`0600`), configured via `VOIDCODE_LOG_LEVEL`, `VOIDCODE_LOG_FORMAT` (`text` or `json`), and `VOIDCODE_LOG_FILE`.
@@ -391,7 +391,7 @@ Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report 
 
 ## Legacy State
 
-Legacy session/state databases from the pre-core architecture are neither imported nor auto-deleted. The core never reads them. Removing that historical data is a manual user action with `rm`; there is no cleanup command. A database at any schema other than v7 (including legacy v5/v6) is refused read-only: nothing is migrated, nothing is deleted automatically.
+Legacy session/state databases from the pre-core architecture are neither imported nor auto-deleted. The core never reads them. Removing that historical data is a manual user action with `rm`; there is no cleanup command. A database at any schema other than v8 (including v7 and legacy v5/v6) is refused read-only: nothing is migrated, nothing is deleted automatically.
 
 ## Plugin-only architecture
 

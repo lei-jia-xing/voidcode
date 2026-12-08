@@ -15,6 +15,7 @@ from .cron_plugin import (
     CronLoopCommand,
     cron_observer,
     prepare_cron_deactivation,
+    prepare_cron_fork,
 )
 
 
@@ -88,4 +89,5 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             },
         ),
         prepare_deactivate=prepare_cron_deactivation,
+        prepare_fork=prepare_cron_fork,
     )

@@ -82,10 +82,16 @@ class CreateSessionRequest(RpcModel):
     session_id: SessionId | None = None
 
 
+class RewindPlanRequest(SessionParams):
+    before_sequence: int | None = Field(default=None, ge=1)
+    through_sequence: int | None = Field(default=None, ge=0)
+
+
 class RewindRequest(SessionParams):
     before_sequence: int | None = Field(default=None, ge=1)
     through_sequence: int | None = Field(default=None, ge=0)
     new_session_id: SessionId | None = None
+    cancel_active: bool = True
 
 
 class RewindPointsBody(RpcModel):

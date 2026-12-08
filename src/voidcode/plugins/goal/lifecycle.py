@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from voidcode.capabilities.plugin_state import require_keys
-from voidcode.sdk.plugin import StateScope
+from voidcode.sdk.plugin import SessionForkContext, StateScope
 
 from .state import (
     DEACTIVATABLE_GOAL_STATUSES,
@@ -57,3 +57,13 @@ def prepare_goal_deactivation(
         active_windows=close_open_windows(goal.active_windows, tip_sequence),
     )
     return prepared.to_dict()
+
+
+def prepare_goal_fork(
+    state: Mapping[str, object],
+    fork_context: SessionForkContext,
+) -> Mapping[str, object]:
+    """Close open goal accounting windows at the causal fork point and pause active pursuit."""
+    if not state:
+        return state
+    return prepare_goal_deactivation(state, "session", fork_context.target_session_id, fork_context.through_sequence)

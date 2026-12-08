@@ -21,12 +21,22 @@ from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
 from ...sdk.services import OverlayState, PluginBudget
 from ._database import _ConnectionStore
-from ._rows import _decode_budget, _decode_confirmation, _decode_overlay, _decode_plugin_state, _decode_projection
+from ._rows import (
+    _decode_budget,
+    _decode_child_binding,
+    _decode_confirmation,
+    _decode_overlay,
+    _decode_plugin_state,
+    _decode_projection,
+    _decode_session_state_snapshot,
+)
 from ._values import (
     ActionConfirmationRecord,
     ConfirmationStatus,
     PluginStateRow,
+    SessionChildBinding,
     SessionOverlayRecord,
+    SessionStateSnapshotRow,
     UnknownConfirmation,
     WindowProjectionRecord,
     canonical_json,
@@ -372,3 +382,116 @@ class _StateMixin(_ConnectionStore):
             if row is None:
                 return None
             return _decode_budget(row)
+
+    def session_states_at(self, session_id: str, through_sequence: int) -> tuple[SessionStateSnapshotRow, ...]:
+        """Return each owner's latest session-scoped state snapshot committed at or before ``through_sequence``."""
+        if type(through_sequence) is not int or through_sequence < 0:
+            raise ValueError("through_sequence must be a non-negative integer")
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                WITH ranked AS (
+                    SELECT
+                        session_id,
+                        owner,
+                        at_sequence,
+                        version,
+                        schema_version,
+                        revision_id,
+                        payload_json,
+                        ROW_NUMBER() OVER (PARTITION BY owner ORDER BY at_sequence DESC, version DESC) AS rn
+                    FROM session_state_history
+                    WHERE session_id = ? AND at_sequence <= ?
+                )
+                SELECT session_id, owner, at_sequence, version, schema_version, revision_id, payload_json
+                FROM ranked
+                WHERE rn = 1
+                ORDER BY owner ASC
+                """,
+                (session_id, through_sequence),
+            ).fetchall()
+            return tuple(_decode_session_state_snapshot(row) for row in rows)
+
+    def resolve_child_binding(self, parent_session_id: str, child_id: str) -> str:
+        """Resolve a logical child id in ``parent_session_id`` to its forked physical session id, if bound."""
+        with self._lock:
+            self._check_open()
+            row = self._connection.execute(
+                """
+                SELECT physical_child_id
+                FROM session_child_bindings
+                WHERE parent_session_id = ? AND logical_child_id = ?
+                """,
+                (parent_session_id, child_id),
+            ).fetchone()
+            return child_id if row is None else str(row[0])
+
+    def logical_child_id(self, parent_session_id: str, physical_child_id: str) -> str:
+        """Resolve a physical forked child id back to the logical id stored in parent history, if bound."""
+        with self._lock:
+            self._check_open()
+            row = self._connection.execute(
+                """
+                SELECT logical_child_id
+                FROM session_child_bindings
+                WHERE parent_session_id = ? AND physical_child_id = ?
+                """,
+                (parent_session_id, physical_child_id),
+            ).fetchone()
+            return physical_child_id if row is None else str(row[0])
+
+    def resolve_descendant_binding(self, caller_session_id: str, requested_child_id: str) -> tuple[str, str] | None:
+        """Find ``(owning_parent_id, physical_child_id)`` under ``caller_session_id`` for a logical child id."""
+        with self._lock:
+            self._check_open()
+            direct = self._connection.execute(
+                """
+                SELECT parent_session_id, physical_child_id
+                FROM session_child_bindings
+                WHERE parent_session_id = ? AND logical_child_id = ?
+                """,
+                (caller_session_id, requested_child_id),
+            ).fetchone()
+            if direct is not None:
+                return (str(direct[0]), str(direct[1]))
+            queue: list[str] = [caller_session_id]
+            seen: set[str] = set()
+            while queue:
+                parent_id = queue.pop(0)
+                if parent_id in seen:
+                    continue
+                seen.add(parent_id)
+                children = self._connection.execute(
+                    "SELECT session_id FROM sessions WHERE parent_session_id = ?",
+                    (parent_id,),
+                ).fetchall()
+                for (cid,) in children:
+                    child_sid = str(cid)
+                    nested = self._connection.execute(
+                        """
+                        SELECT parent_session_id, physical_child_id
+                        FROM session_child_bindings
+                        WHERE parent_session_id = ? AND logical_child_id = ?
+                        """,
+                        (child_sid, requested_child_id),
+                    ).fetchone()
+                    if nested is not None:
+                        return (str(nested[0]), str(nested[1]))
+                    queue.append(child_sid)
+            return None
+
+    def session_child_bindings_for_parent(self, parent_session_id: str) -> tuple[SessionChildBinding, ...]:
+        """List all derived child bindings owned directly by ``parent_session_id``."""
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                SELECT parent_session_id, logical_child_id, physical_child_id, source_child_id, through_sequence
+                FROM session_child_bindings
+                WHERE parent_session_id = ?
+                ORDER BY logical_child_id ASC
+                """,
+                (parent_session_id,),
+            ).fetchall()
+            return tuple(_decode_child_binding(row) for row in rows)

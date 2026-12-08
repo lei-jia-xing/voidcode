@@ -26,7 +26,7 @@ from ...sdk.services import StateConflict as StateConflictBase
 #: The store checks both PRAGMAs on its single connection before setting any write
 #: pragma; foreign or legacy files are refused without a single byte written.
 APPLICATION_ID = 0x564F4944
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 #: SQLite filename owned by the store, under the injected state directory.
 #: The engine and the CLI rescue read share this instead of re-spelling it.
@@ -471,6 +471,61 @@ class PluginStateRow:
     version: int
     schema_version: int
     revision_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionStateSnapshotRow:
+    """One immutable historical snapshot of a session-scoped owner state commit."""
+
+    session_id: str
+    owner: str
+    at_sequence: int
+    version: int
+    schema_version: int
+    revision_id: str
+    payload: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionChildBinding:
+    """Derived-session mapping preserving logical child identity while isolating execution."""
+
+    parent_session_id: str
+    logical_child_id: str
+    physical_child_id: str
+    source_child_id: str
+    through_sequence: int
+
+
+@dataclass(frozen=True, slots=True)
+class ForkPreparedStateSpec:
+    """One transformed owner state row to install atomically on a forked session."""
+
+    owner: str
+    schema_version: int
+    revision_id: str
+    payload: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", own_json_object(self.payload))
+
+
+@dataclass(frozen=True, slots=True)
+class ForkChildSpec:
+    """One surviving delegated child prefix forked atomically alongside its parent."""
+
+    logical_child_id: str
+    physical_child_id: str
+    source_child_id: str
+    parent_session_id: str
+    root_session_id: str
+    depth: int
+    through_sequence: int
+    turn_count: int
+    status: SessionStatus
+    expected_last_event_sequence: int
+    last_run_id: str | None = None
+    prepared_states: tuple[ForkPreparedStateSpec, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

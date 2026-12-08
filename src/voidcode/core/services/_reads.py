@@ -104,12 +104,16 @@ class ReadServices(ServiceLease):
             raise ValueError(f"page_bytes must be an integer within 1..{PAGE_BYTES}")
         limit = max(1, min(limit, 200))
         store = self._runtime.require_store()
+        target_session_id = session_id
         if session_id != lease.identity.session_id:
+            resolved = store.resolve_descendant_binding(lease.identity.session_id, session_id)
+            if resolved is not None:
+                target_session_id = resolved[1]
             caller = store.session(lease.identity.session_id)
-            target = store.session(session_id)
+            target = store.session(target_session_id)
             if target.workspace != caller.workspace or not self._runtime.is_descendant(target, caller.session_id):
                 raise PermissionError("session history is readable only for this session or its own descendants")
-        events = store.events(session_id, after_sequence=after_sequence, limit=limit + 1)
+        events = store.events(target_session_id, after_sequence=after_sequence, limit=limit + 1)
         page = render_history_page(events[:limit], after_sequence=after_sequence, offset=offset, page_bytes=page_bytes)
         return replace(page, truncated=page.truncated or len(events) > limit)
 

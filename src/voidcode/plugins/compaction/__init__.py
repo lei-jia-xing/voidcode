@@ -5,7 +5,14 @@ from functools import partial
 
 from voidcode.sdk.plugin import Plugin, StateSchema
 
-from .compaction_plugin import SCHEMA_VERSION, CompactCommand, compaction_observer, parse_compaction_config, prepare_compaction_deactivation
+from .compaction_plugin import (
+    SCHEMA_VERSION,
+    CompactCommand,
+    compaction_observer,
+    parse_compaction_config,
+    prepare_compaction_deactivation,
+    prepare_compaction_fork,
+)
 from .context_stats import ContextCommand, ContextStatsCache, ContextStatsView, create_context_query
 
 _PRE_PRUNE_SCHEMA: dict[str, object] = {
@@ -103,5 +110,6 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         observed_facts=("usage", "run_finished"),
         state=StateSchema(version=SCHEMA_VERSION, schema=_STATE_SCHEMA),
         prepare_deactivate=prepare_compaction_deactivation,
+        prepare_fork=prepare_compaction_fork,
         close=cache.clear,
     )

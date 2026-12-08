@@ -510,15 +510,18 @@ class TraceProjector:
                 continue
 
             if et == EventType.CHILD_SPAWNED and include_children:
-                child_id = _str_or_none(payload.get("child_session_id"))
-                if child_id is None or child_id in visited:
+                logical_child_id = _str_or_none(payload.get("child_session_id"))
+                if logical_child_id is None:
+                    continue
+                child_id = self._store.resolve_child_binding(session_id, logical_child_id)
+                if child_id in visited:
                     continue
                 try:
                     child_session = self._store.session(child_id)
                 except Exception:
                     continue
                 visited.add(child_id)
-                label = _str_or_none(payload.get("label")) or child_id[:8]
+                label = _str_or_none(payload.get("label")) or logical_child_id[:8]
                 # Associate with the spawning tool span in the same run if still active/matching range.
                 parent_tool = next(
                     (

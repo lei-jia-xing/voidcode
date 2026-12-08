@@ -24,6 +24,7 @@ from voidcode.sdk.client import (
     FollowupListReceipt,
     FollowupWithdrawReceipt,
     HeadHydration,
+    RewindPlanReceipt,
     RewindReceipt,
     RunResult,
     SessionRow,
@@ -91,6 +92,15 @@ METHODS: dict[str, RpcMethod] = {
         m.RewindPointsBody,
         lambda c, p: {"session_id": p.session_id, "points": [pt.as_payload() for pt in c.rewind_points(p.session_id)]},
     ),
+    "session.rewind_plan": RpcMethod(
+        m.RewindPlanRequest,
+        RewindPlanReceipt,
+        lambda c, p: c.rewind_plan(
+            p.session_id,
+            before_sequence=p.before_sequence,
+            through_sequence=p.through_sequence,
+        ).as_payload(),
+    ),
     "session.rewind": RpcMethod(
         m.RewindRequest,
         RewindReceipt,
@@ -99,6 +109,7 @@ METHODS: dict[str, RpcMethod] = {
             before_sequence=p.before_sequence,
             through_sequence=p.through_sequence,
             new_session_id=p.new_session_id,
+            cancel_active=p.cancel_active,
         ).as_payload(),
     ),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: _project_session(c, c.session(p.session_id))),

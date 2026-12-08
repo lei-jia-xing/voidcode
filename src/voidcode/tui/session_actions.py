@@ -352,11 +352,56 @@ class SessionActions:
         )
 
     def _present_rewind_file_preview(self: CoreTuiApp, event: events.RewindFilePreviewEvent) -> None:
-        base_root = ui.text(f"Workspace changes detected after sequence {event.through_sequence}.")
+        effect_nodes: list[ui.UiNode] = []
+        if event.plan is not None:
+            eff = event.plan.effects
+            if eff.forked_children:
+                items = [f"{c.logical_child_id[:8]} -> cut seq {c.through_sequence} ({c.status})" for c in eff.forked_children[:6]]
+                if len(eff.forked_children) > 6:
+                    items.append(f"... +{len(eff.forked_children) - 6} more")
+                effect_nodes.append(ui.badge(f"Cascade fork {len(eff.forked_children)} subagent(s)", highlight="info"))
+                effect_nodes.append(ui.bullets(*items))
+            if eff.pruned_children:
+                pruned = [f"{cid[:8]} (spawned after seq {event.through_sequence})" for cid in eff.pruned_children[:6]]
+                if len(eff.pruned_children) > 6:
+                    pruned.append(f"... +{len(eff.pruned_children) - 6} more")
+                effect_nodes.append(ui.text(f"Exclude {len(eff.pruned_children)} post-cut child session(s):", highlight="warning"))
+                effect_nodes.append(ui.bullets(*pruned))
+            if eff.cancelled_children or eff.cancelled_processes:
+                effect_nodes.append(
+                    ui.text(
+                        f"Auto-cancel active work before fork: {len(eff.cancelled_children)} subagent(s), {len(eff.cancelled_processes)} process(es)",
+                        highlight="warning",
+                    )
+                )
+            adjusted = [a for a in eff.state_actions if a.action != "restored"]
+            if adjusted:
+                effect_nodes.append(
+                    ui.text(
+                        "Adjusted plugin state: " + ", ".join(f"{a.owner} ({a.action})" for a in adjusted),
+                        highlight="dim",
+                    )
+                )
+            if eff.irreversible_effects:
+                ext = ", ".join(f"{e.tool_name} ({'/'.join(e.effects)} x{e.count})" for e in eff.irreversible_effects[:6])
+                effect_nodes.append(ui.badge("Irreversible External Side Effects", highlight="warning"))
+                effect_nodes.append(ui.text(f"Recorded actions after cut cannot be auto-undone: {ext}", highlight="warning"))
+
+        snapshot_root: ui.UiNode | None = None
         if event.presentation is not None:
             parsed = parse_view_data(event.presentation.view_type, event.presentation.data)
             if isinstance(parsed, UiViewData):
-                base_root = parsed.root
+                snapshot_root = parsed.root
+
+        if effect_nodes and snapshot_root is not None:
+            base_root: ui.UiNode = ui.col(*effect_nodes, snapshot_root)
+        elif snapshot_root is not None:
+            base_root = snapshot_root
+        elif effect_nodes:
+            base_root = ui.col(*effect_nodes)
+        else:
+            base_root = ui.text(f"Workspace changes detected after sequence {event.through_sequence}.")
+
         restorable = event.preview_data.get("restorable_count", 0)
         conflicts = event.preview_data.get("conflict_count", 0)
         actions: list[ViewAction] = []
@@ -376,18 +421,26 @@ class SessionActions:
                     arguments={"before_sequence": event.before_sequence, "restore": "force"},
                 )
             )
+        keep_label = "Rewind conversation only (keep workspace files)" if actions else "Confirm rewind & apply managed side-effect rollback"
         actions.append(
             ViewAction(
-                label="Rewind conversation only (keep workspace files)",
+                label=keep_label,
                 action="tui.rewind_confirm",
                 arguments={"before_sequence": event.before_sequence, "restore": "none"},
             )
+        )
+        overlay_title = (
+            f"Rewind Turn (seq {event.before_sequence}) — Effects & Workspace Files"
+            if effect_nodes and snapshot_root is not None
+            else f"Rewind Turn (seq {event.before_sequence}) — Managed Effects"
+            if effect_nodes
+            else f"Rewind Turn (seq {event.before_sequence}) — Workspace Files"
         )
         self._overlays.show(
             InteractiveUiOverlay(
                 UiViewData(root=base_root, actions=tuple(actions)),
                 revision_id=catalog.displayed_revision(self),
-                title=f"Rewind Turn (seq {event.before_sequence}) — Workspace Files",
+                title=overlay_title,
             )
         )
 

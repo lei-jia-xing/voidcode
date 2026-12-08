@@ -16,6 +16,7 @@ from .plan_plugin import (
     plan_context,
     plan_fact_observer,
     prepare_plan_deactivation,
+    prepare_plan_fork,
 )
 
 
@@ -32,4 +33,5 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         observer=plan_fact_observer,
         state=StateSchema(version=SCHEMA_VERSION, schema=PLAN_STATE_SCHEMA),
         prepare_deactivate=prepare_plan_deactivation,
+        prepare_fork=prepare_plan_fork,
     )

@@ -15,6 +15,7 @@ from .subagents_plugin import (
     WaitTool,
     agent_definition,
     prepare_subagents_deactivation,
+    prepare_subagents_fork,
     subagents_tool_source,
 )
 
@@ -29,4 +30,5 @@ def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
         resource_readers=(AGENT_READER,),
         state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,
+        prepare_fork=prepare_subagents_fork,
     )

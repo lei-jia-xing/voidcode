@@ -7,6 +7,7 @@ locks, and the dispatch fence."""
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
@@ -17,6 +18,7 @@ from ...sdk.client import (
     FollowupWithdrawReceipt,
     QueuedFollowup,
     ResumeSpec,
+    RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
     SessionRow,
@@ -28,10 +30,12 @@ from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
 from ...sdk.trace import SessionTraceReport, compute_output_tps
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
+from ..events import CHILD_MESSAGE_OWNER
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
-from ._rewind import list_rewind_points, resolve_rewind_target, rewind_turn_count, validate_prefix_batch_boundary
+from ._rewind import list_rewind_points
+from ._rewind_plan import CausalRewindPlan, build_causal_rewind_plan, build_fork_child_specs
 from .followup import ClaimedFollowup, FollowupSubmission
 from .interactive_ask import AskBinding, AskOutcome, is_ask_binding_expired
 from .turn_execution import CoreResult
@@ -239,6 +243,66 @@ class CoreSessions(CoreLifecycle):
         events = bound_session_events(self.store, session)
         return list_rewind_points(events)
 
+    def rewind_plan(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> RewindPlanReceipt:
+        """Read-only causal effect plan for rewinding ``session_id`` without mutating sessions or processes."""
+        validated_session_id(session_id)
+        with self._session_lock(session_id):
+            self.ensure_open()
+            source = self.session(session_id)
+            if source.parent_session_id is not None:
+                raise ValueError("delegated child sessions cannot be rewound directly")
+            plan = build_causal_rewind_plan(
+                self.store,
+                self._snapshot.plugin_runtime,
+                source,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+            )
+            return plan.to_plan_receipt()
+
+    def _settle_rewind_active_effects(
+        self,
+        plan: CausalRewindPlan,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Cancel active processes and descendant subagents invalidated by ``plan`` before forking."""
+        processes = self._snapshot.plugin_runtime.processes
+        cancelled_procs: list[str] = []
+        cancelled_procs.extend(processes.cancel_session_processes(plan.source_session_id, after_sequence=plan.through_sequence))
+        for child in plan.surviving_children:
+            cancelled_procs.extend(processes.cancel_session_processes(child.source_child_id, after_sequence=child.through_sequence))
+        for pruned_sid in plan.pruned_physical_children:
+            cancelled_procs.extend(processes.cancel_session_processes(pruned_sid, after_sequence=None))
+
+        cancelled_children: list[str] = []
+        for cid in plan.active_descendants:
+            rec = self.store.session(cid)
+            if rec.status is SessionStatus.IDLE and rec.run_id is None:
+                if self._delegation._claim_reserved_child(cid, "parent rewind cancellation"):
+                    cancelled_children.append(cid)
+                continue
+            stopped = self.cancel_session(cid, "parent rewind cancellation", cause="owner_cancel")
+            pending = self.store.cancel_pending_continuations(cid, CHILD_MESSAGE_OWNER)
+            if stopped or pending > 0:
+                cancelled_children.append(cid)
+
+        deadline = time.monotonic() + 5.0
+        for cid in plan.active_descendants:
+            while time.monotonic() < deadline:
+                cur = self.store.session(cid)
+                if cur.status not in (SessionStatus.RUNNING, SessionStatus.WAITING):
+                    break
+                time.sleep(0.01)
+            cur = self.store.session(cid)
+            if cur.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
+                raise StoreConflict(f"descendant child session {cid!r} is still stopping; retry rewind")
+        return tuple(dict.fromkeys(cancelled_children)), tuple(dict.fromkeys(cancelled_procs))
+
     def rewind_session(
         self,
         session_id: str,
@@ -246,8 +310,9 @@ class CoreSessions(CoreLifecycle):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
+        cancel_active: bool = True,
     ) -> RewindReceipt:
-        """Create a derived idle session containing events up to a validated rewind cut point."""
+        """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
         validated_session_id(session_id)
         fork_id = uuid4().hex if new_session_id is None else validated_session_id(new_session_id)
         if fork_id == session_id:
@@ -259,40 +324,78 @@ class CoreSessions(CoreLifecycle):
                 raise ValueError("delegated child sessions cannot be rewound directly")
             if source.status is SessionStatus.RUNNING:
                 raise ValueError("cannot rewind a running session; cancel the active run first")
-            events = bound_session_events(self.store, source)
-            target_through, rewound_user_seq, restored_prompt, restored_images = resolve_rewind_target(
-                events,
-                last_event_sequence=source.last_event_sequence,
+            runtime = self._snapshot.plugin_runtime
+            cancelled_children: list[str] = []
+            cancelled_procs: list[str] = []
+            plan = build_causal_rewind_plan(
+                self.store,
+                runtime,
+                source,
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
+                fork_id=fork_id,
             )
-            kept_events = events[:target_through]
-            validate_prefix_batch_boundary(kept_events)
-            turn_count = rewind_turn_count(kept_events)
+            if (plan.active_descendants or plan.active_processes) and not cancel_active:
+                active_parts: list[str] = []
+                if plan.active_descendants:
+                    active_parts.append(f"descendant session(s) {', '.join(plan.active_descendants)}")
+                if plan.active_processes:
+                    active_parts.append(f"background process(es) {', '.join(plan.active_processes)}")
+                raise ValueError(f"cannot rewind while {' and '.join(active_parts)} remain active; retry with cancel_active=True")
+            if plan.active_descendants or plan.active_processes:
+                settled_children, settled_procs = self._settle_rewind_active_effects(plan)
+                cancelled_children.extend(settled_children)
+                cancelled_procs.extend(settled_procs)
+                source = self.session(session_id)
+                if source.status is SessionStatus.RUNNING:
+                    raise ValueError("cannot rewind a running session; cancel the active run first")
+                plan = build_causal_rewind_plan(
+                    self.store,
+                    runtime,
+                    source,
+                    before_sequence=before_sequence,
+                    through_sequence=through_sequence,
+                    fork_id=fork_id,
+                )
+
             created: SessionRecord | None = None
             for _attempt in range(3):
                 recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
                 try:
-                    created = self.store.fork_session_prefix(
+                    created = self.store.fork_session_tree(
                         source_session_id=session_id,
                         new_session_id=fork_id,
                         workspace=str(self.workspace),
                         revision_id=recorded,
-                        through_sequence=target_through,
-                        rewound_user_sequence=rewound_user_seq,
-                        turn_count=turn_count,
-                        expected_last_event_sequence=source.last_event_sequence,
+                        through_sequence=plan.through_sequence,
+                        rewound_user_sequence=plan.rewound_user_sequence,
+                        turn_count=plan.turn_count,
+                        expected_last_event_sequence=plan.expected_last_event_sequence,
+                        root_prepared_states=plan.root_prepared_states,
+                        children=build_fork_child_specs(plan),
                     )
                     break
                 except StoreConflict:
                     source = self.session(session_id)
                     if source.status is SessionStatus.RUNNING:
                         raise ValueError("cannot rewind a running session; cancel the active run first") from None
+                    plan = build_causal_rewind_plan(
+                        self.store,
+                        runtime,
+                        source,
+                        before_sequence=before_sequence,
+                        through_sequence=through_sequence,
+                        fork_id=fork_id,
+                    )
                     continue
             if created is None:
                 raise StoreConflict(f"could not rewind session {session_id!r}: the workspace revision kept moving")
             summary, created_at, updated_at = self.store.session_meta(created.session_id)
             self.notify_commit()
+            effects = plan.to_effect_summary(
+                cancelled_children=tuple(dict.fromkeys(cancelled_children)),
+                cancelled_processes=tuple(dict.fromkeys(cancelled_procs)),
+            )
             return RewindReceipt(
                 session=SessionRow(
                     session_id=created.session_id,
@@ -307,10 +410,11 @@ class CoreSessions(CoreLifecycle):
                     updated_at=updated_at,
                 ),
                 source_session_id=session_id,
-                through_sequence=target_through,
-                rewound_user_sequence=rewound_user_seq,
-                restored_prompt=restored_prompt,
-                restored_images=restored_images,
+                through_sequence=plan.through_sequence,
+                rewound_user_sequence=plan.rewound_user_sequence,
+                restored_prompt=plan.restored_prompt,
+                restored_images=plan.restored_images,
+                effects=effects,
             )
 
     def session(self, session_id: str) -> SessionRecord:

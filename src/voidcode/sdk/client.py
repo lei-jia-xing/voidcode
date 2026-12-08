@@ -64,10 +64,16 @@ from ._client_models import (
     FollowupWithdrawReceipt as FollowupWithdrawReceipt,
 )
 from ._client_models import (
+    ForkedChildReceipt as ForkedChildReceipt,
+)
+from ._client_models import (
     HealthModel as HealthModel,
 )
 from ._client_models import (
     HealthStatus as HealthStatus,
+)
+from ._client_models import (
+    IrreversibleEffectSummary as IrreversibleEffectSummary,
 )
 from ._client_models import (
     QueuedFollowup as QueuedFollowup,
@@ -79,10 +85,19 @@ from ._client_models import (
     ResumeSpec as ResumeSpec,
 )
 from ._client_models import (
+    RewindEffectSummary as RewindEffectSummary,
+)
+from ._client_models import (
+    RewindPlanReceipt as RewindPlanReceipt,
+)
+from ._client_models import (
     RewindPoint as RewindPoint,
 )
 from ._client_models import (
     RewindReceipt as RewindReceipt,
+)
+from ._client_models import (
+    RewindStateAction as RewindStateAction,
 )
 from ._client_models import (
     RootActionExtension as RootActionExtension,
@@ -454,6 +469,14 @@ class SessionClient(Protocol):
 
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]: ...
 
+    def rewind_plan(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> RewindPlanReceipt: ...
+
     def rewind(
         self,
         session_id: str,
@@ -461,6 +484,7 @@ class SessionClient(Protocol):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
+        cancel_active: bool = True,
     ) -> RewindReceipt: ...
 
     def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]: ...
@@ -568,6 +592,7 @@ __all__ = [
     "EventFrameWire",
     "FollowupListReceipt",
     "FollowupWithdrawReceipt",
+    "ForkedChildReceipt",
     "HeadFrame",
     "HeadFrameWire",
     "HeadHydration",
@@ -575,14 +600,18 @@ __all__ = [
     "HealthModel",
     "HealthStatus",
     "ImageAttachment",
+    "IrreversibleEffectSummary",
     "MAX_PROMPT_BYTES",
     "MAX_PROMPT_CHARS",
     "QueuedFollowup",
     "RestartFrame",
     "RestartFrameWire",
     "ResumeSpec",
+    "RewindEffectSummary",
+    "RewindPlanReceipt",
     "RewindPoint",
     "RewindReceipt",
+    "RewindStateAction",
     "RunResult",
     "RunSpec",
     "SessionClient",

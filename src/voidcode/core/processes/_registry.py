@@ -116,6 +116,7 @@ class ProcessRegistry:
         live_stdio: bool = False,
         sandbox: SandboxBackend | None = None,
         workspace: Path | None = None,
+        spawn_sequence: int | None = None,
     ) -> ProcessHandle:
         """Start one supervised process, streaming its output into the caller's paths.
 
@@ -144,6 +145,7 @@ class ProcessRegistry:
                 process_id=identifier,
                 sandbox=sandbox,
                 workspace=workspace,
+                spawn_sequence=spawn_sequence,
             )
         command = _decode_argv(argv, caller="spawn_service_process")
         for path in (stdout_path, stderr_path):
@@ -183,6 +185,7 @@ class ProcessRegistry:
             query_service=query_service,
             live_stdio=live_stdio,
             stage_env=child_env if sandbox is not None else None,
+            spawn_sequence=spawn_sequence,
         )
 
     def _ensure_identifier_available(self, identifier: str, *, owner: str, session_id: str) -> None:
@@ -214,6 +217,7 @@ class ProcessRegistry:
         query_service: bool = False,
         live_stdio: bool = False,
         stage_env: dict[str, str] | None = None,
+        spawn_sequence: int | None = None,
     ) -> ProcessHandle:
         """Start one service child in its own session."""
         out = None
@@ -264,6 +268,7 @@ class ProcessRegistry:
             query_service=bool(query_service),
             effects_path=effects_path,
             sandbox_stage_dir=stage_dir,
+            spawn_sequence=spawn_sequence,
         )
         if live_stdio:
             assert out is not None
@@ -386,6 +391,36 @@ class ProcessRegistry:
         if service is None:
             return self._host.cancel(process_id, owner=owner, session_id=session_id)
         return _cancel_entry(service)
+
+    def running_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
+        """Ids of active non-query processes bound to ``session_id`` (optionally past ``after_sequence``)."""
+        with self._lock:
+            svc_ids = tuple(
+                entry.process_id
+                for entry in self._services.values()
+                if entry.session_id == session_id
+                and not entry.query_service
+                and entry.running()
+                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+            )
+        return (*self._host.running_session_processes(session_id, after_sequence=after_sequence), *svc_ids)
+
+    def cancel_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
+        """Stop active non-query processes bound to ``session_id`` started after ``after_sequence``."""
+        cancelled = list(self._host.cancel_session_processes(session_id, after_sequence=after_sequence))
+        with self._lock:
+            svc_targets = [
+                entry
+                for entry in self._services.values()
+                if entry.session_id == session_id
+                and not entry.query_service
+                and entry.running()
+                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+            ]
+        for entry in svc_targets:
+            if _cancel_entry(entry):
+                cancelled.append(entry.process_id)
+        return tuple(cancelled)
 
     def stop_services(self) -> None:
         """Stop every service process this generation started, plus its recorded descendants.

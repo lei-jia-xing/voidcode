@@ -48,6 +48,8 @@ class _Background:
     _settlement_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     #: Live stdout tee for services spawned with ``live_stdio=True``.
     live: _LiveStdio | None = None
+    #: Session event tip when spawned, used to identify processes started after a `/rewind` cut.
+    spawn_sequence: int | None = None
 
     def running(self) -> bool:
         return self.process.poll() is None

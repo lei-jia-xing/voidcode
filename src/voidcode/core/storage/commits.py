@@ -252,8 +252,14 @@ class _CommitsMixin(_ConnectionStore):
                         raise AskAnswerConflict(session_id, ask_answer_guard)
                 now = int(time.time() * 1000)
 
-                # Apply staged state updates
-                apply_state_updates_locked(self._connection, staged_state, default_revision_id=revision_id, now=now)
+                # Apply staged state updates (recording at the post-commit event tip so prefix forks align cleanly)
+                apply_state_updates_locked(
+                    self._connection,
+                    staged_state,
+                    default_revision_id=revision_id,
+                    now=now,
+                    session_sequences={session_id: session_row.last_event_sequence + len(events)},
+                )
 
                 # Apply staged continuation operations in their recorded order, so
                 # cancel-then-enqueue keeps the new continuation while enqueue-then-cancel

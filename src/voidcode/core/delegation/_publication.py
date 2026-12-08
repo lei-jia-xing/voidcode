@@ -73,6 +73,7 @@ class _DelegationPublication(_DelegationDelivery):
                 self._child_finished_generation += 1
         claimed_here = not already_done
         try:
+            logical_child_id = self.core.store.logical_child_id(parent_session_id, child_id)
             existing = self._child_fact(parent_session_id, child_id, run_id)
             if existing is not None:
                 self._remember_child_outcome(child_id, run_id, existing)
@@ -86,9 +87,10 @@ class _DelegationPublication(_DelegationDelivery):
             notice_id: str | None = None
             if notify:
                 notice_root_id = self._captured_child_root_id(child_id)
-                notice_id = child_completion_notice_id(parent_session_id, child_id, run_id)
+                notice_id = child_completion_notice_id(parent_session_id, logical_child_id, run_id)
             payload = self._child_fact_payload(
                 child_id,
+                public_child_id=logical_child_id,
                 run_id=run_id,
                 status=status,
                 output=output,
@@ -107,7 +109,7 @@ class _DelegationPublication(_DelegationDelivery):
                     owner=CHILD_MESSAGE_OWNER,
                     source="core",
                     payload=self._child_notice_payload(
-                        child_id,
+                        logical_child_id,
                         run_id=run_id,
                         status=status,
                         stop_cause=stop_cause,
@@ -117,7 +119,7 @@ class _DelegationPublication(_DelegationDelivery):
                         payload=payload,
                         notice_id=notice_id,
                     ),
-                    idempotency_key=f"child-finished:{child_id}:{run_id}",
+                    idempotency_key=f"child-finished:{logical_child_id}:{run_id}",
                     ordinal=0,
                     root_id=notice_root_id,
                 )
@@ -153,6 +155,7 @@ class _DelegationPublication(_DelegationDelivery):
         self,
         child_id: str,
         *,
+        public_child_id: str | None = None,
         run_id: str,
         status: ChildRunStatus,
         output: str | None,
@@ -164,8 +167,9 @@ class _DelegationPublication(_DelegationDelivery):
         budget_exhaustion: BudgetExhaustion | None,
         output_error: str | None = None,
     ) -> dict[str, object]:
+        reported_id = public_child_id or child_id
         payload: dict[str, object] = {
-            "child_session_id": child_id,
+            "child_session_id": reported_id,
             "run_id": run_id,
             "status": status,
             "error": error,
@@ -216,12 +220,12 @@ class _DelegationPublication(_DelegationDelivery):
                 self._clear_parent_await(child_id)
             items = self.core.store.events(child_id, limit=terminal[1].sequence)
             header = (
-                f"# Child session {child_id}\n\n"
+                f"# Child session {reported_id}\n\n"
                 f"- run: {run_id or '(none)'}\n"
                 f"- status: {status}\n"
                 f"- label: {label or '(none)'}\n"
                 f"- events: {len(items)}\n"
-                f"- live view (paged): transcript://{child_id}\n\n"
+                f"- live view (paged): transcript://{reported_id}\n\n"
             )
             spill_id, spill = self.core._artifacts.start_spill("text/markdown; charset=utf-8", owner="core")
             try:
@@ -328,10 +332,16 @@ class _DelegationPublication(_DelegationDelivery):
                 return False
         return False
 
+    def _child_fact_ids(self, parent_session_id: str, child_id: str) -> tuple[str, ...]:
+        logical_id = self.core.store.logical_child_id(parent_session_id, child_id)
+        physical_id = self.core.store.resolve_child_binding(parent_session_id, child_id)
+        return (child_id, logical_id, physical_id)
+
     def _child_fact(self, parent_session_id: str, child_id: str, run_id: str) -> dict[str, object] | None:
+        accepted_ids = self._child_fact_ids(parent_session_id, child_id)
         finished = self.core.store.events_by_types(parent_session_id, (EventType.CHILD_FINISHED,))
         for event in reversed(finished):
-            if event.event_type != EventType.CHILD_FINISHED or event.payload.get("child_session_id") != child_id:
+            if event.event_type != EventType.CHILD_FINISHED or event.payload.get("child_session_id") not in accepted_ids:
                 continue
             fact_run = event.payload.get("run_id")
             if not isinstance(fact_run, str) or not fact_run:
@@ -344,9 +354,10 @@ class _DelegationPublication(_DelegationDelivery):
 
     def _child_fact_event(self, parent_session_id: str, child_id: str, run_id: str) -> StoredEvent | None:
         """Find one exact terminal result event, never a current-session or latest-output substitute."""
+        accepted_ids = self._child_fact_ids(parent_session_id, child_id)
         finished = self.core.store.events_by_types(parent_session_id, (EventType.CHILD_FINISHED,))
         for event in reversed(finished):
-            if event.event_type != EventType.CHILD_FINISHED or event.payload.get("child_session_id") != child_id:
+            if event.event_type != EventType.CHILD_FINISHED or event.payload.get("child_session_id") not in accepted_ids:
                 continue
             if event.payload.get("run_id") == run_id:
                 return event

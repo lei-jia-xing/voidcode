@@ -716,6 +716,28 @@ def _handle_session_rewound(app: CoreTuiApp, frame: SessionRewoundEvent, rows: l
     dst = safe(receipt.session.session_id[:8])
     src = safe(receipt.source_session_id[:8])
     rows.append(app.styles.fg("dim", f"Switched to rewound session {dst} (from {src}; kept {receipt.through_sequence} events)"))
+    if receipt.effects is not None:
+        eff = receipt.effects
+        if eff.forked_children:
+            forked_desc = ", ".join(f"{safe(c.logical_child_id[:8])}@seq{c.through_sequence}" for c in eff.forked_children[:4])
+            if len(eff.forked_children) > 4:
+                forked_desc += f" (+{len(eff.forked_children) - 4})"
+            rows.append(app.styles.fg("dim", f"Cascaded child forks ({len(eff.forked_children)}): {forked_desc}"))
+        if eff.pruned_children:
+            rows.append(app.styles.fg("dim", f"Pruned post-cut children: {len(eff.pruned_children)}"))
+        if eff.cancelled_children or eff.cancelled_processes:
+            rows.append(
+                app.styles.fg(
+                    "warning",
+                    f"Cancelled active work: {len(eff.cancelled_children)} child(ren), {len(eff.cancelled_processes)} process(es)",
+                )
+            )
+        if eff.state_actions:
+            owners = ", ".join(dict.fromkeys(safe(a.owner) for a in eff.state_actions))
+            rows.append(app.styles.fg("dim", f"Restored plugin states: {owners}"))
+        if eff.irreversible_effects and frame.file_restore is None:
+            names = ", ".join(dict.fromkeys(safe(e.tool_name) for e in eff.irreversible_effects))
+            rows.append(app.styles.fg("warning", f"External side-effect boundary after cut: {names}"))
     if frame.file_restore is not None:
         restored = frame.file_restore.get("restored")
         deleted = frame.file_restore.get("deleted")

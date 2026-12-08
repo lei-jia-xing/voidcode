@@ -7,7 +7,7 @@ public surface used by plugin registration and tests.
 from __future__ import annotations
 
 from .commands import TodoAddCommand, TodoClearCommand, TodoEditCommand, TodoStatusCommand, TodoUpdateCommand
-from .context import prepare_todo_deactivation, todo_context
+from .context import prepare_todo_deactivation, prepare_todo_fork, todo_context
 from .identity import TASK_ID_PATTERN
 from .limits import (
     MAX_TODO_BLOCKER_BYTES,
@@ -143,6 +143,7 @@ __all__ = [
     "parse_todo_config",
     "phases_payload",
     "prepare_todo_deactivation",
+    "prepare_todo_fork",
     "reminder_text",
     "render_phases",
     "task_from_id",

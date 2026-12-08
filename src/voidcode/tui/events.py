@@ -17,6 +17,7 @@ from voidcode.sdk.client import (
     HeadFrame,
     HealthStatus,
     QueuedFollowup,
+    RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
     SessionRow,
@@ -361,6 +362,7 @@ class RewindFilePreviewEvent(TuiEvent):
     through_sequence: int
     preview_data: Mapping[str, object]
     presentation: CommandPresentation | None = None
+    plan: RewindPlanReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

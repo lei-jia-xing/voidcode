@@ -72,7 +72,7 @@ from .driver import (
     _TaskFailed,
     drive_workflow_action,
 )
-from .lifecycle import prepare_workflows_deactivation
+from .lifecycle import prepare_workflows_deactivation, prepare_workflows_fork
 from .nodes import (
     WorkflowContext,
     _AbandonedNode,
@@ -164,5 +164,6 @@ __all__ = [
     "load_workflow_script",
     "parse_workflows_config",
     "prepare_workflows_deactivation",
+    "prepare_workflows_fork",
     "snapshot_workflow_source",
 ]

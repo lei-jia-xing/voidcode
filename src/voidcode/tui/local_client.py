@@ -37,6 +37,7 @@ from voidcode.sdk.client import (
     HealthModel,
     HealthStatus,
     ResumeSpec,
+    RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
     RunResult,
@@ -207,6 +208,22 @@ class CoreLocalClient(SessionClient):
         self._validated(session_id)
         return self._call(lambda: self._core.rewind_points(session_id))
 
+    def rewind_plan(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> RewindPlanReceipt:
+        self._validated(session_id)
+        return self._call(
+            lambda: self._core.rewind_plan(
+                session_id,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+            )
+        )
+
     def rewind(
         self,
         session_id: str,
@@ -214,6 +231,7 @@ class CoreLocalClient(SessionClient):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
+        cancel_active: bool = True,
     ) -> RewindReceipt:
         self._validated(session_id)
         if new_session_id is not None:
@@ -226,6 +244,7 @@ class CoreLocalClient(SessionClient):
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
+                cancel_active=cancel_active,
             )
         )
 
