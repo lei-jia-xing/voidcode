@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import NoReturn
 
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactServices
 from voidcode.sdk.tools import (
     RASTER_IMAGE_MIMES,
     AttachmentOutput,
@@ -27,6 +26,7 @@ from ._common import resolve_workspace_path
 from ._read_paging import (
     _READ_CHUNK_BYTES,
     BINARY_SNIFF_BYTES,
+    ArtifactStreamSink,
     ReadHashBody,
     _assemble_page_outcome,
     _PageBuilder,
@@ -132,7 +132,7 @@ def _read_text_page(
     relative_path: str,
     offset: int,
     limit: int,
-    services: ArtifactServices,
+    services: ArtifactStreamSink,
     context: ToolContext,
 ) -> _ReadOutcome | ToolFailure:
     try:
@@ -227,7 +227,7 @@ def _render_file(
     offset: int,
     limit: int,
     tail: int | None = None,
-    services: ArtifactServices,
+    services: ArtifactStreamSink,
     context: ToolContext,
 ) -> _ReadOutcome | ToolFailure:
     mime, _ = mimetypes.guess_type(candidate.name)

@@ -144,7 +144,10 @@ def test_wait_children_parser_keeps_exact_run_causes() -> None:
     runtime = SimpleNamespace(
         closed=False,
         lease_lock=threading.Lock(),
-        require_store=lambda: SimpleNamespace(session=lambda _child: SimpleNamespace(parent_session_id="parent")),
+        require_store=lambda: SimpleNamespace(
+            session=lambda child: SimpleNamespace(session_id=child, parent_session_id="parent"),
+            resolve_child_binding=lambda _parent, child: child,
+        ),
         admission_guard=lambda _lease: lambda: False,
         wait_children_callback=lambda _owner, _parent, _children, _guard: (first, second),
     )

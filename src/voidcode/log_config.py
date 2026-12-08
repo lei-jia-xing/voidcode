@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Literal
 
@@ -134,7 +135,7 @@ class JsonLogFormatter(logging.Formatter):
 class _PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
     """Rotating log file handler enforcing private permissions on created log files."""
 
-    def _open(self):  # type: ignore[override]
+    def _open(self) -> TextIOWrapper:
         stream = super()._open()
         with suppress(OSError):
             os.chmod(self.baseFilename, 0o600)

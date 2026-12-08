@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterable, Mapping
-from typing import NoReturn, cast
+from typing import NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -20,7 +20,7 @@ from voidcode.capabilities.tool_errors import ToolDiagnosticError
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import ArtifactReference, PluginServices, QueryContractError, QueryUnavailable, ToolServices
+from voidcode.sdk.services import ArtifactReference, QueryContractError, QueryUnavailable, ToolServices
 from voidcode.sdk.tools import ToolCall, ToolFailure, is_tool_diagnostic_kind
 
 FIND_GREP_QUERY = "workspace.find_grep"
@@ -146,7 +146,7 @@ class _QueryArtifactSink:
         return ArtifactReference(digest.hexdigest(), size, media_type)
 
 
-_QUERY_ARTIFACTS = cast(PluginServices, _QueryArtifactSink())
+_QUERY_ARTIFACTS = _QueryArtifactSink()
 
 
 def _query_context(caller: PluginQueryCaller) -> ToolContext:
@@ -186,7 +186,11 @@ def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGr
         arguments["include"] = list(request.include)
     if request.exclude is not None:
         arguments["exclude"] = list(request.exclude)
-    result = GrepTool().invoke(ToolCall(tool_name="grep", arguments=arguments), context=_query_context(caller), services=_QUERY_ARTIFACTS)
+    result = GrepTool().invoke(
+        ToolCall("grep", arguments, "find-grep"),
+        context=_query_context(caller),
+        services=None,
+    )
     if isinstance(result, ToolFailure):
         _raise_tool_failure(result)
     body = result.body
@@ -205,8 +209,10 @@ def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGr
 
 
 def _read_handler(request: FindReadRequest, caller: PluginQueryCaller) -> FindReadResult:
+    if "://" in request.path:
+        raise QueryContractError("workspace.find_read accepts workspace file paths, not resource URIs")
     result = ReadTool().invoke(
-        ToolCall(tool_name="read", arguments={"path": request.path, "offset": request.offset, "limit": request.limit}),
+        ToolCall("read", {"path": request.path, "offset": request.offset, "limit": request.limit}, "find-read"),
         context=_query_context(caller),
         services=_QUERY_ARTIFACTS,
     )

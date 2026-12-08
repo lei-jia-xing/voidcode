@@ -103,6 +103,52 @@ def test_deactivation_parks_live_runs_and_keeps_terminal_ones() -> None:
     assert parked.runs["b"].status == "completed"
 
 
+def test_prepare_workflows_fork_rebinds_session_clears_pruned_and_interrupts_live_nodes() -> None:
+    from voidcode.plugins.workflows.workflows_plugin import WorkflowNode, WorkflowRun, WorkflowState, prepare_workflows_fork
+    from voidcode.sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkContext
+
+    live_run = WorkflowRun(
+        run_id="run-live",
+        session_id="src-sess",
+        workflow="w",
+        source_path="w.py",
+        source_sha256="a" * 64,
+        task="t",
+        input_sha256="b" * 64,
+        status="running",
+        action_id="bg-action-1",
+        nodes=(
+            WorkflowNode(key="done", status="completed", agent="review", child_session_id="c-done", output="ok"),
+            WorkflowNode(key="live", status="running", agent="review", child_session_id="c-live"),
+            WorkflowNode(key="pruned", status="waiting", agent="review", child_session_id="c-pruned"),
+        ),
+    )
+    payload = WorkflowState(runs={"run-live": live_run}).to_payload()
+    ctx = SessionForkContext(
+        source_session_id="src-sess",
+        target_session_id="fork-sess",
+        through_sequence=10,
+        forked_children={
+            "c-done": ForkChildContext(logical_child_id="c-done", physical_child_id="fork-c-done", source_child_id="c-done", through_sequence=4),
+            "c-live": ForkChildContext(logical_child_id="c-live", physical_child_id="fork-c-live", source_child_id="c-live", through_sequence=2),
+        },
+        pruned_children={
+            "c-pruned": ForkPrunedChildContext(logical_child_id="c-pruned", source_child_id="c-pruned"),
+        },
+    )
+    forked = WorkflowState.from_payload(prepare_workflows_fork(payload, ctx))
+    run = forked.runs["run-live"]
+    assert run.session_id == "fork-sess"
+    assert run.status == "parked"
+    assert run.action_id is None
+    assert run.node("done") is not None and run.node("done").status == "completed" and run.node("done").child_session_id == "c-done"
+    live_node = run.node("live")
+    assert live_node is not None and live_node.status == "interrupted" and live_node.child_session_id == "c-live"
+    pruned_node = run.node("pruned")
+    assert pruned_node is not None and pruned_node.status == "interrupted" and pruned_node.child_session_id is None
+    assert "pruned" in (pruned_node.error or "")
+
+
 def test_group_split_keeps_rests_apart_from_failures() -> None:
     group = BaseExceptionGroup("nodes", [_ParkedNode("a", "waiting", None), _PausedRun(), ValueError("boom")])
     rests, failures = _split_group(group)

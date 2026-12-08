@@ -294,7 +294,7 @@ def test_create_plugin_registers_the_btw_command_with_its_bounds() -> None:
     assert schema["required"] == ["question"]
     question_schema = schema["properties"]["question"]
     assert question_schema["maxLength"] == MAX_QUESTION_CHARS
-    assert definition.effects == frozenset({"network"})
+    assert definition.effects == frozenset({"read", "network"})
     assert definition.busy_gate is False
     assert plugin.tools == ()
     assert plugin.context is None

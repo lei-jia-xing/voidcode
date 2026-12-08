@@ -344,7 +344,12 @@ class CoreSessions(CoreLifecycle):
                 if plan.active_processes:
                     active_parts.append(f"background process(es) {', '.join(plan.active_processes)}")
                 raise ValueError(f"cannot rewind while {' and '.join(active_parts)} remain active; retry with cancel_active=True")
+            settled_child_cuts: dict[str, int] = {}
             if plan.active_descendants or plan.active_processes:
+                active_set = set(plan.active_descendants)
+                for surviving in plan.surviving_children:
+                    if surviving.source_child_id in active_set:
+                        settled_child_cuts[surviving.source_child_id] = surviving.through_sequence
                 settled_children, settled_procs = self._settle_rewind_active_effects(plan)
                 cancelled_children.extend(settled_children)
                 cancelled_procs.extend(settled_procs)
@@ -359,6 +364,7 @@ class CoreSessions(CoreLifecycle):
                     through_sequence=through_sequence,
                     fork_id=fork_id,
                     workspace=self.workspace,
+                    max_child_cuts=settled_child_cuts or None,
                 )
 
             created: SessionRecord | None = None
@@ -390,6 +396,7 @@ class CoreSessions(CoreLifecycle):
                         through_sequence=through_sequence,
                         fork_id=fork_id,
                         workspace=self.workspace,
+                        max_child_cuts=settled_child_cuts or None,
                     )
                     continue
             if created is None:

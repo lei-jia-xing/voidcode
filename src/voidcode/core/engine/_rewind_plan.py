@@ -313,6 +313,7 @@ def build_causal_rewind_plan(
     through_sequence: int | None,
     fork_id: str | None = None,
     workspace: Path | None = None,
+    max_child_cuts: Mapping[str, int] | None = None,
 ) -> CausalRewindPlan:
     """Inspect causal parent/child histories, active work, plugin states, and irreversible effects."""
     target_fork_root = fork_id or uuid4().hex
@@ -360,6 +361,11 @@ def build_causal_rewind_plan(
             if spawn_ev.sequence <= cut_seq:
                 child_events = store.events(physical_id)
                 child_cut = _child_causal_cut(child_events, cut_seq)
+                if max_child_cuts is not None and physical_id in max_child_cuts:
+                    capped_cut = min(child_cut, max_child_cuts[physical_id])
+                    if capped_cut != child_cut:
+                        minimum = 1 if child_events and child_events[0].event_type == EventType.CHILD_RESERVED else 0
+                        child_cut = safe_prefix_cut(child_events, capped_cut, minimum=minimum)
                 child_fork_id = uuid4().hex
                 child_status, last_run_id = _child_prefix_status(child_events, child_cut)
                 surviving.append(

@@ -16,7 +16,7 @@ from openai import omit
 from .openai_wire import DEFAULT_OPENAI_BASE_URL, OpenAIWireCodec
 
 
-class OpenAIHttpTransport:
+class OpenAIHttpTransport[ClientT]:
     """Shared HTTP state and credential/header policy for one provider."""
 
     def __init__(
@@ -40,7 +40,7 @@ class OpenAIHttpTransport:
         self.ssl_verify = ssl_verify
         self.http_client = http_client
         self._client_lock = Lock()
-        self._sdk_client: object | None = None
+        self._sdk_client: ClientT | None = None
 
     def _auth_headers(self) -> dict[str, str]:
         """Resolve the configured auth scheme into the headers this wire carries.

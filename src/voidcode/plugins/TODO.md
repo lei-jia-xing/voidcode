@@ -88,3 +88,8 @@
   - `snapshots/models.py` adds `file://` URI decoding (`urlsplit`/`url2pathname`), `uri`/`oldUri`/`newUri` fields, nested `targets`/`workspace_edit`/`documentChanges`/`textDocument`/`expected_hashes`, and mapping keys inside `changes`/`expected_hashes` for complete pre-image capture across `lsp_apply` and `ast_grep_replace`.
 - [x] **Split large workflow node module (`plugins/workflows/nodes.py`).**
   - Split [`plugins/workflows/nodes.py`](./workflows/nodes.py) (875 -> 362 lines) into [`_node_planning.py`](./workflows/_node_planning.py) (292 lines) and [`_node_completion.py`](./workflows/_node_completion.py) (269 lines) with preserved re-exports.
+- [x] **完善 `workflows` 因果 `/rewind` 闭环与 `/btw` 只读效果语义（Roadmap 方向 1 & 4）。**
+  - `[x]` 更新 [`prepare_workflows_fork`](./workflows/lifecycle.py) 结合 `SessionForkContext.forked_children` / `pruned_children` 重绑 `session_id`、清除陈旧 `action_id` 并更新活跃/已裁剪节点，验证 `workflows` 在 `cancel_active=True` `/rewind` 下的端到端恢复（`eval` 暂保持现有 `prepare_eval_fork` 单元测试覆盖）。
+  - `[x]` 将 [`btw_plugin.py`](./btw/btw_plugin.py) 声明的 `ToolEffect.NETWORK` 细化为 `frozenset({ToolEffect.READ, ToolEffect.NETWORK})`（`web_fetch.py` 保留第三方 `MarkdownConverter` 方法覆写注解）。
+- [ ] **按需延迟重型依赖导入与集成测试插件范围收窄（Roadmap 方向 2）。**
+  - `[ ]` 优化 `mcp`（`mcp.types`）/ `lsp`（`lsprotocol.types`）等插件在零配置服务时的导入开销，并为其余集成测试按需裁剪无关内置插件配置以进一步压缩 CI 运行时间。

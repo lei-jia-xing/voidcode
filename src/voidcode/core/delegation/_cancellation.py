@@ -25,8 +25,10 @@ class _DelegationCancellation(_DelegationSpawn):
     ) -> CancelSubtreeReceipt:
         self.core.ensure_open()
         bound = self.core.session(bound_session_id)
+        resolved = self.core.store.resolve_descendant_binding(bound_session_id, target_session_id)
+        physical_target_id = target_session_id if resolved is None else resolved[1]
         try:
-            target = self.core.store.session(target_session_id)
+            target = self.core.store.session(physical_target_id)
         except KeyError as exc:
             raise PermissionError("cancellation target is not a descendant of this session") from exc
         if target.workspace != bound.workspace:
@@ -39,14 +41,14 @@ class _DelegationCancellation(_DelegationSpawn):
         # Registration takes store -> lifecycle. Install the fence without
         # reading the store under lifecycle, then census committed admissions.
         with self._lifecycle_lock:
-            self._cancel_fences[target_session_id] = self._cancel_fences.get(target_session_id, 0) + 1
+            self._cancel_fences[physical_target_id] = self._cancel_fences.get(physical_target_id, 0) + 1
         try:
-            descendants = self.core.store.descendant_sessions(target_session_id)
-            if (self.core.store.session(target_session_id).run_id or None) != expected_run_id:
+            descendants = self.core.store.descendant_sessions(physical_target_id)
+            if (self.core.store.session(physical_target_id).run_id or None) != expected_run_id:
                 raise ValueError("cancellation target moved to a newer run; refresh and confirm again")
-            subtree = (target_session_id, *(child.session_id for child in descendants))
+            subtree = (physical_target_id, *(child.session_id for child in descendants))
             observed_runs = {child.session_id: child.run_id or None for child in descendants}
-            observed_runs[target_session_id] = expected_run_id
+            observed_runs[physical_target_id] = expected_run_id
             cancelled: list[str] = []
             already_terminal: list[str] = []
             disarmed: list[str] = []
@@ -132,11 +134,11 @@ class _DelegationCancellation(_DelegationSpawn):
             )
         finally:
             with self._lifecycle_lock:
-                remaining = self._cancel_fences.get(target_session_id, 0) - 1
+                remaining = self._cancel_fences.get(physical_target_id, 0) - 1
                 if remaining > 0:
-                    self._cancel_fences[target_session_id] = remaining
+                    self._cancel_fences[physical_target_id] = remaining
                 else:
-                    self._cancel_fences.pop(target_session_id, None)
+                    self._cancel_fences.pop(physical_target_id, None)
 
     def _parent_chain(self, record: SessionRecord) -> tuple[str, ...]:
         chain: list[str] = []

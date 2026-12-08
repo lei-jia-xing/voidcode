@@ -50,7 +50,7 @@ from .provider_config import openai_wire_default_base_url
 from .trace import write_provider_trace
 
 
-class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
+class OpenAIChatCompletionsTransport(OpenAIHttpTransport[OpenAI]):
     """OpenAI SDK transport with an explicitly selected request API."""
 
     def __init__(
@@ -80,14 +80,15 @@ class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
 
     def _sdk(self) -> OpenAI:
         with self._client_lock:
-            if self._sdk_client is None:
+            client = self._sdk_client
+            if client is None:
                 http_client = self.http_client
                 if http_client is None and self.ssl_verify is not None:
                     http_client = httpx2.Client(verify=self.ssl_verify)
                 # ``default_headers`` wins over the SDK's own auth header, so the
                 # configured scheme stays authoritative. ``max_retries=0`` keeps
                 # retry policy owned by the runtime instead of the SDK.
-                self._sdk_client = OpenAI(
+                client = OpenAI(
                     api_key=self.api_key or PLACEHOLDER_API_KEY,
                     base_url=self.base_url,
                     organization=self.organization,
@@ -96,7 +97,8 @@ class OpenAIChatCompletionsTransport(OpenAIHttpTransport):
                     http_client=http_client,
                     max_retries=0,
                 )
-            return cast(OpenAI, self._sdk_client)
+                self._sdk_client = client
+            return client
 
     def request(self, payload: dict[str, object], *, timeout_seconds: float) -> object:
         try:

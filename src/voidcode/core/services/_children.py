@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import jsonschema
 
@@ -22,9 +23,20 @@ from ..child_contracts import ChildSpawnRequest
 from ..events import CHILD_MESSAGE_OWNER, CHILD_OUTCOME_RECEIPT_OWNER, EventType
 from ._lease import ServiceLease
 
+if TYPE_CHECKING:
+    from ..storage.store import SessionRecord, SqliteStore
+
 
 class ChildServices(ServiceLease):
     """The caller's scoped child-session orchestration surface."""
+
+    @staticmethod
+    def _owned_child_record(store: SqliteStore, parent_session_id: str, child_session_id: str) -> SessionRecord:
+        resolved_child_id = store.resolve_child_binding(parent_session_id, child_session_id)
+        child_record = store.session(resolved_child_id)
+        if child_record.parent_session_id != parent_session_id:
+            raise PermissionError("child session does not belong to this parent session")
+        return child_record
 
     def spawn_child(
         self,
@@ -116,11 +128,8 @@ class ChildServices(ServiceLease):
         # the child may have been spawned before plan mode/read-only intent existed.
         if lease.identity.readonly:
             store = self._runtime.require_store()
-            resolved_child_id = store.resolve_child_binding(lease.identity.session_id, child_session_id)
-            child_record = store.session(resolved_child_id)
-            if child_record.parent_session_id != lease.identity.session_id:
-                raise PermissionError("child session does not belong to this parent session")
-            if "read-only" not in store.session_overlays(resolved_child_id):
+            child_record = self._owned_child_record(store, lease.identity.session_id, child_session_id)
+            if "read-only" not in store.session_overlays(child_record.session_id):
                 raise PermissionError("a read-only parent cannot steer a child that is not durably read-only")
         callback = self._runtime.send_child_callback
         if callback is None:
@@ -203,9 +212,7 @@ class ChildServices(ServiceLease):
         if not isinstance(run_id, str) or not run_id:
             raise ValueError("run_id must be a non-empty string")
         store = self._runtime.require_store()
-        child_record = store.session(child_session_id)
-        if child_record.parent_session_id != lease.identity.session_id:
-            raise PermissionError("child session does not belong to this parent session")
+        self._owned_child_record(store, lease.identity.session_id, child_session_id)
         callback = self._runtime.acknowledge_child_completion_callback
         if callback is None:
             raise RuntimeError("child completion acknowledgment is unavailable")
@@ -253,12 +260,10 @@ class ChildServices(ServiceLease):
         for child_session_id in child_session_ids:
             if not isinstance(child_session_id, str) or not child_session_id:
                 raise ValueError("child_session_ids must contain non-empty strings")
-            if child_session_id in seen_children:
+            child = self._owned_child_record(store, lease.identity.session_id, child_session_id)
+            if child.session_id in seen_children:
                 continue
-            child = store.session(child_session_id)
-            if child.parent_session_id != lease.identity.session_id:
-                raise PermissionError("child session does not belong to this parent session")
-            seen_children.add(child_session_id)
+            seen_children.add(child.session_id)
             child_ids.append(child_session_id)
         callback = self._runtime.wait_children_callback
         if callback is None:

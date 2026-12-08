@@ -530,3 +530,97 @@ def test_status_rejects_split_character_offset_on_both_paths(tmp_path: Path) -> 
             if offset >= total:
                 break
         assert hashlib.sha256("".join(pieces).encode("utf-8")).hexdigest() == hashlib.sha256(("汉" * 9000).encode("utf-8")).hexdigest()
+
+
+def test_workflows_causal_rewind_preserves_keyed_child_binding_and_resumes_without_respawn(tmp_path: Path) -> None:
+    """Causal /rewind across a parked workflow preserves keyed child identity and reuses the forked node without respawn."""
+    gate_script = (
+        '"""Two-stage sequential workflow for causal rewind resumption."""\n\n\n'
+        "async def run(ctx, task):\n"
+        '    first = await ctx.agent("review", f"First: {task}", key="first")\n'
+        '    second = await ctx.agent("execute", f"Second: {first}", key="second", depends_on=("first",))\n'
+        '    return f"{first} => {second}"\n'
+    )
+    replies = [
+        _reply("turn 1 base"),
+        _reply("first-clean"),
+        _waiting_reply("needs approval"),
+        _reply("mistaken parent turn 2"),
+        _reply("second-resumed"),
+    ]
+    with loopback_server(replies) as server:
+        core = _core(tmp_path, server, script=gate_script, approval_mode="ask")
+        session_id = core.create_session().session_id
+        t1 = core.run("turn 1 base", session_id=session_id)
+        assert t1.status == "completed", t1.error
+
+        started = _invoke(core, session_id, "workflow.run", {"workflow": "parallel_review", "task": "v1"})
+        assert started.status == "ok" and started.data is not None, started
+        run_id = str(started.data["run_id"])  # type: ignore[index]
+        core.wait_background_actions(session_id, timeout_seconds=120.0)
+
+        detail_before = _invoke(core, session_id, "workflow.status", {"run_id": run_id})
+        assert detail_before.data is not None and detail_before.data["status"] == "parked", detail_before.output  # type: ignore[index]
+        nodes_before = {n["key"]: n for n in detail_before.data["nodes"]}  # type: ignore[index]
+        first_logical_id = str(nodes_before["first"]["child_session_id"])
+        second_logical_id = str(nodes_before["second"]["child_session_id"])
+
+        # Mistaken Turn 2 on parent session.
+        t2 = core.run("mistaken parent turn", session_id=session_id)
+        assert t2.status == "completed", t2.error
+
+        points = core.rewind_points(session_id)
+        turn2_point = next(pt for pt in points if pt.prompt == "mistaken parent turn")
+        receipt = core.rewind_session(session_id, before_sequence=turn2_point.sequence, cancel_active=True)
+        fork_id = receipt.session.session_id
+        assert receipt.effects is not None
+        forked_logical = {c.logical_child_id for c in receipt.effects.forked_children}
+        assert first_logical_id in forked_logical and second_logical_id in forked_logical
+
+        # Keyed lookup resolves cleanly on the forked parent without creating duplicates.
+        assert core._delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:first") == first_logical_id  # noqa: SLF001
+        assert core._delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:second") == second_logical_id  # noqa: SLF001
+
+        # `cancel_active=True` settled the active waiting second node before fork -> fork child starts interrupted.
+        fork_second_phys = core.store.resolve_child_binding(fork_id, second_logical_id)
+        assert core.store.session(fork_second_phys).status == "interrupted"
+
+        # Resuming while `second` is interrupted stays parked without respawning or losing bindings.
+        parked_resume = _invoke(core, fork_id, "workflow.resume", {"run_id": run_id})
+        assert parked_resume.status == "ok", parked_resume
+        core.wait_background_actions(fork_id, timeout_seconds=120.0)
+        still_parked = _invoke(core, fork_id, "workflow.status", {"run_id": run_id})
+        assert still_parked.data is not None and still_parked.data["status"] == "parked", still_parked.output  # type: ignore[index]
+        assert len(core.store.descendant_sessions(fork_id)) == 2
+
+        # Steer the forked `second` child using its logical id -> resolves via session_child_bindings and completes it.
+        from tests.fixtures.polling import wait_for
+
+        send_receipt = core._delegation.send_child(  # noqa: SLF001
+            fork_id,
+            second_logical_id,
+            "finish cleanly without shell",
+            notify_on_completion=False,
+        )
+        assert send_receipt.delivery == "started"
+        assert send_receipt.child_session_id == second_logical_id
+        wait_for(lambda: core.store.session(fork_second_phys).status == "completed", what="forked second child completion", timeout=60.0)
+
+        resumed = _invoke(core, fork_id, "workflow.resume", {"run_id": run_id})
+        assert resumed.status == "ok", resumed
+        core.wait_background_actions(fork_id, timeout_seconds=120.0)
+        detail_after = _invoke(core, fork_id, "workflow.status", {"run_id": run_id})
+        assert detail_after.data is not None
+        from voidcode.plugins.workflows.state import WorkflowState
+
+        fork_state, _ = core.store.plugin_state("workflows", "session", fork_id)
+        assert fork_state is not None
+        assert WorkflowState.from_payload(fork_state).runs[run_id].session_id == fork_id
+        assert detail_after.data["status"] == "completed", detail_after.output  # type: ignore[index]
+        assert "first-clean => second-resumed" in detail_after.data["run_result"]["text"]  # type: ignore[index]
+        nodes_after = {n["key"]: n for n in detail_after.data["nodes"]}  # type: ignore[index]
+        assert nodes_after["first"]["child_session_id"] == first_logical_id
+        assert nodes_after["first"]["status"] == "completed"
+        assert nodes_after["second"]["child_session_id"] == second_logical_id
+        assert nodes_after["second"]["status"] == "completed"
+        assert len(core.store.descendant_sessions(fork_id)) == 2

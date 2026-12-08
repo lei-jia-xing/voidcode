@@ -124,13 +124,19 @@ class _DelegationSpawn(_DelegationPublication):
         if initial_root_budget is not None and (type(initial_root_budget) is not int or initial_root_budget < 0):
             raise ValueError("captured root action budget must be a non-negative integer or null")
         existing_birth = None
+        bound_physical_id: str | None = None
         if idempotency_key is None:
             child_id = uuid4().hex
             retry_root_id = None
             retry_root_budget = None
         else:
-            child_id = self._keyed_child_id(parent.session_id, owner, idempotency_key)
-            existing_birth = self._birth_record(child_id)
+            resolved_keyed = self._resolve_keyed_child(parent.session_id, owner, idempotency_key)
+            if resolved_keyed is not None:
+                child_id, bound_physical_id = resolved_keyed
+            else:
+                child_id = self._keyed_child_id(parent.session_id, owner, idempotency_key)
+                bound_physical_id = child_id
+            existing_birth = self._birth_record(bound_physical_id)
             retry_root_id = None if existing_birth is None else existing_birth.get("root_id")
             retry_root_budget = None if existing_birth is None else existing_birth.get("root_action_budget")
             if existing_birth is not None and "root_action_budget" not in existing_birth:
@@ -176,6 +182,7 @@ class _DelegationSpawn(_DelegationPublication):
                 owner=owner,
                 idempotency_key=idempotency_key,
                 root_id=root_id,
+                physical_child_id=bound_physical_id,
             )
             if recovery is not None:
                 return recovery
@@ -357,30 +364,48 @@ class _DelegationSpawn(_DelegationPublication):
         encoded = canonical_json(spec)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    def _keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:
-        """The child id already mapped under one parent, owner, and key; None when unmapped.
-
-        The parent fact is the fast path; when a crash landed between the child row and
-        the parent fact, the child's own birth record verifies the mapping instead.
-        """
-        child_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+    def _resolve_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> tuple[str, str] | None:
+        """Return ``(logical_child_id, physical_child_id)`` for one keyed child on direct or forked parents."""
+        direct_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
         try:
-            child = self.core.store.session(child_id)
+            direct = self.core.store.session(direct_id)
         except KeyError:
-            return None
-        if child.parent_session_id != parent_session_id:
-            return None
-        fact = self._spawned_fact(parent_session_id, child_id)
-        if fact is not None:
-            if fact.get("spawn_owner") != owner or fact.get("idempotency_key") != idempotency_key:
+            direct = None
+        if direct is not None and direct.parent_session_id == parent_session_id:
+            fact = self._spawned_fact(parent_session_id, direct_id)
+            if fact is not None:
+                if fact.get("spawn_owner") == owner and fact.get("idempotency_key") == idempotency_key:
+                    return direct_id, direct_id
                 return None
-            return child_id
-        birth = self._birth_record(child_id)
-        if birth is None:
+            birth = self._birth_record(direct_id)
+            if birth is not None and birth.get("spawn_owner") == owner and birth.get("idempotency_key") == idempotency_key:
+                return direct_id, direct_id
             return None
-        if birth.get("spawn_owner") != owner or birth.get("idempotency_key") != idempotency_key:
-            return None
-        return child_id
+        for event in reversed(self.core.store.events_by_types(parent_session_id, (EventType.CHILD_SPAWNED,))):
+            if event.event_type != EventType.CHILD_SPAWNED:
+                continue
+            if event.payload.get("spawn_owner") != owner or event.payload.get("idempotency_key") != idempotency_key:
+                continue
+            logical_id = event.payload.get("child_session_id")
+            if not isinstance(logical_id, str) or not logical_id:
+                continue
+            physical_id = self.core.store.resolve_child_binding(parent_session_id, logical_id)
+            try:
+                child = self.core.store.session(physical_id)
+            except KeyError:
+                continue
+            if child.parent_session_id == parent_session_id:
+                return logical_id, physical_id
+        return None
+
+    def _keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:
+        """The logical child id already mapped under one parent, owner, and key; None when unmapped.
+
+        Resolves both direct children (including crash windows backed only by a birth
+        record) and causally forked children bound through ``session_child_bindings``.
+        """
+        resolved = self._resolve_keyed_child(parent_session_id, owner, idempotency_key)
+        return None if resolved is None else resolved[0]
 
     def find_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:
         """Public read-only mapping lookup: bound to this parent and owner, and it never creates."""
@@ -402,6 +427,7 @@ class _DelegationSpawn(_DelegationPublication):
         owner: str,
         idempotency_key: str,
         root_id: str,
+        physical_child_id: str | None = None,
     ) -> str | None:
         """Return the existing keyed child when the id already maps; None means create it now.
 
@@ -410,8 +436,9 @@ class _DelegationSpawn(_DelegationPublication):
         fact and starting the run; a child that already started work is returned as-is and its
         unknown mutations are never replayed.
         """
+        target_id = child_id if physical_child_id is None else physical_child_id
         try:
-            child = self.core.store.session(child_id)
+            child = self.core.store.session(target_id)
         except KeyError:
             return None
         if child.parent_session_id != parent_session_id:
@@ -447,13 +474,13 @@ class _DelegationSpawn(_DelegationPublication):
                         raise
                 # Fresh process repairing the crash window; the start claim itself is
                 # atomic, so a retry in the spawning process never starts a second driver.
-                self._start_child_run(parent_session_id, child_id, prompt, max_steps, label, notify_on_completion)
+                self._start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
             return child_id
         # Session row without a parent fact: the crash window. Verify the birth record
         # FIRST — even a non-pristine child must prove this owner and spec before it is
         # returned, and a row with neither fact nor birth cannot prove its origin, so it
         # fails visibly instead of being adopted on a depth/scope guess.
-        birth = self._birth_record(child_id)
+        birth = self._birth_record(target_id)
         if birth is None:
             raise ValueError("spawn idempotency key maps to a child with no verifiable origin; refusing to adopt it")
         if birth.get("spawn_owner") != owner or birth.get("idempotency_key") != idempotency_key:
@@ -462,12 +489,12 @@ class _DelegationSpawn(_DelegationPublication):
             raise ValueError("spawn idempotency key was already used with a different root action authorization")
         if birth.get("spec_hash") != spec_hash:
             raise ValueError("spawn idempotency key was already used with a different spec")
-        if birth.get("readonly") is True and "read-only" not in self.core.store.session_overlays(child_id):
-            self.core.store.set_session_overlay(child_id, "core")
+        if birth.get("readonly") is True and "read-only" not in self.core.store.session_overlays(target_id):
+            self.core.store.set_session_overlay(target_id, "core")
         if child.status is not SessionStatus.IDLE or child.run_id is not None:
             return child_id
         if readonly:
-            self.core.store.set_session_overlay(child_id, "core")
+            self.core.store.set_session_overlay(target_id, "core")
         birth_budget = birth.get("root_action_budget")
         if birth_budget is not None and type(birth_budget) is not int:
             raise StoreConflict("child birth has an invalid captured root budget")
@@ -498,7 +525,7 @@ class _DelegationSpawn(_DelegationPublication):
         except StoreConflict:
             if self._spawned_fact(parent_session_id, child_id) is None:
                 raise
-        self._start_child_run(parent_session_id, child_id, prompt, max_steps, label, notify_on_completion)
+        self._start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
         return child_id
 
     def _start_child_run(

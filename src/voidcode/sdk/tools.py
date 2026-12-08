@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -110,14 +110,14 @@ def is_read_tier(effects: frozenset[ToolEffect]) -> bool:
     return ToolEffect.READ in effects or not has_external_mutations(effects)
 
 
-def is_read_only_network_query(effects: frozenset[ToolEffect] | Sequence[ToolEffect]) -> bool:
+def is_read_only_network_query(effects: Collection[ToolEffect]) -> bool:
     """Whether declared ``NETWORK`` usage is strictly paired with ``READ`` and free of mutations/state changes."""
     effect_set = frozenset(effects)
     return ToolEffect.NETWORK in effect_set and ToolEffect.READ in effect_set and effect_set.isdisjoint(_MUTATING_OR_STATE_EFFECTS)
 
 
 def classify_external_tool_effects(
-    effect_names: frozenset[str] | Sequence[str],
+    effect_names: Collection[str],
     *,
     has_non_write_changes: bool = False,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -806,12 +806,18 @@ class PydanticTool[Args](ABC):
     def argument_schema(self) -> dict[str, Any]:
         return {"type": "object", **self.argument_adapter().json_schema()}
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def parse_call_arguments(self, call: ToolCall) -> Args | ToolFailure:
+        """Validate tool call arguments against the declared schema or model."""
         try:
-            args = self.argument_adapter().validate_python(json_wire_object(call.arguments))
+            return self.argument_adapter().validate_python(json_wire_object(call.arguments))
         except ValidationError as exc:
             return tool_input_validation_failure(self.definition.name, exc)
-        return self.invoke_args(args, context=context, services=services)
+
+    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        parsed = self.parse_call_arguments(call)
+        if isinstance(parsed, ToolFailure):
+            return parsed
+        return self.invoke_args(parsed, context=context, services=services)
 
     @abstractmethod
     def invoke_args(self, args: Args, *, context: ToolContext, services: PluginServices) -> ToolResult: ...

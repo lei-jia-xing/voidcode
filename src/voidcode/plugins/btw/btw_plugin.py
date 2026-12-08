@@ -137,8 +137,8 @@ class BtwCommand(PydanticCommand[_BtwArgs]):
         name="btw",
         description="ask a quick side question without interrupting the main conversation",
         entry=SlashEntry(argument="question"),
-        # One provider turn: no plugin state or workspace mutation, so a read-only session keeps it.
-        effects=frozenset({ToolEffect.NETWORK}),
+        # One read-only provider turn: no plugin state or workspace mutation, so read-only sessions keep it.
+        effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
         # A side question may be asked while the session is busy.
         busy_gate=False,
     )

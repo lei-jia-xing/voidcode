@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import CancelledError
 from dataclasses import replace
-from typing import ClassVar, final
+from typing import ClassVar, Protocol, final, runtime_checkable
 
 from pydantic import Field, field_validator
 
@@ -12,14 +12,14 @@ from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceContractError, ResourceReadRequest, ResourceUnavailable
-from voidcode.sdk.services import PluginServices
+from voidcode.sdk.resources import ResourceContractError, ResourcePage, ResourceReadRequest, ResourceUnavailable
 from voidcode.sdk.tools import (
     ConfirmedStop,
     EmptyOutput,
     OpaqueToolBody,
     PydanticTool,
     TextOutput,
+    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -43,6 +43,7 @@ from ._read_paging import (
     DEFAULT_READ_LIMIT,
     MAX_LINE_LENGTH,
     MAX_PAGE_CONTENT_BYTES,
+    ArtifactStreamSink,
     ReadHashBody,
     ReadLine,
     ReadResultBody,
@@ -106,6 +107,11 @@ def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | ReadHas
     return ToolSuccess("read", output=output, body=outcome.body, coverage=outcome.coverage)
 
 
+@runtime_checkable
+class _ResourceReadServices(Protocol):
+    def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None: ...
+
+
 @final
 class ReadTool(PydanticTool[ReadArgs]):
     """Read a regular file or a resource URI."""
@@ -124,8 +130,14 @@ class ReadTool(PydanticTool[ReadArgs]):
         path_argument_keys=("path",),
     )
 
+    def invoke(self, call: ToolCall, *, context: ToolContext, services: ArtifactStreamSink) -> ToolResult:
+        parsed = self.parse_call_arguments(call)
+        if isinstance(parsed, ToolFailure):
+            return parsed
+        return self.invoke_args(parsed, context=context, services=services)
+
     @expected_failures
-    def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: ArtifactStreamSink) -> ToolResult:
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
 
@@ -158,8 +170,14 @@ class ReadTool(PydanticTool[ReadArgs]):
                 )
 
         if "://" in args.path:
+            if not isinstance(services, _ResourceReadServices):
+                raise RuntimeError("read resource URIs require resource reader services")
             return self._invoke_resource_uri(args, services=services)
+        return self.read_workspace_file(args, context=context, artifacts=services)
 
+    @expected_failures
+    def read_workspace_file(self, args: ReadArgs, *, context: ToolContext, artifacts: ArtifactStreamSink) -> ToolResult:
+        """Read one workspace regular file page without requiring resource services."""
         if args.byte_offset is not None or args.byte_limit is not None:
             raise_tool_diagnostic(
                 message="byte_offset and byte_limit require a resource URI",
@@ -195,7 +213,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 offset=offset,
                 limit=limit,
                 tail=args.tail,
-                services=services,
+                services=artifacts,
                 context=context,
             )
         except _ReadCancelled, CancelledError:
@@ -246,7 +264,7 @@ class ReadTool(PydanticTool[ReadArgs]):
             _read_failure(self.definition.name, relative_path, exc)
         return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
 
-    def _invoke_resource_uri(self, args: ReadArgs, *, services: PluginServices) -> ToolResult:
+    def _invoke_resource_uri(self, args: ReadArgs, *, services: _ResourceReadServices) -> ToolResult:
         try:
             request = ResourceReadRequest(
                 uri=args.path,

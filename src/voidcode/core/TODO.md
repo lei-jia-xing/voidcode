@@ -98,3 +98,8 @@
 - [x] **拆薄 `core/engine` 大文件并细化不可逆外部副作用分级。**
   - `[x]` 已将 [`_lifecycle.py`](./engine/_lifecycle.py) 拆分为 [`_lifecycle_contracts.py`](./engine/_lifecycle_contracts.py)（281 行）、[`_lifecycle_cancel.py`](./engine/_lifecycle_cancel.py)（209 行）与 [`_lifecycle.py`](./engine/_lifecycle.py)（492 行）；已将 [`run_coordinator.py`](./engine/run_coordinator.py) 拆分为 [`_run_contracts.py`](./engine/_run_contracts.py)（273 行）、[`_resume_flow.py`](./engine/_resume_flow.py)（420 行）与外观入口 [`run_coordinator.py`](./engine/run_coordinator.py)（274 行）；并在 `CoreWakeups._wakeup_loop` 引入 `_shutdown_event.wait(1.0)` 消除每个 `Core.close()` 1s 退出阻塞。
   - `[x]` 配合 SDK `classify_external_tool_effects` 重构 `_external_effects_in_events` 与 `RewindEffectSummary.external_reads`，将纯只读外网查询（`READ + NETWORK`）与不可逆外部副作用清晰分离。
+- [x] **补齐 Keyed Child 因果分叉检索、因果截断保护与核心类型收敛（Roadmap 方向 1 & 4）。**
+  - `[x]` 更新 `DelegationManager`（`_resolve_keyed_child` / `find_keyed_child` / `_recover_keyed_spawn` / `cancel_descendant_subtree`）与 `ChildServices._owned_child_record` 沿着分叉父会话的 `session_child_bindings` 精确解析并复用被因果分叉的子会话；`build_causal_rewind_plan` 引入 `max_child_cuts` 防止 `cancel_active=True` 将临时停止标记写入分叉子前缀。
+  - `[x]` 消除 `openai_native.py`（泛型化 `OpenAIHttpTransport[OpenAI]`）、`capabilities/files/`（`ArtifactStreamSink` / `_Resource*Services` 逆变协议对齐 `PydanticTool.parse_call_arguments`）与 `log_config.py`（`_open -> TextIOWrapper`）中非第三方 SDK 调用所需的 `cast` / `# type: ignore`。
+- [ ] **会话分支归档剪枝与 CAS Artifact / Spool 孤儿垃圾回收（Roadmap 方向 3）。**
+  - `[ ]` 设计并实现活跃事件流安全之外的已归档/无引用会话树删除、`voidcode.db` 收缩与无引用 `artifacts/` / 过期 `process-spool/` 离线安全 GC。

@@ -5,14 +5,14 @@ from __future__ import annotations
 import codecs
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, NoReturn
+from typing import BinaryIO, NoReturn, Protocol
 
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES, format_resource_text
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, ArtifactServices
+from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, ToolOutput
 
 from ..tool_errors import raise_tool_diagnostic
@@ -374,12 +374,18 @@ def _scan_full_page(
     return page, digest.hexdigest(), bytes_read
 
 
+class ArtifactStreamSink(Protocol):
+    """Minimal artifact-stream sink accepted by regular-file read helpers."""
+
+    def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = ...) -> ArtifactReference: ...
+
+
 def _spill_verified(
     candidate: Path,
     *,
     expected_digest: str,
     expected_bytes: int,
-    services: ArtifactServices,
+    services: ArtifactStreamSink,
     relative_path: str,
     context: ToolContext,
 ) -> ArtifactReference:

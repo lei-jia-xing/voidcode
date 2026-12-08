@@ -763,3 +763,183 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
         assert ro_plan.effects.has_side_effects() is False
     finally:
         core.close()
+
+
+def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tmp_path: Path) -> None:
+    """find_keyed_child and cancel_descendant_subtree work through session_child_bindings after fork."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    core = open_core_for_test(tmp_path)
+    try:
+        root_rec = core.create_session("wf-root")
+        root = root_rec.session_id
+        rev = root_rec.active_revision_id
+        # Turn 1: keyed child `c1` spawned & completed under `root`.
+        core.store.commit_staged(
+            root,
+            expected_sequence=0,
+            run_id="r1",
+            revision_id=rev,
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
+            status=SessionStatus.COMPLETED,
+        )
+        c1_id = core._delegation._keyed_child_id(root, "workflows", "wf:run-1:a")  # noqa: SLF001
+        core.store.create_child_session(
+            c1_id,
+            str(workspace),
+            rev,
+            parent_session_id=root,
+            root_session_id=root,
+            depth=1,
+            birth={
+                "child_session_id": c1_id,
+                "parent_session_id": root,
+                "root_id": "root-act-1",
+                "root_action_budget": None,
+                "label": "workflows:a",
+                "depth": 1,
+                "tool_allowlist": None,
+                "notify_on_completion": False,
+                "readonly": False,
+                "prompt": "do a",
+                "max_steps": None,
+                "spawn_owner": "workflows",
+                "idempotency_key": "wf:run-1:a",
+                "spec_hash": "0" * 64,
+            },
+        )
+        core.store.commit_staged(
+            c1_id,
+            expected_sequence=1,
+            run_id="cr1",
+            revision_id=rev,
+            events=(
+                EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "do a"}),
+                EventDraft(EventType.RUN_COMPLETED, "core", "core", {"output": "clean-a"}),
+            ),
+            status=SessionStatus.COMPLETED,
+        )
+        core.store.commit_staged(
+            root,
+            expected_sequence=1,
+            run_id="r1",
+            revision_id=rev,
+            events=(
+                EventDraft(
+                    EventType.CHILD_SPAWNED,
+                    "core",
+                    "plugin",
+                    {
+                        "child_session_id": c1_id,
+                        "root_id": "root-act-1",
+                        "label": "workflows:a",
+                        "depth": 1,
+                        "notify_on_completion": False,
+                        "spawn_owner": "workflows",
+                        "idempotency_key": "wf:run-1:a",
+                        "spec_hash": "0" * 64,
+                    },
+                ),
+                EventDraft(
+                    EventType.CHILD_FINISHED,
+                    "core",
+                    "core",
+                    {
+                        "child_session_id": c1_id,
+                        "run_id": "cr1",
+                        "status": "completed",
+                        "output": "clean-a",
+                        "error": None,
+                        "label": "workflows:a",
+                    },
+                ),
+            ),
+            status=SessionStatus.COMPLETED,
+        )
+        # Mistaken Turn 2: parent sends wrong follow-up to c1 (at seq 3 -> child sees origin_parent_sequence=3).
+        core.store.commit_staged(
+            root,
+            expected_sequence=3,
+            run_id="r2",
+            revision_id=rev,
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 2 wrong"}),),
+            status=SessionStatus.COMPLETED,
+        )
+        core.store.commit_staged(
+            c1_id,
+            expected_sequence=3,
+            run_id="cr2",
+            revision_id=rev,
+            events=(
+                EventDraft(
+                    EventType.CONTINUATION_STARTED,
+                    "core",
+                    "core",
+                    {
+                        "continuation_id": "cont-bad",
+                        "owner": "core.child_message",
+                        "payload": {"kind": "child_followup", "origin_parent_sequence": 4},
+                    },
+                ),
+                EventDraft(EventType.USER_MESSAGE, "core", "user", {"content": "wrong instruction"}),
+                EventDraft(EventType.RUN_COMPLETED, "core", "core", {"output": "corrupted-a"}),
+            ),
+            status=SessionStatus.COMPLETED,
+        )
+
+        # Rewind root back before Turn 2 (sequence 4 -> through_sequence 3).
+        receipt = core.rewind_session(root, before_sequence=4, new_session_id="wf-fork")
+        assert receipt.through_sequence == 3
+        assert receipt.effects is not None
+        assert len(receipt.effects.forked_children) == 1
+        fork_child_id = receipt.effects.forked_children[0].physical_child_id
+        assert fork_child_id != c1_id
+
+        # Keyed lookup on the forked parent must resolve to the preserved logical child id!
+        found = core._delegation.find_keyed_child("wf-fork", "workflows", "wf:run-1:a")  # noqa: SLF001
+        assert found == c1_id
+        # Reading child snapshot resolves cleanly to fork_child_id's pre-cut output (never corrupted Turn 2).
+        snap = core._delegation.read_child_snapshot("wf-fork", c1_id)  # noqa: SLF001
+        assert snap is not None and snap.latest_outcome is not None
+        assert snap.latest_outcome.output == "clean-a"
+
+        # RuntimeServices wait_children + acknowledge_child_completion also resolve c1_id on wf-fork!
+        from voidcode.core.services import RuntimeServices
+
+        lease = core.plugin_runtime._open_lease(  # noqa: SLF001
+            owner="workflows",
+            session_id="wf-fork",
+            run_id="r-fork",
+            invocation_id="inv-fork",
+            readonly=False,
+            actor="plugin",
+        )
+        try:
+            fork_services = RuntimeServices(core.plugin_runtime, lease)
+            waited = fork_services.wait_children((c1_id,))
+            assert len(waited) == 1 and waited[0].child_session_id == c1_id and waited[0].output == "clean-a"
+            fork_services.acknowledge_child_completion(c1_id, "cr1")
+        finally:
+            core.plugin_runtime._revoke_lease(lease)  # noqa: SLF001
+
+        # Subtree cancellation using the logical child id must cancel fork_child_id rather than raising PermissionError!
+        core.store.commit_staged(
+            fork_child_id,
+            expected_sequence=core.store.session(fork_child_id).last_event_sequence,
+            run_id="cr-waiting",
+            revision_id=rev,
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "re-run"}),),
+            checkpoint_kind=CheckpointKind.READY,
+            checkpoint_payload={"root_id": "root-act-1", "initial_root_budget": None},
+            status=SessionStatus.WAITING,
+        )
+        sub_receipt = core._delegation.cancel_descendant_subtree(  # noqa: SLF001
+            "wf-fork",
+            c1_id,
+            expected_run_id="cr-waiting",
+            reason="workflow cleanup",
+        )
+        assert fork_child_id in sub_receipt.cancelled
+        assert core.store.session(fork_child_id).status is SessionStatus.INTERRUPTED
+    finally:
+        core.close()

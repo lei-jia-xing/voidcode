@@ -122,3 +122,18 @@
   - `[x]` 完成全部 8 个近 900 行模块的职责正交拆分并完整保留外观入口导出：`tui/view_renderers.py`（941 → 246 + `_diff_render.py` 306 + `_tool_render.py` 424）、`cli.py`（895 → 197 + `_cli_parser.py` 347 + `_cli_commands.py` 385）、`sdk/_client_models.py`（894 → 55 + `_client_common.py` 274 + `_client_run_models.py` 387 + `_client_rewind_models.py` 256）、`tui/event_pump.py`（895 → 301 + `_pump_runtime.py` 380 + `_pump_session.py` 366）、`core/engine/_lifecycle.py`（892 → 492 + `_lifecycle_contracts.py` 281 + `_lifecycle_cancel.py` 209）、`plugins/workflows/nodes.py`（875 → 362 + `_node_planning.py` 292 + `_node_completion.py` 269）、`sdk/services/protocols.py`（858 → 57 + `_state_protocols.py` 365 + `_read_protocols.py` 322 + `_exec_protocols.py` 164）、`core/engine/run_coordinator.py`（847 → 274 + `_run_contracts.py` 273 + `_resume_flow.py` 420）。
   - `[x]` 为 `CoreWakeups._wakeup_loop` 引入 `_shutdown_event.wait(1.0)` 消除每个 `Core.close()` 1.000s 退出阻塞，并按实际能力裁剪核心集成测试的默认全量 23 插件冷启动范围（`test_core_transport.py` 从 88.71s 降至 15.54s）。
   - `[x]` 细化 `ToolEffect.NETWORK` 只读外网查询与不可逆外部变更分类：`sdk/tools.py` 新增 `is_read_only_network_query` / `classify_external_tool_effects`，`_rewind_plan.py` 与 TUI 将纯粹 `READ + NETWORK` 查询独立记入 `external_reads` 并在 `/rewind` 中以低噪 dim 文案提示而不触发不可逆告警。
+
+## 后续规划（Post-1b1b28a Roadmap）
+
+- [x] **方向 1：补齐 `workflows` / Keyed Child 因果 `/rewind` 闭环（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
+  - `[x]` 打通 [`_resolve_keyed_child`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_spawn.py) / [`cancel_descendant_subtree`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_cancellation.py) / [`ChildServices._owned_child_record`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/services/_children.py) 与 `session_child_bindings` 解析；在 [`build_causal_rewind_plan`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/engine/_rewind_plan.py) 引入 `max_child_cuts`，防止 `cancel_active=True` 的临时终止事件污染存活分叉子会话。
+  - `[x]` 完善 [`prepare_workflows_fork`](file:///home/hunter/Workspace/voidcode/src/voidcode/plugins/workflows/lifecycle.py) 对 `forked_children` / `pruned_children` 的节点绑定收敛，并补齐 [`test_workflows_plugin.py`](file:///home/hunter/Workspace/voidcode/tests/integration/test_workflows_plugin.py) `cancel_active=True` `/rewind` 后不重复 spawn 并继续完成 `workflow.resume` 的端到端集成测试。
+- [ ] **方向 2：CLI 冷启动提速（`sdk.__init__` 惰性导出）与剩余集成测试插件集瘦身（详情见 [SDK](sdk/TODO.md)、[插件](plugins/TODO.md) TODO）。**
+  - `[ ]` 通过 PEP 562 `__getattr__` 重构 `sdk/__init__.py` 惰性重导出、推迟 CLI 轻量只读命令（`--help`/`show`/`sessions`）对 `core.engine` 与全量 SDK 的预导入，并收窄剩余 24 个集成测试默认全量 23 插件冷启动范围。
+- [ ] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
+  - `[ ]` 在不破坏活跃会话事件流 append-only 不变式的前提下，补齐已归档/无引用分叉会话树清理、磁盘占用统计与 `artifacts/` / `process-spool/` 安全 GC 能力及 CLI/RPC/TUI 入口。
+- [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
+  - `[x]` 消除 `src/voidcode/` 非第三方 SDK/untyped 基类边界（仅保留 `openai_native.py` / `anthropic_native.py` SDK 调用与 `web_fetch.py` `MarkdownConverter` 覆盖）的剩余 `cast` / `# type: ignore`（引入 `ArtifactStreamSink` / `_Resource*Services` 逆变协议、泛型化 `OpenAIHttpTransport[OpenAI]`、`log_config.py` 返回 `TextIOWrapper`），放宽 `is_read_only_network_query` / `classify_external_tool_effects` 为 `Collection`，并将 `/btw` 调整为 `{ToolEffect.READ, ToolEffect.NETWORK}`。
+  - `[ ]` 其余 `tests/` 目录存量测试文件的渐进 `ty` 类型收敛按需在后续迭代分批推进。
+- [ ] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
+  - `[ ]` 在后续迭代中按需将 750–840 行模块（`sdk/tools.py`、`sdk/ui.py`、`providers/native/anthropic_native.py`、`google_native.py`、`compaction/context_stats.py`、`tui/terminal_app.py`）拆薄至 ~500 行内。

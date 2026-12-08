@@ -7,7 +7,7 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Protocol, runtime_checkable
 
 from pydantic import Field, field_validator
 
@@ -17,16 +17,17 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
     MAX_RESOURCE_PAGE_ITEMS,
     ResourceContractError,
+    ResourceSearchPage,
     ResourceSearchRequest,
     ResourceUnavailable,
     ResourceUnsupported,
 )
-from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     ConfirmedStop,
     OutputBounds,
     PydanticTool,
     TextOutput,
+    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -133,6 +134,11 @@ class GrepResultBody:
         if self.next_offset is not None:
             payload["next_offset"] = self.next_offset
         return payload
+
+
+@runtime_checkable
+class _ResourceSearchServices(Protocol):
+    def search_resource(self, request: ResourceSearchRequest) -> ResourceSearchPage | None: ...
 
 
 class GrepTool(PydanticTool[GrepArgs]):
@@ -347,7 +353,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         args: GrepArgs,
         *,
         context: ToolContext,
-        services: PluginServices,
+        services: _ResourceSearchServices,
         pattern: re.Pattern[str],
     ) -> ToolResult:
         if args.context or args.include is not None or args.exclude is not None or not args.include_hidden or args.respect_gitignore:
@@ -460,17 +466,29 @@ class GrepTool(PydanticTool[GrepArgs]):
             next_offset=page.next_offset,
         )
 
+    def invoke(self, call: ToolCall, *, context: ToolContext, services: object | None = None) -> ToolResult:
+        parsed = self.parse_call_arguments(call)
+        if isinstance(parsed, ToolFailure):
+            return parsed
+        return self.invoke_args(parsed, context=context, services=services)
+
     @expected_failures
     def invoke_args(
         self,
         args: GrepArgs,
         *,
         context: ToolContext,
-        services: PluginServices,
+        services: object | None = None,
     ) -> ToolResult:
         if "://" in args.path:
+            if not isinstance(services, _ResourceSearchServices):
+                raise RuntimeError("grep resource URIs require resource search services")
             return self._search_resource(args, context=context, services=services, pattern=self._compile_pattern(args))
+        return self.search_workspace_files(args, context=context)
 
+    @expected_failures
+    def search_workspace_files(self, args: GrepArgs, *, context: ToolContext) -> ToolResult:
+        """Search workspace regular files without requiring resource services."""
         workspace = context.require_workspace()
         workspace_root = workspace.resolve()
         try:
