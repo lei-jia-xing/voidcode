@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 
 from ...sdk.services import SessionInfo
 from ..events import EventType
-from ._database import _ConnectionStore
+from ._database import _ConnectionStore, open_read_only
 from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
@@ -30,41 +34,121 @@ def _extract_summary(raw_payload_json: object) -> str | None:
     return None
 
 
+def _session_metas(connection: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int, int]]:
+    ordered_unique = list(dict.fromkeys(session_ids))
+    results: dict[str, tuple[str | None, int, int]] = {}
+    for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
+        chunk = ordered_unique[start : start + _META_BATCH_SIZE]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = connection.execute(
+            f"""
+            SELECT s.session_id,
+                   s.created_at,
+                   s.updated_at,
+                   (
+                       SELECT e.payload_json
+                       FROM session_events e
+                       WHERE e.session_id = s.session_id AND e.event_type = ?
+                       ORDER BY e.sequence ASC
+                       LIMIT 1
+                   ) AS first_user_payload
+            FROM sessions s
+            WHERE s.session_id IN ({placeholders})
+            """,
+            (EventType.USER_MESSAGE, *chunk),
+        ).fetchall()
+        for row in rows:
+            sid, created_at, updated_at, raw_payload = row
+            results[str(sid)] = (_extract_summary(raw_payload), int(created_at), int(updated_at))
+    return results
+
+
+def _session_fork_origins(connection: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, tuple[str, int]]:
+    ordered_unique = list(dict.fromkeys(session_ids))
+    results: dict[str, tuple[str, int]] = {}
+    for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
+        chunk = ordered_unique[start : start + _META_BATCH_SIZE]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = connection.execute(
+            f"""
+            SELECT session_id, payload_json
+            FROM session_events
+            WHERE session_id IN ({placeholders})
+              AND event_type = ?
+            ORDER BY session_id ASC, sequence ASC
+            """,
+            (*chunk, EventType.SESSION_REWOUND),
+        ).fetchall()
+        for row in rows:
+            sid, raw_payload = row
+            sid_str = str(sid)
+            if sid_str in results:
+                continue
+            try:
+                payload = json.loads(raw_payload)
+            except ValueError, OSError:
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            source_id = payload.get("source_session_id")
+            through_seq = payload.get("through_sequence")
+            if isinstance(source_id, str) and source_id and type(through_seq) is int and through_seq >= 0:
+                results[sid_str] = (source_id, through_seq)
+    return results
+
+
+def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int | None) -> tuple[SessionRecord, ...]:
+    sql = """
+        SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
+               parent_session_id, root_session_id, depth, tool_allowlist_json
+        FROM sessions
+    """
+    params: tuple[object, ...] = ()
+    if workspace is not None:
+        sql += " WHERE workspace = ?"
+        params = (workspace,)
+    sql += " ORDER BY updated_at DESC"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params = (*params, max(1, limit))
+    cursor = connection.execute(sql, params)
+    return tuple(_decode_session(row) for row in cursor.fetchall())
+
+
+@dataclass(frozen=True, slots=True)
+class SessionListEntry:
+    record: SessionRecord
+    summary: str | None
+    created_at: int
+    updated_at: int
+    fork_origin: tuple[str, int] | None
+
+
+def inspect_session_list(database: Path, workspace: str, *, limit: int) -> tuple[SessionListEntry, ...]:
+    """Read the workspace list and its metadata from one committed SQLite snapshot."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return ()
+    with closing(open_read_only(database)) as connection:
+        connection.execute("BEGIN")
+        records = _sessions(connection, workspace, limit)
+        session_ids = [record.session_id for record in records]
+        metas = _session_metas(connection, session_ids)
+        origins = _session_fork_origins(connection, session_ids)
+        return tuple(SessionListEntry(record, *metas[record.session_id], origins.get(record.session_id)) for record in records)
+
+
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
 
-    def session_metas(self, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int | None, int | None]]:
+    def session_metas(self, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int, int]]:
         """Batch-project (summary, created_at, updated_at) for many sessions via index seek."""
-        ordered_unique = list(dict.fromkeys(session_ids))
-        if not ordered_unique:
+        if not session_ids:
             return {}
-        results: dict[str, tuple[str | None, int | None, int | None]] = {}
         with self._lock:
             self._check_open()
-            for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
-                chunk = ordered_unique[start : start + _META_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                rows = self._connection.execute(
-                    f"""
-                    SELECT s.session_id,
-                           s.created_at,
-                           s.updated_at,
-                           (
-                               SELECT e.payload_json
-                               FROM session_events e
-                               WHERE e.session_id = s.session_id AND e.event_type = ?
-                               ORDER BY e.sequence ASC
-                               LIMIT 1
-                           ) AS first_user_payload
-                    FROM sessions s
-                    WHERE s.session_id IN ({placeholders})
-                    """,
-                    (EventType.USER_MESSAGE, *chunk),
-                ).fetchall()
-                for row in rows:
-                    sid, created_at, updated_at, raw_payload = row
-                    results[str(sid)] = (_extract_summary(raw_payload), int(created_at), int(updated_at))
-        return results
+            return _session_metas(self._connection, session_ids)
 
     def session_meta(self, session_id: str) -> tuple[str | None, int | None, int | None]:
         """Project summary (first user message), created_at, and updated_at for one session."""
@@ -72,41 +156,11 @@ class _SessionQueriesMixin(_ConnectionStore):
 
     def session_fork_origins(self, session_ids: Sequence[str]) -> dict[str, tuple[str, int]]:
         """Batch-project ``(source_session_id, through_sequence)`` for rewound sessions."""
-        ordered_unique = list(dict.fromkeys(session_ids))
-        if not ordered_unique:
+        if not session_ids:
             return {}
-        results: dict[str, tuple[str, int]] = {}
         with self._lock:
             self._check_open()
-            for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
-                chunk = ordered_unique[start : start + _META_BATCH_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                rows = self._connection.execute(
-                    f"""
-                    SELECT session_id, payload_json
-                    FROM session_events
-                    WHERE session_id IN ({placeholders})
-                      AND event_type = ?
-                    ORDER BY session_id ASC, sequence ASC
-                    """,
-                    (*chunk, EventType.SESSION_REWOUND),
-                ).fetchall()
-                for row in rows:
-                    sid, raw_payload = row
-                    sid_str = str(sid)
-                    if sid_str in results:
-                        continue
-                    try:
-                        payload = json.loads(raw_payload)
-                    except ValueError, OSError:
-                        continue
-                    if not isinstance(payload, Mapping):
-                        continue
-                    source_id = payload.get("source_session_id")
-                    through_seq = payload.get("through_sequence")
-                    if isinstance(source_id, str) and source_id and type(through_seq) is int and through_seq >= 0:
-                        results[sid_str] = (source_id, through_seq)
-        return results
+            return _session_fork_origins(self._connection, session_ids)
 
     def session_fork_origin(self, session_id: str) -> tuple[str, int] | None:
         """Project ``(source_session_id, through_sequence)`` for one rewound session, if forked."""
@@ -211,29 +265,7 @@ class _SessionQueriesMixin(_ConnectionStore):
         """
         with self._lock:
             self._check_open()
-            capped_limit = None if limit is None else max(1, limit)
-            if workspace is not None:
-                sql = """
-                    SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
-                    FROM sessions
-                    WHERE workspace = ?
-                    ORDER BY updated_at DESC
-                """
-                params: tuple[object, ...] = (workspace,)
-            else:
-                sql = """
-                    SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
-                    FROM sessions
-                    ORDER BY updated_at DESC
-                """
-                params = ()
-            if capped_limit is not None:
-                sql += " LIMIT ?"
-                params = (*params, capped_limit)
-            cursor = self._connection.execute(sql, params)
-            return tuple(_decode_session(row) for row in cursor.fetchall())
+            return _sessions(self._connection, workspace, limit)
 
     def sessions_page(self, workspace: str, after_session_id: str | None, limit: int) -> tuple[SessionRecord, ...]:
         """Fetch one bounded, keyset-ordered page for exhaustive workspace recovery."""

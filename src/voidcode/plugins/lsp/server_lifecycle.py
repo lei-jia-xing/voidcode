@@ -5,11 +5,9 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Iterable
+from functools import cached_property
 from pathlib import Path
-from typing import Protocol
-
-from lsprotocol import converters as lsp_converters
-from lsprotocol import types as lsp_types
+from typing import TYPE_CHECKING, Protocol
 
 from voidcode.capabilities.workspace_queries import PositionEncoding, is_position_encoding
 from voidcode.sdk.provider import ProviderAbortSignal
@@ -25,6 +23,9 @@ from .server_registry import (
     RunningLspServer,
     SessionScopedLspRegistry,
 )
+
+if TYPE_CHECKING:
+    from cattrs import Converter
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,12 @@ class ServerLifecycle:
         self.server_states: dict[str, LspServerState] = {name: LspServerState(name=name) for name in server_names}
         self.running_servers: dict[LocalServerKey, RunningLspServer] = {}
         self.leased_servers: dict[LocalServerKey, LspServerLease] = {}
-        self._converter = lsp_converters.get_converter()
+
+    @cached_property
+    def _converter(self) -> Converter:
+        from lsprotocol import converters
+
+        return converters.get_converter()
 
     def register_server(self, server_name: str) -> None:
         self.server_states.setdefault(server_name, LspServerState(name=server_name))
@@ -317,6 +323,8 @@ class ServerLifecycle:
         send_request: SendRequest,
         send_notification: SendNotification,
     ) -> None:
+        from lsprotocol import types as lsp_types
+
         init_params = lsp_types.InitializeParams(
             process_id=os.getpid(),
             client_info=lsp_types.ClientInfo(name="voidcode", version="0.1.0"),

@@ -1,6 +1,6 @@
 """CLI boundaries: root values are never commands, client-only flags stay bare.
 
-The read-only `show` surface exercises the real `main` argv path against an owned
+The read-only `show` and `sessions` surfaces exercise the real `main` argv path against an owned
 SQLite fixture: no core, no config, no runtime, no provider.
 """
 
@@ -17,7 +17,8 @@ import pytest
 
 from voidcode.bootstrap import state_directory
 from voidcode.cli import _resolve_command_name, main
-from voidcode.core.storage.store import SqliteStore
+from voidcode.core.events import EventType
+from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
 from voidcode.sdk.client import ResumeRequest
 from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
 
@@ -32,7 +33,7 @@ def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
     return revision_id
 
 
-@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events")])
+@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events"), ("sessions",)])
 def test_light_cli_commands_skip_runtime_imports(tmp_path: Path, command: tuple[str, ...]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "boundary-session")
@@ -46,7 +47,10 @@ try:
     runpy.run_module("voidcode", run_name="__main__")
 except SystemExit as exit:
     assert exit.code == 0, exit.code
-for module in ("voidcode.core.engine", "voidcode.sdk.client", "voidcode.sdk.ui", "pydantic", "jsonschema"):
+modules = ["voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk.client", "voidcode.sdk.ui"]
+if sys.argv[-1] != "sessions":
+    modules.extend(("pydantic", "jsonschema"))
+for module in modules:
     assert module not in sys.modules, module
 """
     result = subprocess.run(
@@ -55,14 +59,61 @@ for module in ("voidcode.core.engine", "voidcode.sdk.client", "voidcode.sdk.ui",
         capture_output=True,
         text=True,
         timeout=10,
-        check=True,
+        check=False,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
     if command == ("--help",):
         assert "usage: voidcode" in result.stdout
+    elif command == ("sessions",):
+        (session,) = json.loads(result.stdout)["sessions"]
+        assert session["active_revision_id"] == revision_id
+        assert session["session_id"] == "boundary-session"
     else:
         payload = json.loads(result.stdout)
         assert payload["revision_id"] == revision_id
         assert payload["events"] == []
+
+
+def test_sessions_reads_committed_metadata_with_an_open_writer(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    revision_id = _show_fixture(workspace, state, "original")
+    (workspace / "voidcode.toml").write_text("invalid [ config", encoding="utf-8")
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "sessions"]
+    with SqliteStore(state / "voidcode.db") as store:
+        other = str(tmp_path / "other")
+        store.record_workspace_revision(other, revision_id)
+        store.create_session("other", other, revision_id)
+        store.create_session("fork", str(workspace), revision_id)
+        store.commit_staged(
+            "fork",
+            run_id="run",
+            revision_id=revision_id,
+            events=(
+                EventDraft(EventType.SESSION_REWOUND, "core", "core", {"source_session_id": "original", "through_sequence": 0}),
+                EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": "First line\nSecond line"}),
+            ),
+            status=SessionStatus.RUNNING,
+        )
+        before = store.session("fork")
+        assert main([*args, "--limit", "1"]) == 0
+        assert len(json.loads(capsys.readouterr().out)["sessions"]) == 1
+        assert main(args) == 0
+        sessions = {session["session_id"]: session for session in json.loads(capsys.readouterr().out)["sessions"]}
+        assert sessions.keys() == {"original", "fork"}
+        fork = sessions["fork"]
+        assert fork["status"] == "running" and fork["last_event_sequence"] == 2
+        assert (fork["summary"], fork["forked_from_session_id"], fork["forked_through_sequence"]) == ("First line", "original", 0)
+        assert 0 < fork["created_at"] <= fork["updated_at"]
+        assert store.session("fork") == before
+
+
+def test_sessions_without_database_leaves_state_absent(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = tmp_path / "state"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "sessions"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"sessions": []}
+    assert not state.exists()
 
 
 def test_show_accepts_root_options_after_the_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

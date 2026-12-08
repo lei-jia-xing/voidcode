@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.unit.core.test_nested_tools import _call, _turn
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -78,7 +78,7 @@ def test_live_history_and_restart_preserve_original_declaration_and_observations
                     "model": {"model": "endpoint/exact-model"},
                     "policy": {"approval_mode": "yolo"},
                     "providers": {"endpoint": {"api_key": "test", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-                    "plugins": {"probe": {"path": str(source)}},
+                    "plugins": {**bundled_plugin_config("providers"), "probe": {"path": str(source)}},
                 }
             )
         )
@@ -163,7 +163,7 @@ def test_run_stop_fact_exposes_the_typed_cap_that_stopped_it(tmp_path):
                     "model": {"model": "endpoint/exact-model"},
                     "policy": {"approval_mode": "yolo"},
                     "providers": {"endpoint": {"api_key": "test", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-                    "plugins": {"files": {"enabled": True}},
+                    "plugins": bundled_plugin_config("providers", "files"),
                 }
             ),
             encoding="utf-8",
@@ -191,7 +191,7 @@ def test_owner_budget_stop_fact_names_the_metric_and_measured_spend(tmp_path):
                     "model": {"model": "endpoint/exact-model"},
                     "policy": {"approval_mode": "yolo"},
                     "providers": {"endpoint": {"api_key": "test", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-                    "plugins": {"files": {"enabled": False}},
+                    "plugins": bundled_plugin_config("providers"),
                 }
             ),
             encoding="utf-8",

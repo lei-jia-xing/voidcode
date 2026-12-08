@@ -102,6 +102,33 @@ def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) ->
     return 0
 
 
+def _list_sessions(workspace: Path, directory: Path, *, limit: int) -> int:
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_list
+    from .transport.session_projection import session_payload
+
+    if not workspace.is_dir():
+        raise ValueError("workspace must be a directory")
+    directory = directory.resolve()
+    if directory.is_relative_to(workspace):
+        raise ValueError("state directory must be outside the workspace writable by file tools")
+
+    entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit)
+    payloads = [
+        session_payload(
+            entry.record,
+            summary=entry.summary,
+            created_at=entry.created_at,
+            updated_at=entry.updated_at,
+            forked_from_session_id=None if entry.fork_origin is None else entry.fork_origin[0],
+            forked_through_sequence=None if entry.fork_origin is None else entry.fork_origin[1],
+        )
+        for entry in entries
+    ]
+    print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def _resolve_run_prompt(raw: str) -> str:
     """Resolve '-' sentinel to UTF-8 stdin text, refusing empty/whitespace stdin visibly."""
     if raw != "-":
@@ -210,7 +237,7 @@ def _waited_background(core: Core, args: argparse.Namespace, result: CommandResu
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
-    from .transport.projection import session_payload
+    from .transport.session_projection import session_payload
 
     if args.command == "run":
         prompt = _resolve_run_prompt(args.prompt)
@@ -318,26 +345,6 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 json_wire_object(restore_res.data) if restore_res.data is not None else {"status": restore_res.status, "error": restore_res.error}
             )
         print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
-        return 0
-    if args.command == "sessions":
-        records = core.sessions(limit=args.limit)
-        session_ids = [record.session_id for record in records]
-        metas = core.store.session_metas(session_ids)
-        origins = core.store.session_fork_origins(session_ids)
-        payloads = [
-            session_payload(
-                record,
-                summary=meta[0],
-                created_at=meta[1],
-                updated_at=meta[2],
-                forked_from_session_id=None if fork_origin is None else fork_origin[0],
-                forked_through_sequence=None if fork_origin is None else fork_origin[1],
-            )
-            for record in records
-            for meta in (metas.get(record.session_id, (None, None, None)),)
-            for fork_origin in (origins.get(record.session_id),)
-        ]
-        print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "catalog":
         catalog = core.command_catalog()

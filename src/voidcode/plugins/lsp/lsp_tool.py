@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
+from functools import cached_property
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
-from lsprotocol import converters as lsp_converters
-from lsprotocol import types as lsp_types
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
@@ -38,6 +37,9 @@ from .rendering import (
     _render_lsp_output,
     _structured_edit_metadata,
 )
+
+if TYPE_CHECKING:
+    from cattrs import Converter
 
 __all__ = [
     "LspApplyTool",
@@ -113,9 +115,14 @@ class LspTool(PydanticTool[_LspArgs]):
     )
 
     def __init__(self, manager: LspManager) -> None:
-        self._converter = lsp_converters.get_converter()
         self._manager = manager
         self._requester: LspRequester = _bound_requester(manager)
+
+    @cached_property
+    def _converter(self) -> Converter:
+        from lsprotocol import converters
+
+        return converters.get_converter()
 
     @staticmethod
     def _invoke_requester(
@@ -172,6 +179,8 @@ class LspTool(PydanticTool[_LspArgs]):
             raise ValueError("lsp target must be inside the current workspace")
         if not candidate.is_file():
             raise ValueError(f"lsp target does not exist: {file_path}")
+
+        from lsprotocol import types as lsp_types
 
         position = (
             lsp_types.Position(line=line_value - 1, character=character_value - 1) if line_value is not None and character_value is not None else None
@@ -304,6 +313,8 @@ class LspTool(PydanticTool[_LspArgs]):
         )
 
     def _validated_result(self, response: LspResponse, operation: LspOperation) -> object:
+        from lsprotocol import types as lsp_types
+
         try:
             response_type = lsp_types.METHOD_TO_TYPES[operation.value][1]
             assert response_type is not None

@@ -91,6 +91,7 @@
 - [x] **完善 `workflows` 因果 `/rewind` 闭环与 `/btw` 只读效果语义（Roadmap 方向 1 & 4）。**
   - `[x]` 更新 [`prepare_workflows_fork`](./workflows/lifecycle.py) 结合 `SessionForkContext.forked_children` / `pruned_children` 重绑 `session_id`、清除陈旧 `action_id` 并更新活跃/已裁剪节点，验证 `workflows` 在 `cancel_active=True` `/rewind` 下的端到端恢复（`eval` 暂保持现有 `prepare_eval_fork` 单元测试覆盖）。
   - `[x]` 将 [`btw_plugin.py`](./btw/btw_plugin.py) 声明的 `ToolEffect.NETWORK` 细化为 `frozenset({ToolEffect.READ, ToolEffect.NETWORK})`（`web_fetch.py` 保留第三方 `MarkdownConverter` 方法覆写注解）。
-- [ ] **按需延迟重型依赖导入与集成测试插件范围收窄（Roadmap 方向 2）。**
+- [x] **按需延迟重型依赖导入与集成测试插件范围收窄（Roadmap 方向 2）。**
   - `[x]` 共享 loopback 配置只启用 provider 和被测插件。Todo、Goal、BTW、Cron、User Shell 及结构化子会话测试显式启用各自需要的内置插件。
-  - `[ ]` 优化 `mcp`（`mcp.types`）和 `lsp`（`lsprotocol.types`）在零服务配置下的导入开销，并继续收窄其余集成测试的插件配置。
+  - `[x]` MCP 在启用且配置了服务时加载协议 SDK，LSP 在构建请求或初始化服务时加载 `lsprotocol`。首次启动的 `catalog` 测试覆盖两个插件的注册与延迟导入。
+  - `[x]` 继续收窄 Compaction、Hooks、LSP、Plan、Skills、Subagents、Workflows 重启、SDK facts 和 Wakeup 集成测试的插件范围。

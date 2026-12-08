@@ -17,9 +17,9 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import child_completion_notice_id
@@ -29,17 +29,10 @@ from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import ToolFailure
 
 _SUBAGENTS_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "subagents"
-_TODO_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "todo"
 _EXPLORE_PROMPT_BODY = EXPLORE_AGENT.prompt
 
 
-def _admitted_source(tmp_path: Path) -> Path:
-    """The real subagents plugin root, referenced by path."""
-    _ = tmp_path
-    return _SUBAGENTS_PLUGIN_ROOT
-
-
-def _core(tmp_path: Path, server: OpenAILoopbackServer, *, minimal: bool = False, read_only: bool = False) -> Core:
+def _core(tmp_path: Path, server: OpenAILoopbackServer, *, read_only: bool = False) -> Core:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     state_dir = tmp_path / "state"
@@ -57,20 +50,10 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, minimal: bool = False
             }
         },
         "plugins": {
-            # The bundled files plugin is not under test here and is rewritten by another P4 lane.
-            "files": {"enabled": False},
-            # Explicitly out of the picture: this suite proves the subagents plugin alone.
-            "todo": {"path": str(_TODO_PLUGIN_ROOT), "enabled": False},
-            "subagents": {"path": str(_admitted_source(tmp_path)), "enabled": True},
+            **bundled_plugin_config("providers", "files"),
+            "subagents": {"path": str(_SUBAGENTS_PLUGIN_ROOT), "enabled": True},
         },
     }
-    if minimal:
-        config["plugins"] = {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
-            "providers": {"enabled": True},
-            "files": {"enabled": True},
-            "subagents": {"path": str(_admitted_source(tmp_path)), "enabled": True},
-        }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
     core = open_core(workspace, state_dir=state_dir)
     register_core(core)
@@ -163,7 +146,7 @@ def test_parent_delegates_stock_file_analysis_to_child(tmp_path: Path) -> None:
         ),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         stock = core.workspace / "stock.txt"
         stock.write_text("screws: 12\nnails: 30\n", encoding="utf-8")
         parent_id = core.create_session("parent").session_id
@@ -253,7 +236,7 @@ def test_profile_child_inherits_parent_scope_or_uses_explicit_narrowing(tmp_path
         openai_response(message={"role": "assistant", "content": "profile delegation complete"}, finish="stop"),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         parent_id = core.create_session("parent").session_id
         result = core.run("explore the visitor guide", session_id=parent_id)
 
@@ -302,7 +285,7 @@ def test_readonly_parent_spawns_a_default_child_readonly(tmp_path: Path) -> None
         openai_response(message={"role": "assistant", "content": "read-only delegation complete"}, finish="stop"),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, minimal=True, read_only=True)
+        core = _core(tmp_path, server, read_only=True)
         parent = core.create_session("parent").session_id
         result = core.run("delegate read-only work", session_id=parent)
 
@@ -342,7 +325,7 @@ def test_parent_cancel_during_foreground_join_keeps_mapping_and_stops_promptly(t
     ]
     with loopback_server(replies) as server:
         server.before_reply = before_reply
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         parent = core.create_session("parent").session_id
         outcome: dict[str, object] = {}
 
@@ -399,7 +382,7 @@ def test_standard_markdown_agent_applies_its_prompt_and_turn_cap(tmp_path: Path)
         openai_response(message={"role": "assistant", "content": "done"}, finish="stop"),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         directory = core.workspace / ".claude" / "agents"
         directory.mkdir(parents=True)
         (directory / "different-filename.md").write_text(
@@ -615,7 +598,7 @@ def test_wait_keeps_paged_inline_old_run_output_immutable_after_followup_starts(
             return openai_response(message={"role": "assistant", "content": f"unexpected prompt: {last_user!r}"}, finish="stop")
 
         server.before_reply = reply
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         core.auto_drain = False
         parent = core.create_session("parent").session_id
         try:
@@ -729,7 +712,7 @@ def test_agent_snapshot_refreshes_current_run_after_concurrent_publication(tmp_p
         return output["text"]
 
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, minimal=True)
+        core = _core(tmp_path, server)
         parent = core.create_session("parent").session_id
         assert core.run("create first child result", session_id=parent).status == "completed"
         child = core.list_descendants(parent)[0].session_id

@@ -21,11 +21,10 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...sdk.json_values import own_json_object
-from ...sdk.plugin import StateScope
-from ...sdk.provider import ProviderReasoningEffort, validate_reasoning_effort
+from ...sdk.provider import validate_reasoning_effort
 from ...sdk.services import OverlayState, PluginBudget, SessionInfo
 from ._values import (
     ActionConfirmationRecord,
@@ -50,6 +49,10 @@ from ._values import (
     WakeupRecord,
     WindowProjectionRecord,
 )
+
+if TYPE_CHECKING:
+    from ...sdk.plugin import StateScope
+    from ...sdk.provider import ProviderReasoningEffort
 
 
 class _SessionColumns(NamedTuple):

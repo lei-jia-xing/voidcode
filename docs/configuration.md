@@ -388,6 +388,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 `--state-dir PATH` overrides the derived directory. The state directory must not be inside the workspace: the core refuses a state directory that the workspace's file tools could write to.
 
 Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
+`voidcode sessions` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
 
 ## Legacy State
 

@@ -27,7 +27,7 @@ from types import ModuleType
 
 import pytest
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -85,6 +85,7 @@ def _core(
             }
         },
         "plugins": {
+            **bundled_plugin_config("providers", "lsp", "exec"),
             "files": {"enabled": files_enabled},
             "lsp": {
                 "config": {
@@ -920,6 +921,7 @@ def test_sigkill_core_leaves_language_server_orphan_until_explicit_cleanup(tmp_p
                 }
             },
             "plugins": {
+                **bundled_plugin_config("providers", "lsp"),
                 "lsp": {
                     "config": {
                         "servers": {
@@ -939,7 +941,7 @@ def test_sigkill_core_leaves_language_server_orphan_until_explicit_cleanup(tmp_p
                             }
                         }
                     }
-                }
+                },
             },
         }
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")

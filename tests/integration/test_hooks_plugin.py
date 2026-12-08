@@ -14,7 +14,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -107,7 +107,7 @@ def _core(
         "policy": {"approval_mode": "yolo", "read_only": read_only},
         "providers": {"endpoint": {"api_key": "loopback-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
         "plugins": {
-            "files": {"enabled": False},
+            **bundled_plugin_config("providers"),
             "notes": {"path": str(_notes_root(workspace))},
             "hooks": {"path": str(_HOOKS_ROOT), "config": dict(hooks_config)},
         },

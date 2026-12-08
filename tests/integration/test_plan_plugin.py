@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -82,12 +82,11 @@ def _core(
     if roles:
         model_cfg["roles"] = dict(roles)
     plugins_cfg: dict[str, object] = {
-        "files": {"enabled": False},
+        **bundled_plugin_config(),
+        "providers": {"enabled": providers_enabled},
         "plan": {"path": str(_PLAN_PLUGIN_ROOT), "enabled": plan_enabled},
         "notes": {"path": str(notes_root)},
     }
-    if not providers_enabled:
-        plugins_cfg["providers"] = {"enabled": False}
     config = {
         "schema_version": 1,
         "model": model_cfg,

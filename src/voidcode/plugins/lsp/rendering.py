@@ -5,12 +5,11 @@ from __future__ import annotations
 import enum
 import hashlib
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
-
-from lsprotocol import types as lsp_types
 
 from .lsp_manager import LspManager
 from .lsp_types import LspDocumentState, LspResponse
@@ -166,7 +165,12 @@ def _workspace_edit_paths(payload: dict[str, object], workspace_root: Path) -> t
     return tuple(dict.fromkeys(paths))
 
 
-_SYMBOL_KIND_NAMES = {kind.value: kind.name for kind in lsp_types.SymbolKind}
+@cache
+def _symbol_kind_names() -> dict[int, str]:
+    from lsprotocol.types import SymbolKind
+
+    return {kind.value: kind.name for kind in SymbolKind}
+
 
 _SEVERITY_NAMES: dict[int, str] = {
     1: "error",
@@ -276,10 +280,11 @@ def _render_lsp_output(
         if not page:
             return f"No document symbols at offset {offset}; {count} total.", count, False
         lines = [f"Document symbols in {file_path}:"]
+        kind_names = _symbol_kind_names()
 
         def format_symbol(symbol: dict[str, object], depth: int) -> None:
             name = symbol.get("name", "<unnamed>")
-            kind = _SYMBOL_KIND_NAMES.get(symbol.get("kind", 0), "Symbol")
+            kind = kind_names.get(symbol.get("kind", 0), "Symbol")
             range_value = symbol.get("range")
             if not isinstance(range_value, dict):
                 location = symbol.get("location")
@@ -311,11 +316,12 @@ def _render_lsp_output(
         if not page:
             return f"No workspace symbols at offset {offset}; {count} total.", count, False
         lines = [f"Workspace symbols{query_label} ({count} found):"]
+        kind_names = _symbol_kind_names()
         for symbol in page:
             if not isinstance(symbol, dict):
                 continue
             name = symbol.get("name", "<unnamed>")
-            kind = _SYMBOL_KIND_NAMES.get(symbol.get("kind", 0), "Symbol")
+            kind = kind_names.get(symbol.get("kind", 0), "Symbol")
             location = symbol.get("location", {})
             uri = location.get("uri", "") if isinstance(location, dict) else ""
             relative_path = _uri_to_rel_path(uri, workspace_root)

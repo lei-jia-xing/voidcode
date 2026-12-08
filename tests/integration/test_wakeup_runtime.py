@@ -8,7 +8,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import loopback_server, open_core_for_test
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, open_core_for_test
 from tests.fixtures.s5_plugin import PLUGIN_ID as S5_PLUGIN_ID
 from tests.fixtures.s5_plugin import WRITE_TOOL, write_s5_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -108,7 +108,7 @@ def _configure(
 ) -> Path:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    config_plugins: dict[str, object] = {"files": {"enabled": False}}
+    config_plugins = bundled_plugin_config("providers")
     config_plugins.update(plugins or {})
     (workspace / "voidcode.toml").write_text(
         dumps_toml(

@@ -71,13 +71,22 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
 
 def test_fresh_cli_catalog_without_config_opens(tmp_path: Path) -> None:
     workspace, state = _fresh_workspace(tmp_path)
+    script = """\
+import sys
+from voidcode.cli import main
+
+status = main(sys.argv[1:])
+for package in ("mcp", "lsprotocol"):
+    assert package not in sys.modules, package
+raise SystemExit(status)
+"""
     result = subprocess.run(
         [
             sys.executable,
             "-X",
             "utf8",
-            "-m",
-            "voidcode",
+            "-c",
+            script,
             "--workspace",
             str(workspace),
             "--state-dir",
@@ -92,7 +101,7 @@ def test_fresh_cli_catalog_without_config_opens(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
-    assert payload["commands"]
+    assert {command["name"] for command in payload["commands"]} >= {"lsp", "mcp"}
     assert not (workspace / "voidcode.toml").exists()
 
 

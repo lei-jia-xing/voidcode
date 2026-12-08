@@ -9,8 +9,6 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from mcp import types
-
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.tools import ConfirmedStop, OpaqueToolBody, TextOutput, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 
@@ -18,6 +16,8 @@ from .types import McpCallError, McpToolCallResult
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from mcp import types
 
     from voidcode.sdk.provider import ProviderAbortSignal
     from voidcode.sdk.services import ProcessServices, ToolAwaitResult, ToolInvocationReceipt
@@ -195,6 +195,8 @@ def elicit_params_to_ask(
     params: types.ElicitRequestParams,
 ) -> tuple[dict[str, object], Callable[[dict[str, object]], types.ElicitResult]]:
     """Map one MCP form or URL elicitation request into Core ``ask`` arguments and answer decoder."""
+    from mcp import types
+
     if isinstance(params, types.ElicitRequestURLParams) or getattr(params, "mode", None) == "url":
         if not isinstance(params, types.ElicitRequestURLParams):
             raise ValueError("URL elicitation params mismatch")
@@ -360,6 +362,8 @@ class ElicitationBridge:
             self._closed = True
             self._cond.notify_all()
         if pending is not None:
+            from mcp import types
+
             with suppress(RuntimeError):
                 self.loop.call_soon_threadsafe(_resolve_future_if_pending, pending.response_future, types.ElicitResult(action=action))
 
@@ -434,6 +438,8 @@ def mcp_call_failure(
 
 
 def _elicit_result_from_ask(await_result: ToolAwaitResult, accept_builder: Callable[[dict[str, object]], types.ElicitResult]) -> types.ElicitResult:
+    from mcp import types
+
     if await_result.status == "completed" and isinstance(await_result.result, ToolSuccess) and await_result.result.body is not None:
         body_payload = await_result.result.body.as_payload()
         raw_answers = body_payload.get("answers")
@@ -454,6 +460,8 @@ def make_mcp_foreground_driver(
     """Create the Core ``foreground_composition`` driver driving live MCP elicitation -> ``ask`` rounds."""
 
     def _driver(context: ForegroundContext) -> None:
+        from mcp import types
+
         draft = CompositionDraft.from_payload(context.payload)
         if draft.action != MCP_ELICITATION_ACTION or not isinstance(draft.payload, Mapping):
             raise RuntimeError(f"MCP driver received unsupported action {draft.action!r}")

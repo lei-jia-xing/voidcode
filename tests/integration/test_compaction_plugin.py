@@ -25,7 +25,7 @@ from pathlib import Path
 
 import jsonschema
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -161,8 +161,7 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, threshold_tokens: int
             }
         },
         "plugins": {
-            # The bundled files plugin is not under test here and is rewritten by another P4 lane.
-            "files": {"enabled": False},
+            **bundled_plugin_config("providers"),
             _PROBE_PLUGIN_ID: {"path": str(_probe_source(tmp_path))},
             "compaction": {
                 "path": str(_COMPACTION_ROOT),

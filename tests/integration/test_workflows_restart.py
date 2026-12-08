@@ -13,7 +13,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import discard_core, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, register_core
 from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -55,9 +55,7 @@ def _configure(tmp_path: Path, server: OpenAILoopbackServer) -> Path:
         "policy": {"approval_mode": "ask", "read_only": False},
         "providers": {"endpoint": {"api_key": "loopback-secret-not-for-storage", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
         "plugins": {
-            "files": {"enabled": True},
-            "exec": {"enabled": True},
-            "subagents": {"enabled": True},
+            **bundled_plugin_config("providers", "files", "exec", "subagents"),
             "workflows": {"enabled": True, "config": {"workflows": {"restart_flow": "restart_flow.py"}}},
         },
     }

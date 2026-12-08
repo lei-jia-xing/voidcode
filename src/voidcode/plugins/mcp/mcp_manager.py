@@ -1,18 +1,18 @@
-"""MCP manager facade: configuration, public API, and factory."""
+"""MCP manager backed by the official transport SDK."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderAbortSignal
 
 from ._dispatch import _DispatchMixin
+from ._manager_config import DisabledMcpManager as DisabledMcpManager
+from ._manager_config import _configuration_digest
+from ._manager_config import build_mcp_manager as build_mcp_manager
 from ._runtime import _RunningMcpServer, _ServerRuntimeMixin
 from ._session import _SessionMixin
 from ._session import _validate_call_arguments_against_schema as _validate_call_arguments_against_schema
@@ -24,158 +24,17 @@ if TYPE_CHECKING:
 
 from .types import (
     McpCachedSurface,
-    McpCallError,
     McpConfig,
     McpConfigState,
-    McpManager,
     McpManagerState,
     McpPromptDescriptor,
-    McpPromptResult,
-    McpResourceDescriptor,
-    McpResourceReadResult,
-    McpResourceTemplateDescriptor,
     McpServerRuntimeState,
-    McpToolCallResult,
     McpToolDescriptor,
 )
 
 DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS = 30.0
 _MAX_DISCOVERY_PAGES = 100
 _SERVER_TEARDOWN_TIMEOUT_SECONDS = 10.0
-
-
-def _configuration_digest(config: McpConfigState) -> str:
-    servers = {
-        name: {
-            "transport": server.transport,
-            "command": list(server.command),
-            "env": dict(server.env),
-            "url": server.url,
-            "bearer_token_env": server.bearer_token_env,
-            "headers": dict(sorted(server.headers.items())),
-        }
-        for name, server in sorted(config.servers.items())
-    }
-    payload = json_wire_object({"enabled": config.configured_enabled, "servers": servers})
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-class DisabledMcpManager:
-    def __init__(self, config: McpConfig | None = None) -> None:
-        self._configuration = McpConfigState.from_config(config)
-        self._configuration_digest = _configuration_digest(self._configuration)
-
-    @property
-    def configuration(self) -> McpConfigState:
-        return self._configuration
-
-    @property
-    def configuration_digest(self) -> str:
-        return self._configuration_digest
-
-    def current_state(self) -> McpManagerState:
-        return McpManagerState(configuration=self._configuration)
-
-    def list_tools(
-        self,
-        *,
-        server_name: str,
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> tuple[McpToolDescriptor, ...]:
-        _ = server_name, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def list_resources(
-        self,
-        *,
-        server_name: str,
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> tuple[McpResourceDescriptor, ...]:
-        _ = server_name, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def list_resource_templates(
-        self,
-        *,
-        server_name: str,
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> tuple[McpResourceTemplateDescriptor, ...]:
-        _ = server_name, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def read_resource(
-        self,
-        *,
-        server_name: str,
-        uri: str,
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> McpResourceReadResult:
-        _ = server_name, uri, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def list_prompts(
-        self,
-        *,
-        server_name: str,
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> tuple[McpPromptDescriptor, ...]:
-        _ = server_name, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def get_prompt(
-        self,
-        *,
-        server_name: str,
-        prompt_name: str,
-        arguments: dict[str, str],
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> McpPromptResult:
-        _ = server_name, prompt_name, arguments, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def cached_surface(self, *, workspace: Path, session_id: str) -> McpCachedSurface:
-        _ = workspace, session_id
-        return McpCachedSurface()
-
-    def descriptor_for(self, *, server_name: str, tool_name: str, session_id: str) -> McpToolDescriptor | None:
-        _ = server_name, tool_name, session_id
-        return None
-
-    def call_tool(
-        self,
-        *,
-        server_name: str,
-        tool_name: str,
-        arguments: dict[str, object],
-        workspace: Path,
-        session_id: str,
-        process_services: ProcessServices | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> McpToolCallResult:
-        _ = server_name, tool_name, arguments, workspace, session_id, process_services, abort_signal
-        raise McpCallError("MCP support is disabled", boundary="pre_send", request_may_have_started=False)
-
-    def shutdown(self) -> None:
-        return None
 
 
 class ManagedMcpManager(
@@ -258,13 +117,3 @@ class ManagedMcpManager(
             lambda: self._descriptor_for_owned(server_name=server_name, tool_name=tool_name, session_id=session_id),
             lambda snapshot: snapshot.descriptor_for(session_id=session_id, server_name=server_name, tool_name=tool_name),
         )
-
-
-def build_mcp_manager(config: McpConfig | None) -> McpManager:
-    """Build a manager only when MCP is enabled and at least one server is configured."""
-    if config is None:
-        return DisabledMcpManager(None)
-    state = McpConfigState.from_config(config)
-    if state.configured_enabled is not True or not state.servers:
-        return DisabledMcpManager(config)
-    return ManagedMcpManager(config)

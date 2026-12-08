@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -80,8 +80,7 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, skills_enabled: bool)
             }
         },
         "plugins": {
-            # The bundled files plugin is not under test here and is rewritten by another P4 lane.
-            "files": {"enabled": False},
+            **bundled_plugin_config("providers"),
             "skills": {
                 "path": str(_SKILLS_PLUGIN_ROOT),
                 "enabled": True,

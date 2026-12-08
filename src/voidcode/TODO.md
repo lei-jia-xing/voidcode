@@ -62,7 +62,7 @@
 ## P2：配置收敛、文档一致性与工程卫生
 
 - [x] **清理 `bootstrap.py`、`config.py`、`cli.py` 的配置多重投影与重复解析。**
-  - `[x]` `cli.py` 已复用 `transport/projection.py` 的 `session_payload`，移除重复 `_session_payload`。
+  - `[x]` CLI 和 RPC 共用 `transport/session_projection.py` 的 `session_payload`。
   - `[x]` `admit_live` 与 `restore_admission` 共用 `_build_admission`，provider 校验只绑定一次；adoption 也复用 admission 自带的校验入口，不再单独拼接 provider 名字集合。
 - [x] **修正过时与自相矛盾的文档。**
   - `[x]` 已修复失效链接、provider 描述、重复命令条目与前端清理后的 transport/client 文案。
@@ -128,10 +128,10 @@
 - [x] **方向 1：补齐 `workflows` / Keyed Child 因果 `/rewind` 闭环（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
   - `[x]` 打通 [`_resolve_keyed_child`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_spawn.py) / [`cancel_descendant_subtree`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_cancellation.py) / [`ChildServices._owned_child_record`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/services/_children.py) 与 `session_child_bindings` 解析；在 [`build_causal_rewind_plan`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/engine/_rewind_plan.py) 引入 `max_child_cuts`，防止 `cancel_active=True` 的临时终止事件污染存活分叉子会话。
   - `[x]` 完善 [`prepare_workflows_fork`](file:///home/hunter/Workspace/voidcode/src/voidcode/plugins/workflows/lifecycle.py) 对 `forked_children` / `pruned_children` 的节点绑定收敛，并补齐 [`test_workflows_plugin.py`](file:///home/hunter/Workspace/voidcode/tests/integration/test_workflows_plugin.py) `cancel_active=True` `/rewind` 后不重复 spawn 并继续完成 `workflow.resume` 的端到端集成测试。
-- [ ] **方向 2：CLI 冷启动提速（`sdk.__init__` 惰性导出）与剩余集成测试插件集瘦身（详情见 [SDK](sdk/TODO.md)、[插件](plugins/TODO.md) TODO）。**
+- [x] **方向 2：CLI 冷启动提速（`sdk.__init__` 惰性导出）与集成测试插件集瘦身（详情见 [SDK](sdk/TODO.md)、[插件](plugins/TODO.md) TODO）。**
   - `[x]` SDK 使用 PEP 562 惰性导出公开符号。CLI 的 `--help` 和 `show` 直接走轻量解析与存储读取路径。
   - `[x]` 收窄共享 loopback 测试配置及首批插件集成测试的内置插件范围。
-  - `[ ]` 评估 `sessions` 直接读取持久化会话列表的方案，明确与 Core 启动恢复的关系，并继续收窄其余集成测试的插件范围。
+  - `[x]` `sessions` 从同一只读 SQLite 快照读取会话、摘要、时间戳和分支来源。首次使用返回空列表。启动恢复在 Core 打开时执行，列表显示已提交状态。
 - [ ] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
   - `[ ]` 在不破坏活跃会话事件流 append-only 不变式的前提下，补齐已归档/无引用分叉会话树清理、磁盘占用统计与 `artifacts/` / `process-spool/` 安全 GC 能力及 CLI/RPC/TUI 入口。
 - [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**

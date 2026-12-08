@@ -11,14 +11,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from ...sdk.json_values import json_wire_object, json_wire_value, own_json_object
-from ...sdk.plugin import StateScope
-from ...sdk.provider import ProviderReasoningEffort
-from ...sdk.services import PluginBudget
 from ...sdk.services import StateConflict as StateConflictBase
 from ._database import StorageError as StorageError
+
+if TYPE_CHECKING:
+    from ...sdk.plugin import StateScope
+    from ...sdk.provider import ProviderReasoningEffort
+    from ...sdk.services import PluginBudget
 
 #: Maximum canonical (UTF-8 bytes of `canonical_json`) payload for one committed
 #: session event. Storage/integrity guard: session events are append-only and read

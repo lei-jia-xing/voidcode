@@ -1,7 +1,7 @@
 """The VoidCode CLI: one product process, its plugins, and its clients.
 
-``run/resume`` drive work and ``show`` reads durable session state without a core;
-``create-session/sessions/catalog/invoke/confirm/views/drain/usage`` are client surfaces,
+``run/resume`` drive work and ``show/sessions`` read durable session state without a core;
+``create-session/catalog/invoke/confirm/views/drain/usage`` are client surfaces,
 bare ``voidcode`` attaches the terminal client, and ``serve`` serves the WebSocket/HTTP RPC API.
 """
 
@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from ._cli_commands import (  # noqa: F401
     _dispatch,
+    _list_sessions,
     _resolve_command_name,
     _resolve_run_prompt,
     _run_stream_jsonl,
@@ -126,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
         configure_logging(
-            state_dir=None if args.command in ("show", "adopt") else bare_directory,
+            state_dir=None if args.command in ("show", "sessions", "adopt") else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -163,6 +164,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
+        if args.command == "sessions":
+            return _list_sessions(workspace, bare_directory, limit=args.limit)
         if args.command == "adopt":
             from .bootstrap import adopt_generation
 

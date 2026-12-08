@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config, register_core
 from tests.fixtures.core_factory import loopback_server as _server
-from tests.fixtures.core_factory import register_core
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -39,7 +39,7 @@ def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
         "model": {"model": "endpoint/exact-model"},
         "policy": {"approval_mode": "yolo"},
         "providers": {"endpoint": {"api_key": "loopback-secret", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-        "plugins": {"files": {"enabled": False}, "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True}},
+        "plugins": {**bundled_plugin_config("providers"), "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True}},
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
     core = open_core(workspace, state_dir=tmp_path / "state")
@@ -209,7 +209,7 @@ def test_monitor_detail_paging_reaches_every_marker_exactly_once(tmp_path: Path)
             "policy": {"approval_mode": "yolo"},
             "providers": {"endpoint": {"api_key": "loopback-secret", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
             "plugins": {
-                "files": {"enabled": False},
+                **bundled_plugin_config("providers"),
                 "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True},
                 "marker": {"path": str(plugin_dir), "enabled": True},
             },
@@ -563,7 +563,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             "policy": {"approval_mode": "ask"},
             "providers": {"endpoint": {"api_key": "loopback-secret", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
             "plugins": {
-                "files": {"enabled": False},
+                **bundled_plugin_config("providers"),
                 "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True},
                 "park": {"path": str(plugin_dir), "enabled": True},
             },

@@ -12,8 +12,8 @@ from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
 
 from ._elicitation import make_mcp_foreground_driver
+from ._manager_config import DisabledMcpManager, build_mcp_manager
 from .inventory import McpInventoryCommand, context_contribution
-from .mcp_manager import ManagedMcpManager, build_mcp_manager
 from .prompt_command import McpPromptCommand, McpPromptsCommand
 from .remote_tools import McpDiscoverTool, _project_tool_result, mcp_tool_source
 from .resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
@@ -74,7 +74,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             release_bridge=manager.release_elicitation_bridge,
             project_result=_project_tool_result,
         )
-        if isinstance(manager, ManagedMcpManager)
+        if not isinstance(manager, DisabledMcpManager)
         else None
     )
 
