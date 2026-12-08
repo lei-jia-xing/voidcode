@@ -147,3 +147,7 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - 按需接入 `snapshots` 官方插件：TUI `/rewind` 通过能力发现联动 `snapshots.preview`/`snapshots.restore` 完成分叉前文件Undo确认与冲突保护。
 - [x] **因果级联 Subagent 回退与统一副作用确认预览。**
   - 新增 `session.rewind_plan`（Transport/RPC、`CoreRpcClient`/`CoreLocalClient` 及 CLI `--plan` / `--no-cancel-active`），在 `/rewind` 提交前统一预览级联分叉的子会话、`pruned_children`、自动中止的活动子代理/进程、受影响的插件状态转换、`execute`/`network` 不可逆外部副作用边界与传入 `child_cuts` 后的工作区 `snapshots` 撤销清单；确认回退后在对话流提交简洁结构化回滚摘要行。
+- [x] **`/session` 衍生分叉树状展示与来源溯源标识。**
+  - [`_order_session_tree`](./session_actions.py) 与 `_present_sessions` 消费 `SessionRow.forked_from_session_id` / `forked_through_sequence`，在保留原始相对排序的前提下按父分叉深度缩进（`└ <id> (from <src>@seq<T>)`）并精准高亮重排后的 `[current]` 节点。
+- [ ] **拆薄接近千行的渲染与事件泵模块。**
+  - `[ ]` 拆分 [`view_renderers.py`](./view_renderers.py)（941 行）与 [`event_pump.py`](./event_pump.py)（892 行）为职责正交的紧凑子模块。

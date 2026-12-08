@@ -53,7 +53,12 @@ from .constants import (
     OUTPUT_PAGE_BYTES,
     SCHEMA_VERSION,
 )
-from .lifecycle import prepare_subagents_deactivation, prepare_subagents_fork
+from .lifecycle import (
+    inspect_subagents_fork_effects,
+    prepare_subagents_deactivation,
+    prepare_subagents_fork,
+    settle_subagents_fork_effects,
+)
 from .notices import _acknowledge, stage_batch_spawned, stage_task_spawned
 from .output import (
     _artifact_output_facts,
@@ -108,8 +113,10 @@ __all__ = [
     "WaitBody",
     "WaitTool",
     "agent_definition",
+    "inspect_subagents_fork_effects",
     "prepare_subagents_deactivation",
     "prepare_subagents_fork",
+    "settle_subagents_fork_effects",
     "stage_batch_spawned",
     "stage_task_spawned",
     "subagents_tool_source",

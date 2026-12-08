@@ -157,3 +157,67 @@ def test_rewind_empty_and_stream_divider_and_tab_completion() -> None:
     for ch in "/rewind ":
         app._handle_composer_key(Key(ch, text=ch))
     assert "/rewind last" in app.composer.completion or "last" in app.composer.completion
+
+
+def test_session_picker_renders_derived_branch_tree_and_selects_current() -> None:
+    root = SessionRow("root1111aaaa", "/ws", "idle", "rev-1", None, 3, 7, summary="main work")
+    unrelated = SessionRow("other222bbbb", "/ws", "idle", "rev-1", None, 1, 2, summary="side topic")
+    fork_1 = SessionRow(
+        "fork1111cccc",
+        "/ws",
+        "idle",
+        "rev-1",
+        None,
+        1,
+        4,
+        summary="main work",
+        forked_from_session_id="root1111aaaa",
+        forked_through_sequence=3,
+    )
+    fork_2 = SessionRow(
+        "fork2222dddd",
+        "/ws",
+        "idle",
+        "rev-1",
+        None,
+        0,
+        2,
+        summary="main work",
+        forked_from_session_id="fork1111cccc",
+        forked_through_sequence=1,
+    )
+    orphan_fork = SessionRow(
+        "orph3333eeee",
+        "/ws",
+        "idle",
+        "rev-1",
+        None,
+        2,
+        5,
+        summary="trimmed parent",
+        forked_from_session_id="gone9999ffff",
+        forked_through_sequence=8,
+    )
+
+    terminal = StubTerminal(width=110, height=24)
+    client = _RewindStubClient()
+    app = CoreTuiApp(client, session_id="fork2222dddd", terminal=terminal)  # type: ignore[arg-type]
+
+    # Intentionally pass children before parents to verify deterministic tree grouping.
+    app._present_sessions([fork_2, unrelated, fork_1, orphan_fork, root])
+    overlay = app.active_overlay
+    assert isinstance(overlay, InteractiveChoices)
+    labels = [opt.label for opt in overlay.view.options]
+    ids = [opt.id for opt in overlay.view.options]
+
+    assert ids == ["other222bbbb", "orph3333eeee", "root1111aaaa", "fork1111cccc", "fork2222dddd"]
+    assert labels[0] == "other222 · turn 1 · side topic"
+    assert labels[1] == "orph3333 (from gone9999@seq8) · turn 2 · trimmed parent"
+    assert labels[2] == "root1111 · turn 3 · main work"
+    assert labels[3] == "└ fork1111 (from root1111@seq3) · turn 1 · main work"
+    assert labels[4] == "  └ fork2222 (from fork1111@seq1) · turn 0 · main work [current]"
+    assert overlay.selected_index == 4
+
+    # Selecting another branch switches sessions cleanly.
+    app._handle_overlay_action(overlay, OverlayActionSelected(action="tui.switch_session", arguments={"session_id": "fork1111cccc"}))
+    assert app.session_id == "fork1111cccc"

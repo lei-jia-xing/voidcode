@@ -41,3 +41,9 @@
 - [x] **Functional side-effect management & causal cascade rewind contracts (`prepare_fork`, `RewindPlanReceipt`).**
   - Added `ForkChildContext`, `SessionForkContext`, and `Plugin.prepare_fork` to `sdk/plugin.py`.
   - Added `ForkedChildReceipt`, `RewindStateAction`, `IrreversibleEffectSummary`, `RewindEffectSummary`, `RewindPlanReceipt`, optional `RewindReceipt.effects`, `SessionClient.rewind_plan(...)`, and `SessionClient.rewind(..., cancel_active=True)`.
+- [x] **Isolated worktree rewind hook contracts & derived session lineage on `SessionRow`.**
+  - Added `ForkPrunedChildContext`, `pruned_children`, `cancelled_children`, and `workspace` on `SessionForkContext`, plus generic `Plugin.inspect_fork_effects` and `Plugin.settle_fork_effects` callbacks (`Plugin` -> `IrreversibleEffectSummary`).
+  - Added optional `forked_from_session_id` and `forked_through_sequence` on `SessionRow` for client-side branch tree projection.
+- [ ] **Split oversized SDK contract files & refine read-only vs mutating external effect taxonomy.**
+  - [ ] Split `sdk/_client_models.py` (~894 lines) and `sdk/services/protocols.py` (~858 lines) into cohesive focused contract modules with preserved public re-exports.
+  - [ ] Distinguish read-only external network queries (e.g. search/fetch reads) from irreversible external mutations (`execute` / remote writes / `workspace_merge`) so rewind effect summaries separate benign reads from true external side effects.

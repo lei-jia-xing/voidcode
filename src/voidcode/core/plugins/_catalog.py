@@ -188,6 +188,12 @@ class PluginCatalog(PluginState):
         if plugin_instance.prepare_fork is not None:
             _check_arity(plugin_instance.prepare_fork, 2, f"Plugin {plugin_id} prepare_fork callback")
             self._state_forkers[plugin_id] = plugin_instance.prepare_fork
+        if plugin_instance.inspect_fork_effects is not None:
+            _check_arity(plugin_instance.inspect_fork_effects, 1, f"Plugin {plugin_id} inspect_fork_effects callback")
+            self._fork_inspectors[plugin_id] = plugin_instance.inspect_fork_effects
+        if plugin_instance.settle_fork_effects is not None:
+            _check_arity(plugin_instance.settle_fork_effects, 1, f"Plugin {plugin_id} settle_fork_effects callback")
+            self._fork_settlers[plugin_id] = plugin_instance.settle_fork_effects
         for query in plugin_instance.queries:
             if query.name in self._queries:
                 raise ValueError(f"Duplicate query name registered across plugins: {query.name}")

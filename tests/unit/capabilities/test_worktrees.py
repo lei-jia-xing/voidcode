@@ -80,12 +80,15 @@ def test_parallel_worktrees_disjoint_merge_and_three_way_same_file_merge(tmp_pat
     res1 = merge_worktree(wt1, base_dir=base_dir)
     assert res1.clean is True
     assert set(res1.merged_files) == {"feature_a.py", "base.txt"}
+    assert res1.created_files == ("feature_a.py",)
+    assert res1.as_payload()["created_files"] == ["feature_a.py"]
     assert not wt1.worktree_path.exists()
     assert load_worktree_for_child(repo, "child-1", base_dir=base_dir) is None
 
     res2 = merge_worktree(wt2, base_dir=base_dir)
     assert res2.clean is True
     assert set(res2.merged_files) == {"feature_b.py", "base.txt"}
+    assert res2.created_files == ("feature_b.py",)
     assert not wt2.worktree_path.exists()
 
     assert (repo / "feature_a.py").read_text(encoding="utf-8") == "VALUE = 1\n"
@@ -107,6 +110,8 @@ def test_merge_conflict_preserves_worktree_and_branch(tmp_path: Path) -> None:
 
     res = merge_worktree(wt, base_dir=base_dir)
     assert res.clean is False
+    assert res.created_files == ()
+    assert "created_files" not in res.as_payload()
     assert "base.txt" in res.conflict_files
     assert wt.worktree_path.is_dir()
 
@@ -155,3 +160,55 @@ def test_orphan_pruning_respects_live_owner_start_token_and_conflicts(
     assert is_owner_alive(os.getpid(), "old-boot-token") is False
     assert is_owner_alive(os.getpid(), "new-boot-token") is True
     assert isinstance(WorktreeRecord.from_payload(wt_live.as_payload()), WorktreeRecord)
+
+
+def test_subagents_fork_effects_clean_pruned_and_cancelled_pending_worktrees(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from voidcode.plugins.subagents.lifecycle import inspect_subagents_fork_effects, settle_subagents_fork_effects
+    from voidcode.sdk.plugin import ForkPrunedChildContext, SessionForkContext
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+
+    wt_p_def = create_worktree(repo, worktree_id="def-pruned")
+    wt_c_def = create_worktree(repo, worktree_id="def-cancelled")
+    wt_k_def = create_worktree(repo, worktree_id="def-conflict")
+    bind_worktree_child(wt_p_def, "child-pruned")
+    bind_worktree_child(wt_c_def, "child-cancelled")
+    bind_worktree_child(wt_k_def, "child-conflict")
+    try:
+        (repo / "base.txt").write_text("main edit\n", encoding="utf-8")
+        (wt_k_def.worktree_path / "base.txt").write_text("child conflict edit\n", encoding="utf-8")
+        res = merge_worktree(wt_k_def)
+        assert res.clean is False
+
+        ctx = SessionForkContext(
+            source_session_id="parent-src",
+            target_session_id="parent-dst",
+            through_sequence=2,
+            pruned_children={
+                "child-pruned": ForkPrunedChildContext("child-pruned", "child-pruned"),
+                "child-conflict": ForkPrunedChildContext("child-conflict", "child-conflict"),
+            },
+            cancelled_children=("child-cancelled",),
+            workspace=repo,
+        )
+        inspected = inspect_subagents_fork_effects(ctx)
+        assert [(e.session_id, e.effects) for e in inspected] == [("child-conflict", ("worktree_conflict_preserved",))]
+        # Read-only inspect left pending worktrees intact on disk.
+        assert load_worktree_for_child(repo, "child-pruned") is not None
+        assert load_worktree_for_child(repo, "child-cancelled") is not None
+
+        settled = settle_subagents_fork_effects(ctx)
+        assert [(e.session_id, e.effects) for e in settled] == [("child-conflict", ("worktree_conflict_preserved",))]
+        assert load_worktree_for_child(repo, "child-pruned") is None
+        assert load_worktree_for_child(repo, "child-cancelled") is None
+        assert load_worktree_for_child(repo, "child-conflict") is not None
+    finally:
+        for cid in ("child-pruned", "child-cancelled", "child-conflict"):
+            wt = load_worktree_for_child(repo, cid)
+            if wt is not None:
+                remove_worktree(wt)

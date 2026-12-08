@@ -222,3 +222,192 @@ def test_task_foreground_isolate_preserves_worktree_on_merge_conflict(
         assert observed_task_results
         assert "merge CONFLICT" in observed_task_results[0]
         assert "preserved at" in observed_task_results[0]
+
+
+def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_created_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rewinding across isolated child worktrees cleans non-conflict worktrees, keeps conflicts, and tracks merged creates."""
+    import time
+
+    from voidcode.capabilities.worktrees import load_worktree_for_child
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    workspace = tmp_path / "workspace"
+    _init_workspace_git(workspace)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    initial_shared_sha = hashlib.sha256(b"head-1\nhead-2\nhead-3\nhead-4\n").hexdigest()
+    parent_core_ref: list[Core] = []
+
+    def _last_role_text(messages: object, role: str) -> str:
+        if not isinstance(messages, list):
+            return ""
+        for msg in reversed(messages):
+            if isinstance(msg, Mapping) and msg.get("role") == role:
+                return str(msg.get("content") or "")
+        return ""
+
+    def _route(payload: dict[str, object], _idx: int) -> dict[str, object] | None:
+        msgs = payload.get("messages")
+        assert isinstance(msgs, list)
+        user_msg = _last_role_text(msgs, "user")
+        first_user_msg = _first_role_text(msgs, "user")
+        if user_msg == "turn 1 baseline":
+            if _tool_result_text(msgs, "p-t1") is not None:
+                return _assistant_text("Baseline ready.")
+            return _assistant_calls(_call("p-t1", "write", {"path": "notes.txt", "content": "turn1-only\n"}))
+        if user_msg == "turn 2 isolated branches":
+            if _tool_result_text(msgs, "p-bg-pending") is None:
+                return _assistant_calls(
+                    _call(
+                        "p-bg-pending",
+                        "task",
+                        {"label": "pending-worker", "prompt": "Background pending file", "isolate": True, "run_in_background": True},
+                    )
+                )
+            if _tool_result_text(msgs, "p-bg-conflict") is None:
+                return _assistant_calls(
+                    _call(
+                        "p-bg-conflict",
+                        "task",
+                        {"label": "conflict-worker", "prompt": "Background conflicting edit", "isolate": True, "run_in_background": True},
+                    )
+                )
+            if _tool_result_text(msgs, "p-fg-create") is None:
+                return _assistant_calls(
+                    _call(
+                        "p-fg-create",
+                        "task",
+                        {"label": "fg-worker", "prompt": "Foreground isolated create", "isolate": True, "run_in_background": False},
+                    )
+                )
+            if _tool_result_text(msgs, "p-parent-edit") is None:
+                return _assistant_calls(
+                    _call(
+                        "p-parent-edit",
+                        "write",
+                        {"path": "shared.txt", "content": "PARENT-LINE1\nhead-2\nhead-3\nhead-4\n", "expectedHash": initial_shared_sha},
+                    )
+                )
+            if _tool_result_text(msgs, "p-join-conflict") is None:
+                sub_state, _ = parent_core_ref[0].store.plugin_state("subagents", "session", "parent-wt-rw")
+                assert isinstance(sub_state, Mapping)
+                children_map = sub_state["children"]
+                assert isinstance(children_map, Mapping)
+                conflict_cid = next(cid for cid, rec in children_map.items() if isinstance(rec, Mapping) and rec.get("label") == "conflict-worker")
+                return _assistant_calls(_call("p-join-conflict", "task", {"operation": "output", "task_id": conflict_cid, "timeout": 8000}))
+            join_out = _tool_result_text(msgs, "p-join-conflict")
+            assert join_out is not None and "merge CONFLICT" in join_out, join_out
+            return _assistant_text("Turn 2 finished.")
+        if "Background pending file" in first_user_msg:
+            if _tool_result_text(msgs, "c-pend-w") is not None:
+                return _assistant_text("Pending child wrote scratch.")
+            return _assistant_calls(_call("c-pend-w", "write", {"path": "pending_scratch.py", "content": "unmerged = True\n"}))
+        if "Background conflicting edit" in first_user_msg:
+            if _tool_result_text(msgs, "c-conf-w") is not None:
+                return _assistant_text("Conflict child edited shared.")
+            return _assistant_calls(
+                _call(
+                    "c-conf-w",
+                    "write",
+                    {"path": "shared.txt", "content": "CHILD-LINE1\nhead-2\nhead-3\nhead-4\n", "expectedHash": initial_shared_sha},
+                )
+            )
+        if "Foreground isolated create" in first_user_msg:
+            if _tool_result_text(msgs, "c-fg-w") is not None:
+                return _assistant_text("Created child_created.txt.")
+            return _assistant_calls(_call("c-fg-w", "write", {"path": "child_created.txt", "content": "from isolated fg\n"}))
+        return None
+
+    with loopback_server() as server:
+        server.before_reply = _route
+        cfg = {
+            "schema_version": 1,
+            "model": {"model": "endpoint/test-model"},
+            "policy": {"approval_mode": "yolo", "read_only": False},
+            "providers": {
+                "endpoint": {
+                    "api_key": "loopback-key",
+                    "base_url": f"http://127.0.0.1:{server.server_port}/v1",
+                }
+            },
+            "plugins": {
+                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                "providers": {"enabled": True},
+                "files": {"enabled": True},
+                "snapshots": {"enabled": True},
+                "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True},
+            },
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(cfg), encoding="utf-8")
+        _git(workspace, "add", "voidcode.toml")
+        _git(workspace, "commit", "-m", "config-with-snapshots")
+
+        core = register_core(open_core(workspace, state_dir=state_dir))
+        parent_core_ref.append(core)
+        sid = core.create_session("parent-wt-rw").session_id
+        assert core.run("turn 1 baseline", session_id=sid).status == "completed"
+        res2 = core.run("turn 2 isolated branches", session_id=sid, max_steps=10)
+        assert res2.status == "completed", res2.error
+
+        # Wait until pending child settles cleanly into idle/completed with pending unmerged worktree.
+        sub_state, _ = core.store.plugin_state("subagents", "session", sid)
+        assert isinstance(sub_state, Mapping)
+        children_map = sub_state["children"]
+        assert isinstance(children_map, Mapping)
+        by_label = {str(rec["label"]): cid for cid, rec in children_map.items() if isinstance(rec, Mapping)}
+        pending_cid, conflict_cid = by_label["pending-worker"], by_label["conflict-worker"]
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if core.session(pending_cid).status.value not in ("running", "waiting"):
+                break
+            time.sleep(0.02)
+
+        assert (workspace / "child_created.txt").read_text(encoding="utf-8") == "from isolated fg\n"
+        wt_pending = load_worktree_for_child(workspace, pending_cid)
+        wt_conflict = load_worktree_for_child(workspace, conflict_cid)
+        assert wt_pending is not None and wt_pending.merge_status == "pending" and wt_pending.worktree_path.is_dir()
+        assert wt_conflict is not None and wt_conflict.merge_status == "conflict" and wt_conflict.worktree_path.is_dir()
+
+        points = core.rewind_points(sid)
+        turn2_pt = next(pt for pt in points if pt.prompt == "turn 2 isolated branches")
+
+        # Read-only rewind_plan surfaces BOTH workspace_merge from foreground isolate task AND preserved conflict worktree,
+        # without touching pending or conflicted worktrees on disk!
+        plan = core.rewind_plan(sid, before_sequence=turn2_pt.sequence)
+        plan_effects = {(e.session_id, e.tool_name, e.effects): e.count for e in plan.effects.irreversible_effects}
+        assert (sid, "task", ("workspace_merge",)) in plan_effects
+        assert plan_effects[(conflict_cid, "subagents.worktree", ("worktree_conflict_preserved",))] == 1
+        assert all(eff[0] != pending_cid for eff in plan_effects)
+        assert wt_pending.worktree_path.is_dir()
+
+        # Commit rewind: non-conflict pending worktree is removed cleanly; conflict worktree is preserved and reported once!
+        receipt = core.rewind_session(sid, before_sequence=turn2_pt.sequence, cancel_active=True)
+        assert receipt.effects is not None
+        rec_effects = {(e.session_id, e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects}
+        assert rec_effects[(conflict_cid, "subagents.worktree", ("worktree_conflict_preserved",))] == 1
+        assert load_worktree_for_child(workspace, pending_cid) is None
+        assert not wt_pending.worktree_path.exists()
+        assert load_worktree_for_child(workspace, conflict_cid) is not None
+        assert wt_conflict.worktree_path.is_dir()
+
+        # snapshots.restore deletes child_created.txt created by the isolated foreground task!
+        rev = core.command_catalog().revision_id
+        snap_res = core.invoke_command(
+            receipt.session.session_id,
+            "snapshots.restore",
+            {"source_session_id": sid, "through_sequence": receipt.through_sequence},
+            expected_revision=rev,
+        )
+        if snap_res.status == "pending_confirmation" and snap_res.confirmation is not None:
+            snap_res = core.confirm_action(
+                receipt.session.session_id,
+                snap_res.confirmation.request_id,
+                "allow",
+                expected_revision=rev,
+            )
+        assert snap_res.status == "ok" and snap_res.data is not None
+        assert "child_created.txt" in snap_res.data["deleted"]
+        assert not (workspace / "child_created.txt").exists()

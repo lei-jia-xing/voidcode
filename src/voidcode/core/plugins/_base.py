@@ -7,13 +7,14 @@ inherit these declarations so every concern is checked against one contract.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from jsonschema.protocols import Validator
 
 if TYPE_CHECKING:
+    from voidcode.sdk.client import IrreversibleEffectSummary
     from voidcode.sdk.commands import Command, CommandDescriptor
     from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
@@ -116,6 +117,8 @@ class PluginRuntimeState:
     _foreground_compositions: dict[str, Callable[[ForegroundContext], None]]
     _state_deactivators: dict[str, Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]]]
     _state_forkers: dict[str, Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None]]
+    _fork_inspectors: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]
+    _fork_settlers: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]
     _queries: dict[str, tuple[Callable[[Mapping[str, object], PluginQueryCaller], Mapping[str, object] | None], str]]
     _resource_readers: dict[str, tuple[ResourceReader, str]]
     _plugins: list[Plugin]

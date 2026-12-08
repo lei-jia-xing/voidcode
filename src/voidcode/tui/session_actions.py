@@ -61,6 +61,48 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 
+def _order_session_tree(sessions: Sequence[SessionRow]) -> tuple[tuple[SessionRow, int], ...]:
+    """Order sessions depth-first under their ``forked_from_session_id`` parent when present."""
+    by_id = {row.session_id: row for row in sessions}
+    children: dict[str, list[SessionRow]] = {}
+    roots: list[SessionRow] = []
+    for row in sessions:
+        parent_id = row.forked_from_session_id
+        if parent_id is not None and parent_id != row.session_id and parent_id in by_id:
+            children.setdefault(parent_id, []).append(row)
+        else:
+            roots.append(row)
+
+    ordered: list[tuple[SessionRow, int]] = []
+    visited: set[str] = set()
+
+    def _visit(node: SessionRow, depth: int) -> None:
+        if node.session_id in visited:
+            return
+        visited.add(node.session_id)
+        ordered.append((node, depth))
+        for child in children.get(node.session_id, ()):
+            _visit(child, depth + 1)
+
+    for root in roots:
+        _visit(root, 0)
+    for row in sessions:
+        _visit(row, 0)
+    return tuple(ordered)
+
+
+def _session_option_label(row: SessionRow, depth: int, *, current_session_id: str) -> str:
+    prefix = "" if depth == 0 else f"{'  ' * (depth - 1)}└ "
+    origin = ""
+    if row.forked_from_session_id is not None:
+        if row.forked_through_sequence is not None:
+            origin = f" (from {row.forked_from_session_id[:8]}@seq{row.forked_through_sequence})"
+        else:
+            origin = f" (from {row.forked_from_session_id[:8]})"
+    current = " [current]" if row.session_id == current_session_id else ""
+    return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{current}"
+
+
 class SessionActions:
     def _switch_session(self: CoreTuiApp, session_id: str) -> None:
         """Rebind the follower to another session.
@@ -249,19 +291,17 @@ class SessionActions:
         if not sessions:
             self.terminal.commit_rows([self.styles.fg("warning", "No active sessions.")])
             return
+        ordered = _order_session_tree(sessions)
         options = tuple(
             ChoiceOption(
                 id=row.session_id,
-                label=(
-                    f"{row.session_id[:8]} · turn {row.turn} · {row.summary or row.status}"
-                    + (" [current]" if row.session_id == self.session_id else "")
-                ),
+                label=_session_option_label(row, depth, current_session_id=self.session_id),
             )
-            for row in sessions
+            for row, depth in ordered
         )
         data = ChoicesViewData(options=options, action="tui.switch_session", argument_name="session_id")
         overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Active Sessions")
-        for idx, row in enumerate(sessions):
+        for idx, (row, _depth) in enumerate(ordered):
             if row.session_id == self.session_id:
                 overlay.selected_index = idx
                 break

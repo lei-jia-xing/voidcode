@@ -38,6 +38,7 @@ from .worktrees import (
     _cleanup_failed_worktree,
     _create_isolated_worktree,
     _settle_child_worktree,
+    _worktree_changes,
 )
 
 TASK_BATCH_DESCRIPTION = load_prompt(__package__, "prompts/task_batch_tool.md")
@@ -328,4 +329,5 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                 children=children,
                 pending=pending,
             ),
+            changes=_worktree_changes(tuple(worktrees.values())),
         )

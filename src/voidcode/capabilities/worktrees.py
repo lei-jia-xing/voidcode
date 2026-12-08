@@ -87,6 +87,7 @@ class WorktreeMergeResult:
     branch: str
     merged_files: tuple[str, ...]
     clean: bool
+    created_files: tuple[str, ...] = ()
     conflict_files: tuple[str, ...] = ()
     error: str | None = None
 
@@ -98,6 +99,8 @@ class WorktreeMergeResult:
             "merged_files": list(self.merged_files),
             "clean": self.clean,
         }
+        if self.created_files:
+            payload["created_files"] = list(self.created_files)
         if self.conflict_files:
             payload["conflict_files"] = list(self.conflict_files)
         if self.error is not None:
@@ -323,6 +326,7 @@ def merge_worktree(
             clean=True,
         )
 
+    created_files = tuple(rel for rel in changed_files if not (record.repo_root / rel).exists() and not (record.repo_root / rel).is_symlink())
     patch_proc = _run_git(record.repo_root, "diff", "--binary", record.base_commit, record.branch)
     patch_bytes = patch_proc.stdout
 
@@ -338,6 +342,7 @@ def merge_worktree(
             branch=record.branch,
             merged_files=changed_files,
             clean=True,
+            created_files=created_files,
         )
 
     three_way = _run_git(record.repo_root, "apply", "--3way", input_bytes=patch_bytes, check=False)
@@ -350,6 +355,7 @@ def merge_worktree(
             branch=record.branch,
             merged_files=changed_files,
             clean=True,
+            created_files=created_files,
         )
 
     unmerged_proc = _run_git(record.repo_root, "diff", "--name-only", "--diff-filter=U", check=False)

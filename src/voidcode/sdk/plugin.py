@@ -7,10 +7,13 @@ what the plugin registers; there is no manifest to drift from.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Literal, get_args
+from typing import TYPE_CHECKING, Final, Literal, get_args
+
+if TYPE_CHECKING:
+    from ._client_models import IrreversibleEffectSummary
 
 import jsonschema
 
@@ -101,14 +104,25 @@ class ForkChildContext:
 
 
 @dataclass(frozen=True, slots=True)
+class ForkPrunedChildContext:
+    """Lineage descriptor of one child session dropped past a rewind cut."""
+
+    logical_child_id: str
+    source_child_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class SessionForkContext:
-    """Pure metadata handed to ``Plugin.prepare_fork`` when cloning session state at a rewind cut."""
+    """Metadata handed to ``Plugin.prepare_fork`` and fork effect hooks at a rewind cut."""
 
     source_session_id: str
     target_session_id: str
     through_sequence: int
     forked_children: Mapping[str, ForkChildContext] = field(default_factory=dict)
+    pruned_children: Mapping[str, ForkPrunedChildContext] = field(default_factory=dict)
+    cancelled_children: tuple[str, ...] = ()
     is_child: bool = False
+    workspace: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +176,10 @@ class Plugin:
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
     prepare_fork: Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None] | None = None
+    #: Read-only inspector reporting external/un-rewound plugin effects past a rewind cut.
+    inspect_fork_effects: Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]] | None = None
+    #: Post-commit cleanup settler freeing reversible plugin resources after a fork commits.
+    settle_fork_effects: Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]] | None = None
     close: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:

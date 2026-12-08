@@ -14,8 +14,10 @@ from .subagents_plugin import (
     TaskTool,
     WaitTool,
     agent_definition,
+    inspect_subagents_fork_effects,
     prepare_subagents_deactivation,
     prepare_subagents_fork,
+    settle_subagents_fork_effects,
     subagents_tool_source,
 )
 
@@ -31,4 +33,6 @@ def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
         state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,
         prepare_fork=prepare_subagents_fork,
+        inspect_fork_effects=inspect_subagents_fork_effects,
+        settle_fork_effects=settle_subagents_fork_effects,
     )

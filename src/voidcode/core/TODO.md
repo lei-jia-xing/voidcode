@@ -92,3 +92,9 @@
   - Storage 升级至 Schema v8：新增严格 append-only `session_state_history`（每次 `session` 作用域状态变更持久化不可变历史版本，`session_states_at(session_id, through_sequence)` 按时间点回溯重建）与 `session_child_bindings`（保存 `parent_session_id + logical_child_id -> physical_child_id` 映射，在不修改不可变复制事件载荷的前提下保住 Prompt Cache 与原有 `task_id` / `agent://` / `transcript://` 寻址）。
   - `delegation` 在 `send_child` 记录 `origin_parent_sequence`；`engine/_rewind_plan.py`（`rewind_plan`）与 `fork_session_tree` 递归计算子会话因果截断点：存活子会话精确回退至父节点 cut 之后首次 `send` 之前并原子分叉，被抛弃或截断后的子孙节点与活跃非只读后台进程在 `cancel_active=True` 下自动终止，不可逆 `execute`/`network` 工具边界清晰计入 `RewindEffectSummary`。
   - `PluginRuntime` 接入纯函数钩子 `Plugin.prepare_fork` 校验与净化所有持状态内置插件（`subagents` / `cron` / `eval` / `goal` / `plan` / `todo` / `compaction` / `workflows`）。
+- [x] **通用 Fork 副作用检查/清理流水线与零 Schema 改动分叉谱系批量投影。**
+  - `PluginRuntime` 与 `_rewind_plan.py` / `_sessions.py` 接入泛化 `inspect_fork_effects`（只读预览）与 `settle_fork_effects`（`fork_session_tree` 事务提交后执行，清理可逆外部资源并汇总保留冲突），并对未声明 `write` 却报告 `fact_metadata["changes"]` 的工具统一标注 `"workspace_merge"` 副作用边界（零 Core-to-Plugin 耦合）。
+  - `session_queries.py` 新增按 500 切块的 `session_fork_origins` / `session_fork_origin` 索引探测查询，从 `core.session_rewound` 投影 `forked_from_session_id` 与 `forked_through_sequence` 至 `RewindReceipt.session`。
+- [ ] **拆薄 `core/engine` 大文件并细化不可逆外部副作用分级。**
+  - `[ ]` 拆分接近 900 行的 [`_lifecycle.py`](./engine/_lifecycle.py)（889 行）与 [`run_coordinator.py`](./engine/run_coordinator.py)（847 行），保持协调逻辑单一职责与浅层嵌套。
+  - `[ ]` 配合 SDK `ToolEffect` 细化 `_external_effects_in_events` 对只读外部查询与不可逆外部写入/命令执行的分类报告。

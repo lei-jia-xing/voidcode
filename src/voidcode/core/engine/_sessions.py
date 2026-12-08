@@ -263,6 +263,7 @@ class CoreSessions(CoreLifecycle):
                 source,
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
+                workspace=self.workspace,
             )
             return plan.to_plan_receipt()
 
@@ -334,6 +335,7 @@ class CoreSessions(CoreLifecycle):
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
                 fork_id=fork_id,
+                workspace=self.workspace,
             )
             if (plan.active_descendants or plan.active_processes) and not cancel_active:
                 active_parts: list[str] = []
@@ -356,6 +358,7 @@ class CoreSessions(CoreLifecycle):
                     before_sequence=before_sequence,
                     through_sequence=through_sequence,
                     fork_id=fork_id,
+                    workspace=self.workspace,
                 )
 
             created: SessionRecord | None = None
@@ -386,15 +389,25 @@ class CoreSessions(CoreLifecycle):
                         before_sequence=before_sequence,
                         through_sequence=through_sequence,
                         fork_id=fork_id,
+                        workspace=self.workspace,
                     )
                     continue
             if created is None:
                 raise StoreConflict(f"could not rewind session {session_id!r}: the workspace revision kept moving")
+            all_cancelled_children = tuple(dict.fromkeys([*cancelled_children, *plan.active_descendants]))
+            settled_fork_effects = runtime.settle_fork_effects(
+                plan.to_root_fork_context(
+                    workspace=self.workspace,
+                    cancelled_children=all_cancelled_children,
+                )
+            )
             summary, created_at, updated_at = self.store.session_meta(created.session_id)
+            fork_origin = self.store.session_fork_origin(created.session_id)
             self.notify_commit()
             effects = plan.to_effect_summary(
                 cancelled_children=tuple(dict.fromkeys(cancelled_children)),
                 cancelled_processes=tuple(dict.fromkeys(cancelled_procs)),
+                extra_irreversible_effects=settled_fork_effects,
             )
             return RewindReceipt(
                 session=SessionRow(
@@ -408,6 +421,8 @@ class CoreSessions(CoreLifecycle):
                     summary=summary,
                     created_at=created_at,
                     updated_at=updated_at,
+                    forked_from_session_id=None if fork_origin is None else fork_origin[0],
+                    forked_through_sequence=None if fork_origin is None else fork_origin[1],
                 ),
                 source_session_id=session_id,
                 through_sequence=plan.through_sequence,

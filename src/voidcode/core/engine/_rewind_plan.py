@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
 
 from ...sdk.client import (
@@ -15,7 +16,7 @@ from ...sdk.client import (
 )
 from ...sdk.codec import decode_provider_result, encode_tool_call
 from ...sdk.json_values import json_wire_object
-from ...sdk.plugin import ForkChildContext, SessionForkContext
+from ...sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkContext
 from ...sdk.provider import ImageAttachment
 from ..events import EventType
 from ..execution import bound_session_events, wire_object
@@ -65,6 +66,7 @@ class CausalRewindPlan:
     surviving_children: tuple[PlannedForkChild, ...]
     pruned_logical_children: tuple[str, ...]
     pruned_physical_children: tuple[str, ...]
+    pruned_children_map: Mapping[str, ForkPrunedChildContext]
     active_descendants: tuple[str, ...]
     active_processes: tuple[str, ...]
     root_prepared_states: tuple[ForkPreparedStateSpec, ...]
@@ -72,11 +74,29 @@ class CausalRewindPlan:
     state_actions: tuple[RewindStateAction, ...]
     irreversible_effects: tuple[IrreversibleEffectSummary, ...]
 
+    def to_root_fork_context(
+        self,
+        *,
+        workspace: Path | None,
+        cancelled_children: Sequence[str] | None = None,
+    ) -> SessionForkContext:
+        """Build the root ``SessionForkContext`` shared by fork effect inspection and settlement."""
+        return _build_root_fork_context(
+            source_session_id=self.source_session_id,
+            target_session_id=self.fork_root_id,
+            through_sequence=self.through_sequence,
+            surviving_children=self.surviving_children,
+            pruned_children_map=self.pruned_children_map,
+            cancelled_children=self.active_descendants if cancelled_children is None else cancelled_children,
+            workspace=workspace,
+        )
+
     def to_effect_summary(
         self,
         *,
         cancelled_children: tuple[str, ...] | None = None,
         cancelled_processes: tuple[str, ...] | None = None,
+        extra_irreversible_effects: tuple[IrreversibleEffectSummary, ...] = (),
     ) -> RewindEffectSummary:
         forked = tuple(
             ForkedChildReceipt(
@@ -89,13 +109,24 @@ class CausalRewindPlan:
             )
             for child in self.surviving_children
         )
+        merged: dict[tuple[str, str, tuple[str, ...]], int] = {}
+        for item in self.irreversible_effects:
+            merged[(item.session_id, item.tool_name, item.effects)] = item.count
+        for item in extra_irreversible_effects:
+            key = (item.session_id, item.tool_name, item.effects)
+            prior = merged.get(key)
+            merged[key] = item.count if prior is None else max(prior, item.count)
+        irreversible = tuple(
+            IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
+            for (sid, tool_name, effects), cnt in sorted(merged.items())
+        )
         return RewindEffectSummary(
             forked_children=forked,
             pruned_children=self.pruned_logical_children,
             cancelled_children=self.active_descendants if cancelled_children is None else cancelled_children,
             cancelled_processes=self.active_processes if cancelled_processes is None else cancelled_processes,
             state_actions=self.state_actions,
-            irreversible_effects=self.irreversible_effects,
+            irreversible_effects=irreversible,
         )
 
     def to_plan_receipt(self) -> RewindPlanReceipt:
@@ -197,13 +228,49 @@ def _external_effects_in_events(session_id: str, events: Sequence[StoredEvent]) 
         if not isinstance(call, Mapping) or not isinstance(meta, Mapping):
             continue
         tool_name = call.get("tool_name")
-        raw_effects = meta.get("effects")
-        if not isinstance(tool_name, str) or not tool_name or not isinstance(raw_effects, (list, tuple)):
+        if not isinstance(tool_name, str) or not tool_name:
             continue
-        ext = tuple(sorted({str(eff) for eff in raw_effects if str(eff) in _EXTERNAL_EFFECTS}))
-        if ext:
-            found.append((session_id, tool_name, ext))
+        raw_effects = meta.get("effects")
+        effect_names = {str(eff) for eff in raw_effects} if isinstance(raw_effects, (list, tuple)) else set()
+        ext_set = {name for name in effect_names if name in _EXTERNAL_EFFECTS}
+        raw_changes = meta.get("changes")
+        if "write" not in effect_names and isinstance(raw_changes, (list, tuple)) and len(raw_changes) > 0:
+            ext_set.add("workspace_merge")
+        if ext_set:
+            found.append((session_id, tool_name, tuple(sorted(ext_set))))
     return found
+
+
+def _build_root_fork_context(
+    *,
+    source_session_id: str,
+    target_session_id: str,
+    through_sequence: int,
+    surviving_children: Sequence[PlannedForkChild],
+    pruned_children_map: Mapping[str, ForkPrunedChildContext],
+    cancelled_children: Sequence[str],
+    workspace: Path | None,
+) -> SessionForkContext:
+    root_forked = {
+        child.logical_child_id: ForkChildContext(
+            logical_child_id=child.logical_child_id,
+            physical_child_id=child.physical_child_id,
+            source_child_id=child.source_child_id,
+            through_sequence=child.through_sequence,
+        )
+        for child in surviving_children
+        if child.parent_session_id == target_session_id
+    }
+    return SessionForkContext(
+        source_session_id=source_session_id,
+        target_session_id=target_session_id,
+        through_sequence=through_sequence,
+        forked_children=root_forked,
+        pruned_children=dict(pruned_children_map),
+        cancelled_children=tuple(dict.fromkeys(cancelled_children)),
+        is_child=False,
+        workspace=workspace,
+    )
 
 
 def build_causal_rewind_plan(
@@ -214,6 +281,7 @@ def build_causal_rewind_plan(
     before_sequence: int | None,
     through_sequence: int | None,
     fork_id: str | None = None,
+    workspace: Path | None = None,
 ) -> CausalRewindPlan:
     """Inspect causal parent/child histories, active work, plugin states, and irreversible effects."""
     target_fork_root = fork_id or uuid4().hex
@@ -231,6 +299,7 @@ def build_causal_rewind_plan(
     surviving: list[PlannedForkChild] = []
     pruned_logical: list[str] = []
     pruned_physical: list[str] = []
+    pruned_children_map: dict[str, ForkPrunedChildContext] = {}
     seen_pruned_physical: set[str] = set()
     active_descendants: list[str] = []
     seen_active: set[str] = set()
@@ -290,6 +359,11 @@ def build_causal_rewind_plan(
                         continue
                     seen_pruned_physical.add(node.session_id)
                     pruned_physical.append(node.session_id)
+                    node_logical = logical_id if node.session_id == physical_id else node.session_id
+                    pruned_children_map[node.session_id] = ForkPrunedChildContext(
+                        logical_child_id=node_logical,
+                        source_child_id=node.session_id,
+                    )
                     raw_ext_effects.extend(_external_effects_in_events(node.session_id, store.events(node.session_id)))
                     if (
                         node.status in (SessionStatus.RUNNING, SessionStatus.WAITING) or (node.status is SessionStatus.IDLE and node.run_id is None)
@@ -330,7 +404,10 @@ def build_causal_rewind_plan(
                 target_session_id=tgt_sid,
                 through_sequence=cut_seq,
                 forked_children=forked_children_by_parent.get(tgt_sid, {}),
+                pruned_children=dict(pruned_children_map) if not is_child else {},
+                cancelled_children=tuple(active_descendants) if not is_child else (),
                 is_child=is_child,
+                workspace=workspace,
             )
             prepared = runtime.prepare_fork_owner_state(snap.owner, snap.payload, fork_ctx)
             if prepared is None:
@@ -361,6 +438,18 @@ def build_causal_rewind_plan(
     counts: dict[tuple[str, str, tuple[str, ...]], int] = {}
     for key in raw_ext_effects:
         counts[key] = counts.get(key, 0) + 1
+    root_fork_ctx = _build_root_fork_context(
+        source_session_id=source.session_id,
+        target_session_id=target_fork_root,
+        through_sequence=target_through,
+        surviving_children=surviving,
+        pruned_children_map=pruned_children_map,
+        cancelled_children=active_descendants,
+        workspace=workspace,
+    )
+    for summary in runtime.inspect_fork_effects(root_fork_ctx):
+        key = (summary.session_id, summary.tool_name, summary.effects)
+        counts[key] = counts.get(key, 0) + summary.count
     irreversible = tuple(
         IrreversibleEffectSummary(session_id=sid, tool_name=tool_name, effects=effects, count=cnt)
         for (sid, tool_name, effects), cnt in sorted(counts.items())
@@ -378,6 +467,7 @@ def build_causal_rewind_plan(
         surviving_children=tuple(surviving),
         pruned_logical_children=tuple(pruned_logical),
         pruned_physical_children=tuple(pruned_physical),
+        pruned_children_map=pruned_children_map,
         active_descendants=tuple(active_descendants),
         active_processes=tuple(dict.fromkeys(active_procs)),
         root_prepared_states=root_prepared,

@@ -115,3 +115,10 @@
 - [x] **工程质量收敛与 MCP 交互审批超时解耦。**
   - `[x]` `sdk/client.py` 拆分为 `sdk/_client_models.py` 与 `sdk/client.py`，收敛单文件复杂度并保持公开导出 100% 向后兼容。
   - `[x]` `plugins/mcp`：通过 `ElicitationBridge.has_pending_elicitation()` 与 `_call_tool_with_paused_budget()`，在工具执行触发 `elicitation` 挂起等待 `ask` 审批期间暂停消耗 `request_timeout_seconds` 预算，避免人类思考耗时导致 MCP 工具调用误超时。
+- [x] **Worktree `/rewind` 副作用账本、分叉谱系树状呈现与多文件快照预捕获补全。**
+  - `[x]` 贯通 [`WorktreeMergeResult.created_files`](file:///home/hunter/Workspace/voidcode/src/voidcode/capabilities/worktrees.py)、`subagents` 隔离 worktree 的 `inspect_fork_effects`/`settle_fork_effects`（Fork 提交后自动清理非冲突 worktree、保留并报告冲突）与 `workspace_merge` 副作用边界。
+  - `[x]` 贯通 `session_fork_origins` -> `transport/rpc.py`、`CoreLocalClient`、`cli.py sessions` 与 TUI `/session` 分叉树；补全 `snapshots/models.py` 对 `file://` URI、`lsp_apply` 与 `ast_grep_replace` (`targets`) 的写前快照捕获；同步修正 [`README.md`](file:///home/hunter/Workspace/voidcode/README.md) 过时的 `"never rewind"` 描述。
+- [ ] **大模块拆分、集成测试提速与外部副作用细分治理（Roadmap Directions 3 & 4）。**
+  - `[ ]` 拆分接近 900+ 行模块：`tui/view_renderers.py`（941）、`cli.py`（895）、`sdk/_client_models.py`（894）、`tui/event_pump.py`（892）、`core/engine/_lifecycle.py`（889）、`plugins/workflows/nodes.py`（875）、`sdk/services/protocols.py`（858）、`core/engine/run_coordinator.py`（847）。
+  - `[ ]` 优化 CLI 子进程集成测试执行耗时（如 `tests/integration/test_core_transport.py`），进一步压缩 `mise run check` 总时长。
+  - `[ ]` 细化 `ToolEffect.NETWORK` 只读外网查询（如只读检索/抓取）与不可逆外部变更（`execute`/远端写入/`workspace_merge`）分类语义及策略提示。

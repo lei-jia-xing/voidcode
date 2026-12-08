@@ -137,7 +137,16 @@ from .observed_effects import (
     ObservedDenial,
     ObservedEffects,
 )
-from .plugin import ForkChildContext, Plugin, PluginQuery, PluginQueryCaller, SessionForkContext, StateSchema, StateScope
+from .plugin import (
+    ForkChildContext,
+    ForkPrunedChildContext,
+    Plugin,
+    PluginQuery,
+    PluginQueryCaller,
+    SessionForkContext,
+    StateSchema,
+    StateScope,
+)
 from .provider import (
     ImageAttachment,
     ModelContextLimits,
@@ -553,6 +562,7 @@ __all__ = [
     "RewindReceipt",
     "RewindStateAction",
     "ForkChildContext",
+    "ForkPrunedChildContext",
     "ForkedChildReceipt",
     "IrreversibleEffectSummary",
     "SessionForkContext",

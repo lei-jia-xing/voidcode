@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from voidcode.capabilities.agent_queries import AgentDefinition
 from voidcode.capabilities.worktrees import (
@@ -16,6 +16,7 @@ from voidcode.capabilities.worktrees import (
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.tools import Change
 
 
 def _create_isolated_worktree(
@@ -118,3 +119,25 @@ def _worktree_lines(wt: Mapping[str, object] | None) -> tuple[str, ...]:
     if status == "active":
         return (f"worktree: active at {wt_path} (branch {branch})",)
     return ()
+
+
+def _worktree_changes(summaries: Sequence[Mapping[str, object] | None]) -> tuple[Change, ...]:
+    """Convert cleanly merged isolated worktree summaries into SDK ``Change`` entries."""
+    by_path: dict[str, Change] = {}
+    for summary in summaries:
+        if not isinstance(summary, Mapping) or summary.get("status") != "merged":
+            continue
+        raw_merged = summary.get("merged_files")
+        if not isinstance(raw_merged, (list, tuple)):
+            continue
+        raw_created = summary.get("created_files")
+        created = {str(item) for item in raw_created} if isinstance(raw_created, (list, tuple)) else set()
+        for raw_path in raw_merged:
+            rel_path = str(raw_path)
+            if not rel_path:
+                continue
+            op = "create" if rel_path in created else "update"
+            existing = by_path.get(rel_path)
+            if existing is None or existing.operation != "create":
+                by_path[rel_path] = Change(path=rel_path, operation=op)
+    return tuple(by_path.values())

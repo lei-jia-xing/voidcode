@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 from pydantic import BaseModel, ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -63,19 +63,45 @@ class RpcMethod:
     invoke: Callable[[Core, Any], object]
 
 
+class _Unset:
+    pass
+
+
+_UNSET: Final[_Unset] = _Unset()
+
+
 def _project_session(
     core: Core,
     record: SessionRecord,
     *,
     meta: tuple[str | None, int | None, int | None] | None = None,
+    fork_origin: tuple[str, int] | None | _Unset = _UNSET,
 ) -> dict[str, object]:
     summary, created_at, updated_at = core.store.session_meta(record.session_id) if meta is None else meta
-    return session_payload(record, summary=summary, created_at=created_at, updated_at=updated_at)
+    resolved_origin = core.store.session_fork_origin(record.session_id) if isinstance(fork_origin, _Unset) else fork_origin
+    return session_payload(
+        record,
+        summary=summary,
+        created_at=created_at,
+        updated_at=updated_at,
+        forked_from_session_id=None if resolved_origin is None else resolved_origin[0],
+        forked_through_sequence=None if resolved_origin is None else resolved_origin[1],
+    )
 
 
 def _project_sessions(core: Core, records: tuple[SessionRecord, ...]) -> list[dict[str, object]]:
-    metas = core.store.session_metas([record.session_id for record in records])
-    return [_project_session(core, record, meta=metas.get(record.session_id, (None, None, None))) for record in records]
+    session_ids = [record.session_id for record in records]
+    metas = core.store.session_metas(session_ids)
+    origins = core.store.session_fork_origins(session_ids)
+    return [
+        _project_session(
+            core,
+            record,
+            meta=metas.get(record.session_id, (None, None, None)),
+            fork_origin=origins.get(record.session_id),
+        )
+        for record in records
+    ]
 
 
 METHODS: dict[str, RpcMethod] = {

@@ -507,11 +507,19 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
                 rpc_plan = rpc.rewind_plan(sid, before_sequence=points[1].sequence)
                 assert rpc_plan.through_sequence == plan.through_sequence
                 assert rpc_plan.rewound_user_sequence == points[1].sequence
+                rpc_fork = rpc.rewind(sid, before_sequence=points[1].sequence, new_session_id="rpc-forked-1")
+                assert rpc_fork.session.forked_from_session_id == sid
+                assert rpc_fork.session.forked_through_sequence == points[1].through_sequence
+                rpc_rows = {row.session_id: row for row in rpc.list_sessions()}
+                assert rpc_rows[sid].forked_from_session_id is None
+                assert rpc_rows["rpc-forked-1"].forked_from_session_id == sid
+                assert rpc_rows["rpc-forked-1"].forked_through_sequence == points[1].through_sequence
+                assert rpc.get_session("rpc-forked-1").forked_from_session_id == sid
         finally:
             srv.should_exit = True
             thread.join(timeout=10.0)
 
-        # CLI --plan prints JSON matching rewind_plan
+        # CLI --plan prints JSON matching rewind_plan and sessions includes derived lineage
         capsys.readouterr()
         assert (
             cli_main(
@@ -532,3 +540,135 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
         cli_payload = json.loads(capsys.readouterr().out)
         assert cli_payload["through_sequence"] == points[1].through_sequence
         assert cli_payload["session_id"] == sid
+
+        capsys.readouterr()
+        assert cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "sessions"]) == 0
+        sessions_payload = json.loads(capsys.readouterr().out)["sessions"]
+        by_sid = {item["session_id"]: item for item in sessions_payload}
+        assert "forked_from_session_id" not in by_sid[sid]
+        assert by_sid["rpc-forked-1"]["forked_from_session_id"] == sid
+        assert by_sid["rpc-forked-1"]["forked_through_sequence"] == points[1].through_sequence
+
+
+def test_plugin_inspect_and_settle_fork_effects_lifecycle_and_contracts(tmp_path: Path) -> None:
+    """Core invokes inspect_fork_effects read-only, settle_fork_effects post-commit, and validates contracts."""
+    from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
+    from voidcode.core.engine import Core
+    from voidcode.core.plugins import PluginRuntime
+    from voidcode.core.plugins._contracts import PluginSource
+
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+    state_dir = (tmp_path / "state").resolve()
+    db_path = state_dir / "voidcode.db"
+    log_path = tmp_path / "hook_calls.jsonl"
+
+    hook_pkg = tmp_path / "hook_plugin"
+    hook_pkg.mkdir()
+    (hook_pkg / "__init__.py").write_text(
+        f"""
+from __future__ import annotations
+import json
+import sqlite3
+from pathlib import Path
+from voidcode.sdk.client import IrreversibleEffectSummary
+from voidcode.sdk.plugin import Plugin, SessionForkContext
+
+LOG_PATH = Path({str(log_path)!r})
+DB_PATH = Path({str(db_path)!r})
+
+def _append(entry: dict[str, object]) -> None:
+    with LOG_PATH.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\\n")
+
+def _fork_committed(target_sid: str) -> bool:
+    if not DB_PATH.exists():
+        return False
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (target_sid,)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+def _inspect(ctx: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
+    _append({{"kind": "inspect", "target": ctx.target_session_id, "ws": str(ctx.workspace), "committed": _fork_committed(ctx.target_session_id)}})
+    return (IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("preserved_resource",), count=1),)
+
+def _settle(ctx: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
+    _append({{"kind": "settle", "target": ctx.target_session_id, "ws": str(ctx.workspace), "committed": _fork_committed(ctx.target_session_id)}})
+    return (
+        IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("preserved_resource",), count=1),
+        IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("post_commit_note",), count=1),
+    )
+
+def create_plugin(_config=None):
+    return Plugin(inspect_fork_effects=_inspect, settle_fork_effects=_settle)
+""",
+        encoding="utf-8",
+    )
+
+    core = Core(
+        workspace=workspace,
+        state_dir=state_dir,
+        config=ExecutionConfig(policy=ExecutionPolicy()),
+        plugins=(PluginSource(root=hook_pkg, plugin_id="fork-hooks-fixture", config={}),),
+        revision_id="rev-hooks",
+        revision_payload={},
+        auto_drain=False,
+    )
+    try:
+        s = core.create_session("hook-src")
+        core.store.commit_staged(
+            s.session_id,
+            expected_sequence=0,
+            run_id="r1",
+            revision_id=s.active_revision_id,
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
+            status=SessionStatus.COMPLETED,
+        )
+        plan = core.rewind_plan(s.session_id, before_sequence=1)
+        assert any(eff.effects == ("preserved_resource",) and eff.count == 1 for eff in plan.effects.irreversible_effects)
+
+        receipt = core.rewind_session(s.session_id, before_sequence=1, new_session_id="hook-dst")
+        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+        assert [rec["kind"] for rec in records] == ["inspect", "inspect", "settle"]
+        assert records[0]["committed"] is False
+        assert records[-1]["kind"] == "settle"
+        assert records[-1]["target"] == "hook-dst"
+        assert records[-1]["ws"] == str(workspace)
+        assert records[-1]["committed"] is True  # settle_fork_effects runs AFTER fork_session_tree commits!
+        assert receipt.effects is not None
+        effects_map = {(e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects}
+        assert effects_map[("fixture.res", ("preserved_resource",))] == 1
+        assert effects_map[("fixture.res", ("post_commit_note",))] == 1
+    finally:
+        core.close()
+
+    # Contract validation: wrong arity or invalid return item fails visibly.
+    bad_arity_pkg = tmp_path / "bad_arity_pkg"
+    bad_arity_pkg.mkdir()
+    (bad_arity_pkg / "__init__.py").write_text(
+        "from voidcode.sdk.plugin import Plugin\ndef create_plugin(_config=None):\n    return Plugin(inspect_fork_effects=lambda: ())\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="arity"):
+        PluginRuntime(
+            (PluginSource(root=bad_arity_pkg, plugin_id="bad-arity", config={}),),
+            workspace=workspace,
+            revision_id="rev-bad-arity",
+        )
+
+    bad_return_pkg = tmp_path / "bad_return_pkg"
+    bad_return_pkg.mkdir()
+    (bad_return_pkg / "__init__.py").write_text(
+        "from voidcode.sdk.plugin import Plugin\ndef create_plugin(_config=None):\n    return Plugin(inspect_fork_effects=lambda _ctx: ['bogus'])\n",
+        encoding="utf-8",
+    )
+    with PluginRuntime(
+        (PluginSource(root=bad_return_pkg, plugin_id="bad-return", config={}),),
+        workspace=workspace,
+        revision_id="rev-bad-ret",
+    ) as bad_rt:
+        with pytest.raises(RuntimeError, match="invalid summary item"):
+            bad_rt.inspect_fork_effects(SessionForkContext("a", "b", 0))

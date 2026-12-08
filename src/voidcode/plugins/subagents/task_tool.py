@@ -45,6 +45,7 @@ from .worktrees import (
     _cleanup_failed_worktree,
     _create_isolated_worktree,
     _settle_child_worktree,
+    _worktree_changes,
     _worktree_lines,
 )
 
@@ -343,6 +344,7 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 )
             ),
             body=body,
+            changes=_worktree_changes((wt_summary,)),
         )
 
     def _spawn_incomplete(
@@ -593,4 +595,5 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 )
             ),
             body=body,
+            changes=_worktree_changes((wt_summary,)),
         )

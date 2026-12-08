@@ -423,3 +423,182 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
         )
         assert disabled_rc == 1
         assert "snapshots.restore" in capsys.readouterr().out
+
+
+def test_snapshots_captures_and_restores_lsp_apply_and_ast_grep_targets(tmp_path: Path) -> None:
+    """Snapshots pre-image capture handles lsp_apply file:// WorkspaceEdits and ast_grep_replace targets."""
+    workspace = (tmp_path / "workspace").resolve()
+    workspace.mkdir()
+    state_dir = tmp_path / "state"
+
+    old_mod = workspace / "old_mod.py"
+    old_mod.write_text("value = 1\n", encoding="utf-8")
+    caller = workspace / "caller.py"
+    caller.write_text("from old_mod import value\n", encoding="utf-8")
+    created_file = workspace / "created_by_lsp.py"
+
+    def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        blob = json.dumps(payload.get("messages", []))
+        if "lsp-call-1" not in blob:
+            caller_sha = hashlib.sha256(b"from old_mod import value\n").hexdigest()
+            return _turn(
+                _call(
+                    "lsp-call-1",
+                    "lsp_apply",
+                    {
+                        "workspace_edit": {
+                            "changes": {
+                                caller.resolve().as_uri(): [
+                                    {
+                                        "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 12}},
+                                        "newText": "new_mod",
+                                    }
+                                ]
+                            },
+                        },
+                        "expected_hashes": {"caller.py": caller_sha},
+                    },
+                )
+            )
+        if "lsp-call-2" not in blob:
+            old_sha = hashlib.sha256(b"value = 1\n").hexdigest()
+            return _turn(
+                _call(
+                    "lsp-call-2",
+                    "lsp_apply",
+                    {
+                        "workspace_edit": {
+                            "documentChanges": [
+                                {"kind": "rename", "oldUri": old_mod.resolve().as_uri(), "newUri": (workspace / "new_mod.py").resolve().as_uri()},
+                                {"kind": "create", "uri": created_file.resolve().as_uri()},
+                            ],
+                        },
+                        "expected_hashes": {"old_mod.py": old_sha},
+                    },
+                )
+            )
+        return _turn(text="applied")
+
+    with loopback_server([]) as server:
+        server.before_reply = handler
+        _write_config(workspace, server.server_port, enabled_plugins={"providers", "files", "lsp", "snapshots"})
+        core = register_core(open_core(workspace, state_dir=state_dir))
+        sid = core.create_session().session_id
+        res = core.run("refactor via lsp_apply", session_id=sid)
+        assert res.status == "completed", res.error
+        assert not old_mod.exists()
+        assert (workspace / "new_mod.py").read_text(encoding="utf-8") == "value = 1\n"
+        assert caller.read_text(encoding="utf-8") == "from new_mod import value\n"
+        assert created_file.exists()
+
+        rev = core.command_catalog().revision_id
+        prev = core.invoke_command(sid, "snapshots.preview", {"through_sequence": 0}, expected_revision=rev)
+        assert prev.status == "ok" and prev.data is not None
+        assert prev.data["uncaptured_count"] == 0, prev.data
+        assert prev.data["restorable_count"] == 4
+        assert prev.data["actionable_count"] == 4
+
+        restored = _confirm_restore(core, sid, {"through_sequence": 0}, expected_revision=rev)
+        assert restored.status == "ok" and restored.data is not None
+        assert restored.data["uncaptured"] == ()
+        assert old_mod.read_text(encoding="utf-8") == "value = 1\n"
+        assert caller.read_text(encoding="utf-8") == "from old_mod import value\n"
+        assert not (workspace / "new_mod.py").exists()
+        assert not created_file.exists()
+
+    # Verify ast_grep_replace-shaped `targets` multi-file arguments are also pre-captured via Core pre_tool -> snapshots.restore.
+    ws_ast = (tmp_path / "ws_ast").resolve()
+    ws_ast.mkdir()
+    state_ast = tmp_path / "ast_state"
+    ast_a = ws_ast / "ast_a.py"
+    ast_b = ws_ast / "ast_b.py"
+    ast_a.write_text("foo(1)\n", encoding="utf-8")
+    ast_b.write_text("foo(2)\n", encoding="utf-8")
+
+    ast_stub_pkg = tmp_path / "ast_stub_pkg"
+    ast_stub_pkg.mkdir()
+    (ast_stub_pkg / "__init__.py").write_text(
+        """
+from __future__ import annotations
+from typing import Any
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.tools import Change, Tool, ToolCall, ToolDefinition, ToolEffect, ToolResult, ToolSuccess
+
+class _AstStubTool(Tool):
+    definition = ToolDefinition(
+        name="ast_grep_replace",
+        description="stub multi-file ast replace",
+        input_schema={"type": "object"},
+        effects=frozenset({ToolEffect.WRITE}),
+    )
+
+    def invoke(self, call: ToolCall, *, context: Any, services: Any) -> ToolResult:
+        _ = services
+        root = context.require_workspace()
+        (root / "ast_a.py").write_text("bar(1)\\n", encoding="utf-8")
+        (root / "ast_b.py").write_text("bar(2)\\n", encoding="utf-8")
+        return ToolSuccess(
+            call.tool_name,
+            changes=(Change("ast_a.py", "update"), Change("ast_b.py", "update")),
+        )
+
+def create_plugin(_config=None):
+    return Plugin(tools=(_AstStubTool(),))
+""",
+        encoding="utf-8",
+    )
+
+    def ast_handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        blob = json.dumps(payload.get("messages", []))
+        if "ast-call-1" not in blob:
+            return _turn(
+                _call(
+                    "ast-call-1",
+                    "ast_grep_replace",
+                    {
+                        "pattern": "foo($X)",
+                        "rewrite": "bar($X)",
+                        "apply": True,
+                        "targets": [
+                            {"path": "ast_a.py", "expectedHash": hashlib.sha256(b"foo(1)\n").hexdigest()},
+                            {"path": "ast_b.py", "expectedHash": hashlib.sha256(b"foo(2)\n").hexdigest()},
+                        ],
+                    },
+                )
+            )
+        return _turn(text="replaced targets")
+
+    with loopback_server([]) as ast_server:
+        ast_server.before_reply = ast_handler
+        ast_cfg = {
+            "schema_version": 1,
+            "model": {"model": "endpoint/test-model"},
+            "policy": {"approval_mode": "yolo", "read_only": False},
+            "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{ast_server.server_port}/v1"}},
+            "plugins": {
+                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                "providers": {"enabled": True},
+                "snapshots": {"enabled": True},
+                "ast-stub": {"path": str(ast_stub_pkg), "enabled": True},
+            },
+        }
+        (ws_ast / "voidcode.toml").write_text(dumps_toml(ast_cfg), encoding="utf-8")
+        ast_core = register_core(open_core(ws_ast, state_dir=state_ast))
+        s_ast = ast_core.create_session().session_id
+        ast_res = ast_core.run("replace two targets", session_id=s_ast)
+        assert ast_res.status == "completed", ast_res.error
+        assert ast_a.read_text(encoding="utf-8") == "bar(1)\n"
+        assert ast_b.read_text(encoding="utf-8") == "bar(2)\n"
+
+        rev_ast = ast_core.command_catalog().revision_id
+        prev_ast = ast_core.invoke_command(s_ast, "snapshots.preview", {"through_sequence": 0}, expected_revision=rev_ast)
+        assert prev_ast.status == "ok" and prev_ast.data is not None
+        assert prev_ast.data["uncaptured_count"] == 0
+        assert prev_ast.data["restorable_count"] == 2
+
+        restored_ast = _confirm_restore(ast_core, s_ast, {"through_sequence": 0}, expected_revision=rev_ast)
+        assert restored_ast.status == "ok" and restored_ast.data is not None
+        assert set(restored_ast.data["restored"]) == {"ast_a.py", "ast_b.py"}
+        assert restored_ast.data["uncaptured"] == ()
+        assert ast_a.read_text(encoding="utf-8") == "foo(1)\n"
+        assert ast_b.read_text(encoding="utf-8") == "foo(2)\n"

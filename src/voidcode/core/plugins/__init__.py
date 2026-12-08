@@ -176,6 +176,8 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._foreground_compositions = {}
         self._state_deactivators = {}
         self._state_forkers = {}
+        self._fork_inspectors = {}
+        self._fork_settlers = {}
         self._queries = {}
         self._resource_readers = {}
 

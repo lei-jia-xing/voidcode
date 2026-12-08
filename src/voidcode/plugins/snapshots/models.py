@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -27,9 +29,25 @@ _PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "source",
         "destination",
         "target",
+        "uri",
+        "oldUri",
+        "newUri",
     }
 )
-_NESTED_COLLECTION_KEYS: frozenset[str] = frozenset({"edits", "files", "changes", "paths"})
+_NESTED_COLLECTION_KEYS: frozenset[str] = frozenset(
+    {
+        "edits",
+        "files",
+        "changes",
+        "paths",
+        "targets",
+        "workspace_edit",
+        "documentChanges",
+        "textDocument",
+        "expected_hashes",
+    }
+)
+_MAP_KEY_PATH_KEYS: frozenset[str] = frozenset({"changes", "expected_hashes"})
 
 SnapshotOperation = Literal["create", "update", "delete", "move"]
 PlanStatus = Literal["restore", "delete", "clean", "conflict", "uncaptured"]
@@ -158,12 +176,25 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _decode_file_uri(trimmed: str) -> str | None:
+    parsed = urlsplit(trimmed)
+    if parsed.scheme.lower() != "file":
+        return trimmed
+    if parsed.netloc not in {"", "localhost"}:
+        return None
+    decoded = url2pathname(parsed.path)
+    return decoded or None
+
+
 def normalize_workspace_relative(raw_path: str, workspace_root: Path) -> tuple[Path, str] | None:
     """Resolve ``raw_path`` inside ``workspace_root`` while rejecting escapes and ``.git``."""
     trimmed = raw_path.strip()
     if not trimmed or "\0" in trimmed:
         return None
-    requested = Path(trimmed)
+    decoded = _decode_file_uri(trimmed)
+    if decoded is None or "\0" in decoded:
+        return None
+    requested = Path(decoded)
     unresolved = requested if requested.is_absolute() else workspace_root / requested
     # Check both unresolved relative position and symlink-resolved location.
     try:
@@ -190,25 +221,39 @@ def normalize_workspace_relative(raw_path: str, workspace_root: Path) -> tuple[P
 def extract_candidate_paths(arguments: Mapping[str, object], workspace_root: Path) -> tuple[tuple[Path, str], ...]:
     """Extract unique workspace-confined paths named by tool arguments."""
     seen: dict[str, Path] = {}
+    max_depth = 5
+    max_paths = 128
+
+    def _record_raw(raw: object) -> None:
+        if not isinstance(raw, str) or len(seen) >= max_paths:
+            return
+        resolved = normalize_workspace_relative(raw, workspace_root)
+        if resolved is not None and resolved[1] not in seen:
+            seen[resolved[1]] = resolved[0]
 
     def _collect(node: object, depth: int) -> None:
-        if depth > 3 or len(seen) >= 64:
+        if depth > max_depth or len(seen) >= max_paths:
             return
         if isinstance(node, Mapping):
             for key, value in node.items():
+                if len(seen) >= max_paths:
+                    return
                 key_s = str(key)
-                if key_s in _PATH_FIELD_KEYS and isinstance(value, str):
-                    resolved = normalize_workspace_relative(value, workspace_root)
-                    if resolved is not None and resolved[1] not in seen:
-                        seen[resolved[1]] = resolved[0]
+                if key_s in _PATH_FIELD_KEYS:
+                    _record_raw(value)
                 elif key_s in _NESTED_COLLECTION_KEYS:
+                    if key_s in _MAP_KEY_PATH_KEYS and isinstance(value, Mapping):
+                        for raw_path_key in value:
+                            if len(seen) >= max_paths:
+                                return
+                            _record_raw(raw_path_key)
                     _collect(value, depth + 1)
         elif isinstance(node, (list, tuple)):
-            for item in node[:64]:
+            for item in node[:max_paths]:
+                if len(seen) >= max_paths:
+                    return
                 if isinstance(item, str):
-                    resolved = normalize_workspace_relative(item, workspace_root)
-                    if resolved is not None and resolved[1] not in seen:
-                        seen[resolved[1]] = resolved[0]
+                    _record_raw(item)
                 elif isinstance(item, Mapping):
                     _collect(item, depth + 1)
 

@@ -82,6 +82,8 @@ def session_payload(
     summary: str | None = None,
     created_at: int | None = None,
     updated_at: int | None = None,
+    forked_from_session_id: str | None = None,
+    forked_through_sequence: int | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "session_id": record.session_id,
@@ -98,6 +100,10 @@ def session_payload(
         payload["created_at"] = created_at
     if updated_at is not None:
         payload["updated_at"] = updated_at
+    if forked_from_session_id is not None:
+        payload["forked_from_session_id"] = forked_from_session_id
+    if forked_through_sequence is not None:
+        payload["forked_through_sequence"] = forked_through_sequence
     return payload
 
 

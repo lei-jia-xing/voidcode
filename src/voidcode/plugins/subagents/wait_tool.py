@@ -26,7 +26,7 @@ from .child import _parent_stopped, emit_progress_note
 from .output import _resource_caller
 from .rendering import _header, _pending_entries, _pending_text, _render_outcomes
 from .state import _store
-from .worktrees import _settle_child_worktree, _worktree_lines
+from .worktrees import _settle_child_worktree, _worktree_changes, _worktree_lines
 
 _WAIT_PROCESS_DEFAULT_TIMEOUT = 30.0
 _WAIT_PROCESS_POLL_SECONDS = 0.05
@@ -285,4 +285,5 @@ class WaitTool(PydanticTool[WaitArgsModel]):
             self.definition.name,
             TextOutput(text),
             body=WaitBody(children=children, pending=pending, worktrees=tuple(extra_worktrees), processes=process_rows),
+            changes=_worktree_changes([*worktrees.values(), *extra_worktrees]),
         )

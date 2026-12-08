@@ -795,16 +795,21 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         return 0
     if args.command == "sessions":
         records = core.sessions(limit=args.limit)
-        metas = core.store.session_metas([record.session_id for record in records])
+        session_ids = [record.session_id for record in records]
+        metas = core.store.session_metas(session_ids)
+        origins = core.store.session_fork_origins(session_ids)
         payloads = [
             session_payload(
                 record,
                 summary=meta[0],
                 created_at=meta[1],
                 updated_at=meta[2],
+                forked_from_session_id=None if fork_origin is None else fork_origin[0],
+                forked_through_sequence=None if fork_origin is None else fork_origin[1],
             )
             for record in records
             for meta in (metas.get(record.session_id, (None, None, None)),)
+            for fork_origin in (origins.get(record.session_id),)
         ]
         print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
         return 0

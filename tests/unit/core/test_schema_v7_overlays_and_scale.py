@@ -660,3 +660,97 @@ def test_usage_projector_rejects_corrupted_turn_usage_and_preserves_unknowns(tmp
         )
         with pytest.raises(ValueError, match="unexpected model usage field"):
             UsageProjector(store).report(store.session("u1"))
+
+
+def test_session_fork_origins_batch_projection_and_client_lineage(tmp_path: Path) -> None:
+    """Verify chunked SQL ``session_fork_origins`` and client ``SessionRow`` fork metadata."""
+    from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
+    from voidcode.core.engine import Core
+    from voidcode.tui.local_client import CoreLocalClient
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with SqliteStore(tmp_path / "lineage.db") as store:
+        rev = store.put_revision({"lineage": True})
+        store.record_workspace_revision(str(workspace), rev)
+
+        total_forks = 520
+        root_ids: list[str] = []
+        fork_ids: list[str] = []
+        expected_origins: dict[str, tuple[str, int]] = {}
+        for idx in range(total_forks):
+            src_id = f"src-{idx:04d}"
+            dst_id = f"dst-{idx:04d}"
+            root_ids.append(src_id)
+            fork_ids.append(dst_id)
+            store.create_session(src_id, str(workspace), rev)
+            store.commit_staged(
+                src_id,
+                expected_sequence=0,
+                run_id=f"r-{idx}",
+                revision_id=rev,
+                events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": f"hi {idx}"}),),
+                status=SessionStatus.COMPLETED,
+            )
+            store.fork_session_tree(
+                source_session_id=src_id,
+                new_session_id=dst_id,
+                workspace=str(workspace),
+                revision_id=rev,
+                through_sequence=1,
+                rewound_user_sequence=1,
+                turn_count=1,
+                expected_last_event_sequence=1,
+                root_prepared_states=(),
+                children=(),
+            )
+            expected_origins[dst_id] = (src_id, 1)
+
+        assert store.session_fork_origins(()) == {}
+        queries: list[str] = []
+        store._connection.set_trace_callback(queries.append)
+        try:
+            origins = store.session_fork_origins([*root_ids, *fork_ids])
+        finally:
+            store._connection.set_trace_callback(None)
+
+        # 1040 unique IDs chunked by 500 -> ceil(1040/500) = 3 SQL statements; roots omitted cleanly.
+        assert len(queries) == 3
+        assert origins == expected_origins
+        assert store.session_fork_origin("src-0000") is None
+        assert store.session_fork_origin("dst-0000") == ("src-0000", 1)
+
+    core = Core(
+        workspace=workspace,
+        state_dir=tmp_path / "core_state",
+        config=ExecutionConfig(policy=ExecutionPolicy()),
+        plugins=(),
+        revision_id="rev-lineage",
+        revision_payload={},
+        auto_drain=False,
+    )
+    try:
+        src = core.create_session("tree-root")
+        core.store.commit_staged(
+            src.session_id,
+            expected_sequence=0,
+            run_id="r-tree",
+            revision_id=src.active_revision_id,
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn one"}),),
+            status=SessionStatus.COMPLETED,
+        )
+        receipt = core.rewind_session(src.session_id, before_sequence=1, new_session_id="tree-fork")
+        assert receipt.session.forked_from_session_id == src.session_id
+        assert receipt.session.forked_through_sequence == 0
+
+        client = CoreLocalClient(core, workspace=workspace)
+        by_id = {row.session_id: row for row in client.list_sessions(limit=20)}
+        assert by_id["tree-root"].forked_from_session_id is None
+        assert by_id["tree-root"].forked_through_sequence is None
+        assert by_id["tree-fork"].forked_from_session_id == "tree-root"
+        assert by_id["tree-fork"].forked_through_sequence == 0
+        single = client.get_session("tree-fork")
+        assert single.forked_from_session_id == "tree-root"
+        assert single.forked_through_sequence == 0
+    finally:
+        core.close()

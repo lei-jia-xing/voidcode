@@ -70,6 +70,48 @@ class _SessionQueriesMixin(_ConnectionStore):
         """Project summary (first user message), created_at, and updated_at for one session."""
         return self.session_metas((session_id,)).get(session_id, (None, None, None))
 
+    def session_fork_origins(self, session_ids: Sequence[str]) -> dict[str, tuple[str, int]]:
+        """Batch-project ``(source_session_id, through_sequence)`` for rewound sessions."""
+        ordered_unique = list(dict.fromkeys(session_ids))
+        if not ordered_unique:
+            return {}
+        results: dict[str, tuple[str, int]] = {}
+        with self._lock:
+            self._check_open()
+            for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
+                chunk = ordered_unique[start : start + _META_BATCH_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = self._connection.execute(
+                    f"""
+                    SELECT session_id, payload_json
+                    FROM session_events
+                    WHERE session_id IN ({placeholders})
+                      AND event_type = ?
+                    ORDER BY session_id ASC, sequence ASC
+                    """,
+                    (*chunk, EventType.SESSION_REWOUND),
+                ).fetchall()
+                for row in rows:
+                    sid, raw_payload = row
+                    sid_str = str(sid)
+                    if sid_str in results:
+                        continue
+                    try:
+                        payload = json.loads(raw_payload)
+                    except ValueError, OSError:
+                        continue
+                    if not isinstance(payload, Mapping):
+                        continue
+                    source_id = payload.get("source_session_id")
+                    through_seq = payload.get("through_sequence")
+                    if isinstance(source_id, str) and source_id and type(through_seq) is int and through_seq >= 0:
+                        results[sid_str] = (source_id, through_seq)
+        return results
+
+    def session_fork_origin(self, session_id: str) -> tuple[str, int] | None:
+        """Project ``(source_session_id, through_sequence)`` for one rewound session, if forked."""
+        return self.session_fork_origins((session_id,)).get(session_id)
+
     def latest_stop_payload(self, session_id: str, run_id: str | None) -> Mapping[str, object] | None:
         """Return the exact latest committed interruption payload for one run."""
         event = self.latest_stop_event(session_id, run_id)
