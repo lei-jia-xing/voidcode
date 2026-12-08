@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.fixtures.core_factory import bundled_plugin_config
 from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.fake_services import FakeServices
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -41,7 +42,7 @@ def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
                         "base_url": f"http://127.0.0.1:{server.server_port}/v1",
                     }
                 },
-                "plugins": {"files": {"enabled": False}},
+                "plugins": bundled_plugin_config("providers"),
             }
         ),
         encoding="utf-8",

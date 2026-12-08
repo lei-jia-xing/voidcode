@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +30,39 @@ def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
         store.record_workspace_revision(str(workspace.resolve()), revision_id)
         store.create_session(session_id, str(workspace.resolve()), revision_id)
     return revision_id
+
+
+@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events")])
+def test_light_cli_commands_skip_runtime_imports(tmp_path: Path, command: tuple[str, ...]) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    revision_id = _show_fixture(workspace, state, "boundary-session")
+    source = Path(__file__).resolve().parents[3] / "src"
+    script = """\
+import runpy
+import sys
+
+sys.argv = ["voidcode", *sys.argv[1:]]
+try:
+    runpy.run_module("voidcode", run_name="__main__")
+except SystemExit as exit:
+    assert exit.code == 0, exit.code
+for module in ("voidcode.core.engine", "voidcode.sdk.client", "voidcode.sdk.ui", "pydantic", "jsonschema"):
+    assert module not in sys.modules, module
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, "--workspace", str(workspace), "--state-dir", str(state), *command],
+        cwd=source,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    if command == ("--help",):
+        assert "usage: voidcode" in result.stdout
+    else:
+        payload = json.loads(result.stdout)
+        assert payload["revision_id"] == revision_id
+        assert payload["events"] == []
 
 
 def test_show_accepts_root_options_after_the_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

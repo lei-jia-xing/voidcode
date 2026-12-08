@@ -9,7 +9,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -27,6 +27,7 @@ def _core(
     todo_enabled: bool,
     state_dir: Path | None = None,
     todo_config: Mapping[str, object] | None = None,
+    extra_plugins: tuple[str, ...] = (),
 ) -> Core:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -46,8 +47,7 @@ def _core(
             }
         },
         "plugins": {
-            # The bundled files plugin is not under test here.
-            "files": {"enabled": False},
+            **bundled_plugin_config("providers", *extra_plugins),
             "todo": todo_entry,
         },
     }
@@ -156,7 +156,7 @@ def test_todo_tool_call_writes_plan_context_and_survives_restart(tmp_path: Path)
 
 def test_todo_clear_cancels_only_todo_owner_queue(tmp_path: Path) -> None:
     with loopback_server([]) as server:
-        core = _core(tmp_path, server, todo_enabled=True)
+        core = _core(tmp_path, server, todo_enabled=True, extra_plugins=("goal",))
         try:
             core.auto_drain = False
             session_id = core.create_session().session_id

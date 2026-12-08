@@ -1,10 +1,7 @@
 """Shared SQLite storage vocabulary: constants, typed errors, records, and canonical JSON.
 
-This module is the bottom of the storage package: the file/schema constants, the typed
-storage errors, the closed-set enums, the frozen domain records, and the canonical JSON
-encoder. Row shapes/decoders live in `_rows`, connection/file lifecycle in `_database`,
-and `store.SqliteStore` composes the domain mixins and re-exports these names for the
-rest of the core, so callers keep importing from `storage.store`.
+Row decoders live in `_rows` and database identity and connection lifecycle live
+in `_database`. The `storage.store` facade re-exports the shared storage types.
 """
 
 from __future__ import annotations
@@ -21,16 +18,7 @@ from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
 from ...sdk.services import PluginBudget
 from ...sdk.services import StateConflict as StateConflictBase
-
-#: SQLite file-header identity of a voidcode database: b'VOID' plus the schema version.
-#: The store checks both PRAGMAs on its single connection before setting any write
-#: pragma; foreign or legacy files are refused without a single byte written.
-APPLICATION_ID = 0x564F4944
-SCHEMA_VERSION = 8
-
-#: SQLite filename owned by the store, under the injected state directory.
-#: The engine and the CLI rescue read share this instead of re-spelling it.
-DATABASE_FILENAME = "voidcode.db"
+from ._database import StorageError as StorageError
 
 #: Maximum canonical (UTF-8 bytes of `canonical_json`) payload for one committed
 #: session event. Storage/integrity guard: session events are append-only and read
@@ -62,10 +50,6 @@ MAX_WAKEUP_PAYLOAD_BYTES = 64 * 1024
 #: notices, so one unbounded tag bloats every read of the lineage. Labels are short human
 #: tags (suite max 23 bytes); 1 KiB is 44x headroom while refusing pathological rows.
 MAX_CHILD_LABEL_BYTES = 1024
-
-
-class StorageError(RuntimeError):
-    """Base error for core storage failures."""
 
 
 class StoredValueError(StorageError):
@@ -121,10 +105,6 @@ class ConfirmationStatus(StrEnum):
     ALLOWED = "allowed"
     DENIED = "denied"
     STALE = "stale"
-
-
-class ForeignDatabaseError(StorageError):
-    """Raised when an existing database is foreign, empty, legacy, or corrupt."""
 
 
 class StoreConflict(StorageError):

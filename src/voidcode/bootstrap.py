@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
+from ._paths import state_directory as state_directory
 from .config import (
     CONFIG_FILE_NAME,
     Config,
@@ -310,13 +311,6 @@ def restore_admission(
     if set(recorded) != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
-
-
-def state_directory(workspace: Path) -> Path:
-    identity = hashlib.sha256(os.fsencode(workspace.resolve(strict=True))).hexdigest()
-    raw_root = (os.environ.get("XDG_STATE_HOME") or (os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None) or "").strip()
-    root = Path(raw_root) if raw_root else Path.home() / ".local" / "state"
-    return root / "voidcode" / identity
 
 
 def _deactivation_unavailable(

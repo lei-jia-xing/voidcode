@@ -7,11 +7,13 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from . import __version__
-from .config import CONFIG_FILE_NAME, BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from .sdk.json_values import json_wire_object, own_json_object
+
+if TYPE_CHECKING:
+    from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
 
 _DEFAULT_WAIT_TIMEOUT = 300.0
 
@@ -318,6 +320,7 @@ def _tui_prefs(args: argparse.Namespace, *, workspace: Path) -> _TuiPrefs:
     the server owns its own. A missing file falls back to defaults, while a malformed or
     unreadable file fails visibly instead of silently dropping the user's preferences.
     """
+    from .config import CONFIG_FILE_NAME, load_config
     from .tui.chrome import resolve_chrome
     from .tui.themes import resolve_theme
 

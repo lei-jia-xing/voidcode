@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
+
+import voidcode.sdk as sdk
 
 
 def test_sdk_cannot_depend_on_implementation_layers() -> None:
     root = Path(__file__).resolve().parents[3] / "src" / "voidcode" / "sdk"
     assert root.is_dir(), f"SDK directory missing: {root}"
-    sources = tuple(root.rglob("*.py"))
+    sources = (*root.rglob("*.py"), *root.rglob("*.pyi"))
     assert sources, "SDK guard did not discover any source files"
     violations: list[str] = []
     for source in sources:
@@ -34,6 +38,43 @@ def test_sdk_cannot_depend_on_implementation_layers() -> None:
                 if top not in sys.stdlib_module_names and top not in {"pydantic", "jsonschema"}:
                     violations.append(f"{source.name}: prohibited SDK dependency {target}")
     assert not violations, "\n".join(violations)
+
+
+def test_sdk_exports_match_static_re_exports() -> None:
+    stub = Path(sdk.__file__).with_suffix(".pyi")
+    exports = {}
+    for statement in ast.parse(stub.read_text(encoding="utf-8")).body:
+        if isinstance(statement, ast.ImportFrom):
+            for alias in statement.names:
+                module = import_module(f".{statement.module or alias.name}", sdk.__name__)
+                exports[alias.asname] = module if statement.module is None else getattr(module, alias.name)
+
+    assert set(sdk.__all__) == exports.keys()
+    assert exports.keys() <= set(dir(sdk))
+    namespace: dict[str, object] = {}
+    exec("from voidcode.sdk import *", namespace)
+    assert all(namespace[name] is value for name, value in exports.items())
+
+
+def test_sdk_json_import_leaves_other_contracts_unloaded() -> None:
+    source = Path(__file__).resolve().parents[3] / "src"
+    script = """\
+import sys
+
+from voidcode import sdk
+
+assert "own_json_object" in dir(sdk)
+assert "voidcode.sdk.json_values" not in sys.modules
+from voidcode.sdk import own_json_object
+from voidcode.sdk.json_values import own_json_object as original
+
+assert own_json_object is original
+assert "voidcode.sdk.client" not in sys.modules
+assert "voidcode.sdk.ui" not in sys.modules
+assert "pydantic" not in sys.modules
+assert "jsonschema" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=source, capture_output=True, timeout=10, check=True)
 
 
 def test_semantic_consumers_use_public_facts_instead_of_private_event_parsers() -> None:

@@ -47,6 +47,7 @@
 - [x] **Split oversized SDK contract files & refine read-only vs mutating external effect taxonomy.**
   - `[x]` Split `sdk/_client_models.py` (894 -> 55 lines facade over `_client_common.py` / `_client_run_models.py` / `_client_rewind_models.py`) and `sdk/services/protocols.py` (858 -> 57 lines facade over `_state_protocols.py` / `_read_protocols.py` / `_exec_protocols.py`) with preserved public re-exports and SDK layer purity.
   - `[x]` Added `is_read_only_network_query` and `classify_external_tool_effects` in `sdk/tools.py` (exported from `sdk/__init__.py`) so `READ + NETWORK` queries (`network_read`) are distinguished from bare `network`, `write + network`, `execute`, and `workspace_merge` irreversible external side effects.
-- [ ] **Lazy SDK package re-exports & secondary size trimming (Roadmap Directions 2 & 5).**
-  - `[ ]` Convert `sdk/__init__.py` top-level re-exports to PEP 562 `__getattr__` lazy loading so light consumers (`voidcode --help`, `show`, `sessions`, storage bootstrap) avoid importing heavyweight UI/view/client modules (~490ms cold cost) while keeping `tests/unit/sdk/test_sdk_direction.py` and existing imports unchanged.
+- [x] **Lazy SDK package re-exports (Roadmap Direction 2).**
+  - PEP 562 `__getattr__` loads public symbols on demand. The type stub and runtime export table are checked together. `voidcode --help`, `show`, and the SQLite inspection path use the lightweight SDK JSON helpers.
+- [ ] **Secondary SDK module size trimming (Roadmap Direction 5).**
   - `[ ]` Optionally trim secondary 750–840-line SDK modules (`sdk/tools.py`, `sdk/ui.py`) into focused cohesive submodules as upcoming features touch them.

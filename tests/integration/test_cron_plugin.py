@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.fixtures.s5_plugin import PLUGIN_ID as S5_PLUGIN_ID
 from tests.fixtures.s5_plugin import WRITE_TOOL, write_s5_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -65,8 +65,7 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, extra_plugins: Mappin
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     plugins: dict[str, object] = {
-        # The bundled files plugin is not under test here and is rewritten by another P4 lane.
-        "files": {"enabled": False},
+        **bundled_plugin_config("providers"),
         "cron": {"path": str(_cron_source(tmp_path)), "enabled": True},
     }
     plugins.update(extra_plugins or {})

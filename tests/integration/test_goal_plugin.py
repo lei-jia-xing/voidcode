@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -45,6 +45,7 @@ def _core_with_loopback(tmp_path: Path, server: OpenAILoopbackServer, *, files_e
             }
         },
         "plugins": {
+            **bundled_plugin_config("providers"),
             "goal": {
                 "path": str(_GOAL_PLUGIN_ROOT),
             },

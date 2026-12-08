@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ...sdk.json_values import json_wire_object
-from ._values import APPLICATION_ID, SCHEMA_VERSION, ForeignDatabaseError, StorageError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -37,6 +36,20 @@ if TYPE_CHECKING:
         StagedWakeup,
         StagedWakeupCancel,
     )
+
+
+# SQLite file-header identity. Foreign and legacy databases are refused before writes.
+APPLICATION_ID = 0x564F4944  # b'VOID'
+SCHEMA_VERSION = 8
+DATABASE_FILENAME = "voidcode.db"
+
+
+class StorageError(RuntimeError):
+    """Base error for core storage failures."""
+
+
+class ForeignDatabaseError(StorageError):
+    """An existing database is foreign, empty, legacy, or corrupt."""
 
 
 def _load_schema_sql() -> str:

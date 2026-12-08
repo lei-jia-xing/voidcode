@@ -13,7 +13,7 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import register_core
+from tests.fixtures.core_factory import bundled_plugin_config, register_core
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
@@ -33,7 +33,7 @@ def _write_config(tmp_path: Path) -> tuple[Path, Path]:
         "schema_version": 1,
         "policy": {"approval_mode": "ask", "read_only": False},
         "plugins": {
-            "files": {"enabled": False},
+            **bundled_plugin_config(),
             "user_shell": {"path": str(_SHELL_PLUGIN_ROOT)},
         },
     }

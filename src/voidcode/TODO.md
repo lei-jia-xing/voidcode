@@ -129,7 +129,9 @@
   - `[x]` 打通 [`_resolve_keyed_child`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_spawn.py) / [`cancel_descendant_subtree`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/delegation/_cancellation.py) / [`ChildServices._owned_child_record`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/services/_children.py) 与 `session_child_bindings` 解析；在 [`build_causal_rewind_plan`](file:///home/hunter/Workspace/voidcode/src/voidcode/core/engine/_rewind_plan.py) 引入 `max_child_cuts`，防止 `cancel_active=True` 的临时终止事件污染存活分叉子会话。
   - `[x]` 完善 [`prepare_workflows_fork`](file:///home/hunter/Workspace/voidcode/src/voidcode/plugins/workflows/lifecycle.py) 对 `forked_children` / `pruned_children` 的节点绑定收敛，并补齐 [`test_workflows_plugin.py`](file:///home/hunter/Workspace/voidcode/tests/integration/test_workflows_plugin.py) `cancel_active=True` `/rewind` 后不重复 spawn 并继续完成 `workflow.resume` 的端到端集成测试。
 - [ ] **方向 2：CLI 冷启动提速（`sdk.__init__` 惰性导出）与剩余集成测试插件集瘦身（详情见 [SDK](sdk/TODO.md)、[插件](plugins/TODO.md) TODO）。**
-  - `[ ]` 通过 PEP 562 `__getattr__` 重构 `sdk/__init__.py` 惰性重导出、推迟 CLI 轻量只读命令（`--help`/`show`/`sessions`）对 `core.engine` 与全量 SDK 的预导入，并收窄剩余 24 个集成测试默认全量 23 插件冷启动范围。
+  - `[x]` SDK 使用 PEP 562 惰性导出公开符号。CLI 的 `--help` 和 `show` 直接走轻量解析与存储读取路径。
+  - `[x]` 收窄共享 loopback 测试配置及首批插件集成测试的内置插件范围。
+  - `[ ]` 评估 `sessions` 直接读取持久化会话列表的方案，明确与 Core 启动恢复的关系，并继续收窄其余集成测试的插件范围。
 - [ ] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
   - `[ ]` 在不破坏活跃会话事件流 append-only 不变式的前提下，补齐已归档/无引用分叉会话树清理、磁盘占用统计与 `artifacts/` / `process-spool/` 安全 GC 能力及 CLI/RPC/TUI 入口。
 - [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**

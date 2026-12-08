@@ -12,10 +12,8 @@ import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
-
-from pydantic import ValidationError
 
 from ._cli_commands import (  # noqa: F401
     _dispatch,
@@ -34,11 +32,19 @@ from ._cli_parser import (  # noqa: F401
     _TuiPrefs,
     build_cli_parser,
 )
-from .bootstrap import adopt_generation, open_core, state_directory
-from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName  # noqa: F401
+from ._paths import state_directory
 from .log_config import configure_logging, reset_logging
-from .sdk.arguments import validation_error_message
-from .sdk.client import ResumeRequest
+
+if TYPE_CHECKING:
+    from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
+    from .core.engine import Core
+
+
+def open_core(workspace: Path, *, state_dir: Path | None = None) -> Core:
+    """Keep core startup behind the CLI dispatch boundary."""
+    from .bootstrap import open_core as bootstrap_core
+
+    return bootstrap_core(workspace, state_dir=state_dir)
 
 
 def _embedded_tui(
@@ -102,6 +108,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "answer-ask":
             args.parsed_values = _parse_arguments(args.values, field_name="values")
         elif args.command == "resume":
+            from .sdk.client import ResumeRequest
+
             args.resume_request = ResumeRequest(
                 session_id=args.session_id,
                 approval_request_id=args.approval_request_id,
@@ -156,6 +164,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
         if args.command == "adopt":
+            from .bootstrap import adopt_generation
+
             report = adopt_generation(workspace=workspace, state_dir=bare_directory, session_id=args.session_id)
             print(json.dumps(report, ensure_ascii=False, allow_nan=False))
             return 0
@@ -182,11 +192,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command is None:
             print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
         else:
-            error = (
-                validation_error_message("resume", exc)
-                if args.command == "resume" and isinstance(exc, ValidationError)
-                else f"{type(exc).__name__}: {exc}"
-            )
+            error = f"{type(exc).__name__}: {exc}"
+            if args.command == "resume":
+                from pydantic import ValidationError
+
+                from .sdk.arguments import validation_error_message
+
+                if isinstance(exc, ValidationError):
+                    error = validation_error_message("resume", exc)
             print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
         return 1
     finally:

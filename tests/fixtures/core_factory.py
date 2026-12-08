@@ -15,11 +15,16 @@ from pathlib import Path
 from threading import Thread
 
 from tests.provider_loopback import OpenAILoopbackServer
-from voidcode.bootstrap import open_core
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 
 _CREATED: list[Core] = []
+
+
+def bundled_plugin_config(*enabled: str) -> dict[str, object]:
+    """Keep only the listed bundled plugins enabled in a test workspace."""
+    return {name: {"enabled": name in enabled} for name in BUNDLED_PLUGIN_IDS}
 
 
 @contextmanager
@@ -76,10 +81,8 @@ def write_loopback_config(
 ) -> None:
     """Write the ``voidcode.toml`` for a guardrailed test workspace.
 
-    The ``endpoint`` provider points at ``server``; bundled file tools are
-    disabled so only ``plugin_id`` (a path plugin at ``source``) contributes
-    capabilities. Policy is yolo unless ``read_only`` asks for the restricted
-    stance.
+    The workspace enables the loopback provider and the path plugin at
+    ``source`` when ``enabled`` is true.
     """
     workspace.mkdir(parents=True, exist_ok=True)
     config = {
@@ -92,7 +95,7 @@ def write_loopback_config(
                 "base_url": f"http://127.0.0.1:{server.server_port}/v1",
             }
         },
-        "plugins": {"files": {"enabled": False}, plugin_id: {"path": str(source), "enabled": enabled}},
+        "plugins": {**bundled_plugin_config("providers"), plugin_id: {"path": str(source), "enabled": enabled}},
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 

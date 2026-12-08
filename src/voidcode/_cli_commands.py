@@ -10,10 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from .core.storage.store import DATABASE_FILENAME, UnknownSession, open_read_only
-from .sdk.command_help import public_command_parts
 from .sdk.json_values import json_wire_object
-from .transport.projection import event_payload, session_payload
 
 if TYPE_CHECKING:
     from .core.engine import Core, CoreResult
@@ -22,6 +19,8 @@ if TYPE_CHECKING:
 
 def _resolve_command_name(core: Core, name: str) -> str:
     """Resolve a public slash path to its ID unless the input is already an ID."""
+    from .sdk.command_help import public_command_parts
+
     descriptors = core.command_catalog().commands
     if any(descriptor.name == name for descriptor in descriptors):
         return name
@@ -37,6 +36,8 @@ def _resolve_command_name(core: Core, name: str) -> str:
 
 
 def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) -> int:
+    from .core.storage import DATABASE_FILENAME, open_read_only
+
     database = directory / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
@@ -121,6 +122,9 @@ def _run_stream_jsonl(
     interaction: Literal["interactive", "unattended"] | None,
 ) -> CoreResult:
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
+    from .core.storage.store import UnknownSession
+    from .transport.projection import event_payload
+
     if session_id is None:
         target_session_id = core.create_session().session_id
         cursor = 0
@@ -206,6 +210,8 @@ def _waited_background(core: Core, args: argparse.Namespace, result: CommandResu
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
+    from .transport.projection import session_payload
+
     if args.command == "run":
         prompt = _resolve_run_prompt(args.prompt)
         if getattr(args, "stream_jsonl", False):
