@@ -383,12 +383,17 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 - `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v8; any other version is refused read-only);
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
+- `process-spool/` — managed process output and related files;
 - `logs/voidcode.log` — rotating standard-library process log (`0600`), configured via `VOIDCODE_LOG_LEVEL`, `VOIDCODE_LOG_FORMAT` (`text` or `json`), and `VOIDCODE_LOG_FILE`.
 
 `--state-dir PATH` overrides the derived directory. The state directory must not be inside the workspace: the core refuses a state directory that the workspace's file tools could write to.
 
 Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
 `voidcode sessions` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
+
+`voidcode state-usage` reports file counts and logical bytes for the whole state directory. It includes SQLite sidecars, artifacts, process spool, and other files. It skips symbolic links and reports SQLite free-page bytes separately. An absent state directory produces an empty report without creating the directory.
+
+Add `--artifact-references` to check whether filenames of stored CAS blobs appear in persisted SQLite content, including historical plugin state and sessions belonging to any workspace in the database. Artifact sidecars contribute to directory totals. The mention counts cover CAS blobs only. The report samples files separately from the SQLite snapshot, so counts can change while the Core is active. A blob with no observed database mention can still be referenced by another artifact or a write in progress.
 
 ## Legacy State
 

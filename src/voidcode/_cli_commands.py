@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 from collections.abc import Mapping
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -102,17 +103,21 @@ def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) ->
     return 0
 
 
-def _list_sessions(workspace: Path, directory: Path, *, limit: int) -> int:
-    from .core.storage import DATABASE_FILENAME
-    from .core.storage.session_queries import inspect_session_list
-    from .transport.session_projection import session_payload
-
+def _inspection_directory(workspace: Path, directory: Path) -> Path:
     if not workspace.is_dir():
         raise ValueError("workspace must be a directory")
     directory = directory.resolve()
     if directory.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
+    return directory
 
+
+def _list_sessions(workspace: Path, directory: Path, *, limit: int) -> int:
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_list
+    from .transport.session_projection import session_payload
+
+    directory = _inspection_directory(workspace, directory)
     entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit)
     payloads = [
         session_payload(
@@ -126,6 +131,14 @@ def _list_sessions(workspace: Path, directory: Path, *, limit: int) -> int:
         for entry in entries
     ]
     print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
+def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool) -> int:
+    from .core.state_usage import inspect_state_usage
+
+    report = inspect_state_usage(_inspection_directory(workspace, directory), include_artifact_mentions=artifact_references)
+    print(json.dumps(asdict(report), allow_nan=False))
     return 0
 
 

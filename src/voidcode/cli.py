@@ -22,6 +22,7 @@ from ._cli_commands import (  # noqa: F401
     _resolve_run_prompt,
     _run_stream_jsonl,
     _show,
+    _state_usage,
     _waited_background,
 )
 from ._cli_parser import (  # noqa: F401
@@ -127,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
         configure_logging(
-            state_dir=None if args.command in ("show", "sessions", "adopt") else bare_directory,
+            state_dir=None if args.command in ("show", "sessions", "state-usage", "adopt") else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -166,6 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _show(workspace, bare_directory, args.session_id, events=args.events)
         if args.command == "sessions":
             return _list_sessions(workspace, bare_directory, limit=args.limit)
+        if args.command == "state-usage":
+            return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
         if args.command == "adopt":
             from .bootstrap import adopt_generation
 

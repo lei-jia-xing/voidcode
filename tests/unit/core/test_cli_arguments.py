@@ -33,7 +33,7 @@ def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
     return revision_id
 
 
-@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events"), ("sessions",)])
+@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events"), ("sessions",), ("state-usage",)])
 def test_light_cli_commands_skip_runtime_imports(tmp_path: Path, command: tuple[str, ...]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "boundary-session")
@@ -68,6 +68,8 @@ for module in modules:
         (session,) = json.loads(result.stdout)["sessions"]
         assert session["active_revision_id"] == revision_id
         assert session["session_id"] == "boundary-session"
+    elif command == ("state-usage",):
+        assert json.loads(result.stdout)["database"]["bytes"] > 0
     else:
         payload = json.loads(result.stdout)
         assert payload["revision_id"] == revision_id

@@ -183,6 +183,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     show.add_argument("session_id", metavar="SESSION", help="Session to read")
     show.add_argument("--events", action="store_true", help="Include the persisted event history")
+    state_usage = commands.add_parser(
+        "state-usage",
+        help="Report the state directory's file usage as JSON",
+        description="Measure files in the whole state directory without starting the Core.",
+    )
+    state_usage.add_argument("--artifact-references", action="store_true", help="Scan SQLite values for mentions of stored artifact digests")
     adopt = commands.add_parser(
         "adopt",
         help="Adopt the current installation build as the workspace generation",
