@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from .artifacts import ArtifactPage, ArtifactReference, ToolInvocationReceipt
+from .artifacts import ArtifactPageReader, ArtifactReference, ToolInvocationReceipt
 from .budgets import PluginBudget, SessionUsageReport
 from .common import PAGE_BYTES
 from .model_query import StructuredModelResult
@@ -215,7 +215,7 @@ class ToolServices(Protocol):
 
 
 @runtime_checkable
-class ArtifactServices(Protocol):
+class ArtifactServices(ArtifactPageReader, Protocol):
     """Artifacts and scheme resources: spill/read content-addressed blobs and dispatch registered readers."""
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
@@ -273,21 +273,6 @@ class ArtifactServices(Protocol):
         The host validates each chunk, enforces its artifact-store bound while writing, and
         discards an incomplete spill on cancellation, revocation, or producer failure. No
         reference is returned until all chunks have been durably published.
-        """
-        ...
-
-    def read_artifact(
-        self,
-        sha256: str,
-        *,
-        offset: int = 0,
-        limit: int = 65536,
-    ) -> ArtifactPage:
-        """Read one byte page by SHA-256 digest; URI parsing belongs to the caller.
-
-        Raises ``FileNotFoundError`` when the digest is well-formed but not
-        stored; malformed digests, bad bounds, and storage failures raise
-        ``ValueError``/``OSError`` and must never be treated as absence.
         """
         ...
 

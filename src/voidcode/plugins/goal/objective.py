@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 
-from voidcode.sdk.services import ArtifactServices
+from voidcode.sdk.services import ArtifactReadStalled, ArtifactServices, read_artifact_bytes
 
 from .state import GoalState
 
@@ -38,17 +38,10 @@ def read_full_objective(state: GoalState, services: ArtifactServices) -> str:
     digest = state.objective_file_ref[len("artifact://") :]
     if state.objective_file_sha256 != digest:
         raise ValueError(f"Goal objective artifact reference/hash mismatch: {state.objective_file_ref}")
-    chunks: list[bytes] = []
-    offset = 0
-    while True:
-        page = services.read_artifact(digest, offset=offset)
-        chunks.append(page.data)
-        if page.eof:
-            break
-        if not page.data:
-            raise OSError(f"Goal objective artifact read made no progress: {state.objective_file_ref}")
-        offset += len(page.data)
-    raw_bytes = b"".join(chunks)
+    try:
+        raw_bytes = read_artifact_bytes(services, digest)
+    except ArtifactReadStalled as exc:
+        raise OSError(f"Goal objective artifact read made no progress: {state.objective_file_ref}") from exc
     if hashlib.sha256(raw_bytes).hexdigest() != digest:
         raise ValueError(f"Goal objective artifact tampered or corrupted: {state.objective_file_ref}")
     return raw_bytes.decode("utf-8")

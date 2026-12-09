@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import TypeAdapter
 
@@ -46,6 +46,54 @@ class ArtifactPage:
     def text(self) -> str:
         """The page decoded UTF-8 (invalid bytes replaced) for callers that page text."""
         return self.data.decode("utf-8", errors="replace")
+
+
+class ArtifactPageReader(Protocol):
+    """The read-only byte-page service for content-addressed artifacts."""
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        """Read by digest. Absence raises FileNotFoundError. Other failures propagate."""
+        ...
+
+
+class ArtifactReadStalled(ValueError):
+    """The service returned an empty page before EOF."""
+
+
+class ArtifactReadLimitExceeded(ValueError):
+    """The artifact is larger than the caller's byte limit."""
+
+    def __init__(self, total_bytes: int, limit: int) -> None:
+        self.total_bytes = total_bytes
+        self.limit = limit
+        super().__init__(f"artifact is {total_bytes} bytes, above the {limit}-byte limit")
+
+
+def read_artifact_bytes(services: ArtifactPageReader, sha256: str, *, max_bytes: int | None = None) -> bytes:
+    """Read a whole artifact in bounded pages, with an optional total byte limit."""
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 0):
+        raise ValueError("artifact read max_bytes must be a non-negative integer")
+    content = bytearray()
+    expected_bytes: int | None = None
+    while True:
+        offset = len(content)
+        limit = 65536 if max_bytes is None else min(65536, max_bytes - offset + 1)
+        page = services.read_artifact(sha256, offset=offset, limit=limit)
+        if not page.data and not page.eof:
+            raise ArtifactReadStalled(f"artifact {sha256} read made no progress at offset {offset}")
+        end = offset + len(page.data)
+        total = max(page.artifact.bytes, end)
+        if max_bytes is not None and total > max_bytes:
+            raise ArtifactReadLimitExceeded(total, max_bytes)
+        if page.artifact.sha256 != sha256 or page.offset != offset or len(page.data) > limit:
+            raise ValueError("artifact reader returned a mismatched page")
+        if expected_bytes is None:
+            expected_bytes = page.artifact.bytes
+        if page.artifact.bytes != expected_bytes or end > expected_bytes or page.eof != (end == expected_bytes):
+            raise ValueError("artifact reader returned inconsistent size or EOF")
+        content.extend(page.data)
+        if page.eof:
+            return bytes(content)
 
 
 @dataclass(frozen=True, slots=True)

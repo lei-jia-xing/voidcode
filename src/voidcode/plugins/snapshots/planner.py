@@ -9,7 +9,14 @@ from pathlib import Path
 
 from voidcode.sdk import ui
 from voidcode.sdk.atomic_file import replace_file
-from voidcode.sdk.services import ArtifactReference, ArtifactServices, PluginServices
+from voidcode.sdk.services import (
+    ArtifactReadLimitExceeded,
+    ArtifactReadStalled,
+    ArtifactReference,
+    ArtifactServices,
+    PluginServices,
+    read_artifact_bytes,
+)
 from voidcode.sdk.ui import UiNode, UiViewData, ViewAction
 
 from .models import (
@@ -416,18 +423,10 @@ def plan_restore(
 def _read_artifact_bytes(services: ArtifactServices, ref: ArtifactReference) -> bytes:
     if ref.bytes == 0:
         return b""
-    chunks: list[bytes] = []
-    offset = 0
-    while offset < ref.bytes:
-        page = services.read_artifact(ref.sha256, offset=offset, limit=min(65536, ref.bytes - offset))
-        data = page.data
-        if not data:
-            break
-        chunks.append(data)
-        offset += len(data)
-        if page.eof:
-            break
-    raw = b"".join(chunks)
+    try:
+        raw = read_artifact_bytes(services, ref.sha256, max_bytes=ref.bytes)
+    except (ArtifactReadLimitExceeded, ArtifactReadStalled) as exc:
+        raise ValueError(f"snapshot artifact {ref.sha256[:12]} failed integrity verification") from exc
     if hashlib.sha256(raw).hexdigest() != ref.sha256:
         raise ValueError(f"snapshot artifact {ref.sha256[:12]} failed integrity verification")
     return raw

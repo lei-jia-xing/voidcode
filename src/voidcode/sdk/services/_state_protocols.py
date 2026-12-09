@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from .artifacts import ArtifactPage, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
+from .artifacts import ArtifactPageReader, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
@@ -159,15 +159,13 @@ class StateServices(Protocol):
 
 
 @runtime_checkable
-class ToolSourceServices(Protocol):
+class ToolSourceServices(ArtifactPageReader, Protocol):
     """Narrow passive services available while composing a tool catalog."""
 
     @property
     def owner(self) -> str: ...
 
     def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]: ...
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
 
     def session_info(self) -> SessionInfo: ...
 

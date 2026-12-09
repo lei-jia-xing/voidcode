@@ -2,25 +2,12 @@
 
 from __future__ import annotations
 
-from voidcode.sdk.services import ArtifactServices
+from voidcode.sdk.services import ArtifactServices, read_artifact_bytes
 
 from .constants import RESULT_PAGE_BYTES
 from .state import WorkflowNode, WorkflowRun
 
-
-def _read_full_artifact(services: ArtifactServices, sha256: str) -> bytes:
-    """Read one artifact whole in bounded pages, preserving its bytes."""
-    chunks: list[bytes] = []
-    offset = 0
-    while True:
-        page = services.read_artifact(sha256, offset=offset, limit=65536)
-        if not page.data and not page.eof:
-            raise ValueError(f"artifact {sha256} read made no progress at offset {offset}")
-        chunks.append(bytes(page.data))
-        if page.eof:
-            break
-        offset += len(page.data)
-    return b"".join(chunks)
+_read_full_artifact = read_artifact_bytes
 
 
 def _run_result_page(services: ArtifactServices, run: WorkflowRun, offset: int) -> tuple[str, int]:

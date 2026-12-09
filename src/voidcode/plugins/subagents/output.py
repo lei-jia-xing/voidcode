@@ -6,15 +6,23 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from voidcode.capabilities.resource_pages import ArtifactPageReader, render_stored_artifact_page
+from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.child_schema import validate_child_text
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadCaller
-from voidcode.sdk.services import ArtifactServices, ChildOutcome, StructuredQueryParseError
+from voidcode.sdk.services import (
+    ArtifactPageReader,
+    ArtifactReadLimitExceeded,
+    ArtifactReadStalled,
+    ArtifactServices,
+    ChildOutcome,
+    StructuredQueryParseError,
+    read_artifact_bytes,
+)
 from voidcode.sdk.tools import TextOutput
 
 from .bodies import TaskBody
-from .constants import _STRUCTURED_READ_PAGE_BYTES, MAX_STRUCTURED_OUTPUT_BYTES
+from .constants import MAX_STRUCTURED_OUTPUT_BYTES
 from .uris import _agent_uri, _artifact_uri, _transcript_uri
 
 
@@ -140,19 +148,13 @@ def _full_output_text(services: ArtifactPageReader, outcome: ChildOutcome) -> _F
     """
     if outcome.output_sha256 is not None:
         cap = MAX_STRUCTURED_OUTPUT_BYTES
-        chunks: list[bytes] = []
-        offset = 0
-        while True:
-            page = services.read_artifact(outcome.output_sha256, offset=offset, limit=_STRUCTURED_READ_PAGE_BYTES)
-            if not page.data and not page.eof:
-                return _FullOutput(error="structured validation failed: artifact read made no progress")
-            if offset + len(page.data) > cap:
-                return _FullOutput(error=(f"structured validation skipped: full output is {page.artifact.bytes} bytes, above the {cap}-byte cap"))
-            chunks.append(bytes(page.data))
-            if page.eof:
-                break
-            offset += len(page.data)
-        return _FullOutput(text=b"".join(chunks).decode("utf-8"))
+        try:
+            data = read_artifact_bytes(services, outcome.output_sha256, max_bytes=cap)
+        except ArtifactReadStalled:
+            return _FullOutput(error="structured validation failed: artifact read made no progress")
+        except ArtifactReadLimitExceeded as exc:
+            return _FullOutput(error=f"structured validation skipped: full output is {exc.total_bytes} bytes, above the {cap}-byte cap")
+        return _FullOutput(text=data.decode("utf-8"))
     return _FullOutput(text=outcome.output)
 
 

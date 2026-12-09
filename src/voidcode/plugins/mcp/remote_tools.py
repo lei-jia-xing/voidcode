@@ -13,7 +13,7 @@ from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object, own_json_object
-from voidcode.sdk.services import ArtifactReference, PluginServices, ToolSourceServices
+from voidcode.sdk.services import ArtifactReadLimitExceeded, ArtifactReference, PluginServices, ToolSourceServices, read_artifact_bytes
 from voidcode.sdk.tools import (
     CompositeOutput,
     ContentPart,
@@ -197,17 +197,11 @@ def _read_surface_state(services: ToolSourceServices, configuration_digest: str)
     digest = raw_reference.get("sha256")
     if not isinstance(digest, str):
         return McpCachedSurface()
-    chunks: list[bytes] = []
-    offset = 0
-    while True:
-        page = services.read_artifact(digest, offset=offset, limit=64 * 1024)
-        chunks.append(page.data)
-        offset += len(page.data)
-        if offset > _MAX_SURFACE_BYTES:
-            raise ValueError("stored MCP tool surface exceeds the passive catalog bound")
-        if page.eof:
-            break
-    document = json.loads(b"".join(chunks).decode("utf-8"))
+    try:
+        data = read_artifact_bytes(services, digest, max_bytes=_MAX_SURFACE_BYTES)
+    except ArtifactReadLimitExceeded as exc:
+        raise ValueError("stored MCP tool surface exceeds the passive catalog bound") from exc
+    document = json.loads(data.decode("utf-8"))
     if not isinstance(document, Mapping) or not isinstance(document.get("servers"), Mapping):
         raise ValueError("stored MCP tool surface is malformed")
     servers: dict[str, McpCachedServerSurface] = {}

@@ -16,7 +16,6 @@ OUTPUT_PAGE_BYTES = 8 * 1024
 MAX_OUTPUT_PAGE_BYTES = 16 * 1024
 #: Full-output structured validation never reads more than this many artifact bytes.
 MAX_STRUCTURED_OUTPUT_BYTES = 4 * 1024 * 1024
-_STRUCTURED_READ_PAGE_BYTES = 64 * 1024
 #: Live history is read in event pages; the renderer bounds the rendered page independently.
 DEFAULT_HISTORY_EVENTS = 100
 MAX_HISTORY_EVENTS = 200
