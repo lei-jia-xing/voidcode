@@ -183,6 +183,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     archive.add_argument("session_id", metavar="SESSION", help="Root session of the branch")
     unarchive = commands.add_parser("unarchive", help="Restore an archived branch", description="Make an archived session branch available for work.")
     unarchive.add_argument("session_id", metavar="SESSION", help="Root session of the branch")
+    prune_plan = commands.add_parser(
+        "prune-plan",
+        help="Inspect an archived branch before pruning",
+        description="Report an archived branch's persisted footprint and known blockers as JSON.",
+    )
+    prune_plan.add_argument("session_id", metavar="SESSION", help="Root session of the archived branch")
     show = commands.add_parser(
         "show",
         help="Read durable session history without starting a server",

@@ -85,6 +85,7 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode sessions` | List this workspace's sessions (`--limit`, `--include-archived`). |
 | `voidcode show <session_id>` | Inspect durable state; `--events` adds the raw event history. Works even when configuration is broken. |
 | `voidcode archive <session_id>` / `voidcode unarchive <session_id>` | Archive or restore a session branch while the workspace is offline. |
+| `voidcode prune-plan <session_id>` | Inspect an archived branch's event counts and known prune blockers. |
 | `voidcode state-usage` | Report state-directory file sizes and SQLite free pages. `--artifact-references` also checks for digest mentions in SQLite. |
 | `voidcode adopt` | Adopt the current build as the workspace's new generation (`--session-id` optionally checks/recovers a session). |
 | `voidcode catalog` | Print the admitted command catalog and its revision. |

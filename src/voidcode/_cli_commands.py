@@ -144,6 +144,17 @@ def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool)
     return 0
 
 
+def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.prune_plan import inspect_prune_plan
+    from .sdk.client import validated_session_id
+
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
+    plan = inspect_prune_plan(database, workspace=str(workspace), session_id=validated_session_id(session_id))
+    print(json.dumps(asdict(plan), ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def _change_session_archive(workspace: Path, directory: Path, session_id: str, *, archived: bool) -> int:
     from .core.storage.store import DATABASE_FILENAME, SqliteStore
     from .core.workspace_lock import workspace_lease
