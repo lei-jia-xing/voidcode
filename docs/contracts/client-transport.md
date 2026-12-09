@@ -64,7 +64,8 @@ execute concurrently, so a long run never blocks session cancellation.
 | Method | Parameters / result |
 |---|---|
 | `command.catalog` | `{}` → catalog with `revision_id`. |
-| `session.list` | Optional `limit` → `sessions`. |
+| `session.list` | Optional `limit` and `include_archived` → `sessions`. |
+| `session.set_archived` | `session_id` and `archived` → updated `SessionRow`. The ID identifies the branch root. Archived rows carry `archived_at` in Unix milliseconds. |
 | `session.create` | Optional `session_id` → session record. |
 | `session.get` | `session_id` → session record. |
 | `session.show` | `session_id`, optional `events` → durable state. |
@@ -219,7 +220,7 @@ A request id from one gate is never sent to the other endpoint. Both are project
   dispatch still uses the displayed revision. Esc on confirmation submits an
   explicit deny.
 - The core `help` command remains available by ID to CLI/RPC callers. The TUI uses inline command suggestions instead.
-- The exact local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches directly. Local controls win exact slash-path conflicts without hiding longer catalog paths; their names do not change CLI or RPC command IDs.
+- `/session <id>` switches directly. `/session --include-archived` includes archived branches in the picker. `/session archive [id]` and `/session unarchive [id]` manage branch availability. Local controls win exact slash-path conflicts while longer catalog paths remain available.
 - `/model` in an idle embedded session opens a searchable list of shipped model IDs for configured providers. Selecting a row or entering `/model <provider/model>` updates the workspace model and invokes `reload` once. `/effort` lists admitted reasoning levels or sets one; the remote client shows admitted state and refuses switching. Numeric budgets remain valid backend configuration.
 - All blocking client calls happen on worker threads; only the main loop writes rows.
 

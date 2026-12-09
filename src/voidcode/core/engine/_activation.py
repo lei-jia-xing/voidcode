@@ -62,7 +62,7 @@ class CoreActivation(CoreLifecycle):
                 if not self._active_calls:
                     self._activating_thread = thread_id
                     return
-                busy = ", ".join(sorted(self._active_calls.values()))
+                busy = ", ".join(sorted(call.description for call in self._active_calls.values()))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ActivationFenced(f"capability activation is blocked by in-flight work: {busy}")

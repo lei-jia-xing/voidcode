@@ -75,7 +75,7 @@ def _session_fork_origins(connection: sqlite3.Connection, session_ids: Sequence[
             FROM session_events
             WHERE session_id IN ({placeholders})
               AND event_type = ?
-            ORDER BY session_id ASC, sequence ASC
+            ORDER BY session_id ASC, sequence DESC
             """,
             (*chunk, EventType.SESSION_REWOUND),
         ).fetchall()
@@ -97,16 +97,18 @@ def _session_fork_origins(connection: sqlite3.Connection, session_ids: Sequence[
     return results
 
 
-def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int | None) -> tuple[SessionRecord, ...]:
+def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int | None, *, include_archived: bool) -> tuple[SessionRecord, ...]:
     sql = """
         SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-               parent_session_id, root_session_id, depth, tool_allowlist_json
-        FROM sessions
+               parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
+        FROM sessions WHERE 1 = 1
     """
     params: tuple[object, ...] = ()
     if workspace is not None:
-        sql += " WHERE workspace = ?"
+        sql += " AND workspace = ?"
         params = (workspace,)
+    if not include_archived:
+        sql += " AND archived_at IS NULL"
     sql += " ORDER BY updated_at DESC"
     if limit is not None:
         sql += " LIMIT ?"
@@ -124,7 +126,7 @@ class SessionListEntry:
     fork_origin: tuple[str, int] | None
 
 
-def inspect_session_list(database: Path, workspace: str, *, limit: int) -> tuple[SessionListEntry, ...]:
+def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionListEntry, ...]:
     """Read the workspace list and its metadata from one committed SQLite snapshot."""
     try:
         database.lstat()
@@ -132,7 +134,7 @@ def inspect_session_list(database: Path, workspace: str, *, limit: int) -> tuple
         return ()
     with closing(open_read_only(database)) as connection:
         connection.execute("BEGIN")
-        records = _sessions(connection, workspace, limit)
+        records = _sessions(connection, workspace, limit, include_archived=include_archived)
         session_ids = [record.session_id for record in records]
         metas = _session_metas(connection, session_ids)
         origins = _session_fork_origins(connection, session_ids)
@@ -239,7 +241,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                 """
                 SELECT s.session_id, s.workspace, s.status, s.active_revision_id, s.run_id,
                        s.turn, s.last_event_sequence, s.parent_session_id, s.root_session_id,
-                       s.depth, s.tool_allowlist_json, a.payload_json, r.budget, r.reserved,
+                       s.depth, s.tool_allowlist_json, s.archived_at, a.payload_json, r.budget, r.reserved,
                        b.owner, b.since_sequence, b.max_input_tokens, b.max_output_tokens,
                        b.max_total_tokens, b.max_cost_usd, b.max_elapsed_seconds
                 FROM sessions s
@@ -257,7 +259,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                 raise KeyError(f"unknown session: {session_id}")
             return _decode_session_info(row)
 
-    def sessions(self, workspace: str | None = None, limit: int | None = 100) -> tuple[SessionRecord, ...]:
+    def sessions(self, workspace: str | None = None, limit: int | None = 100, *, include_archived: bool = True) -> tuple[SessionRecord, ...]:
         """Fetch sessions, optionally filtered by workspace, ordered by updated_at descending.
 
         ``limit=None`` is the explicit complete-scan form used by startup publication recovery;
@@ -265,7 +267,7 @@ class _SessionQueriesMixin(_ConnectionStore):
         """
         with self._lock:
             self._check_open()
-            return _sessions(self._connection, workspace, limit)
+            return _sessions(self._connection, workspace, limit, include_archived=include_archived)
 
     def sessions_page(self, workspace: str, after_session_id: str | None, limit: int) -> tuple[SessionRecord, ...]:
         """Fetch one bounded, keyset-ordered page for exhaustive workspace recovery."""
@@ -281,7 +283,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                 cursor = self._connection.execute(
                     """
                     SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
+                           parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
                     FROM sessions
                     WHERE workspace = ?
                     ORDER BY session_id ASC
@@ -293,7 +295,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                 cursor = self._connection.execute(
                     """
                     SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
+                           parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
                     FROM sessions
                     WHERE workspace = ? AND session_id > ?
                     ORDER BY session_id ASC

@@ -231,8 +231,12 @@ class CoreRpcClient(SessionClient):
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog.from_payload(self._call("command.catalog"))
 
-    def list_sessions(self, limit: int = 100) -> list[SessionRow]:
-        return [SessionRow.from_payload(row) for row in self._call("session.list", {"limit": limit})["sessions"]]
+    def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
+        payload = self._call("session.list", {"limit": limit, "include_archived": include_archived})
+        return [SessionRow.from_payload(row) for row in payload["sessions"]]
+
+    def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
+        return SessionRow.from_payload(self._call("session.set_archived", {"session_id": session_id, "archived": archived}))
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
         return SessionRow.from_payload(self._call("session.create", {"session_id": session_id}))

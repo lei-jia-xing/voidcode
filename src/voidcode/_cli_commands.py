@@ -46,7 +46,7 @@ def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) ->
     try:
         row = connection.execute(
             """
-            SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence
+            SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence, archived_at
             FROM sessions
             WHERE session_id = ?
             """,
@@ -76,6 +76,8 @@ def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) ->
             "last_event_sequence": int(row["last_event_sequence"]),
             "checkpoint": checkpoint,
         }
+        if row["archived_at"] is not None:
+            payload["archived_at"] = int(row["archived_at"])
         if events:
             payload["events"] = [
                 {
@@ -112,13 +114,13 @@ def _inspection_directory(workspace: Path, directory: Path) -> Path:
     return directory
 
 
-def _list_sessions(workspace: Path, directory: Path, *, limit: int) -> int:
+def _list_sessions(workspace: Path, directory: Path, *, limit: int, include_archived: bool) -> int:
     from .core.storage import DATABASE_FILENAME
     from .core.storage.session_queries import inspect_session_list
     from .transport.session_projection import session_payload
 
     directory = _inspection_directory(workspace, directory)
-    entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit)
+    entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit, include_archived=include_archived)
     payloads = [
         session_payload(
             entry.record,
@@ -139,6 +141,32 @@ def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool)
 
     report = inspect_state_usage(_inspection_directory(workspace, directory), include_artifact_mentions=artifact_references)
     print(json.dumps(asdict(report), allow_nan=False))
+    return 0
+
+
+def _change_session_archive(workspace: Path, directory: Path, session_id: str, *, archived: bool) -> int:
+    from .core.storage.store import DATABASE_FILENAME, SqliteStore
+    from .core.workspace_lock import workspace_lease
+    from .sdk.client import validated_session_id
+    from .transport.session_projection import session_payload
+
+    validated_session_id(session_id)
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
+    if not database.is_file():
+        raise FileNotFoundError("database does not exist")
+    with workspace_lease(workspace), SqliteStore(database, create=False) as store:
+        record = store.set_session_archived(session_id, workspace=str(workspace), archived=archived)
+        summary, created_at, updated_at = store.session_meta(record.session_id)
+        origin = store.session_fork_origin(record.session_id)
+        payload = session_payload(
+            record,
+            summary=summary,
+            created_at=created_at,
+            updated_at=updated_at,
+            forked_from_session_id=None if origin is None else origin[0],
+            forked_through_sequence=None if origin is None else origin[1],
+        )
+    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     return 0
 
 

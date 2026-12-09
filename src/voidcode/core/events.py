@@ -52,6 +52,8 @@ class EventType(StrEnum):
     OBSERVER_ERROR = "core.observer_error"
     MODEL_QUERY = "core.model_query"
     SESSION_REWOUND = "core.session_rewound"
+    SESSION_ARCHIVED = "core.session_archived"
+    SESSION_UNARCHIVED = "core.session_unarchived"
 
 
 CHILD_MESSAGE_OWNER = "@core/child"

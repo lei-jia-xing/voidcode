@@ -176,6 +176,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     sessions = commands.add_parser("sessions", help="List sessions, newest first", description="List this workspace's sessions, newest first.")
     sessions.add_argument("--limit", type=int, default=100, metavar="N", help="Maximum sessions to list (default: 100)")
+    sessions.add_argument("--include-archived", action="store_true", help="Include archived branches")
+    archive = commands.add_parser(
+        "archive", help="Archive a settled session branch", description="Archive a session branch and pause its queued work."
+    )
+    archive.add_argument("session_id", metavar="SESSION", help="Root session of the branch")
+    unarchive = commands.add_parser("unarchive", help="Restore an archived branch", description="Make an archived session branch available for work.")
+    unarchive.add_argument("session_id", metavar="SESSION", help="Root session of the branch")
     show = commands.add_parser(
         "show",
         help="Read durable session history without starting a server",

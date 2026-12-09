@@ -122,7 +122,7 @@ class Core(
         # The activation fence rejects new dispatches and reports foreign in-flight calls as
         # busy instead of blocking any run, and no lock is ever held across an RPC.
         self._calls_lock = threading.Condition()
-        self._active_calls: dict[str, str] = {}
+        self._active_calls = {}
         self._active_dispatch_threads: dict[int, int] = {}
         self._activating_thread: int | None = None
         # Set before the fence is attempted so long-lived drivers can release their slots;

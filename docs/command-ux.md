@@ -62,9 +62,12 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 ## Local TUI controls
 
-The client-owned routes are exactly `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
+The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`. Bare
+`/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`.
+Use `/session archive [id]` to archive a settled branch and `/session unarchive [id]` to restore it. `/session --include-archived` includes archived branches in the picker.
+
+Bare
 `/rewind` lists committed user turns and forks back before the selected prompt into a new idle session (restoring that prompt and its attachments into the composer while keeping the original session intact): Core traces causal `parent -> child` turn boundaries to fork surviving child subagents cleanly to before post-cut parent follow-ups (preserving logical `task_id`/`agent://` routing via `session_child_bindings`), reconstructs and `prepare_fork`-transforms session plugin states from immutable `session_state_history`, auto-cancels invalidated active descendants/processes (`cancel_active=True`), and surfaces any post-cut `execute`/`network` irreversible effects. When managed side-effects or `snapshots`-tracked workspace files exist past the cut, `/rewind` previews cascade subagent/state/process/file changes so the user can either undo workspace files safely alongside the causal fork or keep workspace files untouched; `/rewind <turn>` or `/rewind last` jumps directly to preview/fork, and CLI `voidcode rewind --plan` previews effects as JSON without forking. Bare
 `/theme` opens a live-preview colorscheme picker (`↑`/`↓` previews, `Enter`
 applies and saves to `voidcode.toml`, `Esc` reverts); `/theme <name>` switches

@@ -111,7 +111,14 @@ METHODS: dict[str, RpcMethod] = {
         lambda c, p: ArtifactPageWire.from_page(c.read_artifact(p.sha256, offset=p.offset, limit=p.limit)).model_dump(mode="json"),
     ),
     "command.catalog": RpcMethod(m.EmptyParams, CommandCatalog, lambda c, _p: c.command_catalog().as_payload()),
-    "session.list": RpcMethod(m.ListSessionsParams, m.SessionsBody, lambda c, p: {"sessions": _project_sessions(c, c.sessions(limit=p.limit))}),
+    "session.list": RpcMethod(
+        m.ListSessionsParams,
+        m.SessionsBody,
+        lambda c, p: {"sessions": _project_sessions(c, c.sessions(limit=p.limit, include_archived=p.include_archived))},
+    ),
+    "session.set_archived": RpcMethod(
+        m.SessionArchiveParams, SessionRow, lambda c, p: _project_session(c, c.set_session_archived(p.session_id, archived=p.archived))
+    ),
     "session.create": RpcMethod(m.CreateSessionRequest, SessionRow, lambda c, p: _project_session(c, c.create_session(p.session_id))),
     "session.rewind_points": RpcMethod(
         m.SessionParams,

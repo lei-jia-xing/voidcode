@@ -100,7 +100,8 @@ def _session_option_label(row: SessionRow, depth: int, *, current_session_id: st
         else:
             origin = f" (from {row.forked_from_session_id[:8]})"
     current = " [current]" if row.session_id == current_session_id else ""
-    return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{current}"
+    archived = " [archived]" if row.archived_at is not None else ""
+    return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{archived}{current}"
 
 
 class SessionActions:
@@ -127,7 +128,7 @@ class SessionActions:
         self._maybe_welcome()
         self._start_event_stream()
 
-    def _show_sessions(self: CoreTuiApp) -> None:
+    def _show_sessions(self: CoreTuiApp, *, include_archived: bool = False) -> None:
         """List sessions off the UI thread; stale results never replace a newer binding."""
         session_id, generation = self.session_id, self._generation
         self.set_loading_status("Loading sessions...")
@@ -135,7 +136,18 @@ class SessionActions:
 
         self._work.submit(
             "CoreSessions",
-            lambda: self.event_queue.put(operations.list_sessions(client, session_id=session_id, generation=generation)),
+            lambda: self.event_queue.put(
+                operations.list_sessions(client, session_id=session_id, generation=generation, include_archived=include_archived)
+            ),
+        )
+
+    def _change_session_archive(self: CoreTuiApp, target: str, *, archived: bool) -> None:
+        session_id, generation, client = self.session_id, self._generation, self.client
+        self._work.submit(
+            "CoreSessionArchive",
+            lambda: self.event_queue.put(
+                operations.change_session_archive(client, target, archived=archived, session_id=session_id, generation=generation)
+            ),
         )
 
     def _show_permissions(self: CoreTuiApp) -> None:
@@ -287,9 +299,9 @@ class SessionActions:
         view_data = UiViewData(root=ui.col(*nodes), actions=actions)
         self._overlays.show(InteractiveUiOverlay(view_data, revision_id=revision, title="Permissions & Capabilities"))
 
-    def _present_sessions(self: CoreTuiApp, sessions: list[SessionRow]) -> None:
+    def _present_sessions(self: CoreTuiApp, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
         if not sessions:
-            self.terminal.commit_rows([self.styles.fg("warning", "No active sessions.")])
+            self.terminal.commit_rows([self.styles.fg("warning", "No sessions." if include_archived else "No active sessions.")])
             return
         ordered = _order_session_tree(sessions)
         options = tuple(
@@ -300,7 +312,7 @@ class SessionActions:
             for row, depth in ordered
         )
         data = ChoicesViewData(options=options, action="tui.switch_session", argument_name="session_id")
-        overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Active Sessions")
+        overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Sessions" if include_archived else "Active Sessions")
         for idx, (row, _depth) in enumerate(ordered):
             if row.session_id == self.session_id:
                 overlay.selected_index = idx

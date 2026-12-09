@@ -113,6 +113,13 @@ class StoreConflict(StorageError):
     """Raised when an optimistic concurrency check fails or state is stale."""
 
 
+class SessionArchived(StoreConflict):
+    """A session's branch must be unarchived before accepting work."""
+
+    def __init__(self, root_session_id: str) -> None:
+        super().__init__(f"session branch {root_session_id!r} is archived; unarchive it before starting work")
+
+
 class SequenceConflict(StoreConflict):
     """The session advanced between the caller's snapshot and its atomic CAS.
 
@@ -222,6 +229,11 @@ class SessionRecord:
     depth: int = 0
     #: Per-session tool visibility scope; None means the whole admitted catalog.
     tool_allowlist: tuple[str, ...] | None = None
+    archived_at: int | None = None
+
+    def require_unarchived(self) -> None:
+        if self.archived_at is not None:
+            raise SessionArchived(self.root_session_id)
 
 
 @dataclass(frozen=True, slots=True)

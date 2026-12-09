@@ -113,7 +113,7 @@ def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFai
 
 def _handle_sessions_loaded(app: CoreTuiApp, frame: SessionsLoadedEvent, _rows: list[str]) -> None:
     app.status_line = ""
-    app._present_sessions(list(frame.sessions))
+    app._present_sessions(list(frame.sessions), include_archived=frame.include_archived)
 
 
 def _handle_sessions_failed(app: CoreTuiApp, frame: SessionsFailedEvent, rows: list[str]) -> None:

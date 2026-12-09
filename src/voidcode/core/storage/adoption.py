@@ -23,6 +23,7 @@ from ._values import (
     CheckpointKind,
     EventDraft,
     SequenceConflict,
+    SessionArchived,
     SessionStatus,
     StagedStateUpdate,
     StorageError,
@@ -92,7 +93,7 @@ class _AdoptionMixin(_ConnectionStore):
                     assert expected_sequence is not None
                     row = self._connection.execute(
                         """
-                        SELECT workspace, status, active_revision_id, run_id, turn, last_event_sequence
+                        SELECT workspace, status, active_revision_id, run_id, turn, last_event_sequence, root_session_id, archived_at
                         FROM sessions
                         WHERE session_id = ?
                         """,
@@ -104,6 +105,8 @@ class _AdoptionMixin(_ConnectionStore):
                     adopt_status = _decode_closed_enum(SessionStatus, adopt_row.status, field="status", record=f"session {session_id!r}")
                     if adopt_row.workspace != workspace:
                         raise StoreConflict(f"session {session_id!r} belongs to workspace {adopt_row.workspace!r}")
+                    if adopt_row.archived_at is not None:
+                        raise SessionArchived(adopt_row.root_session_id)
                     if adopt_row.last_event_sequence != expected_sequence:
                         raise SequenceConflict(
                             f"sequence mismatch for session {session_id!r}: expected {expected_sequence}, got {adopt_row.last_event_sequence}"

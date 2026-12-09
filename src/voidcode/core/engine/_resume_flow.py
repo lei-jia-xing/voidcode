@@ -317,7 +317,7 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
     claimed here: they stay durable until a user run or explicit drain.
     """
     try:
-        for session in host.store.sessions(workspace=str(host.workspace), limit=None):
+        for session in host.store.sessions(workspace=str(host.workspace), limit=None, include_archived=False):
             if host.closed:
                 return
             host.background_reconcile_lost(session.session_id)
@@ -358,7 +358,7 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
             return
         host.deliver_child_notice(parent_id, notice_id)
     # Queued follow-ups and notices are durable messages: deliver each exact identity once.
-    for session in host.store.sessions(workspace=str(host.workspace), limit=None):
+    for session in host.store.sessions(workspace=str(host.workspace), limit=None, include_archived=False):
         if host.closed:
             return
         if not host.admits_fresh_work(session):

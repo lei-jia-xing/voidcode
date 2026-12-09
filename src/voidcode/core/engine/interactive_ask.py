@@ -62,6 +62,8 @@ PARKED_INTERVENING_TYPES = frozenset(
         EventType.ACTIVATION_REQUESTED,
         EventType.ACTIVATION_COMMITTED,
         EventType.ACTIVATION_FAILED,
+        EventType.SESSION_ARCHIVED,
+        EventType.SESSION_UNARCHIVED,
     }
 )
 

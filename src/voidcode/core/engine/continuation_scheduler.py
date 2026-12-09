@@ -27,6 +27,7 @@ from ..execution import _Cursor, _Execution, bound_session_events
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
+    SessionArchived,
     SessionRecord,
     SessionStatus,
     SqliteStore,
@@ -141,6 +142,10 @@ class ContinuationScheduler:
             self._host.ensure_open()
             self._host.reset_abort()
             s = self._host.session(session_id)
+            if s.archived_at is not None:
+                if automatic:
+                    return ()
+                raise SessionArchived(s.root_session_id)
             abort = Cancellation()
             self._host.register_run(session_id, None, abort)
 

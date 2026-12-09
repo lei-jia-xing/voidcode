@@ -136,7 +136,7 @@ def read_session(connection: sqlite3.Connection, session_id: str) -> SessionReco
     row = connection.execute(
         """
         SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-               parent_session_id, root_session_id, depth, tool_allowlist_json
+               parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
         FROM sessions
         WHERE session_id = ?
         """,

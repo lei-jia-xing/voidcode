@@ -530,6 +530,11 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
             expected_revision = store.workspace_current(str(workspace))
             if expected_revision is None:
                 raise ValueError("adoption needs an adopted workspace; run a normal command for first adoption instead")
+            session = store.session(session_id) if session_id is not None else None
+            if session is not None:
+                if session.workspace != str(workspace):
+                    raise ValueError("session belongs to another workspace")
+                session.require_unarchived()
             snapshot = load_private_snapshot(state_dir, expected_revision)
             config = config_from_snapshot(snapshot)
             plugins_sources = bundled_sources()
@@ -564,7 +569,6 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
 
             write_private_snapshot(state_dir, admission.revision_id, admission.private_snapshot)
 
-            session = store.session(session_id) if session_id is not None else None
             checkpoint = store.checkpoint(session_id) if session_id is not None else None
             checkpoint_payload = None
             checkpoint_kind: CheckpointKind | None = None

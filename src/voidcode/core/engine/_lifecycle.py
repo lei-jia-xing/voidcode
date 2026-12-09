@@ -13,6 +13,7 @@ import os
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Self
@@ -45,6 +46,7 @@ from ..storage.store import (
     SessionStatus,
     SqliteStore,
     StaleRevision,
+    StoreConflict,
     StoredEvent,
 )
 from ..trace import TraceProjector
@@ -65,6 +67,12 @@ from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
 
 
+@dataclass(frozen=True, slots=True)
+class _ActiveDispatch:
+    description: str
+    branch_id: str | None
+
+
 class CoreLifecycle(_LifecycleContracts):
     """Own the facade state and the activation/shutdown fence."""
 
@@ -82,7 +90,7 @@ class CoreLifecycle(_LifecycleContracts):
     _commit_cond: threading.Condition
     _commit_generation: int
     _calls_lock: threading.Condition
-    _active_calls: dict[str, str]
+    _active_calls: dict[str, _ActiveDispatch]
     _active_dispatch_threads: dict[int, int]
     _activating_thread: int | None
     _activation_requested: threading.Event
@@ -176,15 +184,19 @@ class CoreLifecycle(_LifecycleContracts):
             worker.join()
 
     @contextmanager
-    def _session_lock(self, session_id: str) -> Generator[None]:
+    def _session_lock(self, session_id: str, *, blocking: bool = True) -> Generator[None]:
         """Serialize work of ONE session; different sessions never block each other."""
         with self._session_locks_guard:
             lock = self._session_locks.get(session_id)
             if lock is None:
                 lock = Lock()
                 self._session_locks[session_id] = lock
-        with lock:
+        if not lock.acquire(blocking=blocking):
+            raise StoreConflict(f"session {session_id!r} has active work; retry once it settles")
+        try:
             yield
+        finally:
+            lock.release()
 
     def _drain_session_locks(self) -> None:
         """Wait for every in-flight session run to finish; callers have already set `_closed`."""
@@ -266,7 +278,7 @@ class CoreLifecycle(_LifecycleContracts):
             return self._commit_generation
 
     @contextmanager
-    def dispatch(self, description: str) -> Generator[_Snapshot]:
+    def dispatch(self, description: str, *, session_id: str | None = None) -> Generator[_Snapshot]:
         """Capture the current generation and hold a call slot until the caller's result commits.
 
         The slot is what makes an activation safe: a switch is refused while any foreign
@@ -279,7 +291,14 @@ class CoreLifecycle(_LifecycleContracts):
                 raise ActivationFenced("capability activation is in progress; retry")
             snapshot = self._snapshot
             thread_id = threading.get_ident()
-            self._active_calls[call_id] = description
+            branch_id = None
+            if session_id is not None:
+                session = self.store.session(session_id)
+                if session.workspace != str(self.workspace):
+                    raise ValueError("session belongs to another workspace")
+                session.require_unarchived()
+                branch_id = session.root_session_id
+            self._active_calls[call_id] = _ActiveDispatch(description, branch_id)
             self._active_dispatch_threads[thread_id] = self._active_dispatch_threads.get(thread_id, 0) + 1
         try:
             yield snapshot
@@ -343,6 +362,8 @@ class CoreLifecycle(_LifecycleContracts):
         interruption of the session's own run. Anything else still holds
         unfinished native work that only an explicit resume may re-enter.
         """
+        if session.archived_at is not None:
+            return False
         if session.status in {SessionStatus.IDLE, SessionStatus.COMPLETED, SessionStatus.FAILED}:
             return True
         checkpoint = self.store.checkpoint(session.session_id)
@@ -387,6 +408,7 @@ class CoreLifecycle(_LifecycleContracts):
     def check_session(self, session: SessionRecord) -> None:
         if session.workspace != str(self.workspace) or session.active_revision_id != self.revision_id:
             raise ValueError("session workspace or revision mismatch")
+        session.require_unarchived()
 
     def _check_expected_revision(self, expected_revision: str) -> None:
         """Bind a client action to the catalog generation it displayed."""

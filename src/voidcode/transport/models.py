@@ -76,6 +76,11 @@ class ArtifactReadParams(RpcModel):
 
 class ListSessionsParams(RpcModel):
     limit: int = Field(default=100, ge=1, le=1000)
+    include_archived: bool = False
+
+
+class SessionArchiveParams(SessionParams):
+    archived: bool
 
 
 class CreateSessionRequest(RpcModel):
@@ -247,6 +252,7 @@ class ShowBody(RpcModel):
     turn: int
     last_event_sequence: int
     checkpoint: CheckpointBody | None
+    archived_at: int | None = None
     events: list[StoredEventBody] | None = None
 
 

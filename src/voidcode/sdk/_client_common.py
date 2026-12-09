@@ -105,6 +105,7 @@ class SessionRow:
     updated_at: int | None = None
     forked_from_session_id: str | None = None
     forked_through_sequence: int | None = None
+    archived_at: int | None = None
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionRow:
@@ -130,6 +131,8 @@ class SessionRow:
             payload["forked_from_session_id"] = self.forked_from_session_id
         if self.forked_through_sequence is not None:
             payload["forked_through_sequence"] = self.forked_through_sequence
+        if self.archived_at is not None:
+            payload["archived_at"] = self.archived_at
         return payload
 
 

@@ -15,6 +15,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from uuid import uuid4
 
 from ...sdk.json_values import own_json_object
@@ -105,9 +106,10 @@ class _SessionsMixin(_ConnectionStore):
             self._check_open()
             in_transaction = False
             try:
-                if max_root_children is not None or birth is not None:
-                    self._connection.execute("BEGIN IMMEDIATE")
-                    in_transaction = True
+                self._connection.execute("BEGIN IMMEDIATE")
+                in_transaction = True
+                parent = read_session(self._connection, parent_session_id)
+                parent.require_unarchived()
                 guard = self._cancel_fence_guard
                 if guard is not None and caller_chain is not None:
                     fenced = guard(caller_chain, None)
@@ -190,19 +192,67 @@ class _SessionsMixin(_ConnectionStore):
         """Fetch session metadata by session ID."""
         with self._lock:
             self._check_open()
-            cursor = self._connection.execute(
-                """
-                SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                       parent_session_id, root_session_id, depth, tool_allowlist_json
-                FROM sessions
-                WHERE session_id = ?
-                """,
-                (session_id,),
-            )
-            row = cursor.fetchone()
-            if row is None:
-                raise KeyError(f"unknown session: {session_id}")
-            return _decode_session(row)
+            return read_session(self._connection, session_id)
+
+    def set_session_archived(self, session_id: str, *, workspace: str, archived: bool) -> SessionRecord:
+        """Atomically update a branch and record the change on its root stream."""
+        with self._lock:
+            self._check_open()
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                session = read_session(self._connection, session_id)
+                if session.workspace != workspace:
+                    raise ValueError("session belongs to another workspace")
+                if session.parent_session_id is not None:
+                    raise ValueError(f"archive this branch at its root session {session.root_session_id!r}")
+                if (session.archived_at is not None) == archived:
+                    self._connection.execute("COMMIT")
+                    return session
+                if archived:
+                    busy = self._connection.execute(
+                        """
+                        SELECT s.session_id FROM sessions s
+                        WHERE s.root_session_id = ? AND (
+                            s.status IN ('running', 'waiting')
+                            OR EXISTS (SELECT 1 FROM continuations c WHERE c.session_id = s.session_id AND c.status = 'claimed')
+                            OR EXISTS (SELECT 1 FROM wakeups w WHERE w.session_id = s.session_id AND w.status = 'claimed')
+                            OR EXISTS (SELECT 1 FROM background_actions b WHERE b.session_id = s.session_id AND b.status = 'claimed')
+                        ) LIMIT 1
+                        """,
+                        (session_id,),
+                    ).fetchone()
+                    if busy is not None:
+                        raise StoreConflict(f"session {busy[0]!r} has active work; settle it before archiving")
+                now = int(time.time() * 1000)
+                archived_at = now if archived else None
+                sequence = session.last_event_sequence + 1
+                if not archived:
+                    self._connection.execute("UPDATE sessions SET archived_at = NULL WHERE root_session_id = ?", (session_id,))
+                insert_session_event_locked(
+                    self._connection,
+                    session_id,
+                    sequence,
+                    run_id=session.run_id or "",
+                    revision_id=session.active_revision_id,
+                    draft=EventDraft(
+                        EventType.SESSION_ARCHIVED if archived else EventType.SESSION_UNARCHIVED,
+                        "core",
+                        "user",
+                        {"session_id": session_id, "changed_at": now},
+                    ),
+                    now=now,
+                )
+                if archived:
+                    self._connection.execute("UPDATE sessions SET archived_at = ? WHERE root_session_id = ?", (archived_at, session_id))
+                self._connection.execute(
+                    "UPDATE sessions SET last_event_sequence = ?, updated_at = ? WHERE session_id = ?",
+                    (sequence, now, session_id),
+                )
+                self._connection.execute("COMMIT")
+            except BaseException:
+                self._connection.execute("ROLLBACK")
+                raise
+            return replace(session, archived_at=archived_at, last_event_sequence=sequence)
 
     def descendant_sessions(self, session_id: str) -> tuple[SessionRecord, ...]:
         """Every transitive descendant of one session, in stable creation order."""
@@ -217,7 +267,7 @@ class _SessionsMixin(_ConnectionStore):
                     SELECT s.session_id FROM sessions s JOIN subtree t ON s.parent_session_id = t.session_id
                 )
                 SELECT s.session_id, s.workspace, s.status, s.active_revision_id, s.run_id, s.turn,
-                       s.last_event_sequence, s.parent_session_id, s.root_session_id, s.depth, s.tool_allowlist_json
+                       s.last_event_sequence, s.parent_session_id, s.root_session_id, s.depth, s.tool_allowlist_json, s.archived_at
                 FROM sessions s JOIN subtree t ON s.session_id = t.session_id
                 ORDER BY s.rowid ASC
                 """,
@@ -334,6 +384,7 @@ class _SessionsMixin(_ConnectionStore):
         source_row = read_session(self._connection, source_session_id)
         if source_row.workspace != workspace:
             raise ValueError("session belongs to another workspace")
+        source_row.require_unarchived()
         if source_row.status is SessionStatus.RUNNING:
             raise ValueError("cannot rewind a running session; cancel the active run first")
         if parent_session_id is not None and source_row.status is SessionStatus.WAITING:

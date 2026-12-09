@@ -48,6 +48,7 @@ from ._values import (
     ProviderUsageEventRow,
     RootBudgetExhausted,
     SequenceConflict,
+    SessionArchived,
     SessionChildBinding,
     SessionOverlayRecord,
     SessionRecord,
@@ -115,6 +116,7 @@ __all__ = [
     "RootBudgetExhausted",
     "SCHEMA_VERSION",
     "SequenceConflict",
+    "SessionArchived",
     "SessionChildBinding",
     "SessionOverlayRecord",
     "SessionRecord",
@@ -165,7 +167,7 @@ class SqliteStore(
 
     _path: Path
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, create: bool = True) -> None:
         self._lock = threading.RLock()
         #: Optional in-process cancellation fence consulted inside store
         #: transactions (set by DelegationManager). The guard takes a
@@ -184,22 +186,30 @@ class SqliteStore(
 
         if not is_memory:
             resolved_path = path.resolve()
-            resolved_path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                descriptor = os.open(resolved_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
+            if not create:
                 _database._check_regular_nonempty(resolved_path)
             else:
-                os.close(descriptor)
-                is_new = True
+                resolved_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    descriptor = os.open(resolved_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    _database._check_regular_nonempty(resolved_path)
+                else:
+                    os.close(descriptor)
+                    is_new = True
         else:
+            if not create:
+                raise ValueError("an in-memory store requires creation")
             is_new = True
 
+        uri = resolved_path is not None and not create
+        database = f"{resolved_path.as_uri()}?mode=rw" if resolved_path is not None and uri else str(resolved_path or ":memory:")
         self._connection = sqlite3.connect(
-            str(resolved_path) if resolved_path is not None else ":memory:",
+            database,
             timeout=5.0,
             isolation_level=None,
             check_same_thread=False,
+            uri=uri,
         )
         try:
             if not is_new:

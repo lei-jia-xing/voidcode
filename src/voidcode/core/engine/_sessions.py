@@ -321,6 +321,7 @@ class CoreSessions(CoreLifecycle):
         with self._session_lock(session_id):
             self.ensure_open()
             source = self.session(session_id)
+            source.require_unarchived()
             if source.parent_session_id is not None:
                 raise ValueError("delegated child sessions cannot be rewound directly")
             if source.status is SessionStatus.RUNNING:
@@ -447,10 +448,35 @@ class CoreSessions(CoreLifecycle):
             raise ValueError("session belongs to another workspace")
         return s
 
-    def sessions(self, *, limit: int = 100) -> tuple[SessionRecord, ...]:
+    def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:
         """Fetch sessions for this workspace, ordered by updated_at descending, up to limit."""
         self.ensure_open()
-        return self.store.sessions(workspace=str(self.workspace), limit=limit)
+        return self.store.sessions(workspace=str(self.workspace), limit=limit, include_archived=include_archived)
+
+    def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRecord:
+        """Archive or restore a root session and its delegated descendants."""
+        validated_session_id(session_id)
+        with self._session_lock(session_id, blocking=False), self._calls_lock:
+            self.ensure_open()
+            root = self.session(session_id)
+            if root.parent_session_id is not None:
+                raise ValueError(f"archive this branch at its root session {root.root_session_id!r}")
+            if (root.archived_at is not None) == archived:
+                return root
+            if self._activating_thread is not None:
+                raise StoreConflict("capability activation is in progress; retry the archive change after it settles")
+            if archived:
+                if any(call.branch_id == session_id for call in self._active_calls.values()):
+                    raise StoreConflict(f"session branch {session_id!r} has active work; settle it before archiving")
+                processes = self.plugin_runtime.processes
+                for member in (root, *self.store.descendant_sessions(session_id)):
+                    if self.has_abort(member.session_id) or processes.running_session_processes(member.session_id):
+                        raise StoreConflict(f"session {member.session_id!r} has active work; settle it before archiving")
+            record = self.store.set_session_archived(session_id, workspace=str(self.workspace), archived=archived)
+        self.notify_commit()
+        if not archived:
+            self._background.notify()
+        return record
 
     def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
         """Answer one named read-only plugin query in this workspace's runtime.
@@ -478,6 +504,8 @@ class CoreSessions(CoreLifecycle):
             "last_event_sequence": s.last_event_sequence,
             "checkpoint": None if checkpoint is None else {"kind": checkpoint.kind.value, "payload": json_wire_object(checkpoint.payload)},
         }
+        if s.archived_at is not None:
+            payload["archived_at"] = s.archived_at
         if events:
             payload["events"] = [
                 {
@@ -747,8 +775,8 @@ class CoreSessions(CoreLifecycle):
         return res
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
-        self.session(session_id)
         with self._session_lock(session_id):
+            self.session(session_id).require_unarchived()
             revoked = self.store.revoke_approval_policy(session_id, rule_id, revision_id=self.revision_id)
             if revoked:
                 self.notify_commit()

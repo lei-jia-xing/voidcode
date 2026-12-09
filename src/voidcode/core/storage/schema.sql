@@ -1,7 +1,7 @@
--- Core schema v8. Identity lives in the SQLite file header itself
+-- Core schema v9. Identity lives in the SQLite file header itself
 -- (PRAGMA application_id + user_version), checked on the single connection
 -- before any write pragma; foreign files are never changed.
--- This build opens exactly version 8; anything else is refused.
+-- This build opens exactly version 9; anything else is refused.
 -- This file is the whole schema: tables are added here together with the owner that uses them.
 
 CREATE TABLE revisions (
@@ -34,9 +34,12 @@ CREATE TABLE sessions (
     parent_session_id TEXT REFERENCES sessions (session_id),
     root_session_id TEXT NOT NULL,
     depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
-    tool_allowlist_json TEXT CHECK (tool_allowlist_json IS NULL OR json_valid(tool_allowlist_json))
+    tool_allowlist_json TEXT CHECK (tool_allowlist_json IS NULL OR json_valid(tool_allowlist_json)),
+    archived_at INTEGER CHECK (archived_at IS NULL OR (archived_at >= 0 AND status NOT IN ('running', 'waiting')))
 ) STRICT;
 CREATE INDEX sessions_workspace_updated_idx ON sessions (workspace, updated_at DESC);
+CREATE INDEX sessions_root_idx ON sessions (root_session_id);
+CREATE INDEX sessions_workspace_active_updated_idx ON sessions (workspace, updated_at DESC) WHERE archived_at IS NULL;
 
 CREATE TABLE session_events (
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
@@ -286,6 +289,9 @@ CREATE TRIGGER session_events_no_update BEFORE UPDATE ON session_events
 BEGIN SELECT RAISE(ABORT, 'session events are immutable'); END;
 CREATE TRIGGER session_events_no_delete BEFORE DELETE ON session_events
 BEGIN SELECT RAISE(ABORT, 'session events are immutable'); END;
+CREATE TRIGGER session_events_archived_branch BEFORE INSERT ON session_events
+WHEN EXISTS (SELECT 1 FROM sessions WHERE session_id = NEW.session_id AND archived_at IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'session branch is archived'); END;
 CREATE TRIGGER session_state_history_no_update BEFORE UPDATE ON session_state_history
 BEGIN SELECT RAISE(ABORT, 'session state history is immutable'); END;
 CREATE TRIGGER session_state_history_no_delete BEFORE DELETE ON session_state_history

@@ -14,7 +14,11 @@ def test_historical_facts_cannot_be_rewritten_or_orphaned() -> None:
         connection.executescript(files("voidcode.core.storage").joinpath("schema.sql").read_text(encoding="utf-8"))
         connection.execute("INSERT INTO revisions VALUES ('revision', 1, '{}')")
         connection.execute(
-            "INSERT INTO sessions VALUES ('session', '/workspace', 'running', 'revision', 'run', 1, 1, 1, 1, NULL, 'session', 0, NULL)"
+            """
+            INSERT INTO sessions (session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
+                                  created_at, updated_at, root_session_id)
+            VALUES ('session', '/workspace', 'running', 'revision', 'run', 1, 1, 1, 1, 'session')
+            """
         )
         connection.execute("INSERT INTO session_events VALUES ('session', 1, 'run', 'tool.completed', 'tool', 'model', 'revision', '{}', 2)")
         for statement in (
@@ -30,7 +34,7 @@ def test_historical_facts_cannot_be_rewritten_or_orphaned() -> None:
         assert connection.execute("SELECT payload_json FROM revisions").fetchall() == [("{}",)]
 
 
-def test_v7_database_refused_and_v8_database_boots(tmp_path: pytest.TempPathFactory) -> None:
+def test_only_current_schema_identity_opens(tmp_path: pytest.TempPathFactory) -> None:
     from pathlib import Path
 
     from voidcode.core.storage.store import ForeignDatabaseError, SqliteStore
@@ -47,8 +51,8 @@ def test_v7_database_refused_and_v8_database_boots(tmp_path: pytest.TempPathFact
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(foreign_id_path)
 
-    # Wrong user_version: a legacy schema (v7) this build refuses to read.
-    legacy_path = Path(tmp_path) / "test_v7.db"
+    # A previous user_version is refused.
+    legacy_path = Path(tmp_path) / "test_previous_version.db"
     with sqlite3.connect(legacy_path) as conn:
         conn.executescript(schema_sql)
         conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
@@ -57,13 +61,13 @@ def test_v7_database_refused_and_v8_database_boots(tmp_path: pytest.TempPathFact
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(legacy_path)
 
-    v8_path = Path(tmp_path) / "test_v8.db"
-    with SqliteStore(v8_path):
+    current_path = Path(tmp_path) / "test_current_version.db"
+    with SqliteStore(current_path):
         pass
-    assert v8_path.is_file()
-    with sqlite3.connect(v8_path) as conn:
+    assert current_path.is_file()
+    with sqlite3.connect(current_path) as conn:
         assert conn.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         indexes = {row[1] for row in conn.execute("PRAGMA index_list('sessions')").fetchall()}
         assert "sessions_workspace_updated_idx" in indexes
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}

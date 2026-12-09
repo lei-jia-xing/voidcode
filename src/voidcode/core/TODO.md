@@ -103,4 +103,5 @@
   - `[x]` 消除 `openai_native.py`（泛型化 `OpenAIHttpTransport[OpenAI]`）、`capabilities/files/`（`ArtifactStreamSink` / `_Resource*Services` 逆变协议对齐 `PydanticTool.parse_call_arguments`）与 `log_config.py`（`_open -> TextIOWrapper`）中非第三方 SDK 调用所需的 `cast` / `# type: ignore`。
 - [ ] **会话分支归档剪枝与 CAS Artifact / Spool 孤儿垃圾回收（Roadmap 方向 3）。**
   - `[x]` 只读 `state-usage` 盘点整个状态目录及 SQLite 空闲页。可选引用扫描覆盖持久事件、插件当前状态和历史状态，并汇总数据库中出现的 CAS 摘要。
+  - `[x]` Schema v9 支持可逆归档。归档事务更新分支树并在根会话追加审计事件。归档期间保留待执行工作，显式取消归档后恢复准入。分叉来源取该会话最新的回退事件。
   - `[ ]` 设计并实现活跃事件流安全之外的已归档/无引用会话树删除、`voidcode.db` 收缩与无引用 `artifacts/` / 过期 `process-spool/` 离线安全 GC。

@@ -26,6 +26,7 @@ from ._values import (
     ContinuationStatus,
     EventDraft,
     FencedSubtree,
+    SessionArchived,
     SessionRecord,
     SessionStatus,
     StoreConflict,
@@ -171,7 +172,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                 cursor = self._connection.execute(
                     """
                     SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
+                           parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
                     FROM sessions
                     WHERE session_id = ?
                     """,
@@ -181,6 +182,8 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                 if row is None:
                     raise UnknownSession(f"session {session_id!r} does not exist", session_id)
                 session_row = _SessionColumns(*row)
+                if session_row.archived_at is not None:
+                    raise SessionArchived(session_row.root_session_id)
                 session_status = _decode_closed_enum(SessionStatus, session_row.status, field="status", record=f"session {session_id!r}")
                 if session_row.active_revision_id != revision_id:
                     raise StoreConflict(

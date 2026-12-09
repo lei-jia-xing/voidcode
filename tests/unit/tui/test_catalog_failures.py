@@ -24,7 +24,7 @@ class _FlakyClient:
             raise RuntimeError("server unavailable")
         return CommandCatalog(revision_id="rev-2", commands=self.descriptors)
 
-    def list_sessions(self, limit: int = 20) -> list[SessionRow]:
+    def list_sessions(self, limit: int = 20, *, include_archived: bool = False) -> list[SessionRow]:
         return [
             SessionRow(
                 session_id="s1",

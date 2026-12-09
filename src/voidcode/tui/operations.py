@@ -34,6 +34,7 @@ from .events import (
     LiveViewsLoadedEvent,
     ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
+    NoticeEvent,
     PathCompletionEvent,
     PermissionRevokedEvent,
     PermissionsFailedEvent,
@@ -118,12 +119,23 @@ def complete_paths(
     )
 
 
-def list_sessions(client: SessionClient, *, session_id: str, generation: int) -> SessionsLoadedEvent | SessionsFailedEvent:
+def list_sessions(
+    client: SessionClient, *, session_id: str, generation: int, include_archived: bool = False
+) -> SessionsLoadedEvent | SessionsFailedEvent:
     try:
-        sessions = tuple(client.list_sessions())
+        sessions = tuple(client.list_sessions(include_archived=include_archived))
     except Exception as exc:
         return SessionsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
-    return SessionsLoadedEvent(sessions=sessions, session_id=session_id, generation=generation)
+    return SessionsLoadedEvent(sessions=sessions, include_archived=include_archived, session_id=session_id, generation=generation)
+
+
+def change_session_archive(client: SessionClient, target: str, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
+    try:
+        row = client.set_session_archived(target, archived=archived)
+    except Exception as exc:
+        return NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation)
+    verb = "Archived" if row.archived_at is not None else "Restored"
+    return NoticeEvent(text=f"{verb} session branch {row.session_id}", session_id=session_id, generation=generation)
 
 
 def load_permissions(client: SessionClient, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:

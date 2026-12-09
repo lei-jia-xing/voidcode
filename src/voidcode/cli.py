@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from ._cli_commands import (  # noqa: F401
+    _change_session_archive,
     _dispatch,
     _list_sessions,
     _resolve_command_name,
@@ -128,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
         configure_logging(
-            state_dir=None if args.command in ("show", "sessions", "state-usage", "adopt") else bare_directory,
+            state_dir=None if args.command in ("show", "sessions", "archive", "unarchive", "state-usage", "adopt") else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -166,7 +167,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "show":
             return _show(workspace, bare_directory, args.session_id, events=args.events)
         if args.command == "sessions":
-            return _list_sessions(workspace, bare_directory, limit=args.limit)
+            return _list_sessions(workspace, bare_directory, limit=args.limit, include_archived=args.include_archived)
+        if args.command in ("archive", "unarchive"):
+            return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.command == "archive")
         if args.command == "state-usage":
             return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
         if args.command == "adopt":

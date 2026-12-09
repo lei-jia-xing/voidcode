@@ -311,6 +311,7 @@ class FormLoadEvent(TuiEvent):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionsLoadedEvent(TuiEvent):
     sessions: tuple[SessionRow, ...]
+    include_archived: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

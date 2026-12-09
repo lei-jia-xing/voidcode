@@ -165,9 +165,9 @@ class RunCoordinator:
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
                     return self._host.queue_followup(session, prompt, max_steps, images=images)
+                self._host.check_session(session)
                 if not self._host.admits_fresh_work(session):
                     raise ValueError("unfinished session requires explicit resume")
-                self._host.check_session(session)
                 root_id, initial_root_budget, birth_model = self._resolve_root_authorization(
                     session,
                     effective_session_id,

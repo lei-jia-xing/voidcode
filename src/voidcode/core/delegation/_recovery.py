@@ -46,7 +46,7 @@ class _DelegationRecovery(_DelegationControls):
         """
         notices: list[tuple[str, str]] = []
         finished_children: dict[str, set[str]] = {}
-        for child in self.core.store.sessions(workspace=str(self.core.workspace), limit=None):
+        for child in self.core.store.sessions(workspace=str(self.core.workspace), limit=None, include_archived=False):
             if self.core._closed:
                 break
             parent_id = child.parent_session_id
@@ -275,7 +275,7 @@ class _DelegationRecovery(_DelegationControls):
         each session's durable terminal events, not only the session's current run id.
         """
         notices: list[tuple[str, str]] = []
-        for session in self.core.store.sessions(workspace=str(self.core.workspace), limit=None):
+        for session in self.core.store.sessions(workspace=str(self.core.workspace), limit=None, include_archived=False):
             parent_id = session.parent_session_id
             if parent_id is None:
                 continue

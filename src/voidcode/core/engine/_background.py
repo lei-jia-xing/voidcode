@@ -186,6 +186,8 @@ class CoreBackground(CoreLifecycle):
                 after_session_id = page[-1].session_id
 
         for session in _session_pages():
+            if session.archived_at is not None:
+                continue
             checkpoint = self.store.checkpoint(session.session_id)
             if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL or not isinstance(checkpoint.payload, Mapping):
                 continue

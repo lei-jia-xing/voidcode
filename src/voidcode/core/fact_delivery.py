@@ -77,7 +77,7 @@ class FactDeliveryHost(Protocol):
     @property
     def revision_id(self) -> str: ...
 
-    def dispatch(self, description: str) -> AbstractContextManager[FactDeliverySnapshot]: ...
+    def dispatch(self, description: str, *, session_id: str | None = None) -> AbstractContextManager[FactDeliverySnapshot]: ...
 
     def birth_record(self, session_id: str) -> BirthAuthorization | None: ...
 
@@ -146,7 +146,7 @@ class FactDelivery:
         `require_complete`, an eligible owner that is no longer registered aborts instead of
         being papered over: an activation must never mask an undelivered fact.
         """
-        for session in self._host.store.sessions(workspace=str(self._host.workspace), limit=None):
+        for session in self._host.store.sessions(workspace=str(self._host.workspace), limit=None, include_archived=False):
             if session.active_revision_id != self._host.revision_id:
                 continue
             pending = self.settlement_candidates(session.session_id)
@@ -252,7 +252,7 @@ class FactDelivery:
         fact_payload: dict[str, object]
         fact_type, fact_payload = fact
         session_id = ev.session_id
-        with self._host.dispatch(f"observer:{fact_type}") as snapshot:
+        with self._host.dispatch(f"observer:{fact_type}", session_id=session_id) as snapshot:
             eligible = self.eligible_observers(ev)
             registered = snapshot.plugin_runtime.observer_owners.get(fact_type, ())
             missing = [owner for owner in eligible if owner not in registered and owner not in defer_to_candidate]

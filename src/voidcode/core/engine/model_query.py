@@ -43,7 +43,7 @@ from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..plugins import PluginRuntime
-from ..storage.store import EventDraft, SessionRecord, SqliteStore
+from ..storage.store import EventDraft, SqliteStore
 from ..usage import budget_block
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
@@ -73,11 +73,9 @@ class ModelQueryHost(Protocol):
 
     def ensure_open(self) -> None: ...
 
-    def session(self, session_id: str) -> SessionRecord: ...
-
     def messages(self, execution: _Execution, *, completed_only: bool, model: str) -> tuple[ProviderMessage, ...]: ...
 
-    def dispatch(self, description: str) -> AbstractContextManager[ModelQuerySnapshot]: ...
+    def dispatch(self, description: str, *, session_id: str | None = None) -> AbstractContextManager[ModelQuerySnapshot]: ...
 
     def session_budgets(self, session_id: str) -> Sequence[PluginBudget]: ...
 
@@ -109,10 +107,7 @@ class ModelQueryRuntime:
         abort signal is authoritative over the core-wide default, so a cancelled
         command or run stops the side turn instead of waiting for its full reply.
         """
-        turn, provider_name, model_name, elapsed_ms = self._turn(
-            session_id, prompt, model, max_output_tokens, include_context, abort_signal=abort_signal
-        )
-        self._commit_usage(session_id, turn, provider_name, model_name, owner=owner, elapsed_ms=elapsed_ms)
+        turn = self._turn(session_id, prompt, model, max_output_tokens, include_context, owner=owner, abort_signal=abort_signal)
         if self._abort_signal(abort_signal).cancelled:
             raise ModelQueryCancelled("model query cancelled")
         _reject_tool_calls(turn)
@@ -147,15 +142,15 @@ class ModelQueryRuntime:
             jsonschema.Draft202012Validator.check_schema(schema_json)
         except jsonschema.exceptions.SchemaError as err:
             raise ValueError(f"result_schema is not a valid JSON schema: {err.message}") from err
-        turn, provider_name, model_name, elapsed_ms = self._turn(
+        turn = self._turn(
             session_id,
             f"{prompt}\n\nReply with exactly one JSON object and nothing else.",
             model,
             max_output_tokens,
             include_context,
+            owner=owner,
             abort_signal=abort_signal,
         )
-        self._commit_usage(session_id, turn, provider_name, model_name, owner=owner, elapsed_ms=elapsed_ms)
         if self._abort_signal(abort_signal).cancelled:
             raise ModelQueryCancelled("model query cancelled")
         _reject_tool_calls(turn)
@@ -207,21 +202,21 @@ class ModelQueryRuntime:
         max_output_tokens: int | None,
         include_context: bool,
         *,
+        owner: str | None,
         abort_signal: ProviderAbortSignal | None,
-    ) -> tuple[ProviderTurnResult, str, str, int]:
+    ) -> ProviderTurnResult:
         """The shared governed side-turn: resolution, budget, dispatch, and measurement."""
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 64 * 1024:
             raise ModelQueryPromptTooLong("model query prompt must be nonempty UTF-8 text within 64 KiB")
         self._host.ensure_open()
-        self._host.session(session_id)
         effective_abort = self._abort_signal(abort_signal)
         if effective_abort.cancelled:
             raise ModelQueryCancelled("model query cancelled")
-        selected = model or self._host.default_model
-        if selected is None:
-            raise ModelQueryModelUnavailable(MODEL_CONFIGURATION_GUIDANCE)
-        provider_name, separator, model_name = selected.partition("/")
-        with self._host.dispatch("model-query") as snapshot:
+        with self._host.dispatch("model-query", session_id=session_id) as snapshot:
+            selected = model or self._host.default_model
+            if selected is None:
+                raise ModelQueryModelUnavailable(MODEL_CONFIGURATION_GUIDANCE)
+            provider_name, separator, model_name = selected.partition("/")
             if not separator or not model_name or provider_name not in snapshot.plugin_runtime.providers:
                 raise ModelQueryModelUnavailable("model must name a configured provider/model")
             metadata: dict[str, object] = {"session_id": session_id, "purpose": "plugin_query"}
@@ -256,7 +251,8 @@ class ModelQueryRuntime:
                     raise ModelQueryCancelled("model query cancelled") from exc
                 raise
             elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
-        return turn, provider_name, model_name, elapsed_ms
+            self._commit_usage(session_id, turn, provider_name, model_name, owner=owner, elapsed_ms=elapsed_ms)
+            return turn
 
     def _abort_signal(self, abort_signal: ProviderAbortSignal | None) -> ProviderAbortSignal:
         """Use the invoking lease's signal, falling back to the core-wide default."""

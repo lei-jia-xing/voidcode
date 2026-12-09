@@ -26,7 +26,7 @@ graph LR
 - **SDK (`src/voidcode/sdk/`)**:
   The contract surface shared by core and plugins: plugin registration (`plugin.py`, including `resource_readers`), tools (`tools.py`), commands (`commands.py`), invocation context (`invocation.py`), provider contracts (`provider.py`), hook/observer contracts (`hooks.py`), declarative views (`views.py`), resource readers (`resources.py`: typed `scheme://` handlers with `ResourceUnavailable`/`ResourceContractError`), scoped services (`services/`, including the optional-query transport and its `QueryUnavailable`/`QueryContractError` errors), plus JSON helpers (`json_values.py`, `codec.py`). No configuration schema, no workspace query contracts, no state migration hook.
 - **Core (`src/voidcode/core/`)**:
-  The minimal engine: `engine/` (`Core`) runs governed turns over append-only SQLite events with native tool batches, approvals, and confirmation gates; `activation.py` defines neutral execution configurations and state copies; `plugins.py` is the in-process plugin runtime that loads plugins and dispatches invocations synchronously; `services.py` binds scoped services to invocation leases; `processes.py` owns child processes and background jobs; `storage/` owns the append-only SQLite store and v7 schema; `coverage.py` projects tool results for the model and resolves resource paths; `history_renderer.py` renders the readable event projection the history services share. Core has zero product configuration or provider credential concepts and imports no outer adapters, no capabilities, and no concrete plugin.
+  The minimal engine: `engine/` (`Core`) runs governed turns over append-only SQLite events with native tool batches, approvals, and confirmation gates; `activation.py` defines neutral execution configurations and state copies; `plugins.py` is the in-process plugin runtime that loads plugins and dispatches invocations synchronously; `services.py` binds scoped services to invocation leases; `processes.py` owns child processes and background jobs; `storage/` owns the append-only SQLite store and v9 schema; `coverage.py` projects tool results for the model and resolves resource paths; `history_renderer.py` renders the readable event projection the history services share. Core has zero product configuration or provider credential concepts and imports no outer adapters, no capabilities, and no concrete plugin.
 - **Outer product layer (`src/voidcode/`)**:
   Product wiring: `cli.py` (CLI entry point for `voidcode` and `python -m voidcode`), `config.py` (product `voidcode.toml` schema and flat provider resolution), `bootstrap.py` (admission assembly, `open_core`, generation adoption, and bundled sources), `transport/` (WebSocket RPC server), and `tui/` (terminal interface).
 - **Bundled plugins (`src/voidcode/plugins/`)**:
@@ -51,7 +51,7 @@ scope. See `docs/contracts/optional-queries.md`.
 | Governed turns, approvals, budgets, continuations | `src/voidcode/core/` | `engine/` (`Core`) |
 | Core generation & activation state | `src/voidcode/core/` | `activation.py` (`Admission`, `ExecutionConfig`) |
 | In-process plugin runtime, invocation leases | `src/voidcode/core/` | `plugins.py` (`PluginRuntime`), `services.py` |
-| Append-only session persistence (schema v8) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
+| Append-only session persistence (schema v9) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
 | Product config & voidcode.toml parser | `src/voidcode/` | `config.py` (`Config`, `parse_config`) |
 | Product wiring, admission, adoption | `src/voidcode/` | `bootstrap.py` (`open_core`, `adopt_generation`) |
 | CLI entry point and subcommands | `src/voidcode/` | `cli.py` (`main`) |
@@ -84,8 +84,8 @@ A plugin is a Python package directory whose `__init__.py` exports `create_plugi
 ## Configuration & State
 
 - **Configuration**: `voidcode.toml` at the workspace root, and only that file. Only `voidcode.toml` is ever read; any other filename is ignored, not detected or converted. See [`docs/configuration.md`](./docs/configuration.md).
-- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v8; any other version is refused read-only), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace; `--state-dir` overrides it.
-- **Persistence**: session history is an append-only SQLite event stream. There is no fork, undo, revert, checkout, or import: clients are commit-once ledgers over durable facts.
+- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v9), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace. `--state-dir` overrides it.
+- **Persistence**: session history is an append-only SQLite event stream. Rewind creates a derived branch from an earlier prefix. Archive and restore update branch availability and append an audit event on the root session.
 - **Credentials**: provider `api_key` values live only in the private snapshot; revisions and events carry digests, never secrets.
 
 ## Engineering Conventions & Taste

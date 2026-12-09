@@ -112,6 +112,7 @@ class CoreCommands(CoreLifecycle):
         self.ensure_open()
         self._check_expected_revision(expected_revision)
         session = self.session(session_id)
+        session.require_unarchived()
 
         with bind_log_context(session_id=session_id, revision_id=expected_revision, run_id=session.run_id):
             # Core reserved commands dispatch through the advertised typed contract.

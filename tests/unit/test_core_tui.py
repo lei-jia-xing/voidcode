@@ -626,7 +626,7 @@ class _CommandClient(_StubClient):
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=tuple(self.catalog))
 
-    def list_sessions(self, limit: int = 20) -> list[SessionRow]:
+    def list_sessions(self, limit: int = 20, *, include_archived: bool = False) -> list[SessionRow]:
         return [_session_row("s1")]
 
     def views(self, session_id: str) -> ViewsSnapshot:
@@ -2299,7 +2299,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
             super().__init__()
             self._sessions = list(sessions)
 
-        def list_sessions(self, limit: int = 100) -> list[SessionRow]:
+        def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
             return list(self._sessions)
 
         def command_catalog(self) -> CommandCatalog:

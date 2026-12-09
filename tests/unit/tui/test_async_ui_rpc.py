@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,7 @@ class _BlockingClient:
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
 
-    def list_sessions(self, limit: int = 100) -> list[SessionRow]:
+    def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         self.calls.append(("sessions", "start"))
         self.started.set()
         self.release.wait(5)
@@ -104,6 +105,31 @@ def test_show_sessions_returns_before_the_rpc_and_mounts_afterward() -> None:
     _settle(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert [entry.id for entry in app.active_overlay.view.options] == ["s1"]
+
+
+def test_session_slash_controls_archive_browse_and_restore() -> None:
+    class Client(_BlockingClient):
+        row = _row()
+
+        def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
+            assert session_id == self.row.session_id
+            self.row = replace(self.row, archived_at=100 if archived else None)
+            return self.row
+
+        def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
+            return [self.row] if include_archived or self.row.archived_at is None else []
+
+    app, terminal = _app(Client())
+    assert app._dispatch_slash_command("/session archive")
+    _settle(app)
+    assert "Archived session branch s1" in _plain(terminal.committed)
+    assert app._dispatch_slash_command("/session --include-archived")
+    _settle(app)
+    assert isinstance(app.active_overlay, InteractiveChoices)
+    assert "[archived]" in app.active_overlay.view.options[0].label
+    assert app._dispatch_slash_command("/session unarchive s1")
+    _settle(app)
+    assert "Restored session branch s1" in _plain(terminal.committed)
 
 
 def test_create_session_returns_before_the_rpc_and_switches_afterward(monkeypatch) -> None:

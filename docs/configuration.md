@@ -380,7 +380,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v8; any other version is refused read-only);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v9);
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
 - `process-spool/` — managed process output and related files;
@@ -391,13 +391,15 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
 `voidcode sessions` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
 
+`voidcode archive SESSION` hides a settled branch and its delegated children from the default session list. Use `sessions --include-archived` to find it and `show SESSION` to inspect its history. `voidcode unarchive SESSION` restores access for work. Archived branches retain their queued work, which becomes eligible again after restoration. A branch with active work must settle first. Rewind forks remain independent branches. The CLI mutations require an offline workspace. Use `/session archive [id]` and `/session unarchive [id]` inside a running TUI.
+
 `voidcode state-usage` reports file counts and logical bytes for the whole state directory. It includes SQLite sidecars, artifacts, process spool, and other files. It skips symbolic links and reports SQLite free-page bytes separately. An absent state directory produces an empty report without creating the directory.
 
 Add `--artifact-references` to check whether filenames of stored CAS blobs appear in persisted SQLite content, including historical plugin state and sessions belonging to any workspace in the database. Artifact sidecars contribute to directory totals. The mention counts cover CAS blobs only. The report samples files separately from the SQLite snapshot, so counts can change while the Core is active. A blob with no observed database mention can still be referenced by another artifact or a write in progress.
 
 ## Legacy State
 
-Legacy session/state databases from the pre-core architecture are neither imported nor auto-deleted. The core never reads them. Removing that historical data is a manual user action with `rm`; there is no cleanup command. A database at any schema other than v8 (including v7 and legacy v5/v6) is refused read-only: nothing is migrated, nothing is deleted automatically.
+This build opens schema v9. Earlier databases, including v8, are refused without changes.
 
 ## Plugin-only architecture
 

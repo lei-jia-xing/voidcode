@@ -148,6 +148,7 @@ class CoreLocalClient(SessionClient):
             updated_at=updated_at,
             forked_from_session_id=None if resolved_origin is None else resolved_origin[0],
             forked_through_sequence=None if resolved_origin is None else resolved_origin[1],
+            archived_at=record.archived_at,
         )
 
     @staticmethod
@@ -202,8 +203,8 @@ class CoreLocalClient(SessionClient):
     def command_catalog(self) -> CommandCatalog:
         return self._call(self._core.command_catalog)
 
-    def list_sessions(self, limit: int = 100) -> list[SessionRow]:
-        records = self._call(lambda: self._core.sessions(limit=limit))
+    def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
+        records = self._call(lambda: self._core.sessions(limit=limit, include_archived=include_archived))
         session_ids = [record.session_id for record in records]
         metas = self._call(lambda: self._core.store.session_metas(session_ids))
         origins = self._call(lambda: self._core.store.session_fork_origins(session_ids))
@@ -223,6 +224,10 @@ class CoreLocalClient(SessionClient):
             self._validated(session_id)
         record = self._call(lambda: self._core.create_session(session_id))
         return self._session_row(record)
+
+    def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
+        session_id = self._validated(session_id)
+        return self._session_row(self._call(lambda: self._core.set_session_archived(session_id, archived=archived)))
 
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
         self._validated(session_id)

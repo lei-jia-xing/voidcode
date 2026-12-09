@@ -162,7 +162,12 @@ class CommandActions:
     def _run_local_control(self: CoreTuiApp, control: TuiControl, arg_str: str) -> None:
         name = control.name
         if name == "session":
-            if arg_str:
+            verb, _, target = arg_str.partition(" ")
+            if verb in ("archive", "unarchive"):
+                self._change_session_archive(target.strip() or self.session_id, archived=verb == "archive")
+            elif arg_str == "--include-archived":
+                self._show_sessions(include_archived=True)
+            elif arg_str:
                 self._switch_session(arg_str)
             else:
                 self._show_sessions()
@@ -208,6 +213,11 @@ class CommandActions:
             ("jsonl", "Export raw transcript entries as JSONL"),
         )
         choices["rewind"] = (("last", "Fork back to before your latest prompt"),)
+        choices["session"] = (
+            ("archive", "Archive the current branch or a root session ID"),
+            ("unarchive", "Restore the current branch or a root session ID"),
+            ("--include-archived", "Browse all sessions"),
+        )
         return choices
 
     def _tui_theme_config_dir(self: CoreTuiApp) -> Path | None:

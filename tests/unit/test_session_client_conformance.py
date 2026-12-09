@@ -201,6 +201,25 @@ def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Ite
             yield client
 
 
+def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, _, _ = arm_client
+    session = client.create_session("branch")
+    archived = client.set_session_archived(session.session_id, archived=True)
+    assert archived.archived_at is not None
+    assert client.list_sessions() == []
+    assert client.list_sessions(include_archived=True) == [archived]
+    assert client.get_session(session.session_id) == archived
+    assert client.show(session.session_id)["archived_at"] == archived.archived_at
+    with pytest.raises(CoreClientError) as refused:
+        client.run(session.session_id, RunSpec(prompt="Run after restoring the branch"))
+    assert refused.value.code == "session_archived"
+
+    restored = client.set_session_archived(session.session_id, archived=False)
+    assert restored.archived_at is None
+    assert client.list_sessions() == [restored]
+    assert client.run(session.session_id, RunSpec(prompt="Run after restoring the branch")).status == "completed"
+
+
 def test_run_and_resume_forward_interaction(write_approval_client: SessionClient) -> None:
     from voidcode.sdk.tools import ToolFailure, ToolSuccess
     from voidcode.sdk.transcript import TranscriptTool

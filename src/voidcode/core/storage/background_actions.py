@@ -121,7 +121,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
                            created_at, updated_at
                     FROM background_actions
                     WHERE status = 'pending'
-                      AND session_id IN (SELECT session_id FROM sessions WHERE workspace = ?)
+                      AND session_id IN (SELECT session_id FROM sessions WHERE workspace = ? AND archived_at IS NULL)
                     ORDER BY created_at ASC
                     LIMIT 1
                     """,

@@ -31,6 +31,7 @@ from ._values import (
     MAX_WAKEUP_PAYLOAD_BYTES,
     CheckpointKind,
     EventDraft,
+    SessionArchived,
     SessionRecord,
     SessionStatus,
     StoreConflict,
@@ -105,8 +106,9 @@ class _WakeupsMixin(_ConnectionStore):
                 rows = self._connection.execute(
                     """
                     SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
-                    FROM wakeups
+                    FROM wakeups w
                     WHERE workspace = ? AND status = 'pending' AND due_at <= ?
+                      AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = w.session_id AND s.archived_at IS NOT NULL)
                     ORDER BY due_at ASC, created_at ASC
                     """,
                     (workspace, now),
@@ -121,7 +123,7 @@ class _WakeupsMixin(_ConnectionStore):
                     session_row = self._connection.execute(
                         """
                         SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                               parent_session_id, root_session_id, depth, tool_allowlist_json
+                               parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
                         FROM sessions WHERE session_id = ?
                         """,
                         (wakeup.session_id,),
@@ -351,12 +353,14 @@ class _WakeupsMixin(_ConnectionStore):
             self._connection.execute("BEGIN IMMEDIATE")
             try:
                 session = self._connection.execute(
-                    "SELECT status FROM sessions WHERE session_id = ?",
+                    "SELECT status, archived_at, root_session_id FROM sessions WHERE session_id = ?",
                     (session_id,),
                 ).fetchone()
                 if session is None:
                     raise UnknownSession(f"wakeup session {session_id!r} does not exist", session_id)
-                (session_status,) = session
+                session_status, archived_at, root_session_id = session
+                if archived_at is not None:
+                    raise SessionArchived(str(root_session_id))
                 if root_action_id is None:
                     if _decode_closed_enum(SessionStatus, session_status, field="status", record=f"session {session_id!r}") in (
                         SessionStatus.RUNNING,

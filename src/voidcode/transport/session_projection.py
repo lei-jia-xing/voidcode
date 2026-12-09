@@ -32,6 +32,8 @@ def session_payload(
         payload["created_at"] = created_at
     if updated_at is not None:
         payload["updated_at"] = updated_at
+    if record.archived_at is not None:
+        payload["archived_at"] = record.archived_at
     if forked_from_session_id is not None:
         payload["forked_from_session_id"] = forked_from_session_id
     if forked_through_sequence is not None:

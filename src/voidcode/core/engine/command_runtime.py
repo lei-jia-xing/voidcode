@@ -114,7 +114,7 @@ class CommandHost(Protocol):
     @property
     def snapshot(self) -> CommandSnapshot | None: ...
 
-    def dispatch(self, description: str) -> AbstractContextManager[CommandSnapshot]: ...
+    def dispatch(self, description: str, *, session_id: str | None = None) -> AbstractContextManager[CommandSnapshot]: ...
 
     def check_session(self, session: SessionRecord) -> None: ...
 
@@ -221,6 +221,20 @@ class CommandRuntime:
         expected_revision: str,
     ) -> CommandResult:
         """Resolve one pending confirmation by exact ID and state version."""
+        with self._host.dispatch("confirmation", session_id=session.session_id):
+            outcome = self._confirm(session, request_id, decision, expected_revision=expected_revision)
+        if outcome.needs_deferred_drain():
+            self._host.drain_deferred_requests(session.session_id)
+        return outcome.result
+
+    def _confirm(
+        self,
+        session: SessionRecord,
+        request_id: str,
+        decision: Literal["allow", "deny"],
+        *,
+        expected_revision: str,
+    ) -> CommandOutcome:
         self._require_revision(expected_revision)
         record = self._host.store.confirmation(request_id)
         session_id = session.session_id
@@ -241,7 +255,7 @@ class CommandRuntime:
         if decision == "deny":
             self._host.store.decide_confirmation(request_id, ConfirmationStatus.DENIED)
             self._commit_confirmation_decision(session, request_id, record.command_name, "deny")
-            return CommandResult(status="ok", output="Action denied by user")
+            return CommandOutcome(CommandResult(status="ok", output="Action denied by user"))
 
         descriptor, snapshot = self._confirmation_command(record)
         self._host.check_session(session)
@@ -253,7 +267,7 @@ class CommandRuntime:
         if read_only and denied_under_restriction(effects):
             self._host.store.decide_confirmation(request_id, ConfirmationStatus.STALE)
             self._commit_confirmation_decision(session, request_id, record.command_name, "stale")
-            return CommandResult(status="error", error="read-only policy denies command write effects")
+            return CommandOutcome(CommandResult(status="error", error="read-only policy denies command write effects"))
         self._host.store.decide_confirmation(request_id, ConfirmationStatus.ALLOWED)
         root_action_id, initial_root_budget = self._host.capture_root_authorization(session)
         context = ToolContext(
@@ -280,7 +294,7 @@ class CommandRuntime:
             initial_root_budget=initial_root_budget,
             context=context,
         )
-        outcome = self._run_plugin(
+        return self._run_plugin(
             plan,
             decision_event=EventDraft(
                 EventType.CONFIRMATION_DECIDED,
@@ -290,9 +304,6 @@ class CommandRuntime:
             ),
             stage_pending=False,
         )
-        if outcome.needs_deferred_drain():
-            self._host.drain_deferred_requests(session_id)
-        return outcome.result
 
     def _confirmation_command(self, record: ActionConfirmationRecord) -> tuple[CommandDescriptor, CommandSnapshot]:
         snapshot = self._host.snapshot
@@ -413,7 +424,7 @@ class CommandRuntime:
     ) -> CommandOutcome:
         descriptor = plan.descriptor
         session_id = plan.session.session_id
-        with self._host.dispatch(f"command:{descriptor.name}") as snapshot, self._host.command_abort(plan.context) as context:
+        with self._host.dispatch(f"command:{descriptor.name}", session_id=session_id) as snapshot, self._host.command_abort(plan.context) as context:
             outcome = snapshot.plugin_runtime.invoke_command(
                 session_id,
                 descriptor.name,

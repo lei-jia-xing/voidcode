@@ -38,6 +38,7 @@ from ._values import (
     ObserverReceiptRecord,
     RootBudgetExhausted,
     SequenceConflict,
+    SessionArchived,
     SessionRecord,
     SessionStatus,
     StagedBudgetUpdate,
@@ -221,7 +222,7 @@ class _CommitsMixin(_ConnectionStore):
                 cursor = self._connection.execute(
                     """
                     SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-                           parent_session_id, root_session_id, depth, tool_allowlist_json
+                           parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
                     FROM sessions
                     WHERE session_id = ?
                     """,
@@ -232,6 +233,8 @@ class _CommitsMixin(_ConnectionStore):
                     raise UnknownSession(f"session {session_id!r} does not exist", session_id)
 
                 session_row = _SessionColumns(*row)
+                if session_row.archived_at is not None:
+                    raise SessionArchived(session_row.root_session_id)
 
                 if expected_sequence is not None and session_row.last_event_sequence != expected_sequence:
                     raise SequenceConflict(

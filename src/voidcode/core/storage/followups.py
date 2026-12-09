@@ -19,6 +19,7 @@ from ._database import _ConnectionStore
 from ._values import (
     EventDraft,
     PendingFollowupRecord,
+    SessionArchived,
     StaleRevision,
     StoreConflict,
     UnknownContinuation,
@@ -107,6 +108,8 @@ class _FollowupsMixin(_ConnectionStore):
                 self._connection.execute("BEGIN IMMEDIATE")
                 in_transaction = True
                 session_row = read_session(self._connection, session_id)
+                if session_row.archived_at is not None:
+                    raise SessionArchived(session_row.root_session_id)
                 if session_row.active_revision_id != expected_revision:
                     raise StaleRevision(
                         f"displayed catalog revision {expected_revision} is stale; refresh the catalog",
@@ -186,6 +189,7 @@ class _FollowupsMixin(_ConnectionStore):
                 SELECT continuation_id, payload_json, root_id
                 FROM continuations
                 WHERE session_id = ? AND status = 'pending' AND owner = 'core' AND source = 'user_message'
+                  AND session_id IN (SELECT session_id FROM sessions WHERE archived_at IS NULL)
                 ORDER BY created_at ASC
                 LIMIT 1
                 """,
@@ -205,7 +209,11 @@ class _FollowupsMixin(_ConnectionStore):
                 raise StoreConflict(f"queued follow-up {cid!r} has an invalid captured root budget")
             now = int(time.time() * 1000)
             claimed = self._connection.execute(
-                "UPDATE continuations SET status = 'claimed', updated_at = ? WHERE continuation_id = ? AND status = 'pending'",
+                """
+                UPDATE continuations SET status = 'claimed', updated_at = ?
+                WHERE continuation_id = ? AND status = 'pending'
+                  AND session_id IN (SELECT session_id FROM sessions WHERE archived_at IS NULL)
+                """,
                 (now, cid),
             )
             if claimed.rowcount == 0:

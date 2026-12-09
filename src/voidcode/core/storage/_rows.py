@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 
 class _SessionColumns(NamedTuple):
-    """The eleven `sessions` columns every session read selects."""
+    """The `sessions` columns every session read selects."""
 
     session_id: str
     workspace: str
@@ -69,6 +69,7 @@ class _SessionColumns(NamedTuple):
     root_session_id: str
     depth: int
     tool_allowlist_json: str | None
+    archived_at: int | None
 
 
 class _SessionInfoTailColumns(NamedTuple):
@@ -266,6 +267,8 @@ class _AdoptSessionColumns(NamedTuple):
     run_id: str | None
     turn: int
     last_event_sequence: int
+    root_session_id: str
+    archived_at: int | None
 
 
 class _ChildClaimGuardColumns(NamedTuple):
@@ -326,7 +329,7 @@ def _decode_closed_enum[E: StrEnum](enum_type: type[E], value: object, *, field:
 
 
 def _decode_session(row: Sequence[Any]) -> SessionRecord:
-    """Map one eleven-column sessions row onto its immutable record."""
+    """Map one sessions row onto its immutable record."""
     cols = _SessionColumns(*row)
     return SessionRecord(
         session_id=cols.session_id,
@@ -340,13 +343,14 @@ def _decode_session(row: Sequence[Any]) -> SessionRecord:
         parent_session_id=cols.parent_session_id,
         depth=cols.depth,
         tool_allowlist=_decode_tool_allowlist(cols.tool_allowlist_json),
+        archived_at=cols.archived_at,
     )
 
 
 def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
     """Map the session/checkpoint/budget join row onto the SDK's neutral facts."""
-    session = _decode_session(row[:11])
-    tail = _SessionInfoTailColumns(*row[11:])
+    session = _decode_session(row[:12])
+    tail = _SessionInfoTailColumns(*row[12:])
     budget = (
         None
         if tail.budget_owner is None
