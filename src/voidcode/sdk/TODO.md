@@ -49,5 +49,6 @@
   - `[x]` Added `is_read_only_network_query` and `classify_external_tool_effects` in `sdk/tools.py` (exported from `sdk/__init__.py`) so `READ + NETWORK` queries (`network_read`) are distinguished from bare `network`, `write + network`, `execute`, and `workspace_merge` irreversible external side effects.
 - [x] **Lazy SDK package re-exports (Roadmap Direction 2).**
   - PEP 562 `__getattr__` loads public symbols on demand. The type stub and runtime export table are checked together. `voidcode --help`, `show`, and the SQLite inspection path use the lightweight SDK JSON helpers.
-- [ ] **Secondary SDK module size trimming (Roadmap Direction 5).**
-  - `[ ]` Optionally trim secondary 750–840-line SDK modules (`sdk/tools.py`, `sdk/ui.py`) into focused cohesive submodules as upcoming features touch them.
+- [x] **Secondary SDK module size trimming (Roadmap Direction 5).**
+  - `[x]` Split `sdk/tools.py` into smaller modules for outputs, effects, and diagnostics. Preserve the public imports from `sdk.tools` and `sdk`.
+  - `[x]` Move declarative UI nodes and theme contracts into separate modules. `sdk/ui.py` retains the public builders and exports.

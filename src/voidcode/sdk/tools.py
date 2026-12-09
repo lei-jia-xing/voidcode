@@ -1,225 +1,62 @@
 """Tool contracts shared by core, runtime, and plugins.
 
-Self-contained: the only internal imports are sibling SDK modules.
+Definitions for tool inputs and results live here. Output, effect, and diagnostic contracts are re-exported from their own modules.
 """
 
 from __future__ import annotations
 
-import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
-from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, Protocol, TypeIs, get_args, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
 
+# ruff: noqa: F401 - Keep the public voidcode.sdk.tools imports available.
+from ._tool_diagnostics import (
+    DIAGNOSTIC_DEPTH,
+    DIAGNOSTIC_ITEMS,
+    ToolDiagnosticKind,
+    ToolDiagnostics,
+    ToolDiagnosticsDetails,
+    is_tool_diagnostic_kind,
+)
+from ._tool_effects import (
+    EXTERNAL_MUTATION_EFFECTS,
+    RESTRICTED_DENIAL_EFFECTS,
+    ToolEffect,
+    classify_external_tool_effects,
+    denied_under_restriction,
+    has_external_mutations,
+    is_read_only_network_query,
+    is_read_tier,
+)
+from ._tool_outputs import (
+    RASTER_IMAGE_MIMES,
+    TOOL_OUTPUT_BYTES,
+    AttachmentOutput,
+    CompositeOutput,
+    ContentPart,
+    EmptyOutput,
+    JsonPart,
+    MediaPart,
+    OutputBounds,
+    TablePart,
+    TextOutput,
+    TextPart,
+    ToolOutput,
+    composite_ordered_text,
+    content_part_text,
+    sniff_raster_image_mime,
+)
 from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices, ToolSourceServices
 
-DIAGNOSTIC_DEPTH: Final[int] = 8
-DIAGNOSTIC_ITEMS: Final[int] = 256
-TOOL_OUTPUT_BYTES: Final[int] = 50 * 1024
-#: Raster image MIME types the model attachment path renders as media. Other
-#: image formats (notably SVG) stay readable text presentations instead.
-RASTER_IMAGE_MIMES: Final[frozenset[str]] = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"})
-
-
-def sniff_raster_image_mime(sample: bytes) -> str | None:
-    """The raster MIME type proven by magic bytes, or ``None`` for anything else.
-
-    The returned JPEG type is always the canonical ``image/jpeg``; ``image/jpg``
-    is only accepted as an input spelling by callers that normalize it.
-    """
-    if sample.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if sample.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if sample.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if len(sample) >= 12 and sample[:4] == b"RIFF" and sample[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
-_MAX_DIAGNOSTIC_DEPTH = DIAGNOSTIC_DEPTH
-_MAX_DIAGNOSTIC_ITEMS = DIAGNOSTIC_ITEMS
-
-type ToolDiagnosticsDetails = Mapping[str, object]
-#: Diagnostic kinds every bundled tool may produce. The wire-facing ``ToolDiagnostics.kind``
-#: stays open because external/historical results can carry plugin-defined tokens.
-type ToolDiagnosticKind = Literal[
-    "ambiguous_match",
-    "no_op",
-    "stale_edit",
-    "stale_read",
-    "tool_cancelled",
-    "tool_environment_error",
-    "tool_execution_error",
-    "tool_input_mismatch",
-    "tool_input_validation",
-]
 type ToolReplayPolicy = Literal["safe", "never"]
-
-_TOOL_DIAGNOSTIC_KINDS: Final[frozenset[str]] = frozenset(value for value in get_args(ToolDiagnosticKind.__value__) if isinstance(value, str))
-
-
-def is_tool_diagnostic_kind(value: object) -> TypeIs[ToolDiagnosticKind]:
-    """Whether a diagnostic kind token names one bundled kind."""
-    return isinstance(value, str) and value in _TOOL_DIAGNOSTIC_KINDS
-
-
-class ToolEffect(StrEnum):
-    READ = "read"
-    WRITE = "write"
-    EXECUTE = "execute"
-    NETWORK = "network"
-    SPAWN = "spawn"
-    SESSION = "session"
-
-
-EXTERNAL_MUTATION_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.EXECUTE, ToolEffect.SPAWN})
-#: Effects a restrictive (read-only) stance refuses. SPAWN is not here: delegation creates no
-#: privilege by itself because a restricted owner may only spawn a child that inherits the
-#: restriction (the core enforces the child's stance at the spawn service).
-RESTRICTED_DENIAL_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.EXECUTE})
-_SESSION_COMMAND_EFFECTS = frozenset({ToolEffect.SESSION, ToolEffect.SPAWN})
-
-
-def has_external_mutations(effects: frozenset[ToolEffect]) -> bool:
-    return not effects.isdisjoint(EXTERNAL_MUTATION_EFFECTS)
-
-
-def denied_under_restriction(effects: frozenset[ToolEffect]) -> bool:
-    """Whether a read-only stance refuses this declared effect set."""
-    return not effects.isdisjoint(RESTRICTED_DENIAL_EFFECTS)
-
-
-_MUTATING_OR_STATE_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION})
-
-
-def is_read_tier(effects: frozenset[ToolEffect]) -> bool:
-    """Declared external read scope, independent of execution/resource effects."""
-    if not effects or ToolEffect.WRITE in effects or ToolEffect.SESSION in effects:
-        return False
-    return ToolEffect.READ in effects or not has_external_mutations(effects)
-
-
-def is_read_only_network_query(effects: Collection[ToolEffect]) -> bool:
-    """Whether declared ``NETWORK`` usage is strictly paired with ``READ`` and free of mutations/state changes."""
-    effect_set = frozenset(effects)
-    return ToolEffect.NETWORK in effect_set and ToolEffect.READ in effect_set and effect_set.isdisjoint(_MUTATING_OR_STATE_EFFECTS)
-
-
-def classify_external_tool_effects(
-    effect_names: Collection[str],
-    *,
-    has_non_write_changes: bool = False,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Partition committed tool effects into ``(irreversible_effects, read_only_network_effects)``."""
-    names = frozenset(effect_names)
-    irreversible: set[str] = set()
-    read_network: set[str] = set()
-    if ToolEffect.EXECUTE.value in names:
-        irreversible.add(ToolEffect.EXECUTE.value)
-    if ToolEffect.NETWORK.value in names:
-        has_read = ToolEffect.READ.value in names
-        has_non_read = not names.isdisjoint(
-            {
-                ToolEffect.WRITE.value,
-                ToolEffect.EXECUTE.value,
-                ToolEffect.SPAWN.value,
-                ToolEffect.SESSION.value,
-            }
-        )
-        if has_read and not has_non_read:
-            read_network.add("network_read")
-        else:
-            irreversible.add(ToolEffect.NETWORK.value)
-    if has_non_write_changes and ToolEffect.WRITE.value not in names:
-        irreversible.add("workspace_merge")
-    return tuple(sorted(irreversible)), tuple(sorted(read_network))
-
-
-def _freeze_diagnostic_value(value: object, *, depth: int = 0) -> object:
-    if depth > _MAX_DIAGNOSTIC_DEPTH:
-        raise ValueError("diagnostics details exceed maximum nesting depth")
-    if isinstance(value, str):
-        return value
-    if value is None or isinstance(value, (bool, int)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("diagnostics details must contain finite JSON numbers")
-        return value
-    if isinstance(value, Mapping):
-        if len(value) > _MAX_DIAGNOSTIC_ITEMS:
-            raise ValueError("diagnostics details contain too many entries")
-        return MappingProxyType({str(item_key): _freeze_diagnostic_value(item_value, depth=depth + 1) for item_key, item_value in value.items()})
-    if isinstance(value, (list, tuple)):
-        if len(value) > _MAX_DIAGNOSTIC_ITEMS:
-            raise ValueError("diagnostics details contain too many items")
-        return tuple(_freeze_diagnostic_value(item, depth=depth + 1) for item in value)
-    raise ValueError(f"diagnostics details contain non-JSON value: {type(value).__name__}")
-
-
-@dataclass(frozen=True, slots=True)
-class ToolDiagnostics:
-    """Runtime-wide diagnostic slot shared by every tool result."""
-
-    # Open on the wire; bundled producers use :data:`ToolDiagnosticKind`.
-    kind: str | None = None
-    summary: str | None = None
-    details: ToolDiagnosticsDetails = field(default_factory=dict)
-    guidance: str | None = None
-
-    def __post_init__(self) -> None:
-        for name, value in (("kind", self.kind), ("summary", self.summary), ("guidance", self.guidance)):
-            if value is not None and not isinstance(value, str):
-                raise ValueError(f"diagnostics {name} must be a string or null")
-        if not isinstance(self.details, Mapping):
-            raise ValueError("diagnostics details must be an object")
-        sanitized = _freeze_diagnostic_value(self.details)
-        object.__setattr__(self, "details", sanitized)
-
-    def as_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {}
-        if self.kind is not None:
-            payload["kind"] = self.kind
-        if self.summary is not None:
-            payload["summary"] = self.summary
-        if self.details:
-            payload["details"] = json_wire_object(self.details)
-        if self.guidance is not None:
-            payload["guidance"] = self.guidance
-        return payload
-
-    @classmethod
-    def from_payload(cls, payload: object) -> ToolDiagnostics:
-        if not isinstance(payload, Mapping):
-            raise ValueError("diagnostics must be an object")
-        allowed = {"kind", "summary", "details", "guidance"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("diagnostics contains unknown field(s): " + ", ".join(unknown))
-        details = payload.get("details", {})
-        if not isinstance(details, Mapping):
-            raise ValueError("diagnostics details must be an object")
-        kind = payload.get("kind")
-        summary = payload.get("summary")
-        guidance = payload.get("guidance")
-        for name, value in (("kind", kind), ("summary", summary), ("guidance", guidance)):
-            if value is not None and not isinstance(value, str):
-                raise ValueError(f"diagnostics {name} must be a string or null")
-        assert kind is None or isinstance(kind, str)
-        assert summary is None or isinstance(summary, str)
-        assert guidance is None or isinstance(guidance, str)
-        return cls(kind=kind, summary=summary, details=details, guidance=guidance)
 
 
 def required_str(value: object, field: str) -> str:
@@ -428,205 +265,6 @@ class ToolCall:
 
     def __deepcopy__(self, memo: dict[int, object]) -> ToolCall:
         return self
-
-
-@dataclass(frozen=True, slots=True)
-class OutputBounds:
-    """Resource bounds and recovery identity; ``reference`` is not a page cursor.
-
-    ``TextOutput.text`` is the selected content already chosen by its producer, so hosts must
-    preserve it rather than re-reading ``reference`` from byte zero. A typed textual
-    ``ArtifactReference`` on ``EmptyOutput`` instead identifies content intentionally kept out
-    of line; a host may page that resource into its model projection while retaining
-    ``presentation`` as its summary.
-    """
-
-    truncated: bool = False
-    partial: bool = False
-    reference: ArtifactReference | str | None = None
-    source: str | None = None
-    fallback_reason: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TextOutput:
-    text: str
-    presentation: str | None = None
-    bounds: OutputBounds = OutputBounds()
-
-
-@dataclass(frozen=True, slots=True)
-class EmptyOutput:
-    presentation: str | None = None
-    bounds: OutputBounds = OutputBounds()
-
-
-@dataclass(frozen=True, slots=True)
-class AttachmentOutput:
-    mime: str
-    data_uri: str | None
-    presentation: str | None = None
-    bounds: OutputBounds = OutputBounds()
-
-
-@dataclass(frozen=True, slots=True)
-class TextPart:
-    """One ordered inline text segment; ``reference`` is spilled full text when compacted."""
-
-    text: str
-    reference: ArtifactReference | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.text, str):
-            raise ValueError("text part text must be a string")
-        if self.reference is not None and not isinstance(self.reference, ArtifactReference):
-            raise ValueError("text part reference must be an artifact reference or null")
-
-
-@dataclass(frozen=True, slots=True)
-class MediaPart:
-    """One ordered media segment; ``presentation`` is the required readable fallback."""
-
-    reference: ArtifactReference
-    mime: str
-    presentation: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.reference, ArtifactReference):
-            raise ValueError("media part requires an artifact reference")
-        if not isinstance(self.mime, str) or not self.mime:
-            raise ValueError("media part mime must be a non-empty string")
-        if not isinstance(self.presentation, str) or not self.presentation:
-            raise ValueError("media part presentation must be a non-empty string")
-
-
-@dataclass(frozen=True, slots=True)
-class TablePart:
-    """One ordered string-matrix segment; truncation requires a complete-data reference."""
-
-    columns: tuple[str, ...]
-    rows: tuple[tuple[str, ...], ...] = ()
-    total_rows: int | None = None
-    reference: ArtifactReference | None = None
-    presentation: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.columns, tuple):
-            try:
-                object.__setattr__(self, "columns", tuple(self.columns))
-            except TypeError:
-                raise ValueError("table columns must be a sequence of strings") from None
-        if not isinstance(self.rows, tuple):
-            try:
-                object.__setattr__(self, "rows", tuple(self.rows))
-            except TypeError:
-                raise ValueError("table rows must be a sequence of rows") from None
-        normalized: list[tuple[str, ...]] = []
-        for row in self.rows:
-            if isinstance(row, tuple):
-                normalized.append(row)
-            elif isinstance(row, list):
-                normalized.append(tuple(row))
-            else:
-                raise ValueError("table row must be a sequence of strings")
-        object.__setattr__(self, "rows", tuple(normalized))
-        if not self.columns:
-            raise ValueError("table requires at least one column")
-        for column in self.columns:
-            if not isinstance(column, str):
-                raise ValueError("table column must be a string")
-        for row in self.rows:
-            if len(row) != len(self.columns):
-                raise ValueError("table row length must match columns")
-            for cell in row:
-                if not isinstance(cell, str):
-                    raise ValueError("table cell must be a string")
-        if self.total_rows is not None:
-            if type(self.total_rows) is not int or self.total_rows < 0:
-                raise ValueError("table total_rows must be a non-negative integer or null")
-            if self.total_rows < len(self.rows):
-                raise ValueError("table total_rows must cover inline rows")
-        if self.reference is not None and not isinstance(self.reference, ArtifactReference):
-            raise ValueError("table reference must be an artifact reference or null")
-        if self.total_rows is not None and self.total_rows > len(self.rows) and self.reference is None:
-            raise ValueError("truncated table requires a reference to complete data")
-        if self.presentation is not None and not isinstance(self.presentation, str):
-            raise ValueError("table presentation must be a string or null")
-
-
-@dataclass(frozen=True, slots=True)
-class JsonPart:
-    """One ordered JSON segment; complete JSON lives at ``reference``, ``preview`` is inline."""
-
-    reference: ArtifactReference
-    preview: str
-    media_type: str = "application/json"
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.reference, ArtifactReference):
-            raise ValueError("json part requires an artifact reference")
-        if not isinstance(self.preview, str) or not self.preview:
-            raise ValueError("json preview must be a non-empty string")
-        if not isinstance(self.media_type, str) or not self.media_type:
-            raise ValueError("json media_type must be a non-empty string")
-
-
-type ContentPart = TextPart | MediaPart | TablePart | JsonPart
-
-
-@dataclass(frozen=True, slots=True)
-class CompositeOutput:
-    """Ordered mixed content; ``presentation`` is the overall readable summary."""
-
-    parts: tuple[ContentPart, ...]
-    presentation: str | None = None
-    bounds: OutputBounds = OutputBounds()
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.parts, tuple):
-            try:
-                object.__setattr__(self, "parts", tuple(self.parts))
-            except TypeError:
-                raise ValueError("composite parts must be a sequence of parts") from None
-        if not self.parts:
-            raise ValueError("composite output requires at least one part")
-        for part in self.parts:
-            if not isinstance(part, (TextPart, MediaPart, TablePart, JsonPart)):
-                raise ValueError(f"composite part has invalid type: {type(part).__name__}")
-        if self.presentation is not None and not isinstance(self.presentation, str):
-            raise ValueError("composite presentation must be a string or null")
-        if not isinstance(self.bounds, OutputBounds):
-            raise ValueError("composite bounds must be OutputBounds")
-
-
-type ToolOutput = TextOutput | EmptyOutput | AttachmentOutput | CompositeOutput
-
-
-def content_part_text(part: ContentPart) -> str:
-    """One part's ordered readable text; references stay as URIs, never inlined bytes."""
-    if isinstance(part, TextPart):
-        if part.reference is not None:
-            suffix = f"[full text: {part.reference.uri}]"
-            return f"{part.text}\n{suffix}" if part.text else suffix
-        return part.text
-    if isinstance(part, MediaPart):
-        return f"{part.presentation} [{part.mime}, {part.reference.bytes} bytes, {part.reference.uri}]"
-    if isinstance(part, TablePart):
-        lines = ["\t".join(part.columns)]
-        lines.extend("\t".join(row) for row in part.rows)
-        table_text = "\n".join(lines)
-        if part.presentation:
-            table_text = f"{part.presentation}\n{table_text}"
-        if part.total_rows is not None and part.total_rows > len(part.rows) and part.reference is not None:
-            table_text += f"\n[showing {len(part.rows)}/{part.total_rows} rows; full table: {part.reference.uri}]"
-        return table_text
-    return f"{part.preview}\n[full JSON: {part.reference.uri}]"
-
-
-def composite_ordered_text(output: CompositeOutput) -> str:
-    """All parts in order, joined for model projection, history, and compaction."""
-    rendered = [content_part_text(part) for part in output.parts]
-    return "\n\n".join(text for text in rendered if text)
 
 
 class ToolBody(Protocol):

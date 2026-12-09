@@ -133,9 +133,11 @@
   - `[x]` 收窄共享 loopback 测试配置及首批插件集成测试的内置插件范围。
   - `[x]` `sessions` 从同一只读 SQLite 快照读取会话、摘要、时间戳和分支来源。首次使用返回空列表。启动恢复在 Core 打开时执行，列表显示已提交状态。
 - [ ] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
-  - `[ ]` 在不破坏活跃会话事件流 append-only 不变式的前提下，补齐已归档/无引用分叉会话树清理、磁盘占用统计与 `artifacts/` / `process-spool/` 安全 GC 能力及 CLI/RPC/TUI 入口。
+  - `[x]` `voidcode state-usage` 提供状态目录占用、SQLite 空闲页和可选的 Artifact 摘要引用盘点。
+  - `[ ]` 在不破坏活跃会话事件流 append-only 不变式的前提下，补齐已归档/无引用分叉会话树清理与 `artifacts/` / `process-spool/` 安全 GC 能力及其 CLI/RPC/TUI 入口。
 - [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
   - `[x]` 消除 `src/voidcode/` 非第三方 SDK/untyped 基类边界（仅保留 `openai_native.py` / `anthropic_native.py` SDK 调用与 `web_fetch.py` `MarkdownConverter` 覆盖）的剩余 `cast` / `# type: ignore`（引入 `ArtifactStreamSink` / `_Resource*Services` 逆变协议、泛型化 `OpenAIHttpTransport[OpenAI]`、`log_config.py` 返回 `TextIOWrapper`），放宽 `is_read_only_network_query` / `classify_external_tool_effects` 为 `Collection`，并将 `/btw` 调整为 `{ToolEffect.READ, ToolEffect.NETWORK}`。
   - `[ ]` 其余 `tests/` 目录存量测试文件的渐进 `ty` 类型收敛按需在后续迭代分批推进。
 - [ ] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
-  - `[ ]` 在后续迭代中按需将 750–840 行模块（`sdk/tools.py`、`sdk/ui.py`、`providers/native/anthropic_native.py`、`google_native.py`、`compaction/context_stats.py`、`tui/terminal_app.py`）拆薄至 ~500 行内。
+  - `[x]` 拆分 `sdk/tools.py` 的输出、效应和诊断契约，以及 `sdk/ui.py` 的节点和主题契约，保留现有 SDK 导入入口。
+  - `[ ]` 按需拆分 `providers/native/anthropic_native.py`、`google_native.py`、`compaction/context_stats.py` 和 `tui/terminal_app.py`。
