@@ -72,13 +72,13 @@ def create_plugin(config):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 app._drain_events()
-                session = core.session(app.session_id)
-                if session.status == expected_status and app._session_cursors.get(app.session_id, 0) >= session.last_event_sequence:
+                session = core.session(app.state.session_id)
+                if session.status == expected_status and app.state.session_cursors.get(app.state.session_id, 0) >= session.last_event_sequence:
                     break
                 time.sleep(0.01)
-            assert core.session(app.session_id).status == expected_status
+            assert core.session(app.state.session_id).status == expected_status
             terminal_events = [
-                event for event in core.store.events(app.session_id) if event.event_type in ("core.run_failed", "core.run_interrupted")
+                event for event in core.store.events(app.state.session_id) if event.event_type in ("core.run_failed", "core.run_interrupted")
             ]
             assert len(terminal_events) == 1
             if mode == "unsolicited":
@@ -87,8 +87,8 @@ def create_plugin(config):
                 assert terminal_events[0].payload["stop_cause"] == "user_stop"
                 assert not any("Error:" in row or "usage unknown" in row for row in terminal.committed)
             assert app.status_line == ""
-            assert not app._run_active
-            assert not app._cancel_pending
+            assert not app.state.working.run_active
+            assert not app.state.working.cancel_pending
             assert not any("Cancellation requested" in row or "No active run" in row for row in terminal.committed)
         finally:
             app._stop_event.set()

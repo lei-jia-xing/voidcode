@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from voidcode.capabilities.providers.dispatch import RegisteredProvider
-from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider, AnthropicMessagesTransport
+from voidcode.capabilities.providers.native._anthropic_wire import AnthropicMessagesTransport
+from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
 from voidcode.capabilities.providers.native.config import ProviderConfigs
 from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
 from voidcode.capabilities.providers.native.model_routing import RoutedTurnProvider, WireRouting
@@ -73,7 +74,7 @@ def test_parallel_first_use_keeps_one_owned_resource(monkeypatch, layer):
     from time import sleep
 
     from voidcode.capabilities.providers import dispatch
-    from voidcode.capabilities.providers.native import anthropic_native, google_native, openai_native
+    from voidcode.capabilities.providers.native import _anthropic_wire, anthropic_native, google_native, openai_native
     from voidcode.sdk.provider import ProviderTurnRequest
 
     created = []
@@ -108,7 +109,7 @@ def test_parallel_first_use_keeps_one_owned_resource(monkeypatch, layer):
         module, sdk, factory = (
             (openai_native, "OpenAI", OpenAIChatCompletionsTransport)
             if layer == "openai_sdk"
-            else (anthropic_native, "Anthropic", AnthropicMessagesTransport)
+            else (_anthropic_wire, "Anthropic", AnthropicMessagesTransport)
         )
         monkeypatch.setattr(module, sdk, build)
         provider = factory()

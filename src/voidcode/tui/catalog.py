@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: str) -> None:
     """Replace the displayed revision and its compiled input routes."""
-    app._catalog_error = None
+    app.state.catalog_error = None
     previous = app._input_catalog
     if previous.revision == revision and previous.commands == commands:
         return
@@ -38,12 +38,12 @@ def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: st
 def unavailable(app: CoreTuiApp, detail: str | None = None, *, rows: list[str] | None = None) -> None:
     """One visible, retryable status for every catalog-dependent action."""
     if detail is not None:
-        app._catalog_error = detail
-    if app._catalog_error is None:
-        app._catalog_error = "unknown error"
-    app.status_line = f"Catalog unavailable: {safe(app._catalog_error)} (retry)"
+        app.state.catalog_error = detail
+    if app.state.catalog_error is None:
+        app.state.catalog_error = "unknown error"
+    app.status_line = f"Catalog unavailable: {safe(app.state.catalog_error)} (retry)"
     if rows is not None:
-        rows.extend(prefixed_rows("Error: command catalog:", f"{app._catalog_error} (retry)", app.styles, slot="error"))
+        rows.extend(prefixed_rows("Error: command catalog:", f"{app.state.catalog_error} (retry)", app.styles, slot="error"))
 
 
 def load(app: CoreTuiApp, *, rows: list[str] | None = None) -> bool:
@@ -67,7 +67,7 @@ def get(app: CoreTuiApp, *, retry: bool = False) -> tuple[CommandDescriptor, ...
     """
     if app.catalog_revision:
         return app._input_catalog.commands
-    if app._catalog_error is not None and not retry:
+    if app.state.catalog_error is not None and not retry:
         return ()
     load(app)
     return app._input_catalog.commands

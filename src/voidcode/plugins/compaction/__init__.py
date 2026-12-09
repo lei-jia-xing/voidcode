@@ -13,7 +13,8 @@ from .compaction_plugin import (
     prepare_compaction_deactivation,
     prepare_compaction_fork,
 )
-from .context_stats import ContextCommand, ContextStatsCache, ContextStatsView, create_context_query
+from .context_commands import ContextCommand, ContextStatsView, create_context_query
+from .context_stats import ContextStatsCache
 
 _PRE_PRUNE_SCHEMA: dict[str, object] = {
     "type": "object",

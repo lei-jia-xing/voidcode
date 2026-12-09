@@ -235,8 +235,8 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
             assert isinstance(preview_overlay, InteractiveUiOverlay)
             safe_action = next(a for a in preview_overlay.view.actions if a.arguments.get("restore") == "safe")
             app._handle_overlay_action(preview_overlay, OverlayActionSelected(action="tui.rewind_confirm", arguments=dict(safe_action.arguments)))
-            _drain_tui_until(app, lambda: app.session_id != parent_id)
-            fork_parent_id = app.session_id
+            _drain_tui_until(app, lambda: app.state.session_id != parent_id)
+            fork_parent_id = app.state.session_id
         finally:
             _stop_tui(app)
 

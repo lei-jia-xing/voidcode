@@ -680,12 +680,12 @@ def _refresh_connection(app: Any, *, timeout: float = 5.0) -> None:
     """Run one real automatic reconnect refresh and wait for it to apply."""
     import time
 
-    before = app.upgrade
+    before = app.state.upgrade
     app._reconcile_connection_async()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         app._drain_events()
-        if app.upgrade is not None and app.upgrade is not before:
+        if app.state.upgrade is not None and app.state.upgrade is not before:
             # Health applies first; the same round's reconciled envelope trails
             # by microseconds (all fetches precede both puts). Pump until it lands.
             for _ in range(5):
@@ -754,9 +754,9 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     client = _FencedClient()
     terminal = _StubTerminal()
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app._session_cursors["s1"] = 10
-    app._overlays.show_approval(InteractiveApproval(_approval_gate("appr-1")))
-    app._overlays.show(InteractiveConfirmation(ConfirmationViewData(request_id="conf-9", message="Confirm?"), revision_id="rev-1"))
+    app.state.session_cursors["s1"] = 10
+    app.state.overlays.show_approval(InteractiveApproval(_approval_gate("appr-1")))
+    app.state.overlays.show(InteractiveConfirmation(ConfirmationViewData(request_id="conf-9", message="Confirm?"), revision_id="rev-1"))
     # workers' own follow-up envelopes: each failed submission ends with a
     # decision_done frame that clears its in-flight marker, so both markers
     # clearing means both workers answered. No production thread registry, no
@@ -766,19 +766,19 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         app._drain_events()
-        if "appr-1" not in app._in_flight and "conf-9" not in app._in_flight:
+        if "appr-1" not in app.state.in_flight and "conf-9" not in app.state.in_flight:
             break
         time.sleep(0.01)
-    assert "appr-1" not in app._in_flight and "conf-9" not in app._in_flight, "decision workers never answered"
+    assert "appr-1" not in app.state.in_flight and "conf-9" not in app.state.in_flight, "decision workers never answered"
     app._drain_events()
     # Same ids and revision remain actionable; nothing was auto-resent.
     assert app.pending_approval is not None and app.pending_approval.request_id == "appr-1"
     assert isinstance(app.active_overlay, InteractiveConfirmation) and app.active_overlay.request_id == "conf-9"
     assert app.active_overlay.revision_id == "rev-1"
-    assert "appr-1" not in app._in_flight and "conf-9" not in app._in_flight
+    assert "appr-1" not in app.state.in_flight and "conf-9" not in app.state.in_flight
     # A NEW approval parks while the old gate is still mounted; a late
     # acceptance envelope for the OLD id must not close the new gate.
-    app._overlays.show_approval(InteractiveApproval(_approval_gate("appr-2")))
+    app.state.overlays.show_approval(InteractiveApproval(_approval_gate("appr-2")))
     app.event_queue.put(GateAcceptedEvent(request_id="appr-1", generation=0, session_id="s1"))
     app._drain_events()
     assert app.pending_approval is not None and app.pending_approval.request_id == "appr-2"
@@ -799,7 +799,7 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     )
     app._drain_events()
     assert app.pending_approval is None
-    assert "conf-9" in app._gates.decided
+    assert "conf-9" in app.state.gates.decided
     assert app.active_overlay is None
     # Replayed decided facts never resurrect either gate.
     app.event_queue.put(
@@ -811,7 +811,7 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     )
     app._drain_events()
     assert app.active_overlay is None
-    assert app._overlays.queued_confirmation_ids == ()
+    assert app.state.overlays.queued_confirmation_ids == ()
 
 
 def test_activation_refresh_is_silent_for_optional_views() -> None:
@@ -865,7 +865,7 @@ def test_durable_gates_survive_automatic_view_refresh() -> None:
     app._render_frame()
     assert any("Tool approval required" in row for row in terminal.frames[-1]), terminal.frames[-1]
 
-    app._overlays.clear_approval()
+    app.state.overlays.clear_approval()
     handle_stream_event(
         app,
         _event(
@@ -944,7 +944,7 @@ def test_long_settled_command_result_wraps_without_losing_content() -> None:
     with tempfile.TemporaryFile() as capture:
         terminal = Terminal(output_fd=capture.fileno(), is_tty=False, size=(48, 30), color_system=None)
         app = CoreTuiApp(_CommandClient(), session_id="s1", terminal=terminal)
-        app._stream_ready = True
+        app.state.working.stream_ready = True
         app.event_queue.put(
             StreamEventEvent(
                 frame=EventFrame(
@@ -973,7 +973,7 @@ def test_plugin_command_event_renders_multiple_lines_with_error_precedence() -> 
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_CommandClient(), session_id="s1", terminal=terminal)
-    app._stream_ready = True
+    app.state.working.stream_ready = True
 
     app.event_queue.put(
         StreamEventEvent(
@@ -1022,15 +1022,15 @@ def test_late_completion_does_not_overwrite_gate_or_fence_status() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_CommandClient(), session_id="s1", terminal=terminal)
 
-    app._overlays.show_approval(InteractiveApproval(_approval_gate("appr-1")))
+    app.state.overlays.show_approval(InteractiveApproval(_approval_gate("appr-1")))
     app.status_line = "Tool approval required: write"
     app.event_queue.put(CommandDoneEvent(name="status", status="ok", result=None, session_id="s1", generation=0))
     app._drain_events()
     assert app.status_line == "Tool approval required: write"
 
-    app._overlays.clear_approval()
-    app._overlays.clear_active()
-    app.upgrade = _health(fenced=True)
+    app.state.overlays.clear_approval()
+    app.state.overlays.clear_active()
+    app.state.upgrade = _health(fenced=True)
     app.status_line = "Core upgrade in progress: dispatch paused"
     app.event_queue.put(CommandDoneEvent(name="status", status="ok", result=None, session_id="s1", generation=0))
     app._drain_events()
@@ -1043,7 +1043,7 @@ def test_run_failure_is_rendered_once_from_the_durable_event() -> None:
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
-    app._stream_ready = True
+    app.state.working.stream_ready = True
 
     app._dispatch_user_prompt("hello")
     import time
@@ -1073,7 +1073,7 @@ def test_rows_carry_no_hardcoded_colors() -> None:
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_CommandClient(), session_id="s1", terminal=terminal)
-    app._stream_ready = True
+    app.state.working.stream_ready = True
     rows: list[str] = []
     handle_stream_event(app, _user_event(1, "hi"), rows)
     handle_stream_event(app, _event(2, "core.model_turn", content=ProviderTurnResult(output="hello", reasoning="why"), dispatch_sequence=2), rows)
@@ -1327,7 +1327,7 @@ def test_model_turn_settles_stream_buffer_to_committed_markdown() -> None:
         rows,
     )
     assert any("final answer" in row for row in (" ".join(re.sub(r"\x1b\[[0-9;]*m", "", row) for row in rows)).split("\n"))
-    assert app._stream_dispatch is None
+    assert app.state.working.stream_dispatch is None
     app._render_frame()
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", row) for row in terminal.frames[-1]]
     assert not any("partial" in row for row in plain)
@@ -1441,7 +1441,7 @@ def test_head_transcript_arrives_canonical_and_terminal_error_stops_the_worker()
         assert client._connections == 1
         assert sum("hello" in row for row in terminal.committed) == 1
         assert app.pending_approval is not None and app.pending_approval.request_id == "appr-1"
-        assert app._session_cursors["s1"] == 2
+        assert app.state.session_cursors["s1"] == 2
     finally:
         app._stop_event.set()
         app._stream_thread.join(timeout=5.0)
@@ -1454,7 +1454,7 @@ def test_run_failure_receipt_and_event_share_one_notice(event_first: bool) -> No
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
-    app._stream_ready = True
+    app.state.working.stream_ready = True
     receipt = RunStatusEvent(status="failed", error="boom", run_id="run-1")
     event = StreamEventEvent(frame=EventFrame(session_id="s1", event=_event(1, "core.run_failed", error="boom")))
     for frame in [event, receipt] if event_first else [receipt, event]:
@@ -1462,7 +1462,7 @@ def test_run_failure_receipt_and_event_share_one_notice(event_first: bool) -> No
         app._drain_events()
     assert sum("boom" in row for row in terminal.committed) == 1
     assert app.status_line == ""
-    assert not app._run_active
+    assert not app.state.working.run_active
 
 
 def test_escape_cancels_run_but_completion_consumes_escape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1486,7 +1486,7 @@ def test_ctrl_c_clears_input_then_quits_without_cancelling_run(monkeypatch: pyte
     terminal = _StubTerminal()
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
     app.running = True
-    app._run_active = True
+    app.state.working.run_active = True
     app.composer.set_text("draft")
     cancelled: list[bool] = []
     monkeypatch.setattr(app, "_cancel_active_run", lambda: cancelled.append(True))
@@ -1509,7 +1509,7 @@ def test_idle_cancel_is_silent() -> None:
     app._cancel_active_run()
     assert app.status_line == ""
     assert not terminal.committed
-    assert not app._cancel_pending
+    assert not app.state.working.cancel_pending
 
 
 def test_multiline_user_message_preserves_line_breaks() -> None:
@@ -1529,12 +1529,12 @@ def test_system_context_is_hidden_without_replaying_visible_messages() -> None:
     context = _event(1, "core.continuation_started", content=ProviderMessage("system", "private model context"))
     handle_stream_event(app, context, rows)
     assert rows == []
-    assert app._session_cursors["s1"] == 1
+    assert app.state.session_cursors["s1"] == 1
     handle_stream_event(app, _user_event(2, "visible prompt"), rows)
     handle_stream_event(app, context, rows)
     assert sum("visible prompt" in row for row in rows) == 1
     assert not any("private model context" in row for row in rows)
-    assert app._session_cursors["s1"] == 2
+    assert app.state.session_cursors["s1"] == 2
 
 
 def test_busy_run_queues_followup_and_shows_pending() -> None:
@@ -1547,7 +1547,7 @@ def test_busy_run_queues_followup_and_shows_pending() -> None:
             return RunResult(session_id=session_id, run_id="run-1", revision_id="rev-1", status="queued")
 
     app = CoreTuiApp(_QueuedClient(), session_id="s1", terminal=_StubTerminal())
-    app._run_active = True
+    app.state.working.run_active = True
     app._dispatch_user_prompt("next question")
     assert app.composer.value == ""
     deadline = time.monotonic() + 3.0
@@ -1564,7 +1564,7 @@ def test_busy_run_failed_followup_restores_draft() -> None:
     from voidcode.tui.terminal_app import CoreTuiApp
 
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=_StubTerminal())
-    app._run_active = True
+    app.state.working.run_active = True
     app._dispatch_user_prompt("next question")
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and not app.status_line.startswith("Error:"):
@@ -1609,7 +1609,7 @@ def test_queued_followup_panel_and_alt_up_withdraw_to_composer() -> None:
         _event(1, "core.followup_queued", continuation_id="cid-1", prompt="queued prompt text", image_count=0),
         rows,
     )
-    assert app._queued_followups == (
+    assert app.state.working.queued_followups == (
         QueuedFollowup(continuation_id="cid-1", prompt="queued prompt text", revision_id="rev-1", created_at=0, image_count=0),
     )
     app._render_frame()
@@ -1634,7 +1634,7 @@ def test_queued_followup_panel_and_alt_up_withdraw_to_composer() -> None:
         time.sleep(0.01)
     assert client.withdrawn == [("s1", "cid-1", "rev-1")]
     assert app.composer.value == "queued prompt text"
-    assert app._queued_followups == ()
+    assert app.state.working.queued_followups == ()
 
     # Subsequent followup_queued + followup_withdrawn stream events update state symmetrically.
     handle_stream_event(
@@ -1642,14 +1642,14 @@ def test_queued_followup_panel_and_alt_up_withdraw_to_composer() -> None:
         _event(2, "core.followup_queued", continuation_id="cid-2", prompt="second", image_count=0),
         rows,
     )
-    assert len(app._queued_followups) == 1
+    assert len(app.state.working.queued_followups) == 1
     app.set_followup_queued_status("Queued status with arbitrary wording")
     handle_stream_event(
         app,
         _event(3, "core.followup_withdrawn", continuation_id="cid-2", prompt="second"),
         rows,
     )
-    assert app._queued_followups == ()
+    assert app.state.working.queued_followups == ()
     assert app.status_line == ""
 
     # A notice that merely mentions a queued follow-up is not this status kind.
@@ -1670,8 +1670,8 @@ def test_short_terminal_reserves_input_and_bounds_completion() -> None:
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
     app.status_line = ""
     app.composer.set_completion(tuple(f"/command-{i}" for i in range(30)))
-    app._stream_dispatch = "dispatch"
-    app._stream_buffers["dispatch"] = ["stream\n" * 30]
+    app.state.working.stream_dispatch = "dispatch"
+    app.state.working.stream_buffers["dispatch"] = ["stream\n" * 30]
     app._render_frame()
     assert len(terminal.frames[-1]) <= terminal.height
     assert terminal.frames[-1][-2].rstrip() == "▎ ❯"
@@ -1698,11 +1698,11 @@ def test_ctrl_c_does_not_decide_pending_approval() -> None:
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
     app.running = True
     approval = InteractiveApproval(_approval_gate())
-    app._overlays.show_approval(approval)
+    app.state.overlays.show_approval(approval)
     app._handle_input_bytes(b"\x03")
     assert app.running
     assert app.pending_approval is approval
-    assert not app._in_flight
+    assert not app.state.in_flight
     app._handle_input_bytes(b"\x03")
     assert not app.running
     assert app.pending_approval is approval
@@ -1715,7 +1715,7 @@ def test_ctrl_c_exit_window_expires() -> None:
     app = CoreTuiApp(_RunClient(), session_id="s1", terminal=terminal)
     app.running = True
     app._handle_input_bytes(b"\x03")
-    app._quit_armed_at -= 2
+    app.state.quit_armed_at -= 2
     app._handle_input_bytes(b"\x03")
     assert app.running
 
@@ -1732,7 +1732,7 @@ def test_rejected_run_preserves_prompt_and_stops_spinner() -> None:
     app._dispatch_user_prompt("keep this prompt")
     _drain_until(app, terminal, "was not dispatched")
     assert app.composer.value == "keep this prompt"
-    assert not app._run_active
+    assert not app.state.working.run_active
     assert not any("Run failed" in row for row in terminal.committed)
 
 
@@ -2035,8 +2035,8 @@ def test_idle_shell_command_can_be_cancelled_without_a_run() -> None:
     while not client.started and time.monotonic() < deadline:
         time.sleep(0.01)
     assert client.started
-    assert app._run_active is False
-    assert app._commands_in_flight == 1
+    assert app.state.working.run_active is False
+    assert app.state.working.commands_in_flight == 1
 
     app._cancel_active_run()
     deadline = time.monotonic() + 5
@@ -2048,11 +2048,11 @@ def test_idle_shell_command_can_be_cancelled_without_a_run() -> None:
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         app._drain_events()
-        if app._commands_in_flight == 0 and app.event_queue.empty():
+        if app.state.working.commands_in_flight == 0 and app.event_queue.empty():
             break
         time.sleep(0.005)
-    assert app._commands_in_flight == 0
-    assert app._cancel_pending is False
+    assert app.state.working.commands_in_flight == 0
+    assert app.state.working.cancel_pending is False
 
 
 def test_welcome_shows_once_on_empty_session_only() -> None:
@@ -2071,7 +2071,7 @@ def test_welcome_shows_once_on_empty_session_only() -> None:
 
     resumed_terminal = _StubTerminal()
     resumed = CoreTuiApp(_CommandClient(), session_id="s1", terminal=resumed_terminal)
-    resumed._session_cursors["s1"] = 3
+    resumed.state.session_cursors["s1"] = 3
     resumed._maybe_welcome()
     assert resumed_terminal.committed == []
 
@@ -2145,12 +2145,12 @@ def test_command_validation_failure_preserves_form_draft_for_correction() -> Non
     app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     form = InteractiveForm(FormViewData(fields=(FormField(name="objective", label="Objective"),), action="goal.set"), revision_id="rev-1")
     form.values["objective"] = "Keep this draft"
-    app._overlays.show(form)
+    app.state.overlays.show(form)
     app._handle_overlay_key(Key("ctrl+s"))
     _drain_until(app, terminal, "budget must be positive")
     assert app.active_overlay is form
     assert form.values["objective"] == "Keep this draft"
-    assert "invoke:goal.set@rev-1" not in app._in_flight
+    assert "invoke:goal.set@rev-1" not in app.state.in_flight
 
 
 def test_command_choices_open_only_on_live_reply_and_dispatch_displayed_revision() -> None:
@@ -2212,13 +2212,13 @@ def test_late_command_reply_never_closes_or_reopens_an_editor_after_cancel() -> 
     cache_catalog(app, (), "rev-1")
     old = InteractiveForm(FormViewData(fields=(FormField(name="text", label="Text"),), action="edit"), revision_id="rev-1")
     old.values["text"] = "Old"
-    app._overlays.show(old)
+    app.state.overlays.show(old)
     app._handle_overlay_key(Key("ctrl+s"))
     assert started.wait(timeout=2)
     app._handle_overlay_key(Key("esc"))
     newer = InteractiveForm(old.view, revision_id="rev-1")
     newer.values["text"] = "New draft"
-    app._overlays.show(newer)
+    app.state.overlays.show(newer)
     release.set()
     frames = []
     while True:
@@ -2405,7 +2405,7 @@ def test_model_turn_updates_footer_context() -> None:
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="session-secret-123", terminal=terminal, show_session=True)  # type: ignore[arg-type]
-    app.upgrade = HealthStatus(
+    app.state.upgrade = HealthStatus(
         status="ok",
         stage="serving",
         pid=1,
@@ -2424,12 +2424,12 @@ def test_model_turn_updates_footer_context() -> None:
             context_window=200000,
         ),
     )
-    app._stream_ready = True
+    app.state.working.stream_ready = True
 
     # Initially no turn measurements
-    assert app.latest_input_tokens is None
-    assert app.cumulative_input_tokens == 0
-    assert app.cumulative_output_tokens == 0
+    assert app.state.latest_input_tokens is None
+    assert app.state.cumulative_input_tokens == 0
+    assert app.state.cumulative_output_tokens == 0
     initial_ctx = rendering.footer_context(app, 100)
     assert initial_ctx == "/tmp/ws · session- · openai/gpt-5.2 · xhigh"
     assert "session-secret" not in initial_ctx
@@ -2440,9 +2440,9 @@ def test_model_turn_updates_footer_context() -> None:
     app.event_queue.put(StreamEventEvent(frame=EventFrame(session_id="session-secret-123", event=ev1)))
     app._drain_events()
 
-    assert app.latest_input_tokens == 5200
-    assert app.cumulative_input_tokens == 5200
-    assert app.cumulative_output_tokens == 1500
+    assert app.state.latest_input_tokens == 5200
+    assert app.state.cumulative_input_tokens == 5200
+    assert app.state.cumulative_output_tokens == 1500
     ctx1 = rendering.footer_context(app, 100)
     assert ctx1 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 5.2k/200k · 6.7k total"
     assert "session-secret" not in ctx1
@@ -2453,17 +2453,17 @@ def test_model_turn_updates_footer_context() -> None:
     app.event_queue.put(StreamEventEvent(frame=EventFrame(session_id="session-secret-123", event=ev2)))
     app._drain_events()
 
-    assert app.latest_input_tokens == 8100
-    assert app.cumulative_input_tokens == 13300
-    assert app.cumulative_output_tokens == 3500
+    assert app.state.latest_input_tokens == 8100
+    assert app.state.cumulative_input_tokens == 13300
+    assert app.state.cumulative_output_tokens == 3500
     ctx2 = rendering.footer_context(app, 100)
     assert ctx2 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 8.1k/200k · 16.8k total"
 
     # When context_window is unknown, displays "X.Xk ctx"
-    assert app.upgrade.model is not None
-    app.upgrade = replace(
-        app.upgrade,
-        model=replace(app.upgrade.model, context_window=None, provider="custom", model="custom-llm"),
+    assert app.state.upgrade.model is not None
+    app.state.upgrade = replace(
+        app.state.upgrade,
+        model=replace(app.state.upgrade.model, context_window=None, provider="custom", model="custom-llm"),
     )
     ctx_no_win = rendering.footer_context(app, 100)
     assert "8.1k ctx" in ctx_no_win
@@ -2471,9 +2471,9 @@ def test_model_turn_updates_footer_context() -> None:
 
     # Switching session resets tracking variables
     app._switch_session("new-session-456")
-    assert app.latest_input_tokens is None
-    assert app.cumulative_input_tokens == 0
-    assert app.cumulative_output_tokens == 0
+    assert app.state.latest_input_tokens is None
+    assert app.state.cumulative_input_tokens == 0
+    assert app.state.cumulative_output_tokens == 0
     reset_ctx = rendering.footer_context(app, 100)
     assert "total" not in reset_ctx
     assert "ctx" not in reset_ctx
@@ -2541,9 +2541,9 @@ def test_live_subagent_view_renders_above_composer_with_active_tools_and_resets_
 
     # Switching session clears cached live views immediately.
     app._switch_session("s2")
-    assert app._live_views == ()
+    assert app.state.live_views == ()
     assert app._live_views_armed() is False
-    assert rendering.live_view_rows(app._live_views, width=90, max_rows=6, styles=app.styles) == []
+    assert rendering.live_view_rows(app.state.live_views, width=90, max_rows=6, styles=app.styles) == []
 
 
 def test_switch_session_preserves_per_session_composer_history() -> None:

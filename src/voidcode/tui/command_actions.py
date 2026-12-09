@@ -60,7 +60,7 @@ class CommandActions:
         # No optimistic commit: the durable core.user_message event is the one
         # and only source of the prompt row on screen.
         attachments = tuple(image.attachment for image in images)
-        if self.upgrade is not None and self.upgrade.fenced:
+        if self.state.upgrade is not None and self.state.upgrade.fenced:
             # Never queue a prompt behind a fence: the user re-sends after
             # reconnect. Composer._submit already cleared the draft, so restore
             # the exact text — but never overwrite a newer draft the user typed
@@ -70,8 +70,8 @@ class CommandActions:
                 self._restore_attachments(attachments)
             self.status_line = "Core is draining for an upgrade; retry after it restarts"
             return
-        if self._run_active:
-            session_id, generation = self.session_id, self._generation
+        if self.state.working.run_active:
+            session_id, generation = self.state.session_id, self._generation
 
             def followup_worker() -> None:
                 try:
@@ -103,7 +103,7 @@ class CommandActions:
             return
         self.status_line = ""
         self._mark_run_active()
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
 
         def run_worker() -> None:
             try:
@@ -164,9 +164,9 @@ class CommandActions:
         if name == "session":
             verb, _, target = arg_str.partition(" ")
             if verb in ("archive", "unarchive"):
-                self._change_session_archive(target.strip() or self.session_id, archived=verb == "archive")
+                self._change_session_archive(target.strip() or self.state.session_id, archived=verb == "archive")
             elif verb == "prune-plan":
-                self._show_prune_plan(target.strip() or self.session_id)
+                self._show_prune_plan(target.strip() or self.state.session_id)
             elif arg_str == "--include-archived":
                 self._show_sessions(include_archived=True)
             elif arg_str:
@@ -201,7 +201,7 @@ class CommandActions:
     def _local_argument_choices(self: CoreTuiApp) -> dict[str, tuple[tuple[str, str], ...]]:
         """Build local argument completion options only when typing a local command's argument."""
         choices: dict[str, tuple[tuple[str, str], ...]] = {}
-        model = self.upgrade.model if self.upgrade is not None else None
+        model = self.state.upgrade.model if self.state.upgrade is not None else None
         if model is not None and model.reasoning_levels:
             levels = [(lvl, "Reasoning effort level") for lvl in model.reasoning_levels]
             levels.append(("off", "Disable reasoning"))
@@ -241,7 +241,7 @@ class CommandActions:
                 self.terminal.commit_rows([self.styles.fg("error", f"Cannot load themes: {_safe(exc)}")])
                 return
             entries = tuple(ThemeEntry(name=n, background=bg, source=src) for n, bg, src in raw_entries)
-            self._overlays.show(InteractiveThemePicker(entries, current_theme=self.styles.theme_name))
+            self.state.overlays.show(InteractiveThemePicker(entries, current_theme=self.styles.theme_name))
             return
         self._commit_theme(arg)
 
@@ -256,7 +256,7 @@ class CommandActions:
             self.status_line = f"Theme set to {applied} (session only)"
             self.terminal.commit_rows([self.styles.fg("success", f"Theme set: {applied}")])
             return
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
         self.status_line = f"Theme set: {applied}"
         self._work.submit(
             "SaveTheme",
@@ -273,30 +273,30 @@ class CommandActions:
         return None
 
     def _refresh_followups(self: CoreTuiApp) -> None:
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
         self._work.submit(
             "CoreFollowups",
             lambda: self.event_queue.put(operations.load_followups(self.client, session_id=session_id, generation=generation)),
         )
 
     def _withdraw_last_followup(self: CoreTuiApp) -> None:
-        if not self._queued_followups:
+        if not self.state.working.queued_followups:
             self.status_line = "No queued follow-ups to edit"
             return
         if self.composer.value.strip():
             self.status_line = "Clear or submit the current draft before recalling a queued follow-up"
             return
-        if self._followup_withdrawing:
+        if self.state.working.followup_withdrawing:
             return
-        target = self._queued_followups[-1]
+        target = self.state.working.queued_followups[-1]
         expected_revision = self.catalog_revision or target.revision_id
         if not expected_revision:
             self.status_line = "Capability revision unknown; retrying catalog"
             catalog.get(self, retry=True)
             return
-        self._followup_withdrawing = True
+        self.state.working.followup_withdrawing = True
         self.status_line = "Withdrawing queued follow-up…"
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
         self._work.submit(
             "CoreWithdrawFollowup",
             lambda: self.event_queue.put(
@@ -316,7 +316,7 @@ class CommandActions:
             self._tui_switch_model("model", arg)
             return
         if not self.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
-            model = self.upgrade.model if self.upgrade is not None else None
+            model = self.state.upgrade.model if self.state.upgrade is not None else None
             self.terminal.commit_rows(
                 [
                     self.styles.render("accent", "=== Model (admitted) ==="),
@@ -331,8 +331,8 @@ class CommandActions:
             return
         workspace, revision = target
         picker = InteractiveModelPicker(revision_id=revision)
-        self._overlays.show(picker)
-        session_id, generation = self.session_id, self._generation
+        self.state.overlays.show(picker)
+        session_id, generation = self.state.session_id, self._generation
         self._work.submit(
             "ModelCatalog",
             lambda: self.event_queue.put(operations.load_model_choices(workspace, picker=picker, session_id=session_id, generation=generation)),
@@ -340,7 +340,7 @@ class CommandActions:
 
     def _tui_effort(self: CoreTuiApp, arg: str) -> None:
         """Show current + supported levels, or set one (declared capability, idle only)."""
-        model = self.upgrade.model if self.upgrade is not None else None
+        model = self.state.upgrade.model if self.state.upgrade is not None else None
         if not arg:
             self.terminal.commit_rows(
                 [
@@ -359,15 +359,15 @@ class CommandActions:
         if not self.client.capabilities.supports(capability):
             self.terminal.commit_rows([self.styles.fg("error", "Model config lives with the server: switch from the server workspace")])
             return None
-        if self.upgrade is not None and self.upgrade.fenced:
+        if self.state.upgrade is not None and self.state.upgrade.fenced:
             self.terminal.commit_rows([self.styles.fg("error", "Core is draining for an upgrade; retry after it restarts")])
             return None
         if (
-            self._run_active
-            or self.pending_approval is not None
-            or self._gates.confirmations
-            or self._gates.asks
-            or isinstance(self.active_overlay, InteractiveConfirmation)
+            self.state.working.run_active
+            or self.state.overlays.approval is not None
+            or self.state.gates.confirmations
+            or self.state.gates.asks
+            or isinstance(self.state.overlays.active, InteractiveConfirmation)
         ):
             self.terminal.commit_rows([self.styles.fg("error", "Session is busy: resolve the run or gate first")])
             return None
@@ -391,7 +391,7 @@ class CommandActions:
         if target is None:
             return
         if field == "reasoning_effort":
-            model = self.upgrade.model if self.upgrade is not None else None
+            model = self.state.upgrade.model if self.state.upgrade is not None else None
             levels = model.reasoning_levels if model is not None else ()
             if levels and value != "off" and value not in levels:
                 self.terminal.commit_rows(
@@ -399,7 +399,7 @@ class CommandActions:
                 )
                 return
         workspace, revision = target
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
         client = self.client
         label = "effort" if field == "reasoning_effort" else field
         self.status_line = f"Switching {label}..."
@@ -421,7 +421,7 @@ class CommandActions:
 
     def _dispatch_shortcut(self: CoreTuiApp, descriptor: CommandDescriptor) -> None:
         """Run one cached catalog chord without touching the composer draft."""
-        if self.upgrade is not None and self.upgrade.fenced:
+        if self.state.upgrade is not None and self.state.upgrade.fenced:
             self.status_line = "Core is draining for an upgrade; retry after it restarts"
             return
         if descriptor.has_input:
@@ -474,7 +474,7 @@ class CommandActions:
                     )
                     for name, spec, field_type in field_specs
                 )
-                self._overlays.show(
+                self.state.overlays.show(
                     InteractiveForm(
                         FormViewData(fields=fields, action=cmd_desc.name),
                         action_schema=schema,

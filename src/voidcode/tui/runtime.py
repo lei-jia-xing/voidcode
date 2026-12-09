@@ -69,13 +69,13 @@ class RuntimeActions:
                     self.terminal.close()
 
     def _init_session(self: CoreTuiApp) -> None:
-        if self.session_id:
+        if self.state.session_id:
             # Explicit requested session: must exist on the backend; never silently create new
-            record = self.client.get_session(self.session_id)
+            record = self.client.get_session(self.state.session_id)
             actual_id = record.session_id
             if not actual_id:
-                raise RuntimeError(f"Server returned invalid session record for {self.session_id!r}")
-            self.session_id = actual_id
+                raise RuntimeError(f"Server returned invalid session record for {self.state.session_id!r}")
+            self.state.session_id = actual_id
         else:
             # No session requested: list sessions; if none exist, create one
             sessions = self.client.list_sessions(limit=1)
@@ -83,38 +83,38 @@ class RuntimeActions:
                 actual_id = sessions[0].session_id
                 if not actual_id:
                     raise RuntimeError("Server returned session without session_id")
-                self.session_id = actual_id
+                self.state.session_id = actual_id
             else:
                 new_session = self.client.create_session()
                 actual_id = new_session.session_id
                 if not actual_id:
                     raise RuntimeError("Server created session without session_id")
-                self.session_id = actual_id
+                self.state.session_id = actual_id
         # Routine attachment is quiet: ids are diagnostics, not idle chrome.
         self.status_line = ""
 
     def _maybe_welcome(self: CoreTuiApp) -> None:
         """Commit the welcome mark once when the attached session is durably empty."""
-        if self.session_id in self._welcomed_sessions or self._session_cursors.get(self.session_id, 0):
+        if self.state.session_id in self.state.welcomed_sessions or self.state.session_cursors.get(self.state.session_id, 0):
             return
         try:
-            if self.client.get_session(self.session_id).last_event_sequence:
-                self._welcomed_sessions.add(self.session_id)
+            if self.client.get_session(self.state.session_id).last_event_sequence:
+                self.state.welcomed_sessions.add(self.state.session_id)
                 return
         except Exception:
             return
         rows = _banner_rows(self.banner, self.styles, width=self.terminal.width)
-        self._welcomed_sessions.add(self.session_id)
+        self.state.welcomed_sessions.add(self.state.session_id)
         if rows:
             self.terminal.commit_rows(rows)
 
     def _start_event_stream(self: CoreTuiApp) -> None:
         """Begin following the current session; the follower owns thread + cancel lifecycle."""
-        self._follower.start_stream(self.session_id)
+        self._follower.start_stream(self.state.session_id)
 
     def _note_stream_reconnect(self: CoreTuiApp) -> None:
         """Clear stream readiness; the follower calls this on every reconnect."""
-        self._stream_ready = False
+        self.state.working.stream_ready = False
 
     def _main_loop(self: CoreTuiApp) -> int:
         self._start_input_thread()
@@ -151,7 +151,7 @@ class RuntimeActions:
                             events.NoticeEvent(
                                 text=f"Terminal input unavailable ({type(exc).__name__}); retrying",
                                 tone="warning",
-                                session_id=self.session_id,
+                                session_id=self.state.session_id,
                                 generation=self._generation,
                             )
                         )
@@ -177,15 +177,15 @@ class RuntimeActions:
             raise RuntimeError("TUI work group is already shut down")
 
     def _animations_live(self: CoreTuiApp) -> bool:
-        return bool(self._run_active or self._stream_dispatch is not None or self._active_tools)
+        return bool(self.state.working.run_active or self.state.working.stream_dispatch is not None or self.state.working.active_tools)
 
     def _live_input_gate(self: CoreTuiApp) -> Literal["armed", "paused", "stale", "off"]:
-        live = self._live_input
-        if live is None or self._live_refresh_at <= 0.0:
+        live = self.state.live_input
+        if live is None or self.state.live_refresh_at <= 0.0:
             return "off"
-        if self.pending_approval is not None:
+        if self.state.overlays.approval is not None:
             return "paused"
-        overlay = self.active_overlay
+        overlay = self.state.overlays.active
         if not isinstance(overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
             return "paused"
         return "armed" if overlay.revision_id == live.revision else "stale"
@@ -203,7 +203,7 @@ class RuntimeActions:
         return False
 
     def _expire_quit_arm(self: CoreTuiApp) -> bool:
-        self._quit_armed_at = float("-inf")
+        self.state.quit_armed_at = float("-inf")
         return True
 
     def _scheduled_deadlines(self: CoreTuiApp, *, include_stale: bool) -> tuple[_Deadline, ...]:
@@ -212,13 +212,13 @@ class RuntimeActions:
             deadlines.append(_Deadline(self._escape_flush_at, lambda: self._handle_input_bytes(b"")))
         gate = self._live_input_gate()
         if gate == "armed" or (include_stale and gate == "stale"):
-            deadlines.append(_Deadline(self._live_refresh_at, self._fire_live_input_due))
+            deadlines.append(_Deadline(self.state.live_refresh_at, self._fire_live_input_due))
         if self._live_views_armed():
-            deadlines.append(_Deadline(self._live_views_refresh_at, self._fire_live_views_due))
+            deadlines.append(_Deadline(self.state.live_views_refresh_at, self._fire_live_views_due))
         if self._artifact_ack_deadline is not None:
             deadlines.append(_Deadline(self._artifact_ack_deadline[2], lambda: True))
-        if self._quit_armed_at != float("-inf"):
-            deadlines.append(_Deadline(self._quit_armed_at + QUIT_ARM_SECONDS, self._expire_quit_arm))
+        if self.state.quit_armed_at != float("-inf"):
+            deadlines.append(_Deadline(self.state.quit_armed_at + QUIT_ARM_SECONDS, self._expire_quit_arm))
         return tuple(deadlines)
 
     def _idle_timeout(self: CoreTuiApp) -> float:
@@ -246,31 +246,33 @@ class RuntimeActions:
         gate = self._live_input_gate()
         if gate in ("off", "paused"):
             return
-        if time.monotonic() < self._live_refresh_at:
+        if time.monotonic() < self.state.live_refresh_at:
             return
         if gate == "stale":
-            self._live_input = None
-            self._live_refresh_at = 0.0
+            self.state.live_input = None
+            self.state.live_refresh_at = 0.0
             return
-        self._live_refresh_at = time.monotonic() + _LIVE_REFRESH_FALLBACK_SECONDS  # rearmed by the reply; never stacks workers
+        self.state.live_refresh_at = time.monotonic() + _LIVE_REFRESH_FALLBACK_SECONDS  # rearmed by the reply; never stacks workers
         self._refresh_live_input_async()
 
     def _live_views_armed(self: CoreTuiApp) -> bool:
-        return self._live_views_refresh_at > 0.0 and (self._run_active or bool(self._active_tools) or bool(self._live_views))
+        return self.state.live_views_refresh_at > 0.0 and (
+            self.state.working.run_active or bool(self.state.working.active_tools) or bool(self.state.live_views)
+        )
 
     def _poll_live_views(self: CoreTuiApp) -> None:
         if not self._live_views_armed():
             return
-        if time.monotonic() < self._live_views_refresh_at:
+        if time.monotonic() < self.state.live_views_refresh_at:
             return
-        self._live_views_refresh_at = time.monotonic() + _LIVE_REFRESH_FALLBACK_SECONDS
+        self.state.live_views_refresh_at = time.monotonic() + _LIVE_REFRESH_FALLBACK_SECONDS
         self._refresh_live_views()
 
     def _refresh_live_views(self: CoreTuiApp) -> None:
-        if self._live_views_inflight:
+        if self.state.live_views_inflight:
             return
-        self._live_views_inflight = True
-        session_id, generation = self.session_id, self._generation
+        self.state.live_views_inflight = True
+        session_id, generation = self.state.session_id, self._generation
         self._work.submit(
             "CoreLiveViews",
             lambda: self.event_queue.put(operations.load_live_views(self.client, session_id=session_id, generation=generation)),

@@ -101,10 +101,10 @@
 - [x] **补齐 Keyed Child 因果分叉检索、因果截断保护与核心类型收敛（Roadmap 方向 1 & 4）。**
   - `[x]` 更新 `DelegationManager`（`_resolve_keyed_child` / `find_keyed_child` / `_recover_keyed_spawn` / `cancel_descendant_subtree`）与 `ChildServices._owned_child_record` 沿着分叉父会话的 `session_child_bindings` 精确解析并复用被因果分叉的子会话；`build_causal_rewind_plan` 引入 `max_child_cuts` 防止 `cancel_active=True` 将临时停止标记写入分叉子前缀。
   - `[x]` 消除 `openai_native.py`（泛型化 `OpenAIHttpTransport[OpenAI]`）、`capabilities/files/`（`ArtifactStreamSink` / `_Resource*Services` 逆变协议对齐 `PydanticTool.parse_call_arguments`）与 `log_config.py`（`_open -> TextIOWrapper`）中非第三方 SDK 调用所需的 `cast` / `# type: ignore`。
-- [ ] **会话分支归档剪枝与 CAS Artifact / Spool 孤儿垃圾回收（Roadmap 方向 3）。**
+- [x] **会话分支归档剪枝与 CAS Artifact / Spool 孤儿垃圾回收（Roadmap 方向 3）。**
   - `[x]` 只读 `state-usage` 盘点整个状态目录及 SQLite 空闲页。可选引用扫描覆盖持久事件、插件当前状态和历史状态，并汇总数据库中出现的 CAS 摘要。
   - `[x]` Schema v9 支持可逆归档。归档事务更新分支树并在根会话追加审计事件。归档期间保留待执行工作，显式取消归档后恢复准入。分叉来源取该会话最新的回退事件。
   - `[x]` `prune-plan` 从同一 SQLite 快照报告归档分支占用及 Core 已知阻塞项，覆盖其他分支的回退引用、委派绑定和未结工作。
-  - `[x]` 状态目录级共享及独占租约覆盖 Core 和离线写入。Schema v10 持久化会话、续跑入队顺序，`state-compact` 在独占租约内回收 SQLite 空闲页。
+  - `[x]` 状态目录级共享及独占租约覆盖 Core 和离线写入。Schema v11 持久化会话、续跑入队顺序及剪枝收据，`state-compact` 在独占租约内回收 SQLite 空闲页。
   - `[x]` `prune SESSION --confirm` 在离线独占事务内复核阻塞项、删除归档分支并保留不可复用的 ID。RPC、TUI 可读取同一份计划。
-  - `[ ]` 实现无引用 `artifacts/` 与过期 `process-spool/` 的离线安全 GC。
+  - `[x]` `state-gc` 标记持久事件、插件状态与 artifact 依赖；仅回收无引用 CAS 文件。按显式 spool 时限删除孤儿进程输出，并保护活跃句柄持有的文件。

@@ -79,7 +79,7 @@ def _handle_stream_head(app: CoreTuiApp, frame: StreamHeadEvent, rows: list[str]
     if hydration is not None:
         app._apply_head_hydration(hydration, visible_count=len(frame.frame.events), rows=rows)
     if frame.frame.events or (hydration is not None and hydration.skipped_events > 0):
-        app._welcomed_sessions.add(app.session_id)
+        app.state.welcomed_sessions.add(app.state.session_id)
     for event in frame.frame.events:
         try:
             handle_stream_event(app, event, rows)
@@ -90,7 +90,7 @@ def _handle_stream_head(app: CoreTuiApp, frame: StreamHeadEvent, rows: list[str]
 
 
 def _handle_stream_event(app: CoreTuiApp, frame: StreamEventEvent, rows: list[str]) -> None:
-    app._welcomed_sessions.add(app.session_id)
+    app.state.welcomed_sessions.add(app.state.session_id)
     event = frame.frame.event
     try:
         handle_stream_event(app, event, rows)
@@ -125,7 +125,7 @@ def _handle_stream_error(app: CoreTuiApp, frame: StreamErrorEvent, rows: list[st
 def _handle_health(app: CoreTuiApp, frame: HealthEvent, _rows: list[str]) -> None:
     if frame.token.aborted:
         return
-    app.upgrade = frame.health
+    app.state.upgrade = frame.health
     gate_open = app.pending_approval is not None or isinstance(app.active_overlay, InteractiveConfirmation)
     if frame.health.fenced:
         app.status_line = "Core upgrade in progress: dispatch paused"
@@ -158,7 +158,7 @@ def _handle_notice(app: CoreTuiApp, frame: NoticeEvent, rows: list[str]) -> None
 
 def _handle_command_done(app: CoreTuiApp, frame: CommandDoneEvent, rows: list[str]) -> None:
     app._mark_command_finished()
-    fenced = app.upgrade is not None and app.upgrade.fenced
+    fenced = app.state.upgrade is not None and app.state.upgrade.fenced
     gate_open = app.pending_approval is not None or isinstance(app.active_overlay, InteractiveConfirmation)
     if frame.status in ("ok", "error") and not fenced and not gate_open:
         app.status_line = ""
@@ -174,11 +174,11 @@ def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, 
     app.clear_loading_status()
     if app.active_overlay is not None or app.pending_approval is not None:
         return
-    if app.upgrade is not None and app.upgrade.fenced:
+    if app.state.upgrade is not None and app.state.upgrade.fenced:
         return
     if frame.error:
-        app._live_input = None
-        app._live_refresh_at = 0.0
+        app.state.live_input = None
+        app.state.live_refresh_at = 0.0
         rows.append(app.styles.fg("error", f"Command input unavailable: {safe(frame.error)}"))
         return
     view = frame.view
@@ -203,7 +203,7 @@ def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, 
 def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: list[str]) -> None:
     if frame.token.aborted:
         return
-    live = app._live_input
+    live = app.state.live_input
     if live is None or not isinstance(app.active_overlay, (InteractiveChoices, InteractiveMarkdown, InteractiveUiOverlay)):
         return
     if live.source is not app.active_overlay:
@@ -222,7 +222,7 @@ def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: 
         rows.extend(prefixed_rows("Error: live view refresh:", detail, app.styles, slot="error"))
         app.status_line = "Refresh failed · reopen to retry"
         if isinstance(cadence, int):
-            app._live_refresh_at = time.monotonic() + cadence / 1000.0
+            app.state.live_refresh_at = time.monotonic() + cadence / 1000.0
         return
     try:
         data = parse_view_data(view.view_type, view.data)
@@ -231,7 +231,7 @@ def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: 
         rows.extend(prefixed_rows("Error: live view refresh:", f"invalid view data ({type(exc).__name__})", app.styles, slot="error"))
         app.status_line = "Refresh failed · reopen to retry"
         if isinstance(cadence, int):
-            app._live_refresh_at = time.monotonic() + cadence / 1000.0
+            app.state.live_refresh_at = time.monotonic() + cadence / 1000.0
         return
     if view.view_type == "choices" and isinstance(app.active_overlay, InteractiveChoices):
         if not isinstance(data, ChoicesViewData):
@@ -280,18 +280,18 @@ def _handle_command_presentation(app: CoreTuiApp, frame: CommandPresentationEven
 
 
 def _handle_gate_accepted(app: CoreTuiApp, frame: GateAcceptedEvent, _rows: list[str]) -> None:
-    app._in_flight.discard(frame.request_id)
+    app.state.in_flight.discard(frame.request_id)
     if frame.request_id:
         app._apply_gate_change(GateDecided(frame.request_id))
     app.status_line = ""
 
 
 def _handle_decision_done(app: CoreTuiApp, frame: DecisionDoneEvent, _rows: list[str]) -> None:
-    app._in_flight.discard(frame.request_id)
+    app.state.in_flight.discard(frame.request_id)
 
 
 def _handle_invoke_accepted(app: CoreTuiApp, frame: InvokeAcceptedEvent, _rows: list[str]) -> None:
-    app._in_flight.discard(frame.request_id)
+    app.state.in_flight.discard(frame.request_id)
     overlay = app.active_overlay
     if (
         frame.request_id
@@ -301,7 +301,7 @@ def _handle_invoke_accepted(app: CoreTuiApp, frame: InvokeAcceptedEvent, _rows: 
         and overlay is frame.overlay
     ):
         app._close_live_input()
-        app._overlays.clear_active()
+        app.state.overlays.clear_active()
         app._present_queued_confirmation()
 
 
@@ -310,7 +310,7 @@ def _handle_run_status(app: CoreTuiApp, frame: RunStatusEvent, rows: list[str]) 
         app._render_run_notice(frame.status, frame.error, rows)
     if frame.status in ("completed", "failed", "interrupted"):
         app._mark_run_inactive()
-        app._cancel_pending = False
+        app.state.working.cancel_pending = False
         app.status_line = ""
     elif frame.status == "queued":
         app.set_followup_queued_status("Follow-up queued for when run yields · Esc to interrupt")
@@ -320,13 +320,13 @@ def _handle_run_status(app: CoreTuiApp, frame: RunStatusEvent, rows: list[str]) 
 
 
 def _handle_cancel_done(app: CoreTuiApp, _frame: CancelDoneEvent, _rows: list[str]) -> None:
-    app._cancel_pending = False
+    app.state.working.cancel_pending = False
     app.status_line = ""
 
 
 def _handle_run_rejected(app: CoreTuiApp, frame: RunRejectedEvent, _rows: list[str]) -> None:
     app._mark_run_inactive()
-    app._cancel_pending = False
+    app.state.working.cancel_pending = False
     if not app.composer.value:
         app.composer.set_text(frame.prompt)
         app._restore_attachments(frame.images)
@@ -351,30 +351,30 @@ def _handle_form_load(app: CoreTuiApp, frame: FormLoadEvent, _rows: list[str]) -
 
 
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:
-    app._live_views_inflight = False
-    app._live_views = tuple(view for view in frame.views if view.live or view.placement == "statusline")
-    app._live_views_error = None
-    if app._live_views_outage_status:
-        app._live_views_outage_status = False
+    app.state.live_views_inflight = False
+    app.state.live_views = tuple(view for view in frame.views if view.live or view.placement == "statusline")
+    app.state.live_views_error = None
+    if app.state.live_views_outage_status:
+        app.state.live_views_outage_status = False
         app.status_line = ""
-    if app._run_active or app._active_tools or app._live_views:
-        app._live_views_refresh_at = time.monotonic() + 1.0
+    if app.state.working.run_active or app.state.working.active_tools or app.state.live_views:
+        app.state.live_views_refresh_at = time.monotonic() + 1.0
     else:
-        app._live_views_refresh_at = 0.0
+        app.state.live_views_refresh_at = 0.0
 
 
 def _handle_live_views_failed(app: CoreTuiApp, frame: LiveViewsFailedEvent, rows: list[str]) -> None:
-    app._live_views_inflight = False
-    changed = app._live_views_error != frame.error
-    app._live_views_error = frame.error
-    app._live_views = ()  # never present stale child state as current
-    retrying = app._run_active or bool(app._active_tools)
+    app.state.live_views_inflight = False
+    changed = app.state.live_views_error != frame.error
+    app.state.live_views_error = frame.error
+    app.state.live_views = ()  # never present stale child state as current
+    retrying = app.state.working.run_active or bool(app.state.working.active_tools)
     if changed:
         next_action = "retrying while activity continues" if retrying else "will retry on next session activity"
         rows.extend(prefixed_rows("Warning: live views:", f"{frame.error} · {next_action}", app.styles, slot="warning"))
-    app._live_views_outage_status = True
+    app.state.live_views_outage_status = True
     app.status_line = "Live views unavailable · " + ("retrying" if retrying else "retry on next activity")
     if retrying:
-        app._live_views_refresh_at = time.monotonic() + 2.0
+        app.state.live_views_refresh_at = time.monotonic() + 2.0
     else:
-        app._live_views_refresh_at = 0.0
+        app.state.live_views_refresh_at = 0.0

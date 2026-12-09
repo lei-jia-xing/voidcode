@@ -96,7 +96,7 @@ def test_failed_overlay_prepare_input_keeps_the_overlay() -> None:
         ChoicesViewData(options=(ChoiceOption(id="one", label="One"),), action="demo.set", prepare_input=True),
         revision_id="rev-1",
     )
-    app._overlays.show(overlay)
+    app.state.overlays.show(overlay)
     app._handle_overlay_key(Key("enter"))
     assert app.active_overlay is overlay
     _assert_unavailable(app)
@@ -127,7 +127,7 @@ def test_successful_reload_clears_the_failure_and_restores_completion() -> None:
     client.descriptors = (CommandDescriptor(name="status", owner="core", description="Show status"),)
     assert [entry.name for entry in catalog.get(app, retry=True)] == ["status"]
     assert app.catalog_revision == "rev-2"
-    assert app._catalog_error is None
+    assert app.state.catalog_error is None
     app.status_line = ""
     app.composer.set_text("/st")
     app._sync_input_completion()

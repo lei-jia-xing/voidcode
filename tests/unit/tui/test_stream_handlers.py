@@ -50,9 +50,9 @@ def test_plugin_and_unknown_event_types_are_ignored_without_side_effects() -> No
     handle_stream_event(app, _event(1, "plugin.demo.tick", content=ProviderTurnResult(output="plugin detail")), rows)
     handle_stream_event(app, _event(2, "core.future_event", content=ProviderTurnResult(output="future detail")), rows)
 
-    assert app._session_cursors == {}
-    assert app._stream_buffers == {}
-    assert app._run_active is False
+    assert app.state.session_cursors == {}
+    assert app.state.working.stream_buffers == {}
+    assert app.state.working.run_active is False
     assert rows == []
 
 
@@ -62,7 +62,7 @@ def test_decoded_core_event_still_dispatches_and_renders() -> None:
 
     handle_stream_event(app, _event(1, "core.model_turn", content=ProviderTurnResult(output="decoded assistant text")), rows)
 
-    assert app._session_cursors == {"s1": 1}
+    assert app.state.session_cursors == {"s1": 1}
     assert any("decoded assistant text" in row for row in rows)
 
 
@@ -72,8 +72,8 @@ def test_wrong_session_event_never_advances_cursor_or_mutates_state() -> None:
 
     handle_stream_event(app, _event(5, "core.provider_progress", session_id="other", dispatch_id="d1", text_delta="leak"), rows)
 
-    assert app._session_cursors == {}
-    assert app._stream_buffers == {}
+    assert app.state.session_cursors == {}
+    assert app.state.working.stream_buffers == {}
     assert rows == []
 
 
@@ -87,7 +87,7 @@ def test_already_committed_sequence_is_never_rendered_again() -> None:
 
     handle_stream_event(app, _event(1, "core.model_turn", content=ProviderTurnResult(output="replayed")), rows)
 
-    assert app._session_cursors == {"s1": 1}
+    assert app.state.session_cursors == {"s1": 1}
     assert rows == committed_rows
 
 
@@ -104,11 +104,11 @@ def test_tool_intent_progress_completed_commits_result_once() -> None:
     handle_stream_event(app, _event(2, "core.tool_progress", invocation_id="inv-1", progress={"stream": "stdout", "text": "working\n"}), rows)
 
     assert rows == []
-    assert "inv-1" in app._active_tools
+    assert "inv-1" in app.state.working.active_tools
 
     handle_stream_event(app, _event(3, "core.tool_completed", invocation_id="inv-1", content=_transcript_tool()), rows)
 
-    assert app._active_tools == {}
+    assert app.state.working.active_tools == {}
     assert sum("file body" in row for row in rows) == 1
     assert sum("read" in row for row in rows) == 1
 
@@ -122,8 +122,8 @@ def test_raw_tool_completed_decodes_wire_result_for_artifact_sources() -> None:
     handle_stream_event(app, _event(1, "core.tool_completed", invocation_id="inv-1", result=encode_tool_result(result)), rows)
 
     assert rows == []
-    assert app._latest_tool_artifacts is not None
-    tool_name, sources = app._latest_tool_artifacts
+    assert app.state.latest_tool_artifacts is not None
+    tool_name, sources = app.state.latest_tool_artifacts
     assert tool_name == "read"
     assert [source.sha256 for source in sources] == [reference.sha256]
 
@@ -152,8 +152,8 @@ def test_typed_tool_artifacts_are_read_directly_without_encoding(monkeypatch: An
 
     app._record_tool_artifact(TranscriptTool(ToolCall("capture", {}), result, False, 1, False))
 
-    assert app._latest_tool_artifacts is not None
-    tool_name, sources = app._latest_tool_artifacts
+    assert app.state.latest_tool_artifacts is not None
+    tool_name, sources = app.state.latest_tool_artifacts
     assert tool_name == "capture"
     assert [source.label for source in sources] == [
         "Original output source",
@@ -191,7 +191,7 @@ def test_boundary_decoders_handle_usage_reasoning_followups_and_notices() -> Non
     rows: list[str] = []
 
     handle_stream_event(app, _event(1, "core.provider_progress", dispatch_id="d1", channel="reasoning", text_delta="think"), rows)
-    assert app._stream_reasoning == {"d1": ["think"]}
+    assert app.state.working.stream_reasoning == {"d1": ["think"]}
 
     # Bool token counts are rejected by type(...) is int check; numeric mapping counts settle cumulative totals.
     handle_stream_event(
@@ -199,21 +199,21 @@ def test_boundary_decoders_handle_usage_reasoning_followups_and_notices() -> Non
         _event(2, "core.model_turn", result={"usage": {"input_tokens": 120, "output_tokens": True}}),
         rows,
     )
-    assert app.latest_input_tokens == 120
-    assert app.cumulative_input_tokens == 120
-    assert app.cumulative_output_tokens == 0
+    assert app.state.latest_input_tokens == 120
+    assert app.state.cumulative_input_tokens == 120
+    assert app.state.cumulative_output_tokens == 0
 
     handle_stream_event(
         app,
         _event(3, "core.followup_queued", continuation_id="c1", prompt="next", max_steps=False, image_count=2),
         rows,
     )
-    assert len(app._queued_followups) == 1
-    assert app._queued_followups[0].max_steps is None
-    assert app._queued_followups[0].image_count == 2
+    assert len(app.state.working.queued_followups) == 1
+    assert app.state.working.queued_followups[0].max_steps is None
+    assert app.state.working.queued_followups[0].image_count == 2
 
     handle_stream_event(app, _event(4, "core.run_interrupted", stop_cause="user_stop", reason="aborted"), rows)
-    assert app._queued_followups == ()
+    assert app.state.working.queued_followups == ()
     assert any("Operation aborted" in row for row in rows)
 
     handle_stream_event(app, _event(5, "core.observer_error", error="hook boom"), rows)

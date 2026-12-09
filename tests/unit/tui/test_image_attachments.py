@@ -93,11 +93,11 @@ def test_path_prompt_attaches_multiple_without_touching_draft_or_caret(tmp_path:
     caret = app.composer.cursor
 
     app._handle_composer_key(Key("alt+i"))
-    assert app._attachment_path == ""
+    assert app.state.attachment_path == ""
     app._handle_composer_key(Key("paste", text=f'"{one}" "{two}"'))
     app._handle_composer_key(Key("enter"))
 
-    assert [item.label for item in app._pending_images.items] == ["one.png", "two.png"]
+    assert [item.label for item in app.state.pending_images.items] == ["one.png", "two.png"]
     assert app.composer.value == draft
     assert app.composer.cursor == caret
 
@@ -107,11 +107,11 @@ def test_path_prompt_attaches_multiple_without_touching_draft_or_caret(tmp_path:
     assert "Alt+R remove last" in rendered
 
     app._handle_composer_key(Key("alt+r"))
-    assert [item.label for item in app._pending_images.items] == ["one.png"]
+    assert [item.label for item in app.state.pending_images.items] == ["one.png"]
     assert app.composer.value == draft and app.composer.cursor == caret
 
     app._handle_composer_key(Key("alt+r"))
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
     assert app.composer.value == draft and app.composer.cursor == caret
 
 
@@ -144,17 +144,17 @@ def test_invalid_and_oversize_paths_fail_visibly(tmp_path: Path) -> None:
     assert "unsupported image extension" in committed
     assert "declared image/png but contents are image/jpeg" in committed
     assert "per-image limit" in committed
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
 
 
 def test_count_and_duplicate_limits_are_visible(tmp_path: Path) -> None:
     app, terminal, _ = _app()
     paths = [_image(tmp_path / f"image-{index}.png", _PNG + bytes([index])) for index in range(MAX_PENDING_IMAGES + 1)]
     app._attach_image_paths(tuple(str(path) for path in paths[:MAX_PENDING_IMAGES]))
-    assert len(app._pending_images) == MAX_PENDING_IMAGES
+    assert len(app.state.pending_images) == MAX_PENDING_IMAGES
     app._attach_image_paths((str(paths[MAX_PENDING_IMAGES]),))
     assert "at most" in "\n".join(terminal.committed)
-    assert len(app._pending_images) == MAX_PENDING_IMAGES
+    assert len(app.state.pending_images) == MAX_PENDING_IMAGES
     app._attach_image_paths((str(paths[0]),))
     assert "already attached" in "\n".join(terminal.committed)
 
@@ -182,7 +182,7 @@ def test_send_carries_images_and_glyph_badge_renders(tmp_path: Path) -> None:
     assert len(spec.images) == 1
     assert spec.images[0].media_type == "image/png"
     assert base64.b64decode(spec.images[0].data) == _PNG
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
     assert app.composer.value == ""
 
     rows = rendering.content_rows(ProviderMessage("user", spec.prompt, images=spec.images), 80, Styles(None))
@@ -194,7 +194,7 @@ def test_image_only_prompt_is_refused_with_attachments_kept(tmp_path: Path) -> N
     app._attach_image_paths((str(_image(tmp_path / "chart.png")),))
     app._handle_composer_key(Key("enter"))
     assert client.runs == []
-    assert len(app._pending_images) == 1
+    assert len(app.state.pending_images) == 1
     assert "not sent alone" in app.status_line
 
 
@@ -213,7 +213,7 @@ def test_clipboard_unavailable_is_visible_and_draft_is_preserved(monkeypatch: py
     _settle(app)
 
     assert "Clipboard image unavailable" in "\n".join(terminal.committed)
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
     assert client.runs == []
     assert app.composer.value == "keep drafting"
     assert app.composer.cursor == caret
@@ -228,7 +228,7 @@ def test_clipboard_image_success_attaches_and_announces(monkeypatch: pytest.Monk
     app._handle_composer_key(Key("alt+v"))
     _settle(app)
 
-    assert [item.label for item in app._pending_images.items] == ["clipboard image"]
+    assert [item.label for item in app.state.pending_images.items] == ["clipboard image"]
     assert "Attached clipboard image" in app.status_line
 
 
@@ -237,7 +237,7 @@ def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None
     queued_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="queued"))
     app = CoreTuiApp(queued_client, session_id="s1", terminal=queued_terminal)  # type: ignore[arg-type]
     app.status_line = ""
-    app._run_active = True
+    app.state.working.run_active = True
     image = PendingImage(ImageAttachment("image/png", base64.b64encode(_PNG).decode("ascii")), "chart.png", len(_PNG))
     assert app._accept_pending_image(image)
     app.composer.set_text("follow up with this")
@@ -246,7 +246,7 @@ def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None
 
     assert len(queued_client.runs) == 1
     assert len(queued_client.runs[0].images) == 1
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
 
     receipt = FollowupWithdrawReceipt(
         session_id="s1",
@@ -259,7 +259,7 @@ def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None
     app._drain_events()
     assert app.composer.value == "follow up with this"
     assert "attached images cannot be re-edited" in app.status_line
-    assert app._pending_images.items == ()
+    assert app.state.pending_images.items == ()
 
 
 def test_failed_queued_followup_restores_prompt_and_images() -> None:
@@ -267,7 +267,7 @@ def test_failed_queued_followup_restores_prompt_and_images() -> None:
     failed_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="failed", error="queue exploded"))
     app = CoreTuiApp(failed_client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     app.status_line = ""
-    app._run_active = True
+    app.state.working.run_active = True
     image = PendingImage(ImageAttachment("image/png", base64.b64encode(_PNG).decode("ascii")), "chart.png", len(_PNG))
     assert app._accept_pending_image(image)
     app.composer.set_text("retry me")
@@ -275,7 +275,7 @@ def test_failed_queued_followup_restores_prompt_and_images() -> None:
     _settle(app)
 
     assert app.composer.value == "retry me"
-    assert [item.label for item in app._pending_images.items] == ["restored image"]
+    assert [item.label for item in app.state.pending_images.items] == ["restored image"]
     assert app.status_line == "Error: queue exploded"
 
 

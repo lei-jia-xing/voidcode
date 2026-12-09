@@ -132,16 +132,16 @@
   - `[x]` SDK 使用 PEP 562 惰性导出公开符号。CLI 的 `--help` 和 `show` 直接走轻量解析与存储读取路径。
   - `[x]` 收窄共享 loopback 测试配置及首批插件集成测试的内置插件范围。
   - `[x]` `sessions` 从同一只读 SQLite 快照读取会话、摘要、时间戳和分支来源。首次使用返回空列表。启动恢复在 Core 打开时执行，列表显示已提交状态。
-- [ ] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
+- [x] **方向 3：会话分支归档/剪枝与 CAS Artifact / Spool 孤儿垃圾回收（详情见 [Core](core/TODO.md) TODO）。**
   - `[x]` `voidcode state-usage` 提供状态目录占用、SQLite 空闲页和可选的 Artifact 摘要引用盘点。
   - `[x]` CLI、RPC 和 TUI 支持可逆分支归档。普通列表隐藏已归档分支，直接读取历史仍可用。
   - `[x]` `voidcode prune-plan SESSION` 只读预览归档分支的事件占用和已知阻塞项。
   - `[x]` `voidcode state-compact` 在整个状态目录离线时回收 SQLite 空闲页。
   - `[x]` CLI 在离线独占事务内剪枝，RPC/TUI 提供在线预览。活跃会话的事件流和历史状态仍保持 append-only。
-  - `[ ]` 补齐 `artifacts/` / `process-spool/` 安全 GC 能力及其 CLI/RPC/TUI 入口。
+  - `[x]` `voidcode state-gc` 可预览并清理无引用 Artifact 与到期进程输出；RPC/TUI 提供只读计划，进程 spool 会跳过仍被运行进程持有的文件。
 - [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
-  - `[x]` 消除 `src/voidcode/` 非第三方 SDK/untyped 基类边界（仅保留 `openai_native.py` / `anthropic_native.py` SDK 调用与 `web_fetch.py` `MarkdownConverter` 覆盖）的剩余 `cast` / `# type: ignore`（引入 `ArtifactStreamSink` / `_Resource*Services` 逆变协议、泛型化 `OpenAIHttpTransport[OpenAI]`、`log_config.py` 返回 `TextIOWrapper`），放宽 `is_read_only_network_query` / `classify_external_tool_effects` 为 `Collection`，并将 `/btw` 调整为 `{ToolEffect.READ, ToolEffect.NETWORK}`。
+  - `[x]` 消除 `src/voidcode/` 非第三方 SDK/untyped 基类边界（仅保留 `openai_native.py` / `_anthropic_wire.py` SDK 调用与 `web_fetch.py` `MarkdownConverter` 覆盖）的剩余 `cast` / `# type: ignore`（引入 `ArtifactStreamSink` / `_Resource*Services` 逆变协议、泛型化 `OpenAIHttpTransport[OpenAI]`、`log_config.py` 返回 `TextIOWrapper`），放宽 `is_read_only_network_query` / `classify_external_tool_effects` 为 `Collection`，并将 `/btw` 调整为 `{ToolEffect.READ, ToolEffect.NETWORK}`。
   - `[ ]` 其余 `tests/` 目录存量测试文件的渐进 `ty` 类型收敛按需在后续迭代分批推进。
-- [ ] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
+- [x] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
   - `[x]` 拆分 `sdk/tools.py` 的输出、效应和诊断契约，以及 `sdk/ui.py` 的节点和主题契约，保留现有 SDK 导入入口。
-  - `[ ]` 按需拆分 `providers/native/anthropic_native.py`、`google_native.py`、`compaction/context_stats.py` 和 `tui/terminal_app.py`。
+  - `[x]` 拆分次大模块并保留外观入口导出：`anthropic_native.py`（794 → 589 + `_anthropic_wire.py` 226）、`google_native.py`（770 → 564 + `_google_messages.py` 117 + `_google_wire.py` 112）、`compaction/context_stats.py`（784 → 461 + `context_commands.py` 95 + `context_render.py` 242）与 `tui/terminal_app.py`（777 → 389 + `entrypoint.py` 96）。

@@ -247,5 +247,5 @@ def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) ->
     app = CoreTuiApp(_FencedClient(), session_id="s1", terminal=terminal, workspace_dir=tmp_path)
     app._invoke_async("status", {}, "rev-1")
     _settle(app)
-    assert app._commands_in_flight == 0
+    assert app.state.working.commands_in_flight == 0
     assert "draining for an upgrade" in _plain(terminal.committed)

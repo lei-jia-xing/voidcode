@@ -33,9 +33,9 @@ class StreamActions:
         self.composer._push_history(prompt)
 
     def _apply_head_hydration(self: CoreTuiApp, hydration: HeadHydration, *, visible_count: int, rows: list[str]) -> None:
-        committed = self._session_cursors.get(self.session_id, 0)
+        committed = self.state.session_cursors.get(self.state.session_id, 0)
         if hydration.through_sequence > committed:
-            self._session_cursors[self.session_id] = hydration.through_sequence
+            self.state.session_cursors[self.state.session_id] = hydration.through_sequence
         self._stream_controller.hydrate_prefix_usage(
             hydration.prefix_usage,
             latest_input_tokens=hydration.latest_input_tokens,
@@ -105,13 +105,13 @@ class StreamActions:
 
     def _close_live_input(self: CoreTuiApp) -> None:
         """Stop polling; the open overlay (if any) is the caller's to clear."""
-        self._live_input = None
-        self._live_refresh_at = 0.0
+        self.state.live_input = None
+        self.state.live_refresh_at = 0.0
         self._follower.abort_live()
-        self._overlays.clear_suspended()
+        self.state.overlays.clear_suspended()
 
     def _apply_kitty_reply(self: CoreTuiApp, reply: TerminalKittyReply) -> None:
-        viewer = self.active_overlay
+        viewer = self.state.overlays.active
         if isinstance(viewer, InteractiveArtifactViewer) and viewer.source.sha256 == reply.sha256:
             if reply.message != "OK":
                 viewer.fail_image(reply.sha256, f"Kitty {reply.operation} rejected image: {reply.message}")
@@ -138,7 +138,7 @@ class StreamActions:
             events.NoticeEvent(
                 text=text,
                 tone=tone,
-                session_id=self.session_id if session_id is None else session_id,
+                session_id=self.state.session_id if session_id is None else session_id,
                 generation=self._generation if generation is None else generation,
             )
         )
@@ -156,7 +156,7 @@ class StreamActions:
     def _refresh_health_async(self: CoreTuiApp, *, session_id: str | None = None, generation: int | None = None) -> None:
         """Refresh server identity/liveness off the UI thread; stale replies are dropped."""
         self._follower.refresh_health(
-            self.session_id if session_id is None else session_id,
+            self.state.session_id if session_id is None else session_id,
             self._generation if generation is None else generation,
         )
 
@@ -171,4 +171,4 @@ class StreamActions:
         order overlapping replies). Never resends the prompt, never touches the
         applied cursor.
         """
-        self._follower.reconcile_connection(self.session_id)
+        self._follower.reconcile_connection(self.state.session_id)

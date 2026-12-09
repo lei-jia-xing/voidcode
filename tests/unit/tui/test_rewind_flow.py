@@ -84,10 +84,10 @@ def test_rewind_picker_forks_switches_and_restores_prompt_and_images() -> None:
     settle_app(app)
 
     assert client.rewind_calls == [("orig-sess-1234", 6)]
-    assert app.session_id == "fork-sess-1234"
+    assert app.state.session_id == "fork-sess-1234"
     assert app.composer.value == "mistyped question"
-    assert len(app._pending_images.items) == 1
-    assert app._pending_images.items[0].media_type == "image/png"
+    assert len(app.state.pending_images.items) == 1
+    assert app.state.pending_images.items[0].media_type == "image/png"
     assert "Rewound to fork-ses" in app.status_line
     assert "fork-ses" in plain_rows(terminal.committed)
 
@@ -220,7 +220,7 @@ def test_session_picker_renders_derived_branch_tree_and_selects_current() -> Non
 
     # Selecting another branch switches sessions cleanly.
     app._handle_overlay_action(overlay, OverlayActionSelected(action="tui.switch_session", arguments={"session_id": "fork1111cccc"}))
-    assert app.session_id == "fork1111cccc"
+    assert app.state.session_id == "fork1111cccc"
 
 
 def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> None:

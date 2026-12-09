@@ -47,7 +47,7 @@ def _frame_text(terminal: _StubTerminal) -> str:
 def test_footer_shows_server_workspace_model_effort_no_run_state() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="session-abcdef", terminal=terminal)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = ""
 
     app._render_frame()
@@ -60,14 +60,14 @@ def test_footer_shows_server_workspace_model_effort_no_run_state() -> None:
 def test_footer_show_session_uses_the_short_current_id() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, show_session=True)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = ""
 
     app._render_frame()
     assert "/srv/ws · abc12345 · openai/gpt-5.2 · xhigh" in _frame_text(terminal)
     assert "abc12345-rest" not in _frame_text(terminal)
 
-    app.session_id = "fedcba98-next"
+    app.state.session_id = "fedcba98-next"
     app._render_frame()
     assert "/srv/ws · fedcba98 · openai/gpt-5.2 · xhigh" in _frame_text(terminal)
     assert "abc12345" not in _frame_text(terminal)
@@ -91,13 +91,15 @@ def test_footer_drops_session_before_model_context_at_narrow_width() -> None:
 def test_footer_context_window_is_typed_and_unknown_stays_honest() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="high", context_window=200000))
-    app.latest_input_tokens = 5200
+    app.state.upgrade = _health(
+        model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="high", context_window=200000)
+    )
+    app.state.latest_input_tokens = 5200
     app.status_line = ""
     app._render_frame()
     assert "5.2k/200k" in _frame_text(terminal)
 
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="high"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="high"))
     app._render_frame()
     text = _frame_text(terminal)
     assert "5.2k ctx" in text
@@ -107,13 +109,13 @@ def test_footer_context_window_is_typed_and_unknown_stays_honest() -> None:
 def test_hidden_effort_and_no_model_degrade_honestly() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort=None))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort=None))
     app.status_line = ""
     app._render_frame()
     assert "/srv/ws · openai/gpt-5.2" in _frame_text(terminal)
     assert "xhigh" not in _frame_text(terminal)
 
-    app.upgrade = _health(model=None)
+    app.state.upgrade = _health(model=None)
     app._render_frame()
     assert "no model" in _frame_text(terminal)
 
@@ -122,7 +124,7 @@ def test_narrow_width_drops_workspace_before_model() -> None:
     terminal = _StubTerminal()
     terminal.width = 40
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.upgrade = _health(
+    app.state.upgrade = _health(
         workspace="/very/long/workspace/path/that/keeps/going",
         model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"),
     )
@@ -139,7 +141,7 @@ def test_narrow_width_drops_workspace_before_model() -> None:
 def test_compact_footer_is_model_effort_only() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, footer="compact", show_session=True)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = ""
     app._render_frame()
     text = _frame_text(terminal)
@@ -150,7 +152,7 @@ def test_compact_footer_is_model_effort_only() -> None:
 def test_footer_off_hides_context_but_notice_still_shows() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="abc12345-rest", terminal=terminal, footer="off", show_session=True)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = "Tool approval required: write"
     app._render_frame()
     text = _frame_text(terminal)
@@ -169,7 +171,7 @@ def test_border_spinner_animates_while_running_clean_when_idle() -> None:
     assert terminal.frames[-1] == idle_first
     assert "working" not in _frame_text(terminal)
 
-    app._run_active = True
+    app.state.working.run_active = True
     app._render_frame()
     running_first = list(terminal.frames[-1])
     app._render_frame()
@@ -180,7 +182,7 @@ def test_border_spinner_animates_while_running_clean_when_idle() -> None:
 def test_notice_is_a_separate_row_from_context() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
-    app.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
+    app.state.upgrade = _health(model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2", reasoning_effort="xhigh"))
     app.status_line = "Dispatching /status..."
     app._render_frame()
     text = _frame_text(terminal)
@@ -195,7 +197,7 @@ def test_remote_workspace_is_never_home_shortened() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     home = os.path.expanduser("~")
-    app.upgrade = _health(workspace=f"{home}/remote-ws", model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2"))
+    app.state.upgrade = _health(workspace=f"{home}/remote-ws", model=_model(raw="openai/gpt-5.2", provider="openai", model="gpt-5.2"))
     app.status_line = ""
     app._render_frame()
     # Remote arm (non-local client): the server path stays full, never "~".
@@ -243,7 +245,7 @@ def test_footer_uses_terminal_default_foreground_at_standard_color_depth() -> No
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     app.styles = Styles(ColorSystem.STANDARD)
-    app.upgrade = _health(model=_model(provider="local", model="test-model"))
+    app.state.upgrade = _health(model=_model(provider="local", model="test-model"))
     app._render_frame()
     row = next(row for row in terminal.frames[-1] if "local/test-model" in row)
     assert "\x1b[39m" in row
@@ -259,18 +261,18 @@ def test_footer_styles_context_warning_and_error_thresholds() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     app.styles = Styles(ColorSystem.STANDARD)
-    app.upgrade = _health(model=_model(provider="local", model="test-model", context_window=100_000))
+    app.state.upgrade = _health(model=_model(provider="local", model="test-model", context_window=100_000))
 
-    app.latest_input_tokens = 50_000
+    app.state.latest_input_tokens = 50_000
     low = footer_context(app, 120)
     assert "\x1b[33m" not in low
     assert "\x1b[91m" not in low
 
-    app.latest_input_tokens = 80_000
+    app.state.latest_input_tokens = 80_000
     warn = footer_context(app, 120)
     assert "\x1b[33m80.0k/100k\x1b[39m" in warn
 
-    app.latest_input_tokens = 95_000
+    app.state.latest_input_tokens = 95_000
     crit = footer_context(app, 120)
     assert "\x1b[91m95.0k/100k\x1b[39m" in crit
 
@@ -283,13 +285,13 @@ def test_border_status_includes_elapsed_time_and_parallel_tool_names() -> None:
     terminal = _StubTerminal()
     app = CoreTuiApp(_StubClient(), session_id="s1", terminal=terminal)  # type: ignore[arg-type]
     app._mark_run_active()
-    app._run_started_at = time.monotonic() - 65.2
+    app.state.working.run_started_at = time.monotonic() - 65.2
     working = border_status(app)
     assert "working" in working
     assert "1m05s" in working
 
     for idx, name in enumerate(("read", "grep", "find", "edit")):
-        app._active_tools[f"inv-{idx}"] = ActiveToolProgress(
+        app.state.working.active_tools[f"inv-{idx}"] = ActiveToolProgress(
             invocation_id=f"inv-{idx}",
             tool_name=name,
             icon=None,

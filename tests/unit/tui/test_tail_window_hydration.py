@@ -340,16 +340,16 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
         app._init_session()
         app._start_event_stream()
         try:
-            _drain_tui_until(app, lambda: app._session_cursors.get(sess_a, 0) >= last_a)
+            _drain_tui_until(app, lambda: app.state.session_cursors.get(sess_a, 0) >= last_a)
 
             committed = plain_rows(terminal.committed)
             assert "earlier events omitted from scrollback; use /trace or /export" in committed
-            assert app.cumulative_input_tokens == expected_usage_a.input_tokens
-            assert app.cumulative_output_tokens == expected_usage_a.output_tokens
-            assert app.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
-            assert app.has_unknown_cost is False
-            assert app.latest_input_tokens == expected_in_a
-            assert app.latest_output_tps == pytest.approx(expected_tps_a)
+            assert app.state.cumulative_input_tokens == expected_usage_a.input_tokens
+            assert app.state.cumulative_output_tokens == expected_usage_a.output_tokens
+            assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
+            assert app.state.has_unknown_cost is False
+            assert app.state.latest_input_tokens == expected_in_a
+            assert app.state.latest_output_tps == pytest.approx(expected_tps_a)
             for earlier_prompt in ("alpha-1", "alpha-2", "alpha-3", "alpha-4"):
                 assert earlier_prompt in app.composer.history
 
@@ -357,25 +357,25 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
             app._switch_session(sess_b)
             _drain_tui_until(
                 app,
-                lambda: app.session_id == sess_b and app._session_cursors.get(sess_b, 0) >= last_b,
+                lambda: app.state.session_id == sess_b and app.state.session_cursors.get(sess_b, 0) >= last_b,
             )
-            assert app.cumulative_input_tokens == expected_usage_b.input_tokens
-            assert app.cumulative_output_tokens == expected_usage_b.output_tokens
-            assert app.cumulative_cost_usd == pytest.approx(expected_usage_b.total_cost_usd)
-            assert app.latest_input_tokens == expected_in_b
-            assert app.latest_output_tps == pytest.approx(expected_tps_b)
+            assert app.state.cumulative_input_tokens == expected_usage_b.input_tokens
+            assert app.state.cumulative_output_tokens == expected_usage_b.output_tokens
+            assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_b.total_cost_usd)
+            assert app.state.latest_input_tokens == expected_in_b
+            assert app.state.latest_output_tps == pytest.approx(expected_tps_b)
 
             # Switch back to session A where cursor is already at last_a (events=() on HeadFrame):
             # prefix hydration must still restore session A's full cumulative totals instead of 0.
             app._switch_session(sess_a)
             _drain_tui_until(
                 app,
-                lambda: app.session_id == sess_a and app.cumulative_input_tokens == expected_usage_a.input_tokens,
+                lambda: app.state.session_id == sess_a and app.state.cumulative_input_tokens == expected_usage_a.input_tokens,
             )
-            assert app.cumulative_output_tokens == expected_usage_a.output_tokens
-            assert app.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
-            assert app.has_unknown_cost is False
-            assert app.latest_input_tokens == expected_in_a
-            assert app.latest_output_tps == pytest.approx(expected_tps_a)
+            assert app.state.cumulative_output_tokens == expected_usage_a.output_tokens
+            assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
+            assert app.state.has_unknown_cost is False
+            assert app.state.latest_input_tokens == expected_in_a
+            assert app.state.latest_output_tps == pytest.approx(expected_tps_a)
         finally:
             _stop_tui(app)

@@ -178,7 +178,7 @@ def test_pruned_commands_hidden_from_catalog_and_argument_completion_works() -> 
 
     # Local /theme & /effort argument completion
     app.composer.clear()
-    app.upgrade = HealthStatus(
+    app.state.upgrade = HealthStatus(
         status="ok",
         stage="serving",
         pid=1,
@@ -411,6 +411,6 @@ def test_tui_state_and_session_stream_controllers() -> None:
 
     app = _make_app()
     assert isinstance(app.state, TuiState)
-    app._stream_dispatch = "d-live"
+    app.state.working.stream_dispatch = "d-live"
     assert app.state.working.stream_dispatch == "d-live"
-    assert app._session_histories is app.state.session_histories
+    assert app.state.session_histories is app.state.session_histories

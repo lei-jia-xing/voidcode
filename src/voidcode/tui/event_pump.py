@@ -160,14 +160,14 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
         processed += 1
         if frame.generation is not None and frame.generation != app._generation:
             continue  # a worker from a previous session: never touch this UI
-        if frame.session_id is not None and frame.session_id != app.session_id:
+        if frame.session_id is not None and frame.session_id != app.state.session_id:
             continue  # a result for another session can never commit rows here
-        if not app._stream_ready and isinstance(frame, (StreamHeadEvent, StreamEventEvent, ServerRestartEvent, StreamErrorEvent)):
+        if not app.state.working.stream_ready and isinstance(frame, (StreamHeadEvent, StreamEventEvent, ServerRestartEvent, StreamErrorEvent)):
             # A frame on a not-ready stream means a (re)connection was just
             # established: run the one reconciliation path. The worker rearms
             # the flag on every reconnect, so announced restarts and silent
             # drops share this code path — no per-frame re-trigger.
-            app._stream_ready = True
+            app.state.working.stream_ready = True
             app._reconcile_connection_async()
         match frame:
             case WakeEvent():

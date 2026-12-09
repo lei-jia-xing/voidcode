@@ -103,7 +103,7 @@ def test_completion_is_async_latest_reply_wins_and_draft_is_untouched() -> None:
     app, terminal = _app(client)
     _type(app, "@")
     assert app.composer.value == "@"
-    assert client.started[""].wait(5)
+    _wait_started(app, client, "")
     assert app.composer.completion == ()
     client.releases[""].set()
     _drain_until(app, lambda: bool(app.composer.completion))
@@ -174,7 +174,7 @@ def test_dismissed_completion_drops_the_inflight_reply() -> None:
     client = _PathClient()
     app, _terminal = _app(client)
     _type(app, "@")
-    assert client.started[""].wait(5)
+    _wait_started(app, client, "")
     app._handle_composer_key(Key("escape"))
     assert app.composer.value == "@"
     assert app.composer.completion == ()
@@ -189,7 +189,7 @@ def test_out_of_order_reply_with_matching_draft_is_still_rejected() -> None:
     client = _PathClient()
     app, _terminal = _app(client)
     _type(app, "@")
-    assert client.started[""].wait(5)
+    _wait_started(app, client, "")
     client.releases[""].set()
     _drain_until(app, lambda: bool(app.composer.completion))
     # Simulate an older serial delivering a plausible answer after a newer key.
@@ -234,13 +234,13 @@ def test_session_switch_starts_new_path_completion_while_old_reply_is_held(
     client = _PathClient()
     app, _terminal = _app(client)
     _type(app, "@")
-    assert client.started[""].wait(5)
+    _wait_started(app, client, "")
 
     monkeypatch.setattr(app, "_start_event_stream", lambda: None)
     app._switch_session("s2")
     app.composer.set_text("@")
     _type(app, "s")
-    assert client.started["s"].wait(5)
+    _wait_started(app, client, "s")
     assert client.sessions == ["s1", "s2"]
 
     client.releases["s"].set()

@@ -92,7 +92,7 @@ def test_compute_output_tps_decode_e2e_and_invalid_boundaries() -> None:
 def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> None:
     terminal = StubTerminal(width=120, height=24)
     app = CoreTuiApp(StubClient(revision_id="rev-1", workspace="/tmp/ws"), session_id="session-alpha", terminal=terminal)
-    app.upgrade = _health()
+    app.state.upgrade = _health()
     rows: list[str] = []
 
     try:
@@ -112,9 +112,9 @@ def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> No
         )
         handle_stream_event(app, ev1, rows)
 
-        assert app.cumulative_cost_usd == pytest.approx(0.042)
-        assert app.has_unknown_cost is False
-        assert app.latest_output_tps == pytest.approx(100.0)
+        assert app.state.cumulative_cost_usd == pytest.approx(0.042)
+        assert app.state.has_unknown_cost is False
+        assert app.state.latest_output_tps == pytest.approx(100.0)
         rendered1 = _plain(render_statusline_row(app.statusline_snapshot(), width=120, styles=Styles()))
         assert "5.0k/200k" in rendered1
         assert "6.0k · $0.042" in rendered1
@@ -138,9 +138,9 @@ def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> No
         )
         handle_stream_event(app, ev2, rows)
 
-        assert app.cumulative_cost_usd == pytest.approx(0.042)
-        assert app.has_unknown_cost is True
-        assert app.latest_output_tps is None
+        assert app.state.cumulative_cost_usd == pytest.approx(0.042)
+        assert app.state.has_unknown_cost is True
+        assert app.state.latest_output_tps is None
         rendered2 = _plain(render_statusline_row(app.statusline_snapshot(), width=120, styles=Styles()))
         assert "14.5k · ~$0.042" in rendered2
 
@@ -153,17 +153,17 @@ def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> No
             cost_usd=0.008,
         )
         handle_stream_event(app, ev_query, rows)
-        assert app.latest_input_tokens == 8000
-        assert app.cumulative_input_tokens == 13200
-        assert app.cumulative_output_tokens == 1550
-        assert app.cumulative_cost_usd == pytest.approx(0.050)
-        assert app.latest_output_tps is None
+        assert app.state.latest_input_tokens == 8000
+        assert app.state.cumulative_input_tokens == 13200
+        assert app.state.cumulative_output_tokens == 1550
+        assert app.state.cumulative_cost_usd == pytest.approx(0.050)
+        assert app.state.latest_output_tps is None
 
         # Switching sessions resets cost, unknown-cost flag, and speed cleanly
         app._switch_session("session-beta")
-        assert app.cumulative_cost_usd is None
-        assert app.has_unknown_cost is False
-        assert app.latest_output_tps is None
+        assert app.state.cumulative_cost_usd is None
+        assert app.state.has_unknown_cost is False
+        assert app.state.latest_output_tps is None
     finally:
         app._work.shutdown(join_timeout=2)
 

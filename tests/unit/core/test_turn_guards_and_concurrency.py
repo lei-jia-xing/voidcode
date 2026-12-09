@@ -11,7 +11,8 @@ from tests.fixtures.core_factory import loopback_server
 from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_s5_plugin
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
-from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider, AnthropicWireCodec
+from voidcode.capabilities.providers.native._anthropic_wire import AnthropicWireCodec
+from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
 from voidcode.capabilities.providers.native.openai_payload import build_payload as build_openai_payload
 from voidcode.capabilities.providers.native.openai_responses import build_responses_payload
 from voidcode.config import dumps_toml

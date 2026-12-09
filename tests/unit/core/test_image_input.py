@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from voidcode.capabilities.providers.native._google_messages import google_contents
 from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
 from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
 from voidcode.capabilities.providers.native.openai_native import OpenAIChatCompletionsProvider
@@ -210,7 +211,7 @@ def test_google_native_serialization() -> None:
         model_name="gemini-2.5-pro",
         provider_name="google",
     )
-    _system, contents = provider._contents(req)
+    _system, contents = google_contents(req, default_provider_name=provider.name)
     assert len(contents) == 1
     assert contents[0]["role"] == "user"
     parts = contents[0]["parts"]
@@ -245,7 +246,7 @@ def test_rejection_on_unsupported_text_only_models() -> None:
     # Google provider rejecting unsupported vision model
     google_provider = GoogleGenAIProvider()
     with pytest.raises(ProviderExecutionError) as excinfo_goog:
-        google_provider._contents(req)
+        google_contents(req, default_provider_name=google_provider.name)
     assert excinfo_goog.value.kind == "unsupported_feature"
     assert "does not support image input" in excinfo_goog.value.message
 

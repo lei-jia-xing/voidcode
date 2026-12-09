@@ -31,14 +31,9 @@ from voidcode.plugins.compaction.compaction_plugin import (
     apply_projection,
     prepare_compaction_deactivation,
 )
-from voidcode.plugins.compaction.context_stats import (
-    ContextCommand,
-    ContextStatsCache,
-    collect_context_stats,
-    create_context_query,
-    render_context_markdown,
-    render_context_ui,
-)
+from voidcode.plugins.compaction.context_commands import ContextCommand, create_context_query
+from voidcode.plugins.compaction.context_render import render_context_markdown, render_context_ui
+from voidcode.plugins.compaction.context_stats import ContextStatsCache, collect_context_stats
 from voidcode.sdk.client import ClientCapabilities, CommandCatalog, CommandInputSnapshot
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
 from voidcode.sdk.commands import CommandDescriptor, CommandInvocation, SlashEntry

@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from voidcode.capabilities.providers.native._anthropic_wire import AnthropicWireCodec
+from voidcode.capabilities.providers.native._google_wire import GoogleWireCodec
 from voidcode.capabilities.providers.native._wire_common import usage_int
-from voidcode.capabilities.providers.native.anthropic_native import AnthropicWireCodec
-from voidcode.capabilities.providers.native.google_native import GoogleWireCodec
 from voidcode.capabilities.providers.native.openai_native import OpenAIWireCodec
 
 

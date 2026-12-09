@@ -792,6 +792,11 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
             assert approval is not None
             request_id = str(approval.payload["request_id"])
             assert core.cancel_session("s") is True
+            # Cancellation signals the live run; the settle is committed by that run.
+            wait_for(
+                lambda: any(event.event_type == EventType.COMPOSITION_SETTLED for event in core.store.events("s")),
+                what="foreground composition settle after cancellation",
+            )
             events = core.store.events("s")
             settled = [event for event in events if event.event_type == EventType.COMPOSITION_SETTLED]
             assert len(settled) == 1

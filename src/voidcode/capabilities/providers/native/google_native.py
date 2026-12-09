@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any
 
 import httpx
 from google import genai
@@ -12,13 +12,10 @@ from google.genai.errors import APIError as GoogleAPIError
 from google.oauth2 import credentials as oauth_credentials
 from google.oauth2 import service_account
 
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import (
     ModelContextLimits,
-    ProviderDoneReason,
     ProviderEffortLevel,
     ProviderExecutionError,
-    ProviderMessage,
     ProviderStreamEvent,
     ProviderTokenUsage,
     ProviderTurnRequest,
@@ -26,19 +23,18 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.tools import ToolCall
 
+from ._google_messages import google_contents
+from ._google_wire import GoogleWireCodec, _google_trace_metadata, _google_trace_request, _google_trace_response
 from ._schema import normalize_schema_for_google
 from ._wire_common import (
     OwnedResource,
     ProviderErrorSource,
     abort_signal_cancelled,
-    build_usage,
     cancelled_events,
     fallback_execution_error,
     iter_stream_with_timeout,
-    map_done_reason,
     normalize_tool_call_id,
     resolve_extra_request_headers,
-    usage_int,
 )
 from .config import GoogleProviderConfig
 from .errors import provider_execution_error_from_payload
@@ -107,54 +103,6 @@ def _service_account_project_id(credentials: Any) -> str | None:
     """Return the project named by the loaded credentials, when they expose one."""
     project_id = getattr(credentials, "project_id", None)
     return project_id if isinstance(project_id, str) and project_id else None
-
-
-class GoogleWireCodec:
-    """Google wire knowledge: usage attributes, finish tokens, reported checks."""
-
-    DONE_REASONS: ClassVar[dict[str, ProviderDoneReason]] = {
-        "stop": "stop",
-        "end_turn": "stop",
-        "max_tokens": "length",
-        "length": "length",
-        "safety": "content_filter",
-        "recitation": "content_filter",
-        "blocklist": "content_filter",
-        "prohibited_content": "content_filter",
-        "spii": "content_filter",
-        "other": "content_filter",
-        "malformed_function_call": "error",
-        "unexpected_tool_call": "error",
-        "no_image": "error",
-    }
-
-    @staticmethod
-    def usage(response: object) -> ProviderTokenUsage | None:
-        usage = getattr(response, "usage_metadata", None)
-        if usage is None:
-            return None
-        input_tokens = usage_int(getattr(usage, "prompt_token_count", None))
-        candidates = usage_int(getattr(usage, "candidates_token_count", None))
-        thoughts = usage_int(getattr(usage, "thoughts_token_count", None))
-        # Google reports thinking separately; an incomplete output total stays unknown.
-        output_tokens = candidates + thoughts if candidates is not None and thoughts is not None else None
-        cache_read = usage_int(getattr(usage, "cached_content_token_count", None))
-        # ``prompt_token_count`` is the inclusive prompt total (``cached_content_token_count``
-        # is a component of it), so it is stored as-is and the uncached bucket is the
-        # remainder: without it every Google turn would price its input at zero (the
-        # provider reports no separate uncached count).
-        uncached = input_tokens - cache_read if input_tokens is not None and cache_read is not None and cache_read <= input_tokens else None
-        return build_usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read, uncached_input_tokens=uncached)
-
-    @staticmethod
-    def done_reason(value: object) -> ProviderDoneReason:
-        return map_done_reason(str(getattr(value, "name", value)).split(".")[-1], GoogleWireCodec.DONE_REASONS)
-
-    @staticmethod
-    def finish_reason_reported(value: object) -> bool:
-        raw = getattr(value, "name", value)
-        token = str(raw).split(".")[-1].strip().upper()
-        return value is not None and bool(token) and token not in {"0", "FINISH_REASON_UNSPECIFIED"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,109 +215,6 @@ class GoogleGenAIProvider:
             # project-only config never moves off the generativelanguage endpoint.
             kwargs.update(vertexai=True, project=project, location=location)
         return genai.Client(**kwargs)
-
-    @staticmethod
-    def _tool_response(message: ProviderMessage) -> dict[str, object]:
-        # A failed tool reports its error as the response body; the flag travels
-        # with it so the model can tell a failure apart from a plain result.
-        response: dict[str, object] = {"content": message.content or ""}
-        if message.is_error:
-            response["is_error"] = True
-        return response
-
-    def _contents(self, request: ProviderTurnRequest) -> tuple[str | None, list[dict[str, object]]]:
-        provider_name = request.provider_name or self.name
-        model_name = request.model_name or "unknown"
-        if any(bool(m.images) for m in request.messages):
-            metadata = static_catalog_metadata(provider_name, request.model_name or "")
-            if metadata is not None and (
-                metadata.supports_vision is False or (metadata.modalities_input is not None and "image" not in metadata.modalities_input)
-            ):
-                raise ProviderExecutionError(
-                    kind="unsupported_feature",
-                    provider_name=provider_name,
-                    model_name=model_name,
-                    message=f"model '{model_name}' does not support image input",
-                    retryable=False,
-                )
-        system: list[str] = []
-        contents: list[dict[str, object]] = []
-        wire_ids: dict[str, str | None] = {}
-        messages = request.messages
-        index = 0
-        while index < len(messages):
-            message = messages[index]
-            if message.role == "system":
-                if message.cache_scope == "dynamic":
-                    if message.content:
-                        contents.append({"role": "user", "parts": [{"text": message.content}]})
-                elif message.content:
-                    system.append(message.content)
-                index += 1
-                continue
-            if message.role == "assistant":
-                wire_ids.clear()
-                replay = json_wire_object(message.metadata).get("google_parts")
-                if replay is not None:
-                    if not isinstance(replay, list):
-                        raise ValueError("Google replay parts must be an array")
-                    replayed_parts = [types.Part.model_validate(part) for part in replay]
-                    original_calls = [part.function_call for part in replayed_parts if part.function_call is not None]
-                    for runtime_call, original_call in zip(message.tool_calls, original_calls, strict=True):
-                        if runtime_call.tool_call_id is not None:
-                            wire_ids[runtime_call.tool_call_id] = original_call.id
-                    contents.append({"role": "model", "parts": replayed_parts})
-                    index += 1
-                    continue
-            if message.role == "assistant" and message.tool_calls:
-                parts: list[dict[str, object]] = []
-                if message.content:
-                    parts.append({"text": message.content})
-                for call in message.tool_calls:
-                    parts.append(
-                        {
-                            "function_call": {
-                                "id": call.tool_call_id,
-                                "name": call.tool_name,
-                                "args": json_wire_object(call.arguments or {}),
-                            }
-                        }
-                    )
-                contents.append({"role": "model", "parts": parts})
-                index += 1
-                continue
-            if message.role == "tool":
-                # One user turn per consecutive batch: Gemini pairs each
-                # ``function_response`` with the ``function_call`` it answers,
-                # and a batch is exactly the tool messages the model's own
-                # assistant turn called. Reasoning is never replayed here.
-                parts = []
-                while index < len(messages) and messages[index].role == "tool":
-                    following = messages[index]
-                    parts.append(
-                        {
-                            "function_response": {
-                                "id": wire_ids.get(following.tool_call_id or "", following.tool_call_id),
-                                "name": following.tool_name,
-                                "response": self._tool_response(following),
-                            }
-                        }
-                    )
-                    if following.images:
-                        for img in following.images:
-                            parts.append({"inline_data": {"mime_type": img.media_type, "data": img.data}})
-                    index += 1
-                contents.append({"role": "user", "parts": parts})
-                continue
-            role = "model" if message.role == "assistant" else "user"
-            parts: list[dict[str, object]] = [{"text": message.content}] if message.content else []
-            if message.images:
-                for img in message.images:
-                    parts.append({"inline_data": {"mime_type": img.media_type, "data": img.data}})
-            if parts:
-                contents.append({"role": role, "parts": parts})
-            index += 1
-        return ("\n\n".join(system) if system else None), contents
 
     def _config(self, request: ProviderTurnRequest, system: str | None) -> types.GenerateContentConfig:
         metadata = static_catalog_metadata(request.provider_name or self.name, request.model_name or "")
@@ -532,7 +377,7 @@ class GoogleGenAIProvider:
         provider_name = request.provider_name or self.name
         model_name = request.model_name or "unknown"
         try:
-            system, contents = self._contents(request)
+            system, contents = google_contents(request, default_provider_name=self.name)
             config = self._config(request, system)
             response = self._client(provider_name=provider_name, model_name=model_name).models.generate_content(
                 model=model_name,
@@ -638,7 +483,7 @@ class GoogleGenAIProvider:
             yield from cancelled_events()
             return
         try:
-            system, contents = self._contents(request)
+            system, contents = google_contents(request, default_provider_name=self.name)
             config = self._config(request, system)
             latest_usage: ProviderTokenUsage | None = None
             raw_finish: object | None = None
@@ -714,57 +559,6 @@ class GoogleGenAIProvider:
             yield ProviderStreamEvent(kind="done", done_reason="cancelled")
         except Exception as exc:
             raise self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="stream") from exc
-
-
-def _google_trace_json(value: object) -> object:
-    dump = getattr(value, "model_dump", None)
-    if callable(dump):
-        return dump(mode="json", exclude_none=True)
-    if isinstance(value, list):
-        return [_google_trace_json(item) for item in value]
-    if isinstance(value, tuple):
-        return [_google_trace_json(item) for item in value]
-    if isinstance(value, Mapping):
-        return {str(k): _google_trace_json(v) for k, v in value.items()}
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return repr(value)
-
-
-def _google_trace_request(
-    *,
-    model_name: str,
-    system: str | None,
-    contents: list[dict[str, object]],
-    config: object,
-) -> dict[str, object]:
-    payload: dict[str, object] = {
-        "model": model_name,
-        "contents": _google_trace_json(contents),
-    }
-    if system is not None:
-        payload["system_instruction"] = system
-    payload["config"] = _google_trace_json(config)
-    return payload
-
-
-def _google_trace_response(response: object) -> object:
-    dump = getattr(response, "model_dump", None)
-    if callable(dump):
-        return dump(mode="json", exclude_none=True)
-    return {"native_response": True}
-
-
-def _google_trace_metadata(*, request: ProviderTurnRequest, provider_name: str, stream: bool) -> dict[str, object]:
-    raw_sid = request.metadata.get("session_id")
-    return {
-        "session_id": raw_sid if isinstance(raw_sid, str) and raw_sid else None,
-        "provider": provider_name,
-        "model": request.model_name,
-        "attempt": request.attempt,
-        "stream": stream,
-        "transport": "google_genai",
-    }
 
 
 __all__ = ["GoogleGenAIProvider"]

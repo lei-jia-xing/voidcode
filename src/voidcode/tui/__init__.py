@@ -1,8 +1,9 @@
 """Generic RPC-backed TUI and client for the VoidCode core."""
 
 from .client import CoreRpcClient
+from .entrypoint import run_embedded_tui, run_tui
 from .local_client import CoreLocalClient
-from .terminal_app import CoreTuiApp, run_embedded_tui, run_tui
+from .terminal_app import CoreTuiApp
 from .views import (
     InteractiveChoices,
     InteractiveConfirmation,

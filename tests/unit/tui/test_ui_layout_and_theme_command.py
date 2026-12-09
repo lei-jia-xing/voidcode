@@ -192,7 +192,7 @@ def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
         media=(),
         timeout_ms=None,
     )
-    app._overlays.show(InteractiveAsk(req, revision_id="rev-1"))
+    app.state.overlays.show(InteractiveAsk(req, revision_id="rev-1"))
     app._render_frame()
     rendered = _plain(terminal.frames[-1])
     assert "┌" in rendered and "┐" in rendered

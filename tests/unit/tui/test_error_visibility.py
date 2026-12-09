@@ -87,8 +87,8 @@ def test_live_view_failure_drops_stale_state_and_deduplicates_reason() -> None:
         data={"label": "state", "value": "running"},
         live=True,
     )
-    app._live_views = (stale,)
-    app._run_active = True
+    app.state.live_views = (stale,)
+    app.state.working.run_active = True
     frame = LiveViewsFailedEvent(error="server unavailable", session_id="s1", generation=app._generation)
 
     app.event_queue.put(frame)
@@ -97,8 +97,8 @@ def test_live_view_failure_drops_stale_state_and_deduplicates_reason() -> None:
     app.event_queue.put(frame)
     app._drain_events()
 
-    assert app._live_views == ()
-    assert app._live_views_error == "server unavailable"
+    assert app.state.live_views == ()
+    assert app.state.live_views_error == "server unavailable"
     assert terminal.committed == first
     assert "server unavailable" in _plain(first)
 
@@ -125,7 +125,7 @@ def test_malformed_session_event_is_contained_and_cursor_advances() -> None:
 
     app._drain_events()
 
-    assert app._session_cursors["s1"] == 2
+    assert app.state.session_cursors["s1"] == 2
     text = _plain(terminal.committed)
     assert "sequence=1 type=core.tool_intent error=ValueError" in text
     assert "glyph" not in text

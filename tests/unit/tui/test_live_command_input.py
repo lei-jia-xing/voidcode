@@ -85,7 +85,7 @@ def test_refresh_syncs_title_when_roster_gains_children() -> None:
     _drain(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert app.active_overlay.title == "Running subagents (none)"
-    app._live_refresh_at = time.monotonic() - 0.01
+    app.state.live_refresh_at = time.monotonic() - 0.01
     app._poll_live_input()
     _drain(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
@@ -104,12 +104,12 @@ def test_shortcut_mounts_live_view_and_refresh_updates_in_place() -> None:
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert app.composer.value == "abcd"
     first = app.active_overlay
-    assert app._live_input is not None
-    assert app._live_input.arguments == {}
-    assert app._live_input.source is first
+    assert app.state.live_input is not None
+    assert app.state.live_input.arguments == {}
+    assert app.state.live_input.source is first
     app.active_overlay.handle_key(Key("down"))
     assert app.active_overlay.selected_id == "b"
-    app._live_refresh_at = time.monotonic() - 0.01
+    app.state.live_refresh_at = time.monotonic() - 0.01
     app._poll_live_input()
     _drain(app)
     assert app.active_overlay is first
@@ -134,11 +134,11 @@ def test_prepare_selection_threads_arguments_and_stays_live() -> None:
     _drain(app)
     assert client.calls[1] == ("s1", "monitor", {"target": "a"}, "rev-1")
     assert isinstance(app.active_overlay, InteractiveChoices)
-    assert app._live_input is not None
-    assert app._live_input.arguments == {"target": "a"}
-    assert app._live_input.source is app.active_overlay
+    assert app.state.live_input is not None
+    assert app.state.live_input.arguments == {"target": "a"}
+    assert app.state.live_input.source is app.active_overlay
     # The next poll reuses the detail args, never resets to {}.
-    app._live_refresh_at = time.monotonic() - 0.01
+    app.state.live_refresh_at = time.monotonic() - 0.01
     app._poll_live_input()
     _drain(app)
     assert client.calls[2] == ("s1", "monitor", {"target": "a"}, "rev-1")
@@ -153,7 +153,7 @@ def test_close_stops_polling_and_stale_replies_never_remount() -> None:
     assert isinstance(app.active_overlay, InteractiveChoices)
     app._handle_overlay_key(Key("esc"))
     assert app.active_overlay is None
-    assert app._live_input is None
+    assert app.state.live_input is None
     stale_token = app._follower.begin_live()
     app._follower.begin_live()  # supersede the crafted token: the reply is now stale
     app.event_queue.put(
@@ -217,7 +217,7 @@ def test_confirmation_suspends_live_and_direct_decision_restores() -> None:
     app._apply_gate_change(GateDecided("cancel-1"))
     assert app.active_overlay is live
     assert live.selected_id == "b"
-    assert app._live_input is not None
+    assert app.state.live_input is not None
 
 
 def test_refresh_error_rearms_from_stored_cadence_and_stays_visible() -> None:
@@ -244,7 +244,7 @@ def test_refresh_error_rearms_from_stored_cadence_and_stays_visible() -> None:
     )
     app._drain_events()
     assert "Refresh failed" in app.status_line
-    assert app._live_refresh_at > before
+    assert app.state.live_refresh_at > before
     assert isinstance(app.active_overlay, InteractiveChoices)
 
 
@@ -258,7 +258,7 @@ def test_stale_reply_never_touches_replaced_overlay() -> None:
     stale_token = app._follower.begin_live()
     app._follower.begin_live()  # supersede the crafted token: the reply is now stale
     newer = InteractiveChoices(app.active_overlay.view, revision_id="rev-1")
-    app._overlays.show(newer)
+    app.state.overlays.show(newer)
     app.event_queue.put(
         LiveInputReadyEvent(
             token=stale_token,
@@ -303,7 +303,7 @@ def test_queued_gates_present_before_suspended_monitor() -> None:
     app._apply_gate_change(ConfirmationRequested(gate))
     assert isinstance(app.active_overlay, InteractiveConfirmation)
     other = InteractiveConfirmation(ConfirmationViewData(request_id="other-1", message="Other?", actions=("allow", "deny")), revision_id="rev-1")
-    app._overlays.request_confirmation(other, decided=app._gates.decided, live_input=None)
+    app.state.overlays.request_confirmation(other, decided=app.state.gates.decided, live_input=None)
     app._apply_gate_change(GateDecided("cancel-1"))
     assert isinstance(app.active_overlay, InteractiveConfirmation)
     assert app.active_overlay.request_id == "other-1"

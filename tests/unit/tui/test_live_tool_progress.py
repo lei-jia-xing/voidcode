@@ -225,7 +225,7 @@ def test_stale_run_and_wrong_session_progress_rejected_and_subsequent_valid_even
         ),
         rows,
     )
-    assert app._session_cursors.get("s1") == 1  # Session s1 cursor was NOT advanced to 999
+    assert app.state.session_cursors.get("s1") == 1  # Session s1 cursor was NOT advanced to 999
     app._render_frame()
     assert "WRONG_SESSION" not in _plain_frame(terminal)
 
@@ -277,7 +277,7 @@ def test_stale_run_and_wrong_session_progress_rejected_and_subsequent_valid_even
         ),
         rows,
     )
-    assert app._session_cursors.get("s1") == 4
+    assert app.state.session_cursors.get("s1") == 4
     app._render_frame()
     assert "VALID_PROGRESS" in _plain_frame(terminal)
 
@@ -293,7 +293,7 @@ def test_tool_completion_settles_header_and_result_exactly_once() -> None:
         _event(1, "core.tool_intent", invocation_id="inv-1", call=encode_tool_call(call)),
         rows,
     )
-    assert len(app._active_tools) == 1
+    assert len(app.state.working.active_tools) == 1
 
     # Settle tool completion with TranscriptTool
     transcript_tool = TranscriptTool(
@@ -310,7 +310,7 @@ def test_tool_completion_settles_header_and_result_exactly_once() -> None:
     )
 
     # Active tool popped from Live region
-    assert "inv-1" not in app._active_tools
+    assert "inv-1" not in app.state.working.active_tools
 
     # Settled block in rows contains header AND result together exactly once
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", r) for r in rows]
@@ -342,7 +342,7 @@ def test_run_termination_clears_matching_run_tools_and_spinner_stays_active_for_
         _event(2, "core.tool_intent", session_id="s1", run_id="run-2", invocation_id="inv-2", call=encode_tool_call(call_2)),
         rows,
     )
-    assert len(app._active_tools) == 2
+    assert len(app.state.working.active_tools) == 2
 
     # Interrupt run-1 only
     handle_stream_event(
@@ -351,8 +351,8 @@ def test_run_termination_clears_matching_run_tools_and_spinner_stays_active_for_
         rows,
     )
     # inv-1 is cleared; inv-2 in run-2 survives
-    assert "inv-1" not in app._active_tools
-    assert "inv-2" in app._active_tools
+    assert "inv-1" not in app.state.working.active_tools
+    assert "inv-2" in app.state.working.active_tools
 
     # Spinner and border status remain ACTIVE because inv-2 is still running
     status = rendering.border_status(app)

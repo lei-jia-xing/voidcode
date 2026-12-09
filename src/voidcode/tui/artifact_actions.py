@@ -37,9 +37,9 @@ class _ArtifactContext(TypedDict):
 
 class ArtifactActions:
     def _show_truncated_output(self: CoreTuiApp) -> None:
-        entries = list(self._tool_artifact_history)
-        if self._latest_tool_artifacts is not None and (not entries or entries[-1] != self._latest_tool_artifacts):
-            entries.append(self._latest_tool_artifacts)
+        entries = list(self.state.tool_artifact_history)
+        if self.state.latest_tool_artifacts is not None and (not entries or entries[-1] != self.state.latest_tool_artifacts):
+            entries.append(self.state.latest_tool_artifacts)
         if not entries:
             self.terminal.commit_rows(
                 [
@@ -67,16 +67,21 @@ class ArtifactActions:
             merged_sources = tuple(collected)
             title = f"Tool artifacts ({len(merged_sources)} across session · latest: {newest_tool})"
         self._close_live_input()
-        viewer = InteractiveArtifactViewer(merged_sources, revision_id=catalog.displayed_revision(self), session_id=self.session_id, title=title)
-        self._overlays.show(viewer)
+        viewer = InteractiveArtifactViewer(
+            merged_sources, revision_id=catalog.displayed_revision(self), session_id=self.state.session_id, title=title
+        )
+        self.state.overlays.show(viewer)
         self._load_artifact_page(viewer, 0)
 
     def _artifact_context(self: CoreTuiApp, viewer: InteractiveArtifactViewer) -> _ArtifactContext:
-        return {"viewer": viewer.identity, "session_id": self.session_id, "generation": self._generation}
+        return {"viewer": viewer.identity, "session_id": self.state.session_id, "generation": self._generation}
 
     def _artifact_cancelled(self: CoreTuiApp, viewer: InteractiveArtifactViewer, sha256: str) -> bool:
         return (
-            self._stop_event.is_set() or self.active_overlay is not viewer or viewer.session_id != self.session_id or viewer.source.sha256 != sha256
+            self._stop_event.is_set()
+            or self.state.overlays.active is not viewer
+            or viewer.session_id != self.state.session_id
+            or viewer.source.sha256 != sha256
         )
 
     def _load_artifact_page(self: CoreTuiApp, viewer: InteractiveArtifactViewer, offset: int) -> None:

@@ -104,11 +104,11 @@ def test_client_arms_declare_their_capabilities() -> None:
 def test_footer_shortens_workspace_only_when_embedded_is_declared() -> None:
     workspace = str(Path.home() / "capability-workspace")
     embedded = CoreTuiApp(_Client(_LOCAL), session_id="s1", terminal=_Terminal())
-    embedded.upgrade = _health(workspace)
+    embedded.state.upgrade = _health(workspace)
     assert rendering.footer_context(embedded, 160).startswith("~/capability-workspace")
 
     remote = CoreTuiApp(_Client(ClientCapabilities()), session_id="s1", terminal=_Terminal())
-    remote.upgrade = _health(workspace)
+    remote.state.upgrade = _health(workspace)
     assert workspace in rendering.footer_context(remote, 160)
     assert "~/" not in rendering.footer_context(remote, 160)
 
@@ -117,7 +117,7 @@ def test_remote_arm_refuses_model_and_effort_switches_visibly(tmp_path: Path) ->
     terminal = _Terminal()
     client = _Client(ClientCapabilities())
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
-    app.upgrade = _health("/srv/ws")
+    app.state.upgrade = _health("/srv/ws")
 
     app._tui_model("openai/gpt")
     app._tui_effort("high")
@@ -132,7 +132,7 @@ def test_remote_arm_refuses_model_and_effort_switches_visibly(tmp_path: Path) ->
 def test_remote_arm_still_shows_the_admitted_model_and_levels() -> None:
     terminal = _Terminal()
     app = CoreTuiApp(_Client(ClientCapabilities()), session_id="s1", terminal=terminal)
-    app.upgrade = _health("/srv/ws")
+    app.state.upgrade = _health("/srv/ws")
 
     app._tui_model("")
     app._tui_effort("")
@@ -194,7 +194,7 @@ def test_declared_effort_capability_switches_and_reloads(tmp_path: Path) -> None
     terminal = _Terminal()
     client = _Client(_LOCAL)
     app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
-    app.upgrade = _health("/srv/ws")
+    app.state.upgrade = _health("/srv/ws")
     catalog.cache(app, (), "rev-1")
 
     assert app._dispatch_slash_command("/effort high") is True

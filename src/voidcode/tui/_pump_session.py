@@ -80,7 +80,7 @@ def _handle_followup_failed(app: CoreTuiApp, frame: FollowupFailedEvent, rows: l
 
 
 def _handle_followups_loaded(app: CoreTuiApp, frame: FollowupsLoadedEvent, _rows: list[str]) -> None:
-    app._queued_followups = frame.followups
+    app.state.working.queued_followups = frame.followups
 
 
 def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEvent, rows: list[str]) -> None:
@@ -90,9 +90,9 @@ def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEve
 
 
 def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, rows: list[str]) -> None:
-    app._followup_withdrawing = False
+    app.state.working.followup_withdrawing = False
     receipt = frame.receipt
-    app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != receipt.continuation_id)
+    app.state.working.queued_followups = tuple(item for item in app.state.working.queued_followups if item.continuation_id != receipt.continuation_id)
     if not app.composer.value.strip():
         app.composer.set_text(receipt.prompt)
         if receipt.image_count > 0:
@@ -105,7 +105,7 @@ def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, r
 
 
 def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFailedEvent, rows: list[str]) -> None:
-    app._followup_withdrawing = False
+    app.state.working.followup_withdrawing = False
     rows.extend(prefixed_rows("Error: follow-up withdrawal:", frame.error, app.styles, slot="error"))
     app.status_line = "Could not withdraw follow-up"
     app._refresh_followups()
@@ -274,14 +274,14 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
     if frame.picker is not app.active_overlay:
         return
     if frame.error is None and frame.models:
-        current = model_segment(app.upgrade.model if app.upgrade is not None else None)
+        current = model_segment(app.state.upgrade.model if app.state.upgrade is not None else None)
         frame.picker.populate(frame.models, current=current)
         return
     if frame.error is not None:
         rows.extend(prefixed_rows("Cannot load model catalog:", frame.error, app.styles, slot="error"))
     else:
         rows.append(app.styles.fg("warning", "No shipped models for configured providers. Use /model <provider/model> for a custom model."))
-    app._overlays.clear_active()
+    app.state.overlays.clear_active()
     app._present_queued_confirmation()
 
 
@@ -290,7 +290,7 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
         rows.append(app.styles.fg("success", f"[Model switched: revision {safe(frame.revision)} admitted]"))
         app._refresh_health_async()
         return
-    if app.upgrade is None or not app.upgrade.fenced:
+    if app.state.upgrade is None or not app.state.upgrade.fenced:
         app.status_line = ""
     label = "Config rewrite refused" if frame.stage == "config" else "Model switch failed"
     rows.append(app.styles.fg("error", f"{label}: {safe(frame.error or 'unknown error')}"))

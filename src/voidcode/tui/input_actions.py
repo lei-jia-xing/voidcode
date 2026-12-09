@@ -83,36 +83,36 @@ class InputActions:
     def _dispatch_keys(self: CoreTuiApp, keys: list[Key]) -> bool:
         """Dispatch decoded keys; returns True when quitting (caller must stop)."""
         for key in keys:
-            if key.name == "escape" and (self.pending_approval is not None or self.active_overlay is not None):
+            if key.name == "escape" and (self.state.overlays.approval is not None or self.state.overlays.active is not None):
                 # The decoder names the raw byte "escape"; the overlays speak
                 # "esc". The composer keeps the decoder's own name.
                 key = Key("esc")
             if key.name == "ctrl+c":
-                if self._attachment_path is not None:
-                    self._attachment_path = None
+                if self.state.attachment_path is not None:
+                    self.state.attachment_path = None
                     self.status_line = "Image attach cancelled"
                     continue
                 now = time.monotonic()
-                if now - self._quit_armed_at < QUIT_ARM_SECONDS:
+                if now - self.state.quit_armed_at < QUIT_ARM_SECONDS:
                     self.running = False
                     return True
-                self._quit_armed_at = now
+                self.state.quit_armed_at = now
                 self.composer.clear()
                 continue
-            self._quit_armed_at = float("-inf")
+            self.state.quit_armed_at = float("-inf")
             if (
                 key.name == "ctrl+d"
                 and not self.composer.value
-                and self._attachment_path is None
-                and not len(self._pending_images)
-                and self.pending_approval is None
-                and self.active_overlay is None
+                and self.state.attachment_path is None
+                and not len(self.state.pending_images)
+                and self.state.overlays.approval is None
+                and self.state.overlays.active is None
             ):
                 self.running = False
                 return True
-            if self.pending_approval is not None:
+            if self.state.overlays.approval is not None:
                 self._handle_approval_key(key)
-            elif self.active_overlay is not None:
+            elif self.state.overlays.active is not None:
                 self._handle_overlay_key(key)
             else:
                 self._handle_composer_key(key)
@@ -122,7 +122,7 @@ class InputActions:
         self.clear_loading_status()
         self._follower.abort_interaction()
         name = key.name
-        if self._attachment_path is not None:
+        if self.state.attachment_path is not None:
             self._handle_attachment_path_key(key)
             return
         chord = _normalize_chord(name)
@@ -167,7 +167,7 @@ class InputActions:
             if (draft.startswith(SHELL_ESCAPE_PREFIX) and not draft[1:].strip()) or (prefix_match is not None and not prefix_match.arguments.strip()):
                 return
             line = draft.strip()
-            if len(self._pending_images) and not line:
+            if len(self.state.pending_images) and not line:
                 self.status_line = "Attached images are not sent alone — write a prompt; images kept"
                 return
             if line and not line.startswith("/"):
@@ -204,7 +204,7 @@ class InputActions:
                 message = self._completion.request_shell_path_completion(
                     catalog=self._input_catalog,
                     entry=match.entry,
-                    session_id=self.session_id,
+                    session_id=self.state.session_id,
                     generation=self._generation,
                 )
                 self.status_line = message or ""
@@ -283,7 +283,7 @@ class InputActions:
                     return
                 self._dispatch_prefix_command(prefix_match)
                 return
-            images = self._pending_images.take()
+            images = self.state.pending_images.take()
             if images:
                 self._dispatch_user_prompt(line, images=images)
             else:
@@ -291,38 +291,38 @@ class InputActions:
 
     def _begin_attachment_path(self: CoreTuiApp) -> None:
         """Open the one-line path prompt without touching the composer draft or caret."""
-        if len(self._pending_images) >= MAX_PENDING_IMAGES:
+        if len(self.state.pending_images) >= MAX_PENDING_IMAGES:
             self._commit_attachment_failure(f"At most {MAX_PENDING_IMAGES} images can be attached to one prompt; remove one first")
             return
         self.composer.set_completion(())
         self.composer.completion_descriptions = {}
         self._completion.cancel()
-        self._attachment_path = ""
+        self.state.attachment_path = ""
         self.status_line = "Image path: type a path, Enter to attach, Esc to cancel — draft kept"
 
     def _handle_attachment_path_key(self: CoreTuiApp, key: Key) -> None:
         """Consume keys for the path prompt; the normal composer never sees them."""
-        assert self._attachment_path is not None
+        assert self.state.attachment_path is not None
         name = key.name
         if name in ("esc", "escape"):
-            self._attachment_path = None
+            self.state.attachment_path = None
             self.status_line = "Image attach cancelled"
             return
         if name == "enter":
-            path_text = self._attachment_path.strip()
-            self._attachment_path = None
+            path_text = self.state.attachment_path.strip()
+            self.state.attachment_path = None
             if not path_text:
                 self.status_line = "Image attach cancelled: no path entered"
                 return
             self._attach_image_paths(self._attachment_paths(path_text))
             return
         if name == "backspace":
-            self._attachment_path = self._attachment_path[:-1]
+            self.state.attachment_path = self.state.attachment_path[:-1]
             return
         if name == "delete":
             return
         if name == "ctrl+u":
-            self._attachment_path = ""
+            self.state.attachment_path = ""
             return
         if name == "paste":
             self._append_attachment_path(key.text)
@@ -331,14 +331,14 @@ class InputActions:
             self._append_attachment_path(key.text)
 
     def _append_attachment_path(self: CoreTuiApp, text: str) -> None:
-        assert self._attachment_path is not None
+        assert self.state.attachment_path is not None
         clean = text.replace("\x00", "").replace("\r", " ").replace("\n", " ")
         if not clean:
             return
-        if len(self._attachment_path) + len(clean) > _MAX_ATTACHMENT_PATH_CHARS:
+        if len(self.state.attachment_path) + len(clean) > _MAX_ATTACHMENT_PATH_CHARS:
             self.status_line = f"Image path is too long (max {_MAX_ATTACHMENT_PATH_CHARS} characters)"
             return
-        self._attachment_path += clean
+        self.state.attachment_path += clean
 
     def _attachment_paths(self: CoreTuiApp, raw: str) -> tuple[str, ...]:
         """One existing path with spaces wins; otherwise honour shell-style quoting."""
@@ -373,11 +373,11 @@ class InputActions:
 
     def _attach_clipboard_image(self: CoreTuiApp) -> None:
         """Read one image off the desktop clipboard without blocking the UI thread."""
-        if len(self._pending_images) >= MAX_PENDING_IMAGES:
+        if len(self.state.pending_images) >= MAX_PENDING_IMAGES:
             self._commit_attachment_failure(f"At most {MAX_PENDING_IMAGES} images can be attached to one prompt; remove one first")
             return
         self.status_line = "Reading image from clipboard…"
-        session_id = self.session_id
+        session_id = self.state.session_id
         generation = self._generation
 
         def worker() -> None:
@@ -402,31 +402,31 @@ class InputActions:
 
     def _accept_pending_image(self: CoreTuiApp, image: PendingImage) -> bool:
         try:
-            self._pending_images.add(image)
+            self.state.pending_images.add(image)
         except AttachmentError as exc:
             self._commit_attachment_failure(f"Image attachment rejected: {exc}")
             return False
         return True
 
     def _announce_pending_images(self: CoreTuiApp, prefix: str) -> None:
-        total = format_bytes(self._pending_images.total_bytes)
-        self.status_line = f"{prefix} · {len(self._pending_images)}/{MAX_PENDING_IMAGES} images · {total} · Alt+R removes the last"
+        total = format_bytes(self.state.pending_images.total_bytes)
+        self.status_line = f"{prefix} · {len(self.state.pending_images)}/{MAX_PENDING_IMAGES} images · {total} · Alt+R removes the last"
 
     def _restore_attachments(self: CoreTuiApp, attachments: Sequence[ImageAttachment]) -> None:
         """Put rejected/failed prompt images back once, without overwriting newer ones."""
         for attachment in attachments:
             try:
-                self._pending_images.add(PendingImage.from_attachment(attachment))
+                self.state.pending_images.add(PendingImage.from_attachment(attachment))
             except AttachmentError as exc:
                 self._commit_attachment_failure(f"Image attachment not restored: {exc}")
 
     def _remove_last_image(self: CoreTuiApp) -> None:
         try:
-            removed = self._pending_images.remove_last()
+            removed = self.state.pending_images.remove_last()
         except AttachmentError as exc:
             self._commit_attachment_failure(str(exc))
             return
-        remaining = len(self._pending_images)
+        remaining = len(self.state.pending_images)
         self.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
 
     def _commit_attachment_failure(self: CoreTuiApp, message: str, *, tone: str = "error") -> None:

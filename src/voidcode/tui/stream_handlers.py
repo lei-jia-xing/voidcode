@@ -360,15 +360,15 @@ def _decode_event_type(raw: str) -> EventType | None:
 
 
 def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) -> None:
-    if event.session_id != app.session_id:
+    if event.session_id != app.state.session_id:
         return  # Reject wrong-session events immediately without advancing this session's cursor
     event_type = _decode_event_type(event.type)
     if event_type is None:
         return  # Non-core bookkeeping: no dispatch, no cursor, no rows
-    committed = app._session_cursors.get(app.session_id, 0)
+    committed = app.state.session_cursors.get(app.state.session_id, 0)
     if event.sequence <= committed:
         return  # Settled ledger: never replay already committed events
-    app._session_cursors[app.session_id] = event.sequence
+    app.state.session_cursors[app.state.session_id] = event.sequence
     payload = event.payload
     entry = event.transcript
     _transcript_entry(app, event, event_type, entry, rows)
@@ -377,7 +377,9 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             if event_type == EventType.USER_MESSAGE:
                 msg = _UserMessagePayload.from_payload(payload)
                 if msg.continuation_id is not None:
-                    app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != msg.continuation_id)
+                    app.state.working.queued_followups = tuple(
+                        item for item in app.state.working.queued_followups if item.continuation_id != msg.continuation_id
+                    )
                 if msg.prompt is not None:
                     app._record_user_prompt_history(msg.prompt)
             _run_started(app)
@@ -445,15 +447,17 @@ def _run_started(app: CoreTuiApp) -> None:
 
 
 def _followup_queued(app: CoreTuiApp, item: QueuedFollowup) -> None:
-    if any(existing.continuation_id == item.continuation_id for existing in app._queued_followups):
+    if any(existing.continuation_id == item.continuation_id for existing in app.state.working.queued_followups):
         return
-    app._queued_followups = (*app._queued_followups, item)
+    app.state.working.queued_followups = (*app.state.working.queued_followups, item)
 
 
 def _followup_withdrawn(app: CoreTuiApp, withdrawn: _FollowupWithdrawnPayload) -> None:
     if withdrawn.continuation_id is not None:
-        app._queued_followups = tuple(item for item in app._queued_followups if item.continuation_id != withdrawn.continuation_id)
-    if not app._queued_followups:
+        app.state.working.queued_followups = tuple(
+            item for item in app.state.working.queued_followups if item.continuation_id != withdrawn.continuation_id
+        )
+    if not app.state.working.queued_followups:
         app.clear_followup_queued_status()
 
 
@@ -467,10 +471,10 @@ def _active_tool_matches(app: CoreTuiApp, event: StreamEvent, active: ActiveTool
 
 
 def _pop_matching_tool(app: CoreTuiApp, event: StreamEvent, invocation_id: str | None) -> ActiveToolProgress | None:
-    if invocation_id is None or invocation_id not in app._active_tools:
+    if invocation_id is None or invocation_id not in app.state.working.active_tools:
         return None
-    if _active_tool_matches(app, event, app._active_tools[invocation_id]):
-        return app._active_tools.pop(invocation_id, None)
+    if _active_tool_matches(app, event, app.state.working.active_tools[invocation_id]):
+        return app.state.working.active_tools.pop(invocation_id, None)
     return None
 
 
@@ -516,7 +520,7 @@ def _transcript_entry(
 
 
 def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> None:
-    app._active_tools[intent.invocation_id] = ActiveToolProgress(
+    app.state.working.active_tools[intent.invocation_id] = ActiveToolProgress(
         invocation_id=intent.invocation_id,
         tool_name=safe(intent.call.tool_name or "tool"),
         icon=intent.icon,
@@ -530,7 +534,7 @@ def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> No
 
 
 def _tool_progress(app: CoreTuiApp, event: StreamEvent, progress: _ToolProgressPayload) -> None:
-    active = app._active_tools.get(progress.invocation_id)
+    active = app.state.working.active_tools.get(progress.invocation_id)
     if active is not None and _active_tool_matches(app, event, active):
         cols = max(1, app.terminal.width)
         rows_budget = max(1, app.terminal.height)
@@ -544,9 +548,9 @@ def _tool_terminal(app: CoreTuiApp, event: StreamEvent, terminal: _ToolTerminalP
 
 
 def _provider_progress(app: CoreTuiApp, progress: _ProviderProgressPayload) -> None:
-    target = app._stream_reasoning if progress.channel == "reasoning" else app._stream_buffers
+    target = app.state.working.stream_reasoning if progress.channel == "reasoning" else app.state.working.stream_buffers
     target.setdefault(progress.dispatch_id, []).append(progress.text_delta)
-    app._stream_dispatch = progress.dispatch_id
+    app.state.working.stream_dispatch = progress.dispatch_id
     app._mark_run_active()
 
 
@@ -569,7 +573,7 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         dropped = overlay is not None and overlay.revision_id != to_revision_id
     if dropped:
         app._close_live_input()
-        app._overlays.clear_active()
+        app.state.overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
     catalog.load(app, rows=rows)
     app._refresh_health_async()
@@ -585,7 +589,7 @@ def _gate_change(app: CoreTuiApp, event: StreamEvent, event_type: EventType) -> 
 
 def _run_notice(app: CoreTuiApp, event: StreamEvent, event_type: EventType, notice: _RunNoticePayload, rows: list[str]) -> None:
     if notice.status == "interrupted" and notice.stop_cause in ("user_stop", "owner_cancel"):
-        app._queued_followups = ()
+        app.state.working.queued_followups = ()
     app._render_run_notice(notice.status, notice.detail, rows, stop_cause=notice.stop_cause)
     app._clear_run_tools(event.session_id, event.run_id)
     for change in _gate_changes(event, event_type)[0]:

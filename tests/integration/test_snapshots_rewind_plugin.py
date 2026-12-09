@@ -307,7 +307,7 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
         app._init_session()
         app._start_event_stream()
         try:
-            _drain_tui_until(app, lambda: app._session_cursors.get(sid, 0) >= core.session(sid).last_event_sequence)
+            _drain_tui_until(app, lambda: app.state.session_cursors.get(sid, 0) >= core.session(sid).last_event_sequence)
 
             assert app._dispatch_slash_command("/rewind") is True
             _drain_tui_until(app, lambda: isinstance(app.active_overlay, InteractiveChoices))
@@ -332,9 +332,9 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
                     arguments=dict(preview_overlay.view.actions[0].arguments),
                 ),
             )
-            _drain_tui_until(app, lambda: app.session_id != sid and not app._run_active)
+            _drain_tui_until(app, lambda: app.state.session_id != sid and not app.state.working.run_active)
 
-            forked_sid = app.session_id
+            forked_sid = app.state.session_id
             assert forked_sid != sid
             assert app.composer.value == "second turn"
             assert note.read_text(encoding="utf-8") == "turn-1\n"
@@ -355,7 +355,9 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
         conv_only_app._init_session()
         conv_only_app._start_event_stream()
         try:
-            _drain_tui_until(conv_only_app, lambda: conv_only_app._session_cursors.get(forked_sid, 0) >= core.session(forked_sid).last_event_sequence)
+            _drain_tui_until(
+                conv_only_app, lambda: conv_only_app.state.session_cursors.get(forked_sid, 0) >= core.session(forked_sid).last_event_sequence
+            )
             assert conv_only_app._dispatch_slash_command("/rewind") is True
             _drain_tui_until(conv_only_app, lambda: isinstance(conv_only_app.active_overlay, InteractiveChoices))
             picker2 = conv_only_app.active_overlay
@@ -371,7 +373,7 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
                 preview2,
                 OverlayActionSelected(action="tui.rewind_confirm", arguments=dict(conv_only_actions["none"])),
             )
-            _drain_tui_until(conv_only_app, lambda: conv_only_app.session_id != forked_sid and not conv_only_app._run_active)
+            _drain_tui_until(conv_only_app, lambda: conv_only_app.state.session_id != forked_sid and not conv_only_app.state.working.run_active)
             assert conv_only_app.composer.value == "first turn"
             assert note.read_text(encoding="utf-8") == "turn-1\n"
         finally:

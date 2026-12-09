@@ -327,7 +327,7 @@ def test_ctrl_o_browses_session_tool_artifact_history_and_clears_on_switch() -> 
 
         # Switching sessions clears artifact history
         app._switch_session("s2")
-        assert app._tool_artifact_history == ()
-        assert app._latest_tool_artifacts is None
+        assert tuple(app.state.tool_artifact_history) == ()
+        assert app.state.latest_tool_artifacts is None
     finally:
         app._work.shutdown(join_timeout=2)

@@ -72,24 +72,24 @@ if TYPE_CHECKING:
 class OverlayActions:
     def _apply_gate_change(self: CoreTuiApp, change: GateChange) -> None:
         """Fold one typed gate change and apply its explicit overlay transition."""
-        before = self._gates
+        before = self.state.gates
         after = reduce_gates(before, change)
-        self._gates = after
+        self.state.gates = after
         if isinstance(change, ApprovalRequested):
             if after.approval is not None and after.approval.request_id == change.gate.request_id:
-                current = self._overlays.approval
+                current = self.state.overlays.approval
                 if current is None or current.request_id != change.gate.request_id:
-                    self._overlays.show_approval(InteractiveApproval(change.gate))
+                    self.state.overlays.show_approval(InteractiveApproval(change.gate))
                 self.status_line = f"Tool approval required: {change.gate.tool_name}"
             return
         if isinstance(change, ConfirmationRequested):
             gate = change.gate
             if gate.request_id in after.decided or not any(entry.request_id == gate.request_id for entry in after.confirmations):
                 return
-            disposition = self._overlays.request_confirmation(
+            disposition = self.state.overlays.request_confirmation(
                 InteractiveConfirmation(gate.view, revision_id=gate.revision_id),
                 decided=after.decided,
-                live_input=self._live_input,
+                live_input=self.state.live_input,
             )
             if disposition in ("shown", "suspended"):
                 self.status_line = "Confirmation required"
@@ -97,38 +97,38 @@ class OverlayActions:
                 # A live view yields to its own cancel confirmation: the instance
                 # (filter/selection/scroll) is retained, polling pauses, and only a
                 # direct decision restores it — never a historical replay.
-                self._live_refresh_at = 0.0
+                self.state.live_refresh_at = 0.0
                 self._follower.abort_live()
             return
         if isinstance(change, AskRequested):
             gate = change.gate
             if gate.request_id in after.decided or not any(entry.request_id == gate.request_id for entry in after.asks):
                 return
-            if self._overlays.request_ask(InteractiveAsk(gate.request, revision_id=gate.revision_id), decided=after.decided) == "shown":
+            if self.state.overlays.request_ask(InteractiveAsk(gate.request, revision_id=gate.revision_id), decided=after.decided) == "shown":
                 self.status_line = "Interactive ask required"
             return
         if isinstance(change, GateDecided):
-            if self._overlays.decide(change.request_id):
+            if self.state.overlays.decide(change.request_id):
                 self._present_queued_confirmation()
             return
         if isinstance(change, ActivationCommitted):
-            self._overlays.clear_approval()
-            if self._overlays.retain_revision(change.to_revision_id):
-                self._live_input = None
-                self._live_refresh_at = 0.0
+            self.state.overlays.clear_approval()
+            if self.state.overlays.retain_revision(change.to_revision_id):
+                self.state.live_input = None
+                self.state.live_refresh_at = 0.0
             if before.approval is not None or len(before.confirmations) != len(after.confirmations) or len(before.asks) != len(after.asks):
                 self._present_queued_confirmation()
             return
         if isinstance(change, RunTerminated):
-            if self._overlays.approval is not None and after.approval is None:
-                self._overlays.clear_approval()
+            if self.state.overlays.approval is not None and after.approval is None:
+                self.state.overlays.clear_approval()
                 self._present_queued_confirmation()
             return
         raise ValueError(f"unknown gate change: {type(change).__name__}")
 
     def _present_queued_confirmation(self: CoreTuiApp) -> None:
         """Present the oldest still-pending gate, then restore a suspended live view."""
-        presented = self._overlays.present(decided=self._gates.decided, catalog_revision=self.catalog_revision)
+        presented = self.state.overlays.present(decided=self.state.gates.decided, catalog_revision=self.catalog_revision)
         if presented.kind == "confirmation":
             self.status_line = "Confirmation required"
         elif presented.kind == "ask":
@@ -136,13 +136,13 @@ class OverlayActions:
         elif presented.kind == "live":
             suspended = presented.suspended
             assert suspended is not None
-            self._live_input = suspended.live_input
-            self._live_refresh_at = time.monotonic()
+            self.state.live_input = suspended.live_input
+            self.state.live_refresh_at = time.monotonic()
             self.status_line = ""
 
     def _handle_approval_key(self: CoreTuiApp, key: Key) -> None:
         """Native approval gate: scroll the preview, a=allow, d/Esc=deny; both hit /resume."""
-        approval = self.pending_approval
+        approval = self.state.overlays.approval
         assert approval is not None
         outcome = approval.handle_key(key)
         if outcome is None:
@@ -176,13 +176,13 @@ class OverlayActions:
         call: Callable[[str, str], object],
     ) -> None:
         """Run one pending gate resolution off the UI thread."""
-        if request_id in self._in_flight:
+        if request_id in self.state.in_flight:
             return  # a held key while the decision is outstanding: not a second thread
         # The gate stays mounted until the server accepts or a durable decided
         # fact closes it: clearing early would strand the request, because
         # applied-cursor dedup never replays the old request fact.
-        self._in_flight.add(request_id)
-        session_id, generation = self.session_id, self._generation
+        self.state.in_flight.add(request_id)
+        session_id, generation = self.state.session_id, self._generation
         self.status_line = status_line
 
         def worker() -> None:
@@ -209,7 +209,7 @@ class OverlayActions:
         reason: str | None = None,
         grant_session_policy: bool = False,
     ) -> None:
-        approval = self.pending_approval
+        approval = self.state.overlays.approval
         if approval is None:
             return
         request_id = approval.request_id
@@ -234,7 +234,7 @@ class OverlayActions:
         )
 
     def _handle_overlay_key(self: CoreTuiApp, key: Key) -> None:
-        overlay = self.active_overlay
+        overlay = self.state.overlays.active
         assert overlay is not None
         outcome = overlay.handle_key(key)
         if outcome is None:
@@ -242,7 +242,7 @@ class OverlayActions:
         if isinstance(outcome, OverlayCancelled):
             self._follower.abort_interaction()
             self._close_live_input()
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             self._artifact_ack_deadline = None
             self.status_line = ""
             self._present_queued_confirmation()
@@ -274,12 +274,12 @@ class OverlayActions:
                 self.status_line = f"Preview unavailable: {_safe(exc)}"
             return
         if isinstance(outcome, ThemeSelected) and isinstance(overlay, InteractiveThemePicker):
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             self._present_queued_confirmation()
             self._commit_theme(outcome.name)
             return
         if isinstance(outcome, ThemeCancelled) and isinstance(overlay, InteractiveThemePicker):
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             try:
                 self._apply_theme(outcome.restore)
             except ValueError:
@@ -288,7 +288,7 @@ class OverlayActions:
             self._present_queued_confirmation()
             return
         if isinstance(outcome, CopySnippetSelected) and isinstance(overlay, InteractiveCopyPicker):
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             self._present_queued_confirmation()
             try:
                 copy_to_clipboard(outcome.text)
@@ -313,19 +313,19 @@ class OverlayActions:
         arguments = outcome.arguments
         if isinstance(overlay, InteractiveModelPicker):
             model = overlay.selected_id
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             self._present_queued_confirmation()
             if model is not None:
                 self._tui_switch_model("model", model, expected_revision=overlay.revision_id)
             return
         if isinstance(overlay, InteractiveChoices) and action == "tui.switch_session":
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             target_id = str(arguments.get("session_id", ""))
-            if target_id and target_id != self.session_id:
+            if target_id and target_id != self.state.session_id:
                 self._switch_session(target_id)
             return
         if isinstance(overlay, InteractiveChoices) and action == "tui.rewind_session":
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             raw_seq = str(arguments.get("sequence", "")).strip()
             if raw_seq.isdigit() and int(raw_seq) >= 1:
                 self._execute_rewind(before_sequence=int(raw_seq))
@@ -333,7 +333,7 @@ class OverlayActions:
                 self.terminal.commit_rows([self.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
             return
         if isinstance(overlay, InteractiveUiOverlay) and action == "tui.rewind_confirm":
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             raw_seq = arguments.get("before_sequence")
             before_seq = int(raw_seq) if type(raw_seq) is int or (isinstance(raw_seq, str) and raw_seq.isdigit()) else None
             raw_mode = arguments.get("restore", "none")
@@ -347,7 +347,7 @@ class OverlayActions:
             self._execute_rewind_confirmed(before_sequence=before_seq, restore_mode=restore_mode)
             return
         if isinstance(overlay, InteractiveUiOverlay) and action == "tui.revoke_approval_policy":
-            self._overlays.clear_active()
+            self.state.overlays.clear_active()
             self._present_queued_confirmation()
             rule_id = str(arguments.get("rule_id", ""))
             if rule_id:
@@ -363,24 +363,24 @@ class OverlayActions:
             if revision != self.catalog_revision or descriptor is None or not descriptor.has_input:
                 self.status_line = "Command input unavailable; refresh the catalog"
                 return
-            if self._live_input is not None:
-                self._live_input = events.LiveInput(name=action, arguments=arguments, revision=revision, source=overlay)
-            self._overlays.clear_active()
+            if self.state.live_input is not None:
+                self.state.live_input = events.LiveInput(name=action, arguments=arguments, revision=revision, source=overlay)
+            self.state.overlays.clear_active()
             self._prepare_command_input_async(descriptor, arguments=arguments)
             return
         # The overlay (with its typed inputs) stays mounted until the
         # server accepts: a late 503 must not lose the user's draft. The
         # in-flight marker stops a held Enter from spawning a second call.
         submit_key = f"invoke:{action}@{revision}"
-        if submit_key in self._in_flight:
+        if submit_key in self.state.in_flight:
             return
-        self._in_flight.add(submit_key)
+        self.state.in_flight.add(submit_key)
         self.status_line = f"Dispatching /{_slash_display(action)}..."
         self._invoke_async(action, arguments, revision, submit_key=submit_key)
 
     def _resolve_confirmation(self: CoreTuiApp, decision: Literal["allow", "deny"]) -> None:
         """Submit the stored request id's decision; the overlay never lies about it."""
-        overlay = self.active_overlay
+        overlay = self.state.overlays.active
         if not isinstance(overlay, InteractiveConfirmation) or not overlay.request_id:
             self.status_line = "No pending confirmation to resolve"
             return
@@ -402,7 +402,7 @@ class OverlayActions:
 
     def _resolve_ask(self: CoreTuiApp, values: Mapping[str, object]) -> None:
         """Submit the stored request id's answers for an interactive ask."""
-        ask = self.active_overlay
+        ask = self.state.overlays.active
         if not isinstance(ask, InteractiveAsk):
             return
         if not ask.request_id:
@@ -425,7 +425,7 @@ class OverlayActions:
 
     def _cancel_ask(self: CoreTuiApp) -> None:
         """Submit cancellation for an interactive ask."""
-        ask = self.active_overlay
+        ask = self.state.overlays.active
         if not isinstance(ask, InteractiveAsk):
             return
         if not ask.request_id:
@@ -464,9 +464,9 @@ class OverlayActions:
         catalog metadata (owner plus effects), never a client command list.
         """
         token = self._follower.begin_interaction()
-        submitted_overlay = self.active_overlay
+        submitted_overlay = self.state.overlays.active
         shown = display_name if display_name else _slash_display(name)
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
 
         def finish(status: str, result: CommandResult | None = None) -> None:
             """Hand this command's captured completion to the UI thread once."""
@@ -547,11 +547,11 @@ class OverlayActions:
             self._mark_command_finished()
 
     def _cancel_active_run(self: CoreTuiApp) -> None:
-        if not (self._run_active or self._commands_in_flight) or self._cancel_pending:
+        if not (self.state.working.run_active or self.state.working.commands_in_flight) or self.state.working.cancel_pending:
             return
-        self._cancel_pending = True
+        self.state.working.cancel_pending = True
         self.status_line = ""
-        session_id, generation = self.session_id, self._generation
+        session_id, generation = self.state.session_id, self._generation
 
         def worker() -> None:
             try:
