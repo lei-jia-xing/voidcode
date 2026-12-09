@@ -31,6 +31,7 @@ from voidcode.sdk.client import (
 )
 from voidcode.sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import SessionUsageReport
 from voidcode.sdk.trace import SessionTraceReport
@@ -119,6 +120,8 @@ METHODS: dict[str, RpcMethod] = {
     "session.set_archived": RpcMethod(
         m.SessionArchiveParams, SessionRow, lambda c, p: _project_session(c, c.set_session_archived(p.session_id, archived=p.archived))
     ),
+    "session.prune_plan": RpcMethod(m.SessionParams, PrunePlan, lambda c, p: c.session_prune_plan(p.session_id).as_payload()),
+    "state.gc_plan": RpcMethod(m.StateGcParams, StateGcPlan, lambda c, p: c.state_gc_plan(spool_age_days=p.spool_age_days).as_payload()),
     "session.create": RpcMethod(m.CreateSessionRequest, SessionRow, lambda c, p: _project_session(c, c.create_session(p.session_id))),
     "session.rewind_points": RpcMethod(
         m.SessionParams,

@@ -210,6 +210,14 @@ def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionCl
     assert client.list_sessions(include_archived=True) == [archived]
     assert client.get_session(session.session_id) == archived
     assert client.show(session.session_id)["archived_at"] == archived.archived_at
+    plan = client.session_prune_plan(session.session_id)
+    assert plan.archived_at == archived.archived_at
+    assert plan.session_count == plan.event_count == 1
+    assert plan.known_blockers == ()
+    gc_plan = client.state_gc_plan(spool_age_days=7)
+    assert gc_plan.artifacts == ()
+    assert gc_plan.applied is False
+    assert gc_plan.process_spool == ()
     with pytest.raises(CoreClientError) as refused:
         client.run(session.session_id, RunSpec(prompt="Run after restoring the branch"))
     assert refused.value.code == "session_archived"

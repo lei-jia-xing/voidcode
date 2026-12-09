@@ -71,6 +71,10 @@ content address; the first stored media-type claim remains authoritative and
 subsequent spills return that stored type. References are shared within the
 workspace store, rather than owned by an individual producing plugin/session.
 
+Offline garbage collection follows SHA-256 text references in persisted state
+and reachable artifacts. Keep references for dependencies embedded in opaque
+binary encodings in durable state as ordinary artifact references.
+
 Service calls require a live invocation lease. Read-only leases may spill output
 because this writes internal artifacts; hook leases may read but cannot spill.
 Revoked leases may neither read nor spill. Byte pages and stored payloads are

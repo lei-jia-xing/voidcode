@@ -65,7 +65,7 @@ class _ContinuationsMixin(_ConnectionStore):
                 """
                 SELECT continuation_id FROM continuations
                 WHERE session_id = ? AND status IN ('pending', 'claimed') AND owner = ?
-                ORDER BY rowid ASC
+                ORDER BY insertion_order ASC
                 """,
                 (session_id, CHILD_MESSAGE_OWNER),
             ).fetchall()

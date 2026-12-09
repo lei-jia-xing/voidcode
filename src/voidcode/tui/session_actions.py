@@ -150,6 +150,29 @@ class SessionActions:
             ),
         )
 
+    def _show_prune_plan(self: CoreTuiApp, target: str) -> None:
+        session_id, generation, client = self.session_id, self._generation, self.client
+
+        def load() -> None:
+            for notice in operations.inspect_session_prune(client, target, session_id=session_id, generation=generation):
+                self.event_queue.put(notice)
+
+        self._work.submit("CoreSessionPrunePlan", load)
+
+    def _show_state_gc_plan(self: CoreTuiApp, raw_days: str) -> None:
+        try:
+            days = int(raw_days) if raw_days else None
+            if days is not None and days < 0:
+                raise ValueError
+        except ValueError:
+            self.terminal.commit_rows([self.styles.fg("error", "Spool age must be a nonnegative number of days.")])
+            return
+        session_id, generation, client = self.session_id, self._generation, self.client
+        self._work.submit(
+            "CoreStateGcPlan",
+            lambda: self.event_queue.put(operations.inspect_state_gc(client, spool_age_days=days, session_id=session_id, generation=generation)),
+        )
+
     def _show_permissions(self: CoreTuiApp) -> None:
         """Load current session approval rules off the UI thread and show status panel."""
         session_id, generation = self.session_id, self._generation

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import stat
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from .artifacts import SHA256_PATTERN
 from .storage import DATABASE_FILENAME, open_read_only
 from .storage._database import ForeignDatabaseError
+from .storage._references import DOCUMENTS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -21,30 +22,18 @@ if TYPE_CHECKING:
 type _Category = Literal["database", "artifacts", "process_spool", "other"]
 
 _DATABASE_FILES = frozenset({DATABASE_FILENAME, f"{DATABASE_FILENAME}-wal", f"{DATABASE_FILENAME}-shm", f"{DATABASE_FILENAME}-journal"})
-_DIGEST_IN_TEXT = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
+_DIGEST_IN_TEXT = re.compile(r"(?=([0-9a-fA-F]{64}))")
 
 # Scan persisted content across all workspaces sharing the database. Historic
 # state can carry artifact references after its current projection has changed.
-_ARTIFACT_MENTION_TEXT = """
+_ARTIFACT_MENTION_TEXT = f"""
     SELECT term.key, term.atom
-    FROM (
-        SELECT payload_json AS document FROM revisions
-        UNION ALL SELECT payload_json FROM session_events
-        UNION ALL SELECT payload_json FROM checkpoints
-        UNION ALL SELECT payload_json FROM plugin_state
-        UNION ALL SELECT payload_json FROM session_state_history
-        UNION ALL SELECT arguments_json FROM action_confirmations
-        UNION ALL SELECT ui_data_json FROM action_confirmations
-        UNION ALL SELECT payload_json FROM continuations
-        UNION ALL SELECT payload_json FROM background_actions
-        UNION ALL SELECT authority_json FROM background_actions
-        UNION ALL SELECT claim_json FROM background_actions
-        UNION ALL SELECT json_quote(error) FROM background_actions
-        UNION ALL SELECT payload_json FROM wakeups
-        UNION ALL SELECT json_quote(replacement) FROM window_projections
-    ) AS documents, json_tree(documents.document) AS term
-    WHERE (typeof(term.key) = 'text' AND length(term.key) >= 64)
-       OR (term.type = 'text' AND length(term.atom) >= 64)
+    FROM ({DOCUMENTS}) AS documents, json_tree(documents.document) AS term
+    WHERE ((typeof(term.key) = 'text' AND length(term.key) >= 64)
+        OR (term.type = 'text' AND length(term.atom) >= 64))
+      AND (:excluded_branch IS NULL OR documents.session_id IS NULL OR documents.session_id NOT IN (
+          SELECT session_id FROM sessions WHERE root_session_id = :excluded_branch
+      ))
 """
 
 
@@ -76,9 +65,9 @@ def _raise_walk_error(error: OSError) -> None:
         raise error
 
 
-def _regular_files(directory: Path) -> Iterator[tuple[Path, int]]:
+def iter_state_files(directory: Path, *, skip_directories: frozenset[str] = frozenset()) -> Iterator[tuple[Path, int]]:
     for parent, directories, files in directory.walk(on_error=_raise_walk_error):
-        directories[:] = [name for name in directories if not (parent / name).is_junction()]
+        directories[:] = [name for name in directories if not (parent / name).is_junction() and (parent != directory or name not in skip_directories)]
         for name in files:
             path = parent / name
             with suppress(FileNotFoundError):
@@ -99,14 +88,14 @@ def _category(path: Path) -> _Category:
             return "other"
 
 
-def _mentioned_digests(connection: sqlite3.Connection, blobs: Mapping[str, int]) -> set[str]:
+def persisted_artifact_mentions(connection: sqlite3.Connection, digests: Set[str], *, excluded_branch: str | None = None) -> set[str]:
     mentioned: set[str] = set()
-    if blobs:
-        for key, value in connection.execute(_ARTIFACT_MENTION_TEXT):
+    if digests:
+        for key, value in connection.execute(_ARTIFACT_MENTION_TEXT, {"excluded_branch": excluded_branch}):
             for item in (key, value):
                 if isinstance(item, str):
-                    mentioned.update(match[0] for match in _DIGEST_IN_TEXT.finditer(item) if match[0] in blobs)
-            if len(mentioned) == len(blobs):
+                    mentioned.update(digest for match in _DIGEST_IN_TEXT.finditer(item) if (digest := match[1].lower()) in digests)
+            if len(mentioned) == len(digests):
                 break
     return mentioned
 
@@ -122,7 +111,7 @@ def _inspect_database(database: Path, blobs: Mapping[str, int]) -> tuple[int | N
         connection.execute("BEGIN")
         page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
         free_pages = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
-        return page_size * free_pages, _mentioned_digests(connection, blobs)
+        return page_size * free_pages, persisted_artifact_mentions(connection, blobs.keys())
 
 
 def inspect_state_usage(directory: Path, *, include_artifact_mentions: bool = False) -> StateUsage:
@@ -130,7 +119,7 @@ def inspect_state_usage(directory: Path, *, include_artifact_mentions: bool = Fa
     files: Counter[_Category] = Counter()
     sizes: Counter[_Category] = Counter()
     blobs: dict[str, int] = {}
-    for path, size in _regular_files(directory):
+    for path, size in iter_state_files(directory):
         category = _category(path)
         files[category] += 1
         sizes[category] += size

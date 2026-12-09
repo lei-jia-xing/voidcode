@@ -53,6 +53,7 @@ from voidcode.sdk.client import (
     parse_session_frame,
 )
 from voidcode.sdk.commands import CommandInputSnapshot
+from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
 from voidcode.sdk.services import ArtifactPage, QueryContractError, QueryUnavailable
 from voidcode.sdk.transcript import ContextHistory, TranscriptPage, decode_context_history, decode_transcript_page
 from voidcode.transport.models import RPC_MAX_MESSAGE_BYTES, RPC_QUEUE_MESSAGES, RPC_SUBPROTOCOL, RpcFailure, RpcNotification, RpcSuccess
@@ -237,6 +238,12 @@ class CoreRpcClient(SessionClient):
 
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
         return SessionRow.from_payload(self._call("session.set_archived", {"session_id": session_id, "archived": archived}))
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan:
+        return PrunePlan.from_payload(self._call("session.prune_plan", {"session_id": session_id}))
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+        return StateGcPlan.from_payload(self._call("state.gc_plan", {"spool_age_days": spool_age_days}))
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
         return SessionRow.from_payload(self._call("session.create", {"session_id": session_id}))

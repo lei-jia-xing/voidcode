@@ -19,7 +19,10 @@ class TuiControl:
 
 
 _TUI_CONTROLS = (
-    TuiControl("session", "session [id|--include-archived|archive [id]|unarchive [id]]", "Browse, switch, or archive sessions."),
+    TuiControl(
+        "session", "session [id|--include-archived|archive [id]|unarchive [id]|prune-plan [id]]", "Browse, switch, or manage archived sessions."
+    ),
+    TuiControl("state-gc", "state-gc [spool-age-days]", "Preview offline state garbage collection."),
     TuiControl("new", "new", "Create a new session."),
     TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),

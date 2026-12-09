@@ -25,6 +25,7 @@ from ...sdk.client import (
     validated_session_id,
 )
 from ...sdk.json_values import json_wire_object
+from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget, SessionUsageReport
 from ...sdk.trace import SessionTraceReport, compute_output_tps
@@ -32,6 +33,8 @@ from ...sdk.transcript import ContextHistory, TranscriptPage
 from ..cancellation import Cancellation
 from ..events import CHILD_MESSAGE_OWNER
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
+from ..state_gc import collect_state_garbage
+from ..storage.prune_plan import inspect_prune_plan
 from ..storage.store import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict, StoredEvent
 from ._lifecycle import CoreLifecycle
 from ._rewind import list_rewind_points
@@ -477,6 +480,16 @@ class CoreSessions(CoreLifecycle):
         if not archived:
             self._background.notify()
         return record
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan:
+        """Inspect a committed branch without pausing the live Core."""
+        self.ensure_open()
+        return inspect_prune_plan(self.store.path, workspace=str(self.workspace), session_id=validated_session_id(session_id))
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+        """Preview reclaimable state files without taking the directory offline."""
+        self.ensure_open()
+        return collect_state_garbage(self._state_dir, spool_age_days=spool_age_days)
 
     def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
         """Answer one named read-only plugin query in this workspace's runtime.

@@ -60,6 +60,10 @@ class EmptyParams(RpcModel):
     pass
 
 
+class StateGcParams(RpcModel):
+    spool_age_days: int | None = Field(default=None, ge=0)
+
+
 class AuthenticateParams(RpcModel):
     token: str | None = Field(default=None, max_length=4096)
 

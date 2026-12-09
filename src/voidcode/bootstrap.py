@@ -36,6 +36,7 @@ from .core.events import EventType
 from .core.plugins import PluginRuntime, PluginSource
 from .core.processes import ProcessHost
 from .core.sandbox import ENV_BASELINE_KEYS, SandboxBackend, check_helper
+from .core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
 from .core.storage.store import (
     DATABASE_FILENAME,
     CheckpointKind,
@@ -398,6 +399,7 @@ def sandbox_backend_for(
     protected.append(str(helper))
     protected.append(str(state_dir / PRIVATE_DIR_NAME))
     protected.append(str(state_dir / DATABASE_FILENAME))
+    protected.append(str(state_dir / STATE_LOCK_FILENAME))
     protected.append(str(state_dir / "process-spool"))
     return SandboxBackend(
         policy=SandboxPolicy(
@@ -422,6 +424,11 @@ def open_core(
     state_dir = state_directory(workspace) if state_dir is None else state_dir.resolve()
     if state_dir.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
+    with state_directory_lease(state_dir):
+        return _open_core(workspace, state_dir)
+
+
+def _open_core(workspace: Path, state_dir: Path) -> Core:
     database = state_dir / DATABASE_FILENAME
 
     current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace))
@@ -523,8 +530,11 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError("workspace must be a directory")
+    state_dir = state_dir.resolve()
+    if state_dir.is_relative_to(workspace):
+        raise ValueError("state directory must be outside the workspace writable by file tools")
     database = state_dir / DATABASE_FILENAME
-    with _workspace_lease(workspace):
+    with state_directory_lease(state_dir), _workspace_lease(workspace):
         store = SqliteStore(database)
         try:
             expected_revision = store.workspace_current(str(workspace))

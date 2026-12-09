@@ -3,8 +3,7 @@
 An artifact's path is its own digest, so identity and integrity are the same fact, a repeated spill
 is free, and nothing is ever rewritten. Spill-then-commit is the contract that matters: the bytes
 land at their final path before returning, so any durable result that references an artifact
-commits strictly after the artifact exists. Nothing is garbage collected, and a spilled blob can
-never be confused with an admitted plugin artifact (that is a directory, this is a file).
+commits strictly after the artifact exists. Offline collection can remove unreachable blobs.
 """
 
 from __future__ import annotations

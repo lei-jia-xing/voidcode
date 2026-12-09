@@ -131,5 +131,5 @@ def test_successful_reload_clears_the_failure_and_restores_completion() -> None:
     app.status_line = ""
     app.composer.set_text("/st")
     app._sync_input_completion()
-    assert app.composer.completion == ("/status",)
+    assert app.composer.completion == ("/state-gc", "/status")
     assert not app.status_line

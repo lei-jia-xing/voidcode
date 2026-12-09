@@ -10,6 +10,7 @@ import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
@@ -30,6 +31,7 @@ from ._background import (
 )
 from ._exec import _decode_argv
 from ._procfs import process_start_identity
+from ._spool import mark_spool_pair, open_spool_log
 from ._timing import _READER_GRACE_SECONDS
 
 
@@ -72,6 +74,12 @@ class ProcessHost:
         """One background entry by id, ignoring ownership; used for duplicate-id checks."""
         with self._lock:
             return self._jobs.get(process_id)
+
+    def _open_log(self, path: Path) -> BinaryIO:
+        return open_spool_log(path, self._spool_dir)
+
+    def _mark_spool(self, identifier: str, stdout: Path, stderr: Path) -> None:
+        mark_spool_pair(self._spool_dir, identifier, stdout, stderr)
 
     def background(self, process_id: str, *, owner: str, session_id: str) -> _Background:
         """One background job, visible only to the owner and session that started it."""
@@ -136,7 +144,8 @@ class ProcessHost:
         try:
             # Logs are appended, never truncated: restarting the same process id keeps one history,
             # which is what makes a readable log id useful across attempts.
-            with stdout_path.open("ab") as out, stderr_path.open("ab") as err:
+            with self._open_log(stdout_path) as out, self._open_log(stderr_path) as err:
+                self._mark_spool(identifier, stdout_path, stderr_path)
                 process = subprocess.Popen(
                     command,
                     cwd=None if cwd is None else str(cwd),

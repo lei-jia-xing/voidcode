@@ -29,6 +29,7 @@ from ..output_projection import ResultProjector
 from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
+from ..state_lock import state_directory_lease
 from ..storage.store import DATABASE_FILENAME, SqliteStore
 from ..trace import TraceProjector
 from ..usage import UsageProjector
@@ -128,21 +129,20 @@ class Core(
         # Set before the fence is attempted so long-lived drivers can release their slots;
         # cleared if the attempt is refused or after the switch commits.
         self._activation_requested = threading.Event()
+        state_dir = state_dir.resolve()
         self._state_dir = state_dir
         self._admits = admits
-        # One host for this Core's lifetime: every runtime generation shares it, so background
-        # jobs and their stable log paths survive reloads. Core.close() stops them. Materialize
-        # the root now so sandbox protected-path setup always names an existing directory.
-        self._process_host = process_host if process_host is not None else ProcessHost(spool_dir=self._process_spool_dir())
-        _ = self._process_host.spool_dir
         self._delegation = DelegationManager(self)
         self._artifacts = ArtifactStore(state_dir / "artifacts")
         with ExitStack() as resources:
+            resources.enter_context(state_directory_lease(state_dir))
             # Lock the workspace exclusively without writing or mutating files inside it.
             workspace_lease = acquire_workspace_lock(self.workspace)
             resources.callback(workspace_lease.release)
             self._workspace_lease = workspace_lease
-            state_dir.mkdir(parents=True, exist_ok=True)
+            # Generations share one process host. Materialize its spool before sandbox setup.
+            self._process_host = process_host if process_host is not None else ProcessHost(spool_dir=self._process_spool_dir())
+            _ = self._process_host.spool_dir
             self.store = SqliteStore(state_dir / DATABASE_FILENAME)
             self._delegation.attach_store(self.store)
             self._activation = ActivationCoordinator(self)

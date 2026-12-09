@@ -84,7 +84,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     FROM continuations
                     WHERE session_id = ? AND status = 'pending' AND owner = ?
                       AND kind IN ('child_followup', 'child_finished', 'child_parent_message')
-                    ORDER BY created_at ASC, rowid ASC
+                    ORDER BY created_at ASC, insertion_order ASC
                     LIMIT ?
                     """,
                     (session_id, CHILD_MESSAGE_OWNER, max(1, limit)),

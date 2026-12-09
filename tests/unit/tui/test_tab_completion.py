@@ -239,7 +239,7 @@ def test_cursor_moving_outside_slash_token_closes_completion() -> None:
     # Move inside token keeps completion open
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 8
-    assert app.composer.completion == ("/session", "/shout", "/show")
+    assert app.composer.completion == ("/session", "/shout", "/show", "/state-gc")
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 7
     assert app.composer.completion  # "/" still matches commands

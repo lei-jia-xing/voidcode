@@ -53,6 +53,7 @@ from voidcode.sdk.client import (
     validated_session_id,
 )
 from voidcode.sdk.commands import CommandInputSnapshot
+from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.transcript import ContextHistory, TranscriptPage
 from voidcode.transport.projection import (
@@ -228,6 +229,13 @@ class CoreLocalClient(SessionClient):
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
         session_id = self._validated(session_id)
         return self._session_row(self._call(lambda: self._core.set_session_archived(session_id, archived=archived)))
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan:
+        session_id = self._validated(session_id)
+        return self._call(lambda: self._core.session_prune_plan(session_id))
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+        return self._call(lambda: self._core.state_gc_plan(spool_age_days=spool_age_days))
 
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
         self._validated(session_id)

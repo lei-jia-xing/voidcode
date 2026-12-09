@@ -1,7 +1,7 @@
--- Core schema v9. Identity lives in the SQLite file header itself
+-- Core schema v11. Identity lives in the SQLite file header itself
 -- (PRAGMA application_id + user_version), checked on the single connection
 -- before any write pragma; foreign files are never changed.
--- This build opens exactly version 9; anything else is refused.
+-- This build opens exactly version 11; anything else is refused.
 -- This file is the whole schema: tables are added here together with the owner that uses them.
 
 CREATE TABLE revisions (
@@ -20,7 +20,8 @@ CREATE TABLE workspace_state (
 ) STRICT;
 
 CREATE TABLE sessions (
-    session_id TEXT PRIMARY KEY,
+    insertion_order INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL UNIQUE,
     workspace TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'waiting', 'completed', 'failed', 'interrupted')),
     active_revision_id TEXT NOT NULL REFERENCES revisions (revision_id),
@@ -40,6 +41,22 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_workspace_updated_idx ON sessions (workspace, updated_at DESC);
 CREATE INDEX sessions_root_idx ON sessions (root_session_id);
 CREATE INDEX sessions_workspace_active_updated_idx ON sessions (workspace, updated_at DESC) WHERE archived_at IS NULL;
+
+-- Minimal receipts reserve old identities after their history is pruned.
+CREATE TABLE pruned_branches (
+    session_id TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    archived_at INTEGER NOT NULL,
+    pruned_at INTEGER NOT NULL,
+    session_count INTEGER NOT NULL CHECK (session_count > 0),
+    event_count INTEGER NOT NULL CHECK (event_count >= 0),
+    event_payload_bytes INTEGER NOT NULL CHECK (event_payload_bytes >= 0)
+) STRICT;
+
+CREATE TABLE pruned_sessions (
+    session_id TEXT PRIMARY KEY,
+    root_session_id TEXT NOT NULL REFERENCES pruned_branches (session_id)
+) STRICT;
 
 CREATE TABLE session_events (
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
@@ -118,7 +135,8 @@ CREATE TABLE action_confirmations (
 ) STRICT;
 
 CREATE TABLE continuations (
-    continuation_id TEXT PRIMARY KEY,
+    insertion_order INTEGER PRIMARY KEY,
+    continuation_id TEXT NOT NULL UNIQUE,
     owner TEXT NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
     source TEXT NOT NULL,
@@ -285,9 +303,40 @@ CREATE TRIGGER revisions_no_update BEFORE UPDATE ON revisions
 BEGIN SELECT RAISE(ABORT, 'capability revisions are immutable'); END;
 CREATE TRIGGER revisions_no_delete BEFORE DELETE ON revisions
 BEGIN SELECT RAISE(ABORT, 'capability revisions are immutable'); END;
+CREATE TRIGGER pruned_branches_require_archive BEFORE INSERT ON pruned_branches
+WHEN NOT EXISTS (
+    SELECT 1 FROM sessions s WHERE s.session_id = NEW.session_id AND s.root_session_id = NEW.session_id
+      AND s.parent_session_id IS NULL AND s.workspace = NEW.workspace AND s.archived_at = NEW.archived_at
+)
+BEGIN SELECT RAISE(ABORT, 'pruning requires an archived branch'); END;
+CREATE TRIGGER pruned_sessions_require_archive BEFORE INSERT ON pruned_sessions
+WHEN NOT EXISTS (
+    SELECT 1 FROM sessions s JOIN pruned_branches p ON p.session_id = s.root_session_id
+    WHERE s.session_id = NEW.session_id AND s.root_session_id = NEW.root_session_id
+      AND s.workspace = p.workspace AND s.archived_at IS NOT NULL
+)
+BEGIN SELECT RAISE(ABORT, 'pruning requires an archived session'); END;
+CREATE TRIGGER pruned_branches_no_update BEFORE UPDATE ON pruned_branches
+BEGIN SELECT RAISE(ABORT, 'prune receipts are immutable'); END;
+CREATE TRIGGER pruned_branches_no_delete BEFORE DELETE ON pruned_branches
+BEGIN SELECT RAISE(ABORT, 'prune receipts are immutable'); END;
+CREATE TRIGGER pruned_sessions_no_update BEFORE UPDATE ON pruned_sessions
+BEGIN SELECT RAISE(ABORT, 'prune receipts are immutable'); END;
+CREATE TRIGGER pruned_sessions_no_delete BEFORE DELETE ON pruned_sessions
+BEGIN SELECT RAISE(ABORT, 'prune receipts are immutable'); END;
+CREATE TRIGGER sessions_no_reuse BEFORE INSERT ON sessions
+WHEN EXISTS (SELECT 1 FROM pruned_sessions WHERE session_id = NEW.session_id)
+BEGIN SELECT RAISE(ABORT, 'session identifier was pruned'); END;
+CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
+WHEN OLD.archived_at IS NULL OR NOT EXISTS (SELECT 1 FROM pruned_sessions WHERE session_id = OLD.session_id)
+BEGIN SELECT RAISE(ABORT, 'session deletion requires a prune receipt'); END;
 CREATE TRIGGER session_events_no_update BEFORE UPDATE ON session_events
 BEGIN SELECT RAISE(ABORT, 'session events are immutable'); END;
 CREATE TRIGGER session_events_no_delete BEFORE DELETE ON session_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM pruned_sessions p JOIN sessions s USING (session_id)
+    WHERE p.session_id = OLD.session_id AND s.archived_at IS NOT NULL
+)
 BEGIN SELECT RAISE(ABORT, 'session events are immutable'); END;
 CREATE TRIGGER session_events_archived_branch BEFORE INSERT ON session_events
 WHEN EXISTS (SELECT 1 FROM sessions WHERE session_id = NEW.session_id AND archived_at IS NOT NULL)
@@ -295,4 +344,8 @@ BEGIN SELECT RAISE(ABORT, 'session branch is archived'); END;
 CREATE TRIGGER session_state_history_no_update BEFORE UPDATE ON session_state_history
 BEGIN SELECT RAISE(ABORT, 'session state history is immutable'); END;
 CREATE TRIGGER session_state_history_no_delete BEFORE DELETE ON session_state_history
+WHEN NOT EXISTS (
+    SELECT 1 FROM pruned_sessions p JOIN sessions s USING (session_id)
+    WHERE p.session_id = OLD.session_id AND s.archived_at IS NOT NULL
+)
 BEGIN SELECT RAISE(ABORT, 'session state history is immutable'); END;

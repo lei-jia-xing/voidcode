@@ -125,6 +125,7 @@ from ._client_models import (
 )
 from .commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from .json_values import own_json_object
+from .maintenance import PrunePlan, StateGcPlan
 from .provider import ImageAttachment as ImageAttachment
 from .services import ArtifactPage, BudgetExhaustion, ContinuationResult, SessionUsageReport
 from .trace import SessionTraceReport, TraceSpan, TraceSpanKind, TraceSpanStatus, TruncationMetrics
@@ -468,6 +469,10 @@ class SessionClient(Protocol):
     def get_session(self, session_id: str) -> SessionRow: ...
 
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow: ...
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan: ...
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan: ...
 
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]: ...
 

@@ -86,7 +86,10 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode show <session_id>` | Inspect durable state; `--events` adds the raw event history. Works even when configuration is broken. |
 | `voidcode archive <session_id>` / `voidcode unarchive <session_id>` | Archive or restore a session branch while the workspace is offline. |
 | `voidcode prune-plan <session_id>` | Inspect an archived branch's event counts and known prune blockers. |
+| `voidcode prune <session_id> --confirm` | Permanently remove an unreferenced archived branch while the state directory is offline. |
 | `voidcode state-usage` | Report state-directory file sizes and SQLite free pages. `--artifact-references` also checks for digest mentions in SQLite. |
+| `voidcode state-compact` | Reclaim SQLite pages while the entire state directory is offline. |
+| `voidcode state-gc` | Preview unreachable artifacts and optionally expired process output with `--spool-age-days`. Add `--confirm` to reclaim offline. |
 | `voidcode adopt` | Adopt the current build as the workspace's new generation (`--session-id` optionally checks/recovers a session). |
 | `voidcode catalog` | Print the admitted command catalog and its revision. |
 | `voidcode invoke <session_id> <name>` | Invoke an admitted command (`--arguments JSON`, `--expected-revision`). |

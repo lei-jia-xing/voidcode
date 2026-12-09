@@ -155,7 +155,39 @@ def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
     return 0
 
 
+def _prune_branch(workspace: Path, directory: Path, session_id: str) -> int:
+    from .core.storage.pruning import PruneBlocked
+    from .core.storage.store import prune_state_branch
+    from .sdk.client import validated_session_id
+
+    state_dir = _inspection_directory(workspace, directory)
+    try:
+        receipt = prune_state_branch(state_dir, workspace=str(workspace), session_id=validated_session_id(session_id))
+    except PruneBlocked as exc:
+        print(json.dumps({"status": "failed", "error": str(exc), "plan": asdict(exc.plan)}, ensure_ascii=False, allow_nan=False))
+        return 1
+    print(json.dumps(asdict(receipt), ensure_ascii=False, allow_nan=False))
+    return 0
+
+
+def _state_compact(workspace: Path, directory: Path) -> int:
+    from .core.storage.store import compact_state_database
+
+    report = compact_state_database(_inspection_directory(workspace, directory))
+    print(json.dumps(asdict(report), allow_nan=False))
+    return 0
+
+
+def _state_gc(workspace: Path, directory: Path, *, spool_age_days: int | None, apply: bool) -> int:
+    from .core.state_gc import collect_state_garbage
+
+    plan = collect_state_garbage(_inspection_directory(workspace, directory), spool_age_days=spool_age_days, apply=apply)
+    print(json.dumps(plan.as_payload(), ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def _change_session_archive(workspace: Path, directory: Path, session_id: str, *, archived: bool) -> int:
+    from .core.state_lock import state_directory_lease
     from .core.storage.store import DATABASE_FILENAME, SqliteStore
     from .core.workspace_lock import workspace_lease
     from .sdk.client import validated_session_id
@@ -165,7 +197,7 @@ def _change_session_archive(workspace: Path, directory: Path, session_id: str, *
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
-    with workspace_lease(workspace), SqliteStore(database, create=False) as store:
+    with state_directory_lease(database.parent), workspace_lease(workspace), SqliteStore(database, create=False) as store:
         record = store.set_session_archived(session_id, workspace=str(workspace), archived=archived)
         summary, created_at, updated_at = store.session_meta(record.session_id)
         origin = store.session_fork_origin(record.session_id)

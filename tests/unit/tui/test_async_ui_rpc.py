@@ -11,6 +11,7 @@ from typing import Any
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.sdk.client import CommandCatalog, CommandResult, SessionRow
+from voidcode.sdk.maintenance import ArtifactGarbage, PruneBlocker, PruneBlockerKind, PrunePlan, StateGcPlan
 from voidcode.tui import catalog
 from voidcode.tui.local_client import CoreLocalClient
 from voidcode.tui.terminal_app import CoreTuiApp
@@ -119,6 +120,13 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
         def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
             return [self.row] if include_archived or self.row.archived_at is None else []
 
+        def session_prune_plan(self, session_id: str) -> PrunePlan:
+            assert session_id == self.row.session_id
+            return PrunePlan(session_id, 100, 1, 3, 320, (PruneBlocker(PruneBlockerKind.REWIND_SOURCE, "forked", session_id),))
+
+        def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+            return StateGcPlan((ArtifactGarbage("a" * 64, 2, 360),))
+
     app, terminal = _app(Client())
     assert app._dispatch_slash_command("/session archive")
     _settle(app)
@@ -127,6 +135,13 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
     _settle(app)
     assert isinstance(app.active_overlay, InteractiveChoices)
     assert "[archived]" in app.active_overlay.view.options[0].label
+    assert app._dispatch_slash_command("/session prune-plan")
+    _settle(app)
+    assert "Prune plan for s1" in _plain(terminal.committed)
+    assert "rewind source · forked · s1" in _plain(terminal.committed)
+    assert app._dispatch_slash_command("/state-gc")
+    _settle(app)
+    assert "State GC preview: 1 unreachable artifact(s), 360 bytes." in _plain(terminal.committed)
     assert app._dispatch_slash_command("/session unarchive s1")
     _settle(app)
     assert "Restored session branch s1" in _plain(terminal.committed)

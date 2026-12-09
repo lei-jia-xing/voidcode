@@ -19,11 +19,14 @@ from ._cli_commands import (  # noqa: F401
     _change_session_archive,
     _dispatch,
     _list_sessions,
+    _prune_branch,
     _prune_plan,
     _resolve_command_name,
     _resolve_run_prompt,
     _run_stream_jsonl,
     _show,
+    _state_compact,
+    _state_gc,
     _state_usage,
     _waited_background,
 )
@@ -129,8 +132,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             _check_wait_timeout(args.wait_timeout)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
+        offline_commands = {"show", "sessions", "archive", "unarchive", "prune-plan", "prune", "state-usage", "state-compact", "state-gc", "adopt"}
         configure_logging(
-            state_dir=None if args.command in ("show", "sessions", "archive", "unarchive", "prune-plan", "state-usage", "adopt") else bare_directory,
+            state_dir=None if args.command in offline_commands else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -173,8 +177,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.command == "archive")
         if args.command == "prune-plan":
             return _prune_plan(workspace, bare_directory, args.session_id)
+        if args.command == "prune":
+            return _prune_branch(workspace, bare_directory, args.session_id)
         if args.command == "state-usage":
             return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
+        if args.command == "state-compact":
+            return _state_compact(workspace, bare_directory)
+        if args.command == "state-gc":
+            return _state_gc(workspace, bare_directory, spool_age_days=args.spool_age_days, apply=args.confirm)
         if args.command == "adopt":
             from .bootstrap import adopt_generation
 

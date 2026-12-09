@@ -380,7 +380,8 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v9);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v11);
+- `.state-lock` — shared Core and exclusive maintenance leases;
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
 - `process-spool/` — managed process output and related files;
@@ -393,15 +394,21 @@ Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report 
 
 `voidcode archive SESSION` hides a settled branch and its delegated children from the default session list. Use `sessions --include-archived` to find it and `show SESSION` to inspect its history. `voidcode unarchive SESSION` restores access for work. Archived branches retain their queued work, which becomes eligible again after restoration. A branch with active work must settle first. Rewind forks remain independent branches. The CLI mutations require an offline workspace. Use `/session archive [id]` and `/session unarchive [id]` inside a running TUI.
 
-`voidcode prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and known blockers such as pending work, resumable checkpoints, rewind history, and child bindings. References from any surviving branch count, including archived ones. The blocker list covers references that Core records explicitly. Use `state-usage` for database, artifact, and process-spool file sizes.
+`voidcode prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and blockers such as pending work, resumable checkpoints, rewind history, and child bindings. The plan checks persisted IDs across surviving workspaces and resource links in retained state and artifacts. In the TUI, use `/session prune-plan [id]` to see the same blockers.
+
+`voidcode prune SESSION --confirm` permanently removes the archived branch's history and session-owned rows. It takes the exclusive state directory lease and recomputes blockers in the write transaction. It leaves a minimal receipt that reserves the branch's old IDs and makes retrying the same command safe. Use `state-compact` to reclaim SQLite pages after pruning.
 
 `voidcode state-usage` reports file counts and logical bytes for the whole state directory. It includes SQLite sidecars, artifacts, process spool, and other files. It skips symbolic links and reports SQLite free-page bytes separately. An absent state directory produces an empty report without creating the directory.
 
 Add `--artifact-references` to check whether filenames of stored CAS blobs appear in persisted SQLite content, including historical plugin state and sessions belonging to any workspace in the database. Artifact sidecars contribute to directory totals. The mention counts cover CAS blobs only. The report samples files separately from the SQLite snapshot, so counts can change while the Core is active. A blob with no observed database mention can still be referenced by another artifact or a write in progress.
 
+`voidcode state-compact` runs SQLite VACUUM with an exclusive lease on the entire state directory. Close Core processes for all workspaces sharing that directory before running it. The JSON reports SQLite page bytes before and after compaction and whether SQLite finished checkpointing the WAL. An open read-only snapshot can defer the checkpoint. The command preserves session history and queue order.
+
+`voidcode state-gc` previews unreachable CAS blobs and media sidecars. It traces textual digest references from persisted SQLite records, regular state files, and reachable artifacts across every workspace that shares the directory. A stored artifact with opaque dependencies must retain their digests in a durable textual reference. Add `--spool-age-days DAYS` to include unreferenced managed process log groups whose newest file is at least that age. `--confirm` recomputes the plan under the exclusive state directory lease and skips log groups with open writer handles. In the TUI, use `/state-gc [spool-age-days]` to preview.
+
 ## Legacy State
 
-This build opens schema v9. Earlier databases, including v8, are refused without changes.
+This build opens schema v11. Earlier databases, including v10, are refused without changes.
 
 ## Plugin-only architecture
 

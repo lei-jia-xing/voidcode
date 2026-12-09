@@ -165,6 +165,8 @@ class CommandActions:
             verb, _, target = arg_str.partition(" ")
             if verb in ("archive", "unarchive"):
                 self._change_session_archive(target.strip() or self.session_id, archived=verb == "archive")
+            elif verb == "prune-plan":
+                self._show_prune_plan(target.strip() or self.session_id)
             elif arg_str == "--include-archived":
                 self._show_sessions(include_archived=True)
             elif arg_str:
@@ -173,6 +175,8 @@ class CommandActions:
                 self._show_sessions()
         elif name == "new":
             self._create_session()
+        elif name == "state-gc":
+            self._show_state_gc_plan(arg_str)
         elif name == "rewind":
             self._show_rewind(arg_str)
         elif name == "model":
@@ -216,6 +220,7 @@ class CommandActions:
         choices["session"] = (
             ("archive", "Archive the current branch or a root session ID"),
             ("unarchive", "Restore the current branch or a root session ID"),
+            ("prune-plan", "Preview pruning and show blockers for an archived branch"),
             ("--include-archived", "Browse all sessions"),
         )
         return choices

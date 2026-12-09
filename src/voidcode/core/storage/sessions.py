@@ -269,7 +269,7 @@ class _SessionsMixin(_ConnectionStore):
                 SELECT s.session_id, s.workspace, s.status, s.active_revision_id, s.run_id, s.turn,
                        s.last_event_sequence, s.parent_session_id, s.root_session_id, s.depth, s.tool_allowlist_json, s.archived_at
                 FROM sessions s JOIN subtree t ON s.session_id = t.session_id
-                ORDER BY s.rowid ASC
+                ORDER BY s.insertion_order ASC
                 """,
                 (session_id,),
             )

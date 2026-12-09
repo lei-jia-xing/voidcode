@@ -189,6 +189,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
         description="Report an archived branch's persisted footprint and known blockers as JSON.",
     )
     prune_plan.add_argument("session_id", metavar="SESSION", help="Root session of the archived branch")
+    prune = commands.add_parser(
+        "prune",
+        help="Permanently remove one unreferenced archived branch",
+        description="Check blockers again under the offline state directory lease, then permanently prune the archived branch.",
+    )
+    prune.add_argument("session_id", metavar="SESSION", help="Root session of the archived branch")
+    prune.add_argument("--confirm", action="store_true", required=True, help="Confirm permanent deletion of this branch's history")
     show = commands.add_parser(
         "show",
         help="Read durable session history without starting a server",
@@ -202,6 +209,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
         description="Measure files in the whole state directory without starting the Core.",
     )
     state_usage.add_argument("--artifact-references", action="store_true", help="Scan SQLite values for mentions of stored artifact digests")
+    commands.add_parser(
+        "state-compact",
+        help="Reclaim unused pages in the offline state database",
+        description="Repack the SQLite database under an exclusive state directory lease and report its page bytes as JSON.",
+    )
+    state_gc = commands.add_parser(
+        "state-gc",
+        help="Preview offline state garbage collection",
+        description="Report unused state files. Run with --confirm after stopping all Cores that share the directory.",
+    )
+    state_gc.add_argument("--spool-age-days", type=int, metavar="DAYS", help="Also consider orphaned managed process logs this old")
+    state_gc.add_argument("--confirm", action="store_true", help="Remove the files found under the exclusive state directory lease")
     adopt = commands.add_parser(
         "adopt",
         help="Adopt the current installation build as the workspace generation",

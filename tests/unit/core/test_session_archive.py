@@ -171,11 +171,11 @@ def test_cli_archive_visibility_survives_core_restart(tmp_path: Path, capsys: py
     assert isinstance(visible, list) and [row["session_id"] for row in visible] == ["branch"]
 
 
-def test_v8_state_is_refused_without_writing(tmp_path: Path) -> None:
+def test_v10_state_is_refused_without_writing(tmp_path: Path) -> None:
     database = tmp_path / "voidcode.db"
     with closing(sqlite3.connect(database)) as connection:
         connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
-        connection.execute("PRAGMA user_version = 8")
+        connection.execute("PRAGMA user_version = 10")
     original = database.read_bytes()
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(database, create=False)

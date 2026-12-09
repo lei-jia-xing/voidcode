@@ -51,7 +51,7 @@ scope. See `docs/contracts/optional-queries.md`.
 | Governed turns, approvals, budgets, continuations | `src/voidcode/core/` | `engine/` (`Core`) |
 | Core generation & activation state | `src/voidcode/core/` | `activation.py` (`Admission`, `ExecutionConfig`) |
 | In-process plugin runtime, invocation leases | `src/voidcode/core/` | `plugins.py` (`PluginRuntime`), `services.py` |
-| Append-only session persistence (schema v9) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
+| Append-only session persistence (schema v11) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
 | Product config & voidcode.toml parser | `src/voidcode/` | `config.py` (`Config`, `parse_config`) |
 | Product wiring, admission, adoption | `src/voidcode/` | `bootstrap.py` (`open_core`, `adopt_generation`) |
 | CLI entry point and subcommands | `src/voidcode/` | `cli.py` (`main`) |
@@ -84,7 +84,7 @@ A plugin is a Python package directory whose `__init__.py` exports `create_plugi
 ## Configuration & State
 
 - **Configuration**: `voidcode.toml` at the workspace root, and only that file. Only `voidcode.toml` is ever read; any other filename is ignored, not detected or converted. See [`docs/configuration.md`](./docs/configuration.md).
-- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v9), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace. `--state-dir` overrides it.
+- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v11), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace. `--state-dir` overrides it.
 - **Persistence**: session history is an append-only SQLite event stream. Rewind creates a derived branch from an earlier prefix. Archive and restore update branch availability and append an audit event on the root session.
 - **Credentials**: provider `api_key` values live only in the private snapshot; revisions and events carry digests, never secrets.
 

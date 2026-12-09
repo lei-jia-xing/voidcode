@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 import threading
 from collections.abc import Callable, Mapping
 from importlib.resources import files
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
 
 # SQLite file-header identity. Foreign and legacy databases are refused before writes.
 APPLICATION_ID = 0x564F4944  # b'VOID'
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 DATABASE_FILENAME = "voidcode.db"
 
 
@@ -58,9 +59,15 @@ def _load_schema_sql() -> str:
 
 def _check_regular_nonempty(path: Path) -> None:
     """Refuse paths that are not a usable pre-existing database file."""
-    if not path.is_file():
+    try:
+        entry = path.lstat()
+    except FileNotFoundError as exc:
+        raise ForeignDatabaseError(f"database does not exist: {path}") from exc
+    if not stat.S_ISREG(entry.st_mode):
         raise ForeignDatabaseError(f"database path exists but is not a regular file: {path}")
-    if path.stat().st_size == 0:
+    if entry.st_nlink != 1:
+        raise ForeignDatabaseError(f"database file has multiple hard links: {path}")
+    if entry.st_size == 0:
         raise ForeignDatabaseError(f"refusing pre-existing empty database file: {path}")
 
 

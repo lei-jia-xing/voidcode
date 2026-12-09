@@ -223,8 +223,9 @@ class ProcessRegistry:
         out = None
         err = None
         try:
-            out = stdout_path.open("ab")
-            err = stderr_path.open("ab")
+            out = self._host._open_log(stdout_path)
+            err = self._host._open_log(stderr_path)
+            self._host._mark_spool(identifier, stdout_path, stderr_path)
             server = subprocess.Popen(
                 command,
                 cwd=None if cwd is None else str(cwd),
