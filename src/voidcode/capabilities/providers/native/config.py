@@ -51,6 +51,7 @@ class _AnthropicProviderConfigPayload(_ProviderPayloadModel):
     version: BoundaryOptionalString = None
     beta_headers: BoundaryStringList = Field(default_factory=list)
     cache_retention: Literal["none", "short", "long"] = "short"
+    auth_header: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
 
 
@@ -353,6 +354,7 @@ class AnthropicProviderConfig:
     version: str | None = None
     beta_headers: tuple[str, ...] = ()
     cache_retention: Literal["none", "short", "long"] = "short"
+    auth_header: str | None = None
     timeout_seconds: float | None = None
 
 
@@ -602,6 +604,7 @@ def _parse_anthropic_provider_config(payload: _AnthropicProviderConfigPayload) -
         version=payload.version,
         beta_headers=tuple(payload.beta_headers),
         cache_retention=payload.cache_retention,
+        auth_header=payload.auth_header,
         timeout_seconds=payload.timeout_seconds,
     )
 

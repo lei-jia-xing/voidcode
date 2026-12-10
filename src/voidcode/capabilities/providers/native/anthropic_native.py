@@ -123,7 +123,7 @@ class AnthropicMessagesProvider:
                     # Anthropic-wire vendor's endpoint (or to the default base URL when
                     # the provider block is absent).
                     api_key=config.api_key if config else None,
-                    auth_header=self.auth_header,
+                    auth_header=self.auth_header or (config.auth_header if config else None),
                     version=config.version if config and config.version else _DEFAULT_ANTHROPIC_VERSION,
                     beta_headers=config.beta_headers if config else (),
                 )

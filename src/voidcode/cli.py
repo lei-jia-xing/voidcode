@@ -208,7 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "auth":
             if args.auth_command == "login":
-                return _auth_login(bare_directory, workspace, args.provider)
+                return _auth_login(bare_directory, workspace, args.provider, use_api_key=args.api_key, browser=not args.no_browser)
             if args.auth_command == "logout":
                 return _auth_logout(bare_directory, args.provider)
             return _auth_check(workspace, bare_directory, args.provider)

@@ -132,12 +132,59 @@ def test_stored_oauth_maps_to_google_native_shape(monkeypatch: pytest.MonkeyPatc
 
 
 def test_stored_oauth_without_native_shape_fails_visibly(monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_provider_env(monkeypatch, "openai")
-    with pytest.raises(ValueError, match="stored OAuth credential for provider 'openai'"):
+    _clear_provider_env(monkeypatch, "minimax-cn")
+    with pytest.raises(ValueError, match="stored OAuth credential for provider 'minimax-cn'"):
         resolve_providers(
-            parse_config({"providers": {"openai": {}}}),
-            stored_credentials={"openai": OAuthCredential(access="acc", refresh="ref", expires=1)},
+            parse_config({"providers": {"minimax-cn": {}}}),
+            stored_credentials={"minimax-cn": OAuthCredential(access="acc", refresh="ref", expires=1)},
         )
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "kimi-code"])
+def test_stored_oauth_bearer_providers_resolve_with_auth_header(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    _clear_provider_env(monkeypatch, provider)
+    providers = resolve_providers(
+        parse_config({"providers": {provider: {}}}),
+        stored_credentials={provider: OAuthCredential(access="acc", refresh="ref", expires=1)},
+    )
+    resolved = as_mapping(providers[provider], what=provider)
+    assert resolved["api_key"] == "acc"
+    assert resolved["auth_header"] == "Authorization"
+
+
+def test_stored_oauth_openai_pins_responses_unless_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_env(monkeypatch, "openai")
+    stored = {"openai": OAuthCredential(access="acc", refresh="ref", expires=1)}
+    resolved = as_mapping(resolve_providers(parse_config({"providers": {"openai": {}}}), stored_credentials=stored)["openai"], what="openai")
+    assert resolved["api_key"] == "acc"
+    assert resolved["api"] == "responses"
+    explicit = as_mapping(
+        resolve_providers(parse_config({"providers": {"openai": {"api": "chat_completions"}}}), stored_credentials=stored)["openai"], what="openai"
+    )
+    assert explicit["api"] == "chat_completions"
+
+
+def test_stored_oauth_flat_providers_use_access_as_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_env(monkeypatch, "xai", "openrouter")
+    stored = {
+        "xai": OAuthCredential(access="acc-xai", refresh="ref", expires=1),
+        "openrouter": OAuthCredential(access="sk-or", refresh="", expires=2**53 - 1),
+    }
+    providers = resolve_providers(parse_config({"providers": {"xai": {}, "openrouter": {}}}), stored_credentials=stored)
+    assert as_mapping(providers["xai"], what="xai")["api_key"] == "acc-xai"
+    assert as_mapping(providers["openrouter"], what="openrouter")["api_key"] == "sk-or"
+
+
+def test_stored_copilot_oauth_derives_base_url_from_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_env(monkeypatch, "github-copilot")
+    token = "tid=1;exp=2;proxy-ep=proxy.enterprise.example.com;"
+    providers = resolve_providers(
+        parse_config({"providers": {"github-copilot": {}}}),
+        stored_credentials={"github-copilot": OAuthCredential(access=token, refresh="gho_x", expires=1)},
+    )
+    resolved = as_mapping(providers["github-copilot"], what="github-copilot")
+    assert resolved["auth"] == {"method": "oauth", "token": token}
+    assert resolved["base_url"] == "https://api.enterprise.example.com"
 
 
 def test_stored_key_for_custom_provider_uses_toml_base_url(monkeypatch: pytest.MonkeyPatch) -> None:

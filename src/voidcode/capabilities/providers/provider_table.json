@@ -12,7 +12,7 @@
       "models_dev_keys": [
         "openai"
       ],
-      "notes": "pi routes OpenAI via openai-responses; voidcode has no Responses adapter, stays openai-completions."
+      "notes": "pi routes OpenAI via openai-responses; voidcode has no Responses adapter by default, stays openai-completions, except a stored ChatGPT sign-in which pins api=\"responses\" at resolution unless the file sets api explicitly."
     },
     {
       "id": "anthropic",
@@ -24,7 +24,8 @@
       ],
       "models_dev_keys": [
         "anthropic"
-      ]
+      ],
+      "notes": "OAuth access tokens (Claude Pro/Max) arrive via `voidcode auth login anthropic`; stored logins resolve as Bearer auth on this wire. Pi's anthropic-messages API additionally treats sk-ant-oat tokens with Claude Code identity headers; that path is unverified here."
     },
     {
       "id": "google",
@@ -62,7 +63,7 @@
       "models_dev_keys": [
         "xai"
       ],
-      "notes": "renamed from grok (id/env only, host unchanged); pi wire=openai-responses, voidcode stays openai-completions."
+      "notes": "renamed from grok (id/env only, host unchanged); pi wire=openai-responses, voidcode stays openai-completions. Device-code subscription login via `voidcode auth login xai` stores the access token as this row's key."
     },
     {
       "id": "qwen",
@@ -181,7 +182,7 @@
       "models_dev_keys": [
         "github-copilot"
       ],
-      "notes": "renamed from copilot (id only, host kept). upstream key env=GITHUB_TOKEN; pi COPILOT_GITHUB_TOKEN; voidcode GITHUB_COPILOT_TOKEN kept as fallback. wire_source=provider: the catalog still records upstream truth (claude-* -> anthropic-messages, gpt-5*/grok-4.5/4.6/oswe*/mai-* -> openai-responses) but dispatch stays on our implemented chat-completions wire. OMP's copilot Anthropic route needs a parsed credential envelope, Authorization: Bearer, the Copilot identity headers and a negotiated integration id (pi anthropic.ts:2017-2041,3423); none of that is verifiable without a live Copilot token."
+      "notes": "renamed from copilot (id only, host kept). upstream key env=GITHUB_TOKEN; pi COPILOT_GITHUB_TOKEN; voidcode GITHUB_COPILOT_TOKEN kept as fallback. `voidcode auth login github-copilot` runs pi's device flow and token exchange (stored refresh = GitHub token, access = Copilot token, base URL derived from the token's proxy-ep) and chat turns now carry the Copilot identity headers; the catalog still records upstream truth (claude-* -> anthropic-messages, gpt-5*/grok-4.5/4.6/oswe*/mai-* -> openai-responses) but dispatch stays on our implemented chat-completions wire and per-account model filtering is not applied yet."
     },
     {
       "id": "groq",
@@ -242,7 +243,7 @@
         "OPENROUTER_API_KEY"
       ],
       "models_dev_keys": [],
-      "notes": "runtime-only (no models.dev key). pi wire=openrouter pseudo-wire; voidcode stays openai-completions."
+      "notes": "runtime-only (no models.dev key). pi wire=openrouter pseudo-wire; voidcode stays openai-completions. `voidcode auth login openrouter` mints a permanent API key via pi's PKCE flow."
     },
     {
       "id": "endpoint",
@@ -265,7 +266,7 @@
         "KIMI_CODING_API_KEY"
       ],
       "models_dev_keys": [],
-      "notes": "renamed from kimi-coding. KIMI_CODING_API_KEY is deliberately not shared with moonshot: api.kimi.com/coding vs api.moonshot.ai. pi wire/base UNVERIFIED; no OAuth login."
+      "notes": "renamed from kimi-coding. KIMI_CODING_API_KEY is deliberately not shared with moonshot: api.kimi.com/coding vs api.moonshot.ai. Device-code OAuth login via `voidcode auth login kimi-code` stores a Bearer token for this Anthropic-wire row; pi serves kimi-coding over openai-completions at api.kimi.com/coding/v1, a divergence that stays unverified here."
     },
     {
       "id": "aiand",

@@ -472,18 +472,54 @@ def parse_config(payload: object) -> Config:
         raise ValueError(str(err)) from err
 
 
-def _stored_oauth_auth(name: str, credential: OAuthCredential) -> dict[str, object]:
-    """Map a stored OAuth credential into the native auth shape it can serve today.
+def _stored_oauth_resolution(
+    name: str,
+    credential: OAuthCredential,
+    entry: ProviderEntry | None,
+) -> tuple[str | None, dict[str, object], str | None]:
+    """Map a stored OAuth credential into the resolved provider entry.
 
-    Only Google (static access token for Vertex) and GitHub Copilot (token)
-    have a native shape for it; refresh/expiry stay in the store until the
-    OAuth login flows land. Every other provider fails visibly rather than
-    silently falling back to an environment key.
+    Returns ``(key, extra_updates, base_url_override)``. Providers whose
+    native shape nests the credential (Google, GitHub Copilot) keep the
+    nested ``auth`` form; flat-key providers take the access token as their
+    key, with the vendor's bearer/routing requirements pinned only when the
+    file does not already say otherwise. Anything else fails visibly rather
+    than silently falling back to an environment key.
     """
+    explicit_base_url = None if entry is None else entry.base_url
+    entry_extra: Mapping[str, object] = {} if entry is None else entry.extra
     if name == "google":
-        return {"method": "oauth", "access_token": credential.access}
+        return None, {"auth": {"method": "oauth", "access_token": credential.access}}, None
     if name == "github-copilot":
-        return {"method": "oauth", "token": credential.access}
+        if explicit_base_url is not None:
+            base_url_override = None
+        else:
+            from .capabilities.providers.native.oauth_copilot import copilot_base_url
+
+            enterprise_raw = credential.extra.get("enterpriseUrl")
+            row = PROVIDER_TABLE_BY_ID.get(name)
+            derived = copilot_base_url(credential.access, enterprise_raw if isinstance(enterprise_raw, str) else None)
+            base_url_override = derived if row is None or derived != row.default_base_url else None
+        return None, {"auth": {"method": "oauth", "token": credential.access}}, base_url_override
+    if name in ("anthropic", "kimi-code"):
+        # Bearer-token providers on the Anthropic wire: send the access token
+        # as Authorization instead of x-api-key.
+        updates: dict[str, object] = {}
+        if "auth_header" not in entry_extra:
+            updates["auth_header"] = "Authorization"
+        return credential.access, updates, None
+    if name == "openai":
+        # ChatGPT sign-in tokens reach only the Responses API (pi filters its
+        # catalog the same way); an explicit api= in the file still wins.
+        updates = {}
+        if "api" not in entry_extra:
+            updates["api"] = "responses"
+        return credential.access, updates, None
+    from .capabilities.providers.native.config import PROVIDER_WIRES
+
+    wire = PROVIDER_WIRES.get(name)
+    if wire is not None and wire.shape in ("openai_compatible", "endpoint"):
+        return credential.access, {}, None
     raise ValueError(
         f"stored OAuth credential for provider {name!r} has no native auth shape yet; "
         f"run `voidcode auth login {name} --api-key` to store an API key instead"
@@ -549,8 +585,10 @@ def resolve_providers(
         else:
             stored_credential = stored.get(name)
             if isinstance(stored_credential, OAuthCredential):
-                extra["auth"] = _stored_oauth_auth(name, stored_credential)
-                key = None
+                key, oauth_updates, base_url_override = _stored_oauth_resolution(name, stored_credential, entry)
+                extra.update(oauth_updates)
+                if base_url_override is not None:
+                    base_url = base_url_override
             elif isinstance(stored_credential, ApiKeyCredential):
                 key = stored_credential.key or None
                 if key is None and use_environment:

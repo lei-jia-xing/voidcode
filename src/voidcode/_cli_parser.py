@@ -244,7 +244,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
     auth_login.add_argument(
         "--api-key",
         action="store_true",
-        help="Store an API key (the login method this build offers; account sign-in follows later)",
+        help="Store an API key instead of signing in with an account where the provider offers both",
+    )
+    auth_login.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open a browser; use the provider's other sign-in method (device code or pasted code)",
     )
     auth_logout = auth_sub.add_parser(
         "logout",

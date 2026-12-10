@@ -158,8 +158,16 @@ def _plugin_inputs(
     provider_entry = entries.get("providers")
     # Stored logins are live credentials like environment keys: a recorded
     # admission (use_environment=False) never reads them, and the resolved
-    # value is captured into that revision's private snapshot.
-    stored_credentials = AuthStore(auth_path(state_dir)).read_all() if use_environment and state_dir is not None else None
+    # value is captured into that revision's private snapshot. An expired
+    # OAuth credential is refreshed under the store lock before resolution;
+    # a failed refresh fails admission visibly instead of dispatching on a
+    # dead token.
+    stored_credentials = None
+    if use_environment and state_dir is not None:
+        from .capabilities.providers.native.oauth_flows import refresh_stored_credentials
+
+        store = AuthStore(auth_path(state_dir))
+        stored_credentials = refresh_stored_credentials(store, store.read_all())
     providers = resolve_providers(
         config,
         use_environment=use_environment,

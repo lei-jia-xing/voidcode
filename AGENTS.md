@@ -67,7 +67,7 @@ One CLI serves every operation: `voidcode [OPTIONS] [COMMAND]` (or `python -m vo
 
 - **Agent runs**: `run "<prompt>" [--session-id] [--max-steps]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps]`.
 - **Session truth**: `create-session`, `sessions [--limit]`, `show <session_id> [--events]` (a rescue read directly from SQLite without starting a core), `adopt [--session-id]`.
-- **Capability surface**: `catalog`, `invoke <session_id> <name> --arguments JSON --expected-revision <id>`, `confirm <session_id> <request_id> --decision allow|deny --expected-revision <id>`, `views <session_id>`, `drain <session_id> [--limit]`, `usage <session_id> [--since-sequence] [--until-sequence]`.
+- **Capability surface**: `catalog`, `invoke <session_id> <name> --arguments JSON --expected-revision <id>`, `confirm <session_id> <request_id> --decision allow|deny --expected-revision <id>`, `views <session_id>`, `drain <session_id> [--limit]`, `usage <session_id> [--since-sequence] [--until-sequence]`, `auth login|logout|check <provider> [--api-key] [--no-browser]` (stored provider credentials; offline, never opens a core).
 - **Clients**: bare `[--server URL --token TOKEN --session-id ID --no-border --footer full|compact|off --show-session]`, `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
 - **Root options**: `--workspace PATH` (default: current directory), `--state-dir PATH`.
 

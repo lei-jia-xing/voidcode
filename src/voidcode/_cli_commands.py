@@ -354,22 +354,117 @@ def _auth_explicit_config(workspace: Path, provider: str) -> str | None:
     return None
 
 
-def _auth_login(directory: Path, workspace: Path, provider: str) -> int:
-    """Prompt (without echo) for one provider API key and store it. Never prints the key."""
+class _CliAuthInteraction:
+    """Terminal interaction for OAuth flows: prompts to stderr, JSON stays on stdout."""
+
+    def __init__(self, *, browser: bool) -> None:
+        self._browser = browser
+
+    def _read_line(self, prompt: str) -> str:
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+        if line == "":
+            raise EOFError("Login cancelled (end of input)")
+        return line.rstrip("\r\n")
+
+    def prompt_text(self, message: str, *, placeholder: str = "") -> str:
+        suffix = f" ({placeholder})" if placeholder else ""
+        return self._read_line(f"{message}{suffix}: ")
+
+    def prompt_manual_code(self, message: str, *, placeholder: str = "") -> str:
+        suffix = f" ({placeholder})" if placeholder else ""
+        return self._read_line(f"{message}{suffix}: ")
+
+    def prompt_select(self, message: str, options: tuple[tuple[str, str], ...]) -> str:
+        if not self._browser:
+            for preferred in ("device_code", "copy_code"):
+                for option_id, _label in options:
+                    if option_id == preferred:
+                        return option_id
+        sys.stderr.write(f"{message}\n")
+        for index, (_option_id, label) in enumerate(options, start=1):
+            sys.stderr.write(f"  {index}. {label}\n")
+        while True:
+            entered = self._read_line(f"Select 1-{len(options)}: ").strip()
+            if entered.isdigit() and 1 <= int(entered) <= len(options):
+                return options[int(entered) - 1][0]
+            sys.stderr.write(f"Enter a number from 1 to {len(options)}.\n")
+
+    def notify_auth_url(self, url: str, *, instructions: str | None = None) -> None:
+        sys.stderr.write(f"Open this URL to sign in:\n  {url}\n")
+        if instructions:
+            sys.stderr.write(f"{instructions}\n")
+        sys.stderr.flush()
+        if self._browser:
+            _open_browser(url)
+
+    def notify_device_code(self, *, user_code: str, verification_uri: str) -> None:
+        sys.stderr.write(f"Open {verification_uri} and enter code: {user_code}\n")
+        sys.stderr.write("Waiting for authentication...\n")
+        sys.stderr.flush()
+        if self._browser:
+            _open_browser(verification_uri)
+
+    def notify_progress(self, message: str) -> None:
+        sys.stderr.write(f"{message}\n")
+        sys.stderr.flush()
+
+
+def _open_browser(url: str) -> None:
+    import webbrowser
+
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
+def _auth_login(directory: Path, workspace: Path, provider: str, *, use_api_key: bool = False, browser: bool = True) -> int:
+    """Store one provider credential: account sign-in where offered, else an API key. Never prints the key."""
     from .auth_store import ApiKeyCredential
+    from .capabilities.providers.native.oauth_flows import get_flow
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
 
     canonical = _auth_provider_id(provider)
     ignored = _auth_explicit_config(workspace, canonical)
     if ignored is not None:
         raise ValueError(f"{ignored}; edit voidcode.toml instead of `voidcode auth login {canonical}`")
+    flow = None if use_api_key else get_flow(canonical)
+    store = _auth_store(directory)
+    if flow is not None:
+        import uuid
+
+        from .capabilities.providers.native.oauth_common import LoginOptions
+
+        device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"voidcode-auth:{directory.resolve()}"))
+        try:
+            credential = flow.login(_CliAuthInteraction(browser=browser), LoginOptions(device_id=device_id))
+        except (KeyboardInterrupt, EOFError) as exc:
+            raise ValueError("Login cancelled") from exc
+        store.put(canonical, credential)
+        print(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "provider": canonical,
+                    "method": "oauth",
+                    "credential_type": "oauth",
+                    "expires": credential.expires,
+                    "auth_path": str(store.path),
+                    "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
+                },
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+        return 0
     row = PROVIDER_TABLE_BY_ID.get(canonical)
     label = row.label if row is not None else canonical
     entered = getpass.getpass(f"Enter {label} API key for '{canonical}': ")
     key = entered.strip()
     if not key:
         raise ValueError("API key must not be empty")
-    store = _auth_store(directory)
     store.put(canonical, ApiKeyCredential(key=key))
     print(
         json.dumps(
@@ -404,13 +499,21 @@ def _auth_logout(directory: Path, provider: str) -> int:
 
 def _auth_check(workspace: Path, directory: Path, provider: str) -> int:
     """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
-    from .auth_store import AuthStoreError, credential_type
+    from .auth_store import AuthStoreError, OAuthCredential, credential_type
+    from .capabilities.providers.native.oauth_common import OAuthLoginError
+    from .capabilities.providers.native.oauth_flows import oauth_expired
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
     from .config import load_config
 
     canonical = _auth_provider_id(provider)
+    store = _auth_store(directory)
     try:
-        stored = _auth_store(directory).read(canonical)
+        stored = store.read(canonical)
+        if isinstance(stored, OAuthCredential) and oauth_expired(stored):
+            from .capabilities.providers.native.oauth_flows import refresh_credential
+
+            refreshed = refresh_credential(store, canonical)
+            stored = refreshed if refreshed is not None else stored
     except AuthStoreError as exc:
         print(
             json.dumps(
@@ -420,14 +523,25 @@ def _auth_check(workspace: Path, directory: Path, provider: str) -> int:
             )
         )
         return 2
-    if stored is not None:
+    except OAuthLoginError as exc:
         print(
             json.dumps(
-                {"status": "ready", "provider": canonical, "type": credential_type(stored), "source": "stored credential"},
+                {"status": "invalid", "provider": canonical, "type": "oauth", "source": "stored credential", "error": str(exc)},
                 ensure_ascii=False,
                 allow_nan=False,
             )
         )
+        return 2
+    if stored is not None:
+        payload: dict[str, object] = {
+            "status": "ready",
+            "provider": canonical,
+            "type": credential_type(stored),
+            "source": "stored credential",
+        }
+        if isinstance(stored, OAuthCredential):
+            payload["expires"] = stored.expires
+        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
         return 0
     entry = load_config(workspace, allow_missing=True).providers.get(canonical)
     if entry is not None and "api_key" in entry.model_fields_set and entry.api_key:

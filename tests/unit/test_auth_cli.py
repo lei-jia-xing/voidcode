@@ -61,6 +61,86 @@ def test_login_stores_key_without_printing_it_then_check_and_logout(
     assert missing["status"] == "not_ready"
 
 
+def test_oauth_login_stores_credential_without_printing_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from voidcode.capabilities.providers.native import oauth_flows
+    from voidcode.capabilities.providers.native.oauth_common import OAuthFlowDef
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    seen: dict[str, object] = {}
+
+    def fake_login(interaction: object, options: object) -> object:
+        from voidcode.auth_store import OAuthCredential
+
+        seen["interaction"] = type(interaction).__name__
+        seen["options"] = options
+        return OAuthCredential(access="acc-secret-token", refresh="ref-secret", expires=4102444800000)
+
+    fake_flow = OAuthFlowDef(provider_id="xai", name="xAI", login=fake_login, refresh=lambda c: c)  # type: ignore[arg-type]
+    monkeypatch.setattr(oauth_flows, "get_flow", lambda _provider_id: fake_flow)
+    monkeypatch.setattr("webbrowser.open", lambda _url: True)
+
+    assert main(_args(workspace, state, "auth", "login", "xai")) == 0
+    (result,) = _json_lines(capsys)
+    assert result["method"] == "oauth"
+    assert result["provider"] == "xai"
+    assert "acc-secret-token" not in json.dumps(result)
+    assert "ref-secret" not in json.dumps(result)
+    stored = AuthStore(auth_path(state)).read("xai")
+    assert stored is not None and stored.access == "acc-secret-token"
+    assert seen["interaction"] == "_CliAuthInteraction"
+
+
+def test_api_key_flag_bypasses_oauth_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from voidcode.capabilities.providers.native import oauth_flows
+    from voidcode.capabilities.providers.native.oauth_common import OAuthFlowDef
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+
+    def fail_login(_interaction: object, _options: object) -> object:
+        raise AssertionError("OAuth login must not run with --api-key")
+
+    monkeypatch.setattr(
+        oauth_flows,
+        "get_flow",
+        lambda _p: OAuthFlowDef(provider_id="xai", name="xAI", login=fail_login, refresh=lambda c: c),  # type: ignore[arg-type]
+    )
+    _prompt_key(monkeypatch, "sk-xai-key")
+    assert main(_args(workspace, state, "auth", "login", "xai", "--api-key")) == 0
+    (result,) = _json_lines(capsys)
+    assert result["method"] == "api_key"
+    assert AuthStore(auth_path(state)).read("xai") is not None
+
+
+def test_check_refreshes_expired_oauth_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import time as time_module
+
+    from voidcode.auth_store import OAuthCredential
+    from voidcode.capabilities.providers.native import oauth_xai
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    store = AuthStore(auth_path(state))
+    store.put("xai", OAuthCredential(access="acc-old", refresh="ref-old", expires=int(time_module.time() * 1000)))
+
+    def fake_form(url: str, fields: object, **_kwargs: object) -> tuple[int, dict[str, object]]:
+        return 200, {"access_token": "acc-new", "refresh_token": "ref-new", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth_xai, "http_form", fake_form)
+    assert main(_args(workspace, state, "auth", "check", "xai")) == 0
+    (result,) = _json_lines(capsys)
+    assert result["status"] == "ready"
+    assert result["type"] == "oauth"
+    stored = store.read("xai")
+    assert stored is not None and stored.access == "acc-new"
+
+
 def test_login_rejects_empty_key_without_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()

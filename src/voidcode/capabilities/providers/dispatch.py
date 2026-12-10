@@ -135,9 +135,12 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
 
             return GoogleGenAIProvider(config=entry)
         case "github-copilot" if entry is None or isinstance(entry, CopilotProviderConfig):
+            from .native.oauth_copilot import COPILOT_CHAT_HEADERS
             from .native.openai_native import OpenAIChatCompletionsProvider
 
-            return OpenAIChatCompletionsProvider(name=provider_name, config=copilot_provider_config(entry))
+            return OpenAIChatCompletionsProvider(
+                name=provider_name, config=copilot_provider_config(entry), extra_request_headers=dict(COPILOT_CHAT_HEADERS)
+            )
         case "endpoint" if entry is None or isinstance(entry, ProviderEndpointConfig):
             from .native.openai_native import OpenAIChatCompletionsProvider
 
