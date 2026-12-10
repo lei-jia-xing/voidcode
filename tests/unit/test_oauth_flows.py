@@ -104,21 +104,35 @@ def test_device_poller_times_out() -> None:
         )
 
 
-def test_callback_server_accepts_only_matching_state() -> None:
+def test_callback_server_accepts_only_matching_state_and_serves_html_pages() -> None:
     server = OAuthCallbackServer.start(provider_name="Test", host="127.0.0.1", port=0, path="/cb", state="good")
     try:
         with pytest.raises(urllib.error.HTTPError) as wrong:
             urllib.request.urlopen(f"{server.redirect_uri}?code=nope&state=bad", timeout=5)
         assert wrong.value.code == 400
+        error_page = wrong.value.read().decode("utf-8")
+        assert "text/html" in wrong.value.headers.get_content_type()
+        assert "Authentication failed" in error_page
+
+        favicon = urllib.request.urlopen(f"{server.redirect_uri.rsplit('/', 1)[0]}/favicon.ico", timeout=5)
+        assert favicon.status == 204
+
+        pages: list[tuple[int, str, str]] = []
 
         def complete() -> None:
-            urllib.request.urlopen(f"{server.redirect_uri}?code=abc&state=good", timeout=5).read()
+            with urllib.request.urlopen(f"{server.redirect_uri}?code=abc&state=good", timeout=5) as response:
+                pages.append((response.status, response.headers.get_content_type(), response.read().decode("utf-8")))
 
         thread = threading.Thread(target=complete)
         thread.start()
         result = server.wait(timeout=5)
         thread.join(timeout=5)
         assert result.code == "abc"
+        ((status, content_type, page),) = pages
+        assert status == 200
+        assert content_type == "text/html"
+        assert "Signed in to Test" in page
+        assert "You can close this window" in page
     finally:
         server.close()
 

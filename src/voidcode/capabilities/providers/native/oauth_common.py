@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import secrets
 import threading
@@ -206,6 +207,63 @@ class CallbackResult:
     params: Mapping[str, str]
 
 
+_LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">'
+    '<rect width="64" height="64" rx="14" fill="#1b1730"/>'
+    '<path d="M14 12 L32 52 L50 12 L40.5 12 L39.2 15 L32 35.4 L24.8 15 L23.5 12 Z" fill="#9d7cfe"/>'
+    "</svg>"
+)
+
+
+def _render_page(*, heading: str, message: str, details: str | None = None) -> str:
+    """The callback result page (pi-style dark layout, VoidCode mark)."""
+    details_html = f'<div class="details">{html.escape(details)}</div>' if details else ""
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{html.escape(heading)}</title>
+  <style>
+    :root {{ --text:#fafafa; --text-dim:#a1a1aa; --page-bg:#09090b; }}
+    * {{ box-sizing:border-box; }}
+    html {{ color-scheme:dark; }}
+    body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+      padding:24px; background:var(--page-bg); color:var(--text); text-align:center;
+      font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,
+        "Helvetica Neue",Arial,sans-serif; }}
+    main {{ width:100%; max-width:560px; display:flex; flex-direction:column;
+      align-items:center; justify-content:center; }}
+    .logo {{ width:72px; height:72px; display:block; margin-bottom:24px; }}
+    h1 {{ margin:0 0 10px; font-size:28px; line-height:1.15; font-weight:650; }}
+    p {{ margin:0; line-height:1.7; color:var(--text-dim); font-size:15px; }}
+    .details {{ margin-top:16px; font-size:13px; color:var(--text-dim);
+      white-space:pre-wrap; word-break:break-word;
+      font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="logo">{_LOGO_SVG}</div>
+    <h1>{html.escape(heading)}</h1>
+    <p>{html.escape(message)}</p>
+    {details_html}
+  </main>
+</body>
+</html>"""
+
+
+def oauth_success_html(provider_name: str) -> str:
+    return _render_page(
+        heading=f"Signed in to {provider_name}",
+        message="Authentication successful. You can close this window and return to VoidCode.",
+    )
+
+
+def oauth_error_html(message: str, details: str | None = None) -> str:
+    return _render_page(heading="Authentication failed", message=message, details=details)
+
+
 def _callback_handler_class(owner: OAuthCallbackServer) -> type[BaseHTTPRequestHandler]:
     """A handler class closing over its server (http.server has no user-data slot)."""
 
@@ -215,33 +273,38 @@ def _callback_handler_class(owner: OAuthCallbackServer) -> type[BaseHTTPRequestH
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/favicon.ico":
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if parsed.path != owner.path:
-                self._respond(404, "Callback route not found.")
+                self._respond_html(404, oauth_error_html("Callback route not found."))
                 return
             params = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items() if values}
             if owner.state is not None and params.get("state") != owner.state:
-                self._respond(400, "OAuth state mismatch.")
+                self._respond_html(400, oauth_error_html("OAuth state mismatch."))
                 return
             error = params.get("error")
             if error:
                 description = params.get("error_description") or error
                 owner._fail(OAuthLoginError(f"{owner.provider_name} authorization failed: {description}"))
-                self._respond(400, f"{owner.provider_name} authorization failed: {description}")
+                self._respond_html(400, oauth_error_html(f"{owner.provider_name} authorization failed.", details=description))
                 return
             code = params.get("code")
             if not code:
-                self._respond(400, "Missing authorization code.")
+                self._respond_html(400, oauth_error_html("Missing authorization code."))
                 return
             if not owner._claim():
-                self._respond(409, "This sign-in has already been handled.")
+                self._respond_html(409, oauth_error_html("This sign-in has already been handled."))
                 return
             owner._complete(CallbackResult(code=code, state=params.get("state"), params=params))
-            self._respond(200, f"Signed in to {owner.provider_name}. You may now close this page.")
+            self._respond_html(200, oauth_success_html(owner.provider_name))
 
-        def _respond(self, status: int, text: str) -> None:
-            body = text.encode("utf-8")
+        def _respond_html(self, status: int, page: str) -> None:
+            body = page.encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
