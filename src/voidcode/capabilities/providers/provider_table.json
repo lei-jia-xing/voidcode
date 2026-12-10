@@ -495,6 +495,315 @@
         "zenmux"
       ],
       "notes": "W6 addition; shipped-table probe record: unauthenticated `GET https://zenmux.ai/api/v1/models` -> 200 (JSON listing `data[203]`). Re-run it before enabling anything that assumes this host. This build only verified the chat-completions listing, so dispatch stays on the row's own wire and the catalog's `api` is recorded upstream truth we do not serve yet (same shape as github-copilot) until an aggregator route or a Zen-style adapter is verified."
+    },
+    {
+      "id": "aimlapi",
+      "label": "AI/ML API",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.aimlapi.com/v1",
+      "env_vars": [
+        "AIMLAPI_API_KEY"
+      ],
+      "models_dev_keys": [
+        "aimlapi"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.aimlapi.com/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key aimlapi (149 models)."
+    },
+    {
+      "id": "alibaba-coding-plan",
+      "label": "Alibaba Coding Plan",
+      "wire": "openai-completions",
+      "default_base_url": "https://coding-intl.dashscope.aliyuncs.com/v1",
+      "env_vars": [
+        "ALIBABA_CODING_PLAN_API_KEY"
+      ],
+      "models_dev_keys": [
+        "alibaba-coding-plan"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://coding-intl.dashscope.aliyuncs.com/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key alibaba-coding-plan (6 models)."
+    },
+    {
+      "id": "cerebras",
+      "label": "Cerebras",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.cerebras.ai/v1",
+      "env_vars": [
+        "CEREBRAS_API_KEY"
+      ],
+      "models_dev_keys": [
+        "cerebras"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.cerebras.ai/v1/models` -> 403 (JSON `Not authenticated`). Re-run it before enabling anything that assumes this host. Upstream models.dev key cerebras (2 models)."
+    },
+    {
+      "id": "chutes",
+      "label": "Chutes",
+      "wire": "openai-completions",
+      "default_base_url": "https://llm.chutes.ai/v1",
+      "env_vars": [
+        "CHUTES_API_KEY"
+      ],
+      "models_dev_keys": [
+        "chutes"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://llm.chutes.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key chutes (27 models)."
+    },
+    {
+      "id": "commandcode",
+      "label": "CommandCode",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.commandcode.ai/provider/v1",
+      "env_vars": [
+        "COMMAND_CODE_API_KEY",
+        "COMMANDCODE_API_KEY",
+        "CMD_API_KEY"
+      ],
+      "models_dev_keys": [
+        "commandcode"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.commandcode.ai/provider/v1/models` -> 403 (Cloudflare challenge HTML). Re-run it before enabling anything that assumes this host. Upstream models.dev key commandcode (90 models)."
+    },
+    {
+      "id": "coralbricks",
+      "label": "CoralBricks",
+      "wire": "openai-completions",
+      "default_base_url": "https://inference.coralbricks.ai/v1",
+      "env_vars": [
+        "CORAL_API_KEY",
+        "CORALBRICKS_API_KEY"
+      ],
+      "models_dev_keys": [
+        "coralbricks"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://inference.coralbricks.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key coralbricks (4 models)."
+    },
+    {
+      "id": "deepinfra",
+      "label": "Deep Infra",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.deepinfra.com/v1/openai",
+      "env_vars": [
+        "DEEPINFRA_API_KEY"
+      ],
+      "models_dev_keys": [
+        "deepinfra"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.deepinfra.com/v1/openai/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key deepinfra (81 models)."
+    },
+    {
+      "id": "inception",
+      "label": "Inception",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.inceptionlabs.ai/v1",
+      "env_vars": [
+        "INCEPTION_API_KEY"
+      ],
+      "models_dev_keys": [
+        "inception"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.inceptionlabs.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key inception (4 models)."
+    },
+    {
+      "id": "liquid",
+      "label": "Architect Inference",
+      "wire": "openai-completions",
+      "default_base_url": "https://router.inference.ai.exchange/v1",
+      "env_vars": [
+        "LIQUID_API_KEY"
+      ],
+      "models_dev_keys": [
+        "liquid"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://router.inference.ai.exchange/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key liquid (8 models)."
+    },
+    {
+      "id": "meta",
+      "label": "Meta",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.meta.ai/v1",
+      "env_vars": [
+        "MODEL_API_KEY",
+        "META_API_KEY",
+        "META_MODEL_API_KEY"
+      ],
+      "models_dev_keys": [
+        "meta"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.meta.ai/v1/models` -> 401 (JSON `invalid_api_key`). Re-run it before enabling anything that assumes this host. Upstream models.dev key meta (8 models)."
+    },
+    {
+      "id": "modal",
+      "label": "Modal",
+      "wire": "openai-completions",
+      "default_base_url": "https://inference.us-west.modal.direct/v1",
+      "env_vars": [
+        "MODAL_PROXY_TOKEN"
+      ],
+      "models_dev_keys": [
+        "modal"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://inference.us-west.modal.direct/v1/models` -> 401 (JSON `invalid proxy auth credentials`; dedicated endpoints override base_url). Re-run it before enabling anything that assumes this host. Upstream models.dev key modal (10 models)."
+    },
+    {
+      "id": "modular",
+      "label": "Modular",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.modular.com/v1",
+      "env_vars": [
+        "MODULAR_API_KEY"
+      ],
+      "models_dev_keys": [
+        "modular"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.modular.com/v1/models` -> 401 (Client authentication failed). Re-run it before enabling anything that assumes this host. Upstream models.dev key modular (8 models)."
+    },
+    {
+      "id": "ollama-cloud",
+      "label": "Ollama Cloud",
+      "wire": "openai-completions",
+      "default_base_url": "https://ollama.com/v1",
+      "env_vars": [
+        "OLLAMA_CLOUD_API_KEY",
+        "OLLAMA_API_KEY"
+      ],
+      "models_dev_keys": [
+        "ollama-cloud"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://ollama.com/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key ollama-cloud (30 models)."
+    },
+    {
+      "id": "refuseless",
+      "label": "Refuseless",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.refuseless.com/v1",
+      "env_vars": [
+        "REFUSELESS_API_KEY"
+      ],
+      "models_dev_keys": [
+        "refuseless"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.refuseless.com/v1/models` -> 403 (HTML challenge page). Re-run it before enabling anything that assumes this host. Upstream models.dev key refuseless (5 models)."
+    },
+    {
+      "id": "sakana",
+      "label": "Sakana AI",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.sakana.ai/v1",
+      "env_vars": [
+        "SAKANA_API_KEY",
+        "FUGU_API_KEY"
+      ],
+      "models_dev_keys": [
+        "sakana"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.sakana.ai/v1/models` -> 401 (JSON `Missing API key`). Re-run it before enabling anything that assumes this host. Upstream models.dev key sakana (4 models)."
+    },
+    {
+      "id": "sambanova",
+      "label": "SambaNova",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.sambanova.ai/v1",
+      "env_vars": [
+        "SAMBANOVA_API_KEY"
+      ],
+      "models_dev_keys": [
+        "sambanova"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.sambanova.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key sambanova (4 models)."
+    },
+    {
+      "id": "scaleway",
+      "label": "Scaleway",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.scaleway.ai/v1",
+      "env_vars": [
+        "SCW_SECRET_KEY",
+        "SCW_API_KEY",
+        "SCALEWAY_API_KEY"
+      ],
+      "models_dev_keys": [
+        "scaleway"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.scaleway.ai/v1/models` -> 401 (JSON missing Authorization header). Re-run it before enabling anything that assumes this host. Upstream models.dev key scaleway (17 models)."
+    },
+    {
+      "id": "siliconflow",
+      "label": "SiliconFlow",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.siliconflow.com/v1",
+      "env_vars": [
+        "SILICONFLOW_API_KEY"
+      ],
+      "models_dev_keys": [
+        "siliconflow"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.siliconflow.com/v1/models` -> 401 (JSON token invalid (code 30014)). Re-run it before enabling anything that assumes this host. Upstream models.dev key siliconflow (57 models)."
+    },
+    {
+      "id": "siliconflow-cn",
+      "label": "SiliconFlow (China)",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.siliconflow.cn/v1",
+      "env_vars": [
+        "SILICONFLOW_CN_API_KEY"
+      ],
+      "models_dev_keys": [
+        "siliconflow-cn"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.siliconflow.cn/v1/models` -> 401 (JSON token invalid (code 30014)). Re-run it before enabling anything that assumes this host. Upstream models.dev key siliconflow-cn (39 models)."
+    },
+    {
+      "id": "stepfun",
+      "label": "StepFun (China)",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.stepfun.com/v1",
+      "env_vars": [
+        "STEPFUN_API_KEY"
+      ],
+      "models_dev_keys": [
+        "stepfun"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.stepfun.com/v1/models` -> 401 (JSON `Incorrect API key provided`). Re-run it before enabling anything that assumes this host. Upstream models.dev key stepfun (10 models)."
+    },
+    {
+      "id": "synthetic",
+      "label": "Synthetic",
+      "wire": "openai-completions",
+      "default_base_url": "https://api.synthetic.new/openai/v1",
+      "env_vars": [
+        "SYNTHETIC_API_KEY"
+      ],
+      "models_dev_keys": [
+        "synthetic"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://api.synthetic.new/openai/v1/models` -> 200 (JSON listing). Re-run it before enabling anything that assumes this host. Upstream models.dev key synthetic (7 models)."
+    },
+    {
+      "id": "verda",
+      "label": "Verda",
+      "wire": "openai-completions",
+      "default_base_url": "https://inference.verda.com/v1",
+      "env_vars": [
+        "VERDA_INFERENCE_API_KEY"
+      ],
+      "models_dev_keys": [
+        "verda"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://inference.verda.com/v1/models` -> 401 (JSON `invalid_api_key`). Re-run it before enabling anything that assumes this host. Upstream models.dev key verda (3 models)."
+    },
+    {
+      "id": "vercel-ai-gateway",
+      "label": "Vercel AI Gateway",
+      "wire": "openai-completions",
+      "default_base_url": "https://ai-gateway.vercel.sh/v1",
+      "env_vars": [
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_AI_GATEWAY_API_KEY"
+      ],
+      "models_dev_keys": [
+        "vercel"
+      ],
+      "notes": "OMP addition; shipped-table probe record: unauthenticated `GET https://ai-gateway.vercel.sh/v1/models` -> 200 (JSON listing at /v1/models (root /models is 404); pi declares the root base and adds /v1 itself). Re-run it before enabling anything that assumes this host. Upstream models.dev key vercel (425 models)."
     }
   ]
 }

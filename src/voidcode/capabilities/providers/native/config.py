@@ -138,6 +138,29 @@ class ProviderConfigsPayload(_ProviderPayloadModel):
     xiaomi_token_plan_cn: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="xiaomi-token-plan-cn")
     xiaomi_token_plan_sgp: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="xiaomi-token-plan-sgp")
     zenmux: _OpenAICompatibleProviderConfigPayload | None = None
+    aimlapi: _OpenAICompatibleProviderConfigPayload | None = None
+    alibaba_coding_plan: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="alibaba-coding-plan")
+    cerebras: _OpenAICompatibleProviderConfigPayload | None = None
+    chutes: _OpenAICompatibleProviderConfigPayload | None = None
+    commandcode: _OpenAICompatibleProviderConfigPayload | None = None
+    coralbricks: _OpenAICompatibleProviderConfigPayload | None = None
+    deepinfra: _OpenAICompatibleProviderConfigPayload | None = None
+    inception: _OpenAICompatibleProviderConfigPayload | None = None
+    liquid: _OpenAICompatibleProviderConfigPayload | None = None
+    meta: _OpenAICompatibleProviderConfigPayload | None = None
+    modal: _OpenAICompatibleProviderConfigPayload | None = None
+    modular: _OpenAICompatibleProviderConfigPayload | None = None
+    ollama_cloud: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="ollama-cloud")
+    refuseless: _OpenAICompatibleProviderConfigPayload | None = None
+    sakana: _OpenAICompatibleProviderConfigPayload | None = None
+    sambanova: _OpenAICompatibleProviderConfigPayload | None = None
+    scaleway: _OpenAICompatibleProviderConfigPayload | None = None
+    siliconflow: _OpenAICompatibleProviderConfigPayload | None = None
+    siliconflow_cn: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="siliconflow-cn")
+    stepfun: _OpenAICompatibleProviderConfigPayload | None = None
+    synthetic: _OpenAICompatibleProviderConfigPayload | None = None
+    verda: _OpenAICompatibleProviderConfigPayload | None = None
+    vercel_ai_gateway: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="vercel-ai-gateway")
     custom: dict[str, _ProviderEndpointConfigPayload] = Field(default_factory=dict)
 
 
@@ -455,6 +478,29 @@ class ProviderConfigs:
     xiaomi_token_plan_cn: OpenAICompatibleProviderConfig | None = None
     xiaomi_token_plan_sgp: OpenAICompatibleProviderConfig | None = None
     zenmux: OpenAICompatibleProviderConfig | None = None
+    aimlapi: OpenAICompatibleProviderConfig | None = None
+    alibaba_coding_plan: OpenAICompatibleProviderConfig | None = None
+    cerebras: OpenAICompatibleProviderConfig | None = None
+    chutes: OpenAICompatibleProviderConfig | None = None
+    commandcode: OpenAICompatibleProviderConfig | None = None
+    coralbricks: OpenAICompatibleProviderConfig | None = None
+    deepinfra: OpenAICompatibleProviderConfig | None = None
+    inception: OpenAICompatibleProviderConfig | None = None
+    liquid: OpenAICompatibleProviderConfig | None = None
+    meta: OpenAICompatibleProviderConfig | None = None
+    modal: OpenAICompatibleProviderConfig | None = None
+    modular: OpenAICompatibleProviderConfig | None = None
+    ollama_cloud: OpenAICompatibleProviderConfig | None = None
+    refuseless: OpenAICompatibleProviderConfig | None = None
+    sakana: OpenAICompatibleProviderConfig | None = None
+    sambanova: OpenAICompatibleProviderConfig | None = None
+    scaleway: OpenAICompatibleProviderConfig | None = None
+    siliconflow: OpenAICompatibleProviderConfig | None = None
+    siliconflow_cn: OpenAICompatibleProviderConfig | None = None
+    stepfun: OpenAICompatibleProviderConfig | None = None
+    synthetic: OpenAICompatibleProviderConfig | None = None
+    verda: OpenAICompatibleProviderConfig | None = None
+    vercel_ai_gateway: OpenAICompatibleProviderConfig | None = None
     custom: dict[str, ProviderEndpointConfig] = field(default_factory=dict)
 
     def entry(self, provider_name: str) -> ProviderConfigEntry | None:
