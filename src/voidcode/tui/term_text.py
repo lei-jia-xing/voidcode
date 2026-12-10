@@ -314,7 +314,7 @@ def wrap_plain(text: str, width: int) -> list[str]:
 
 
 def format_number(value: int | float) -> str:
-    """``999 / 1.5K / 25K / 1.5M`` (``packages/utils/src/format.ts:34-48``)."""
+    """``999 / 1.5K / 25K / 1.5M`` (``packages/utils/src/format.ts``)."""
     number = float(value)
     if number < 1_000:
         return str(int(number))

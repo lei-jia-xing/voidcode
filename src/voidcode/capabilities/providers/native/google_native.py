@@ -51,10 +51,10 @@ from .trace import write_provider_trace
 # (disabled) and ``-1`` (automatic) and states that every other value and
 # allowed range is model dependent, while ``thinking_level`` is the Gemini 3
 # enum ``MINIMAL``/``LOW``/``MEDIUM``/``HIGH``. Which of the two a model reads is
-# a data row (``thinking_rules.json``: ``google-level`` vs ``budget``), and the
+# a thinking-rules row (``google-level`` vs ``budget``), and the
 # budgets come from that row.
 _GOOGLE_THINKING_LEVELS: dict[ProviderEffortLevel, types.ThinkingLevel] = {
-    # ``mapEffortToGoogleThinkingLevel`` (``model-thinking.ts:85-110``), values
+    # ``mapEffortToGoogleThinkingLevel`` (``model-thinking.ts``), values
     # identical to OMP's mapper including the ``xhigh``/``max`` -> HIGH clamp.
     "minimal": types.ThinkingLevel.MINIMAL,
     "low": types.ThinkingLevel.LOW,

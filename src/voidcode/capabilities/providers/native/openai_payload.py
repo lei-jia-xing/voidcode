@@ -210,7 +210,7 @@ def build_payload(
     elif rule.sends_output_cap_by_default:
         # OMP sends no output cap unless the caller asks for one; the kimi
         # family is the one exception, and it sends the model's own maximum
-        # (``resolveOpenAIOutputTokenParam``, openai-shared.ts:630-647).
+        # (``resolveOpenAIOutputTokenParam``, openai-shared.ts).
         payload[rule.max_tokens_field_or_default()] = output_cap(metadata)
     if request.reasoning_effort is not None and (metadata is None or metadata.supports_reasoning is not False):
         effort = normalize_reasoning_effort(request.reasoning_effort)

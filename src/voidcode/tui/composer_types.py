@@ -10,9 +10,9 @@ __all__ = ["SHELL_ESCAPE_PREFIX", "ComposerAction", "ComposerOutcome"]
 
 #: The reserved human shell escape; the client strips exactly one prefix before dispatch.
 SHELL_ESCAPE_PREFIX: Final[str] = "!"
-#: omp ``DOUBLE_INTERRUPT_MS`` (``prompt/composer.ts:22``).
+#: omp ``DOUBLE_INTERRUPT_MS`` (``prompt/composer.ts``).
 DOUBLE_INTERRUPT_SECONDS = 0.5
-#: omp session history depth (``editor.ts:915-919``).
+#: omp session history depth (``editor.ts``).
 HISTORY_DEPTH = 100
 
 

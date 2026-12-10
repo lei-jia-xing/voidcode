@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from .term import cell_len, escape_terminal_controls, grapheme_spans
 
-# Word-navigation kinds (omp ``getWordNavKind``, ``utils.ts:543``).
+# Word-navigation kinds (omp ``getWordNavKind``, ``utils.ts``).
 _WS = "whitespace"
 _WORD = "word"
 _DELIM = "delimiter"

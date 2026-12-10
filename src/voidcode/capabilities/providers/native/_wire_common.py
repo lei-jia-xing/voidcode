@@ -143,12 +143,12 @@ def resolve_extra_request_headers(declared: Mapping[str, str], session_id: str |
     return resolved
 
 
-#: OMP arms both stream watchdogs at 300s (``utils/idle-iterator.ts:4-7``). The
+#: OMP arms both stream watchdogs at 300s (``utils/idle-iterator.ts``). The
 #: idle one is voidcode's existing per-chunk timeout (configurable per provider);
 #: the first-event budget is floored at it, because a first token may legitimately
 #: take longer than the gap between chunks -- a provider configured with a longer
 #: per-chunk timeout gets the same longer first-token allowance
-#: (``utils/idle-iterator.ts:56-62,79-91``).
+#: (``utils/idle-iterator.ts``).
 DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS = 300.0
 #: Fallback per-request timeout when the provider configuration sets none.
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -181,13 +181,13 @@ def iter_stream_with_timeout(
     every 50ms when an abort callback is supplied.
     ``first_event_timeout_seconds`` bounds the wait for the *first* chunk
     separately from the idle timeout between chunks (OMP arms both at 300s,
-    ``utils/idle-iterator.ts:4-7``); it defaults to ``timeout_seconds`` and is
-    never allowed to undershoot it (``utils/idle-iterator.ts:90``), so a slower
+    ``utils/idle-iterator.ts``); it defaults to ``timeout_seconds`` and is
+    never allowed to undershoot it (``utils/idle-iterator.ts``), so a slower
     first token is never cut off by a shorter inter-chunk gap.
 
     ``aborted`` reports caller intent. When a wait expires while the caller has
     already aborted, the failure is ``cancelled`` rather than a provider timeout:
-    caller intent dominates (OMP's abort source tracker, ``utils/abort.ts:22-49``).
+    caller intent dominates (OMP's abort source tracker, ``utils/abort.ts``).
     """
     if timeout_seconds <= 0:
         raise ProviderExecutionError(
@@ -199,7 +199,7 @@ def iter_stream_with_timeout(
         )
     # The first-event budget never undershoots the idle timeout
     # (``getOpenAIStreamFirstEventTimeoutMs`` returns ``max(base, idleTimeoutMs)``,
-    # ``utils/idle-iterator.ts:90``): with both defaults at 300s the two coincide,
+    # ``utils/idle-iterator.ts``): with both defaults at 300s the two coincide,
     # and a longer per-chunk timeout widens the first-token allowance with it.
     first_event_budget = max(first_event_timeout_seconds or 0.0, timeout_seconds)
     queue: Queue[tuple[_StreamPumpKind, object]] = Queue(maxsize=1)

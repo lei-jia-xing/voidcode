@@ -81,12 +81,15 @@ def test_long_context_prices_respect_threshold_and_unknown_counts() -> None:
     assert cost(100, None) is None
 
 
-def test_malformed_budget_tables_are_not_discarded(monkeypatch) -> None:
+def test_thinking_budget_tables_are_positive_literals() -> None:
     from voidcode.capabilities.providers.native import thinking_rules
 
-    monkeypatch.setattr(thinking_rules, "load_json", lambda _: {"rows": [], "budget_tables": []})
-    with pytest.raises(ValueError, match="budget_tables must be an object"):
-        thinking_rules._load()
+    for provider in ("anthropic", "google", "minimax-cn", "kimi-code"):
+        rule = thinking_rules.thinking_rule_for(provider, "some-model")
+        assert rule.budgets
+        assert all(isinstance(budget, int) and budget > 0 for budget in rule.budgets.values())
+    assert thinking_rules.THINKING_RULES["anthropic"].budget_for("high") == 16384
+    assert thinking_rules.THINKING_RULES["google"].budget_for("xhigh") == 24575
 
 
 def test_packaged_catalog_preserves_declared_capabilities() -> None:

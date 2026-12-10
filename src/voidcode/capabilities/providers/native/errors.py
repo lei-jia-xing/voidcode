@@ -308,7 +308,7 @@ def _extract_status_code(payload: dict[str, Any]) -> int | None:
 
 
 #: The header names OMP reads for a retry hint; the longest parsed value wins
-#: (``packages/ai/src/utils/retry-after.ts:31-43``).
+#: (``packages/ai/src/utils/retry-after.ts``).
 _RETRY_AFTER_HEADERS = frozenset({"retry-after-ms", "retry-after", "x-ratelimit-reset-ms", "x-ratelimit-reset"})
 _RESET_HEADERS = frozenset({"x-ratelimit-reset-ms", "x-ratelimit-reset"})
 _MS_PER_SECOND = 1000.0
@@ -338,7 +338,7 @@ def _retry_after_from_value(raw: object) -> float | None:
 
 def _reset_header_seconds(raw: object, *, milliseconds: bool) -> float | None:
     """An ``x-ratelimit-reset*`` counter, read the way OMP reads it
-    (``utils/retry-after.ts:104-125``): a delta unless the number is large enough to
+    (``utils/retry-after.ts``): a delta unless the number is large enough to
     be an absolute epoch (milliseconds first, then seconds). A counter that has
     already elapsed is not a hint; only ``retry-after``'s own zero is a retry-now
     signal.
@@ -370,7 +370,7 @@ def _retry_after_from_header(header: str, raw: object) -> float | None:
         return None
     if header == "retry-after-ms":
         # The millisecond header is a plain positive delta: OMP's
-        # ``parseRetryAfterMsHeader`` drops anything <= 0 (``utils/retry-after.ts:79-85``).
+        # ``parseRetryAfterMsHeader`` drops anything <= 0 (``utils/retry-after.ts``).
         return value / _MS_PER_SECOND if value > 0 else None
     return value
 

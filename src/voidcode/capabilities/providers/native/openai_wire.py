@@ -63,7 +63,7 @@ def output_cap(metadata: ProviderModelMetadata | None) -> int:
 def requires_reasoning_content_with_tool_calls(*, provider_name: str | None, model_name: str) -> bool:
     """Whether this model's tool-call replay must carry its reasoning content.
 
-    The answer is data (``thinking_rules.json``:
+    The answer is data (the thinking rules'
     ``requires_reasoning_content_for_tool_calls``), never a provider name or a
     model prefix.
     """
