@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
@@ -18,7 +18,7 @@ from voidcode.plugins.mcp.mcp_manager import build_mcp_manager
 
 
 @contextmanager
-def _auth_http_mcp_server(*, expected_bearer: str, expected_custom: str) -> Iterator[tuple[str, list[dict[str, str]]]]:
+def _auth_http_mcp_server(*, expected_bearer: str, expected_custom: str) -> Generator[tuple[str, list[dict[str, str]]]]:
     mcp = MCPServer("auth-audit")
 
     @mcp.tool()

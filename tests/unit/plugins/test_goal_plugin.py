@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.activation import plan_state_copies, validate_state_payload
-from voidcode.core.storage.store import PluginStateRow
+from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
 from voidcode.plugins.goal import create_plugin, goal_plugin
 from voidcode.plugins.goal.goal_plugin import (
     SCHEMA_VERSION,
@@ -36,13 +36,24 @@ from voidcode.plugins.goal.goal_plugin import (
     render_context_prompt,
     spill_objective_if_needed,
 )
-from voidcode.sdk.commands import CommandInvocation, ConfirmationRequest, SlashEntry
-from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, UsageFact
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, SlashEntry
+from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, StopCause, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderTokenUsage
 from voidcode.sdk.services import BudgetExhaustion, SessionUsageReport
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
 from voidcode.sdk.views import MarkdownViewData
+
+
+def _data(result: CommandResult) -> Mapping[str, object]:
+    """The command result's payload; an ok result without one is a test failure."""
+    assert result.data is not None, result
+    return result.data
+
+
+def _presentation(result: CommandResult) -> CommandPresentation:
+    assert result.presentation is not None, result
+    return result.presentation
 
 
 def _loaded(payload: dict[str, object] | None) -> GoalState | None:
@@ -76,13 +87,13 @@ def test_models_state_transitions() -> None:
 
     # Invalid status raises ValueError
     with pytest.raises(ValueError, match="Invalid goal status"):
-        GoalState(goal_id="g1", status="unknown", objective="Task", created_at=now, updated_at=now)
+        GoalState(goal_id="g1", status="unknown", objective="Task", created_at=now, updated_at=now)  # ty: ignore[invalid-argument-type]
 
     # Invalid budget types raise ValueError
     with pytest.raises(ValueError, match="positive integer"):
         GoalState(goal_id="g1", status="active", objective="Task", token_budget=-10, created_at=now, updated_at=now)
     with pytest.raises(ValueError, match="positive integer"):
-        GoalState(goal_id="g1", status="active", objective="Task", token_budget=True, created_at=now, updated_at=now)  # type: ignore
+        GoalState(goal_id="g1", status="active", objective="Task", token_budget=True, created_at=now, updated_at=now)
 
     # Empty objective raises ValueError
     with pytest.raises(ValueError, match="non-empty string"):
@@ -235,6 +246,7 @@ def test_get_goal_tool(tmp_path: Path) -> None:
     # No goal yet: the tool still succeeds with an explicit absence.
     res = tool.invoke(ToolCall(tool_name="get_goal"), context=ctx, services=services)
     assert isinstance(res, ToolSuccess)
+    assert res.body is not None
     assert res.body.as_payload()["goal"] is None
 
     # Remaining budget is derived truthfully from budget minus charged usage.
@@ -243,6 +255,7 @@ def test_get_goal_tool(tmp_path: Path) -> None:
 
     res2 = tool.invoke(ToolCall(tool_name="get_goal"), context=ctx, services=services)
     assert isinstance(res2, ToolSuccess)
+    assert res2.body is not None
     body_goal = res2.body.as_payload()["goal"]
     assert body_goal["status"] == "active"
     assert body_goal["tokens_used"] == 300
@@ -254,6 +267,7 @@ def test_get_goal_tool(tmp_path: Path) -> None:
     services.replace_state(unknown.to_dict(), expected_version=ver)
     res3 = tool.invoke(ToolCall(tool_name="get_goal"), context=ctx, services=services)
     assert isinstance(res3, ToolSuccess)
+    assert res3.body is not None
     assert res3.body.as_payload()["goal"]["tokens_used"] is None
 
 
@@ -269,7 +283,7 @@ def test_create_goal_tool(tmp_path: Path) -> None:
 
     res = tool.invoke(ToolCall(tool_name="create_goal", arguments={"objective": "New"}), context=ctx, services=services)
     assert isinstance(res, ToolFailure)
-    assert "unfinished goal" in res.error
+    assert "unfinished goal" in (res.error or "")
 
     # Allows when existing is complete
     complete_state = GoalState(goal_id="g1", status="complete", objective="Done", created_at=now, updated_at=now)
@@ -306,10 +320,12 @@ def test_create_goal_tool_preserves_unicode_objective_without_workspace_mutation
     state, _ = services.get_state("session")
     assert state is not None
     if repetitions > 120:
-        assert state["objective_file_ref"].startswith("artifact://")
+        objective_ref = state["objective_file_ref"]
+        assert isinstance(objective_ref, str)
+        assert objective_ref.startswith("artifact://")
     loaded = GoalLoadObjectiveCommand().invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert loaded.status == "ok", loaded.error
-    assert loaded.data["objective"] == objective
+    assert _data(loaded)["objective"] == objective
     assert list(tmp_path.iterdir()) == []
 
 
@@ -352,29 +368,32 @@ def test_update_goal_tool_3_turn_blocked_discipline(tmp_path: Path) -> None:
     ctx1 = _make_context(tmp_path, logical_turn="turn-1")
     res1 = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx1, services=services)
     assert isinstance(res1, ToolFailure)
-    assert "currently 1" in res1.error
+    assert "currently 1" in (res1.error or "")
     st1, _ = services.get_state("session")
+    assert st1 is not None
     assert st1["blocked_turns_count"] == 1
     assert st1["status"] == "active"  # Staged audit proposal committed, not blocked yet
 
     # Repeated native call in same logical turn (turn-1) -> does NOT increment!
     res1_repeat = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx1, services=services)
     assert isinstance(res1_repeat, ToolFailure)
-    assert "currently 1" in res1_repeat.error
+    assert "currently 1" in (res1_repeat.error or "")
     st1_repeat, _ = services.get_state("session")
+    assert st1_repeat is not None
     assert st1_repeat["blocked_turns_count"] == 1
 
     # Attempt 2: logical turn 2 -> increments to 2
     ctx2 = _make_context(tmp_path, logical_turn="turn-2")
     res2 = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx2, services=services)
     assert isinstance(res2, ToolFailure)
-    assert "currently 2" in res2.error
+    assert "currently 2" in (res2.error or "")
 
     # Attempt 3: logical turn 3 -> genuine 3 distinct turns verified! Transitions to blocked.
     ctx3 = _make_context(tmp_path, logical_turn="turn-3")
     res3 = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx3, services=services)
     assert isinstance(res3, ToolSuccess)
     st3, _ = services.get_state("session")
+    assert st3 is not None
     assert st3["status"] == "blocked"
     assert services.budget is None
 
@@ -401,6 +420,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     res_set = set_cmd.invoke(inv_set, services)
     assert res_set.status == "ok"
     st, ver = services.get_state("session")
+    assert st is not None
     assert st["status"] == "active"
     assert services.budget is not None
     assert services.budget.since_sequence == 5
@@ -411,9 +431,12 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert res_conf.status == "pending_confirmation"
     assert res_conf.confirmation is not None
     assert isinstance(res_conf.confirmation, ConfirmationRequest)
-    assert "Replace it" in res_conf.confirmation.ui_data["message"]
+    confirmation_message = res_conf.confirmation.ui_data["message"]
+    assert isinstance(confirmation_message, str)
+    assert "Replace it" in confirmation_message
     # Verify state was NOT modified yet!
     st_unchanged, _ = services.get_state("session")
+    assert st_unchanged is not None
     assert st_unchanged["objective"] == "Test Goal"
 
     # Authorized user confirmation path (actor == 'user') executes replacement!
@@ -421,6 +444,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     res_replace_ok = set_cmd.invoke(inv_replace_user, services)
     assert res_replace_ok.status == "ok"
     st_replaced, ver = services.get_state("session")
+    assert st_replaced is not None
     assert st_replaced["objective"] == "Replace Goal"
 
     # 3. goal.edit
@@ -429,6 +453,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     res_edit = edit_cmd.invoke(inv_edit, services)
     assert res_edit.status == "ok"
     st_edited, ver = services.get_state("session")
+    assert st_edited is not None
     assert st_edited["objective"] == "Edited Objective"
 
     # 4. goal.pause
@@ -436,6 +461,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     res_pause = pause_cmd.invoke(CommandInvocation(context=ctx_client, name="goal.pause"), services)
     assert res_pause.status == "ok"
     st_paused, ver = services.get_state("session")
+    assert st_paused is not None
     assert st_paused["status"] == "paused"
     assert services.budget is None
 
@@ -444,6 +470,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     res_resume = resume_cmd.invoke(CommandInvocation(context=ctx_client, name="goal.resume"), services)
     assert res_resume.status == "ok"
     st_resumed, ver = services.get_state("session")
+    assert st_resumed is not None
     assert st_resumed["status"] == "active"
 
     # 6. goal.clear: explicit clear with NO extra confirmation prompt!
@@ -464,7 +491,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     pause_cmd = GoalPauseCommand()
     res = pause_cmd.invoke(CommandInvocation(context=ctx, name="goal.pause"), services)
     assert res.status == "error"
-    assert "No goal exists" in res.error
+    assert "No goal exists" in (res.error or "")
 
     # Complete goal
     complete_goal = GoalState(goal_id="g1", status="complete", objective="Done task", created_at=now, updated_at=now)
@@ -474,12 +501,12 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     resume_cmd = GoalResumeCommand()
     res_res = resume_cmd.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert res_res.status == "error"
-    assert "Cannot resume" in res_res.error
+    assert "Cannot resume" in (res_res.error or "")
 
     # Pause on complete goal -> error
     res_p2 = pause_cmd.invoke(CommandInvocation(context=ctx, name="goal.pause"), services)
     assert res_p2.status == "error"
-    assert "Cannot pause" in res_p2.error
+    assert "Cannot pause" in (res_p2.error or "")
 
     # Replacement of COMPLETE goal does NOT require confirmation even from client actor
     set_cmd = GoalSetCommand()
@@ -490,6 +517,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     assert res_replace.status == "ok"
     assert res_replace.confirmation is None
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["objective"] == "Next task"
     assert st["status"] == "active"
 
@@ -497,7 +525,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     load_cmd = GoalLoadObjectiveCommand()
     res_load = load_cmd.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert res_load.status == "ok"
-    assert res_load.data["objective"] == "Next task"
+    assert _data(res_load)["objective"] == "Next task"
 
     # Clear goal
     clear_cmd = GoalClearCommand()
@@ -509,7 +537,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     # Load objective on empty session -> error
     res_load_empty = load_cmd.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert res_load_empty.status == "error"
-    assert "No goal exists" in res_load_empty.error
+    assert "No goal exists" in (res_load_empty.error or "")
 
 
 def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None:
@@ -530,7 +558,10 @@ def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None
     )
     assert res_edit_huge.status == "ok"
     st, _ = services.get_state("session")
-    assert st["objective_file_ref"].startswith("artifact://")
+    assert st is not None
+    objective_ref = st["objective_file_ref"]
+    assert isinstance(objective_ref, str)
+    assert objective_ref.startswith("artifact://")
     assert not (tmp_path / ".voidcode").exists()
     # 2. Query edit form without arguments -> returns objective and initial values
     res_query = edit_cmd.invoke(
@@ -540,14 +571,17 @@ def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None
     assert res_query.status == "ok"
     # The full objective is served only by the dedicated READ loader; the form descriptor
     # stays bounded and never duplicates it.
-    assert "objective" not in res_query.data["initial_values"]
-    assert res_query.data["load_action"] == "goal.load_objective"
+    query_data = _data(res_query)
+    initial_values = query_data["initial_values"]
+    assert isinstance(initial_values, Mapping)
+    assert "objective" not in initial_values
+    assert query_data["load_action"] == "goal.load_objective"
 
     load_cmd = GoalLoadObjectiveCommand()
     loaded = load_cmd.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert loaded.status == "ok"
     assert loaded.output is None  # full text crosses the wire exactly once
-    assert loaded.data["objective"] == huge_objective
+    assert _data(loaded)["objective"] == huge_objective
 
     # 3. Adjust budget to uncap
     res_uncap = edit_cmd.invoke(
@@ -556,6 +590,7 @@ def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None
     )
     assert res_uncap.status == "ok"
     st2, _ = services.get_state("session")
+    assert st2 is not None
     assert st2["token_budget"] is None
     assert services.budget is None
 
@@ -589,7 +624,7 @@ def test_edit_budget_unknown_lifetime_refuses_finite_raise_and_allows_uncap(tmp_
         services,
     )
     assert res.status == "error"
-    assert "prior closed-window usage is unknown" in res.error
+    assert "prior closed-window usage is unknown" in (res.error or "")
 
     # 2. Explicit uncap (token_budget=null) succeeds!
     res_uncap = GoalEditCommand().invoke(
@@ -598,6 +633,7 @@ def test_edit_budget_unknown_lifetime_refuses_finite_raise_and_allows_uncap(tmp_
     )
     assert res_uncap.status == "ok"
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["token_budget"] is None
     assert st["tokens_used"] is None  # lifetime unknown is preserved, not faked
     assert st["has_unknown_usage"] is True  # history stays visible
@@ -640,6 +676,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     )
     goal_observer(fact_prior, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["tokens_used"] == 0  # Not charged!
 
     # Usage fact dispatched during active window (dispatch_sequence=12 > 10) -> CHARGED!
@@ -656,6 +693,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     )
     goal_observer(fact_active, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["tokens_used"] == 300
 
     # Pause goal at dispatch sequence 20
@@ -677,6 +715,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     )
     goal_observer(fact_late, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["tokens_used"] == 400
 
     # Unreported usage arrives for active window -> transitions to usage-limited!
@@ -693,6 +732,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     )
     goal_observer(fact_unknown, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["has_unknown_usage"] is True
     # While PAUSED count lifetime only, never rearm/global block (status remains paused)
     assert st["status"] == "paused"
@@ -701,7 +741,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     resume_cmd = GoalResumeCommand()
     res_resume = resume_cmd.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert res_resume.status == "error"
-    assert "prior usage is unknown or pending" in res_resume.error
+    assert "prior usage is unknown or pending" in (res_resume.error or "")
 
 
 def test_observer_unreported_metrics_never_become_zero(tmp_path: Path) -> None:
@@ -739,6 +779,7 @@ def test_observer_unreported_metrics_never_become_zero(tmp_path: Path) -> None:
     )
     goal_observer(fact_unknown, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["tokens_used"] is None
     assert st["has_unknown_usage"] is True
     assert st["time_used_seconds"] == 1.5  # real measured time, not 0
@@ -760,6 +801,7 @@ def test_observer_unreported_metrics_never_become_zero(tmp_path: Path) -> None:
     )
     goal_observer(fact_known, ctx, services)
     st2, _ = services.get_state("session")
+    assert st2 is not None
     assert st2["tokens_used"] is None
     assert st2["time_used_seconds"] == 3.5  # 1.5 + 2.0
     assert st2["cost_usd"] is None  # unknown cost never becomes a partial total
@@ -799,6 +841,7 @@ def test_observer_unknown_cost_does_not_poison_tokens(tmp_path: Path) -> None:
     )
     goal_observer(fact, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["tokens_used"] == 15
     assert st["cost_usd"] is None
     assert st["has_unknown_usage"] is False
@@ -834,6 +877,7 @@ def test_run_finished_missing_elapsed_keeps_time_unknown(tmp_path: Path) -> None
         services,
     )
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["time_used_seconds"] is None  # not 0.0
 
     # Measured dispatch time is not inflated by the run-level elapsed.
@@ -862,6 +906,7 @@ def test_run_finished_missing_elapsed_keeps_time_unknown(tmp_path: Path) -> None
         services,
     )
     st2, _ = services.get_state("session")
+    assert st2 is not None
     assert st2["time_used_seconds"] == 4.0
 
 
@@ -938,6 +983,7 @@ def test_observer_reset_blocked_count_on_tool_success(tmp_path: Path) -> None:
     )
     goal_observer(fact_get_goal, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["blocked_turns_count"] == 2
 
     # Meaningful execution tool (e.g. write) success RESETS blocked count to 0!
@@ -953,6 +999,7 @@ def test_observer_reset_blocked_count_on_tool_success(tmp_path: Path) -> None:
     )
     goal_observer(fact_write, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["blocked_turns_count"] == 0
     assert st["last_blocked_logical_turn"] is None
 
@@ -978,6 +1025,7 @@ def test_observer_run_finished_stop_causes(tmp_path: Path) -> None:
     )
     goal_observer(fact_user_stop, ctx, services)
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["status"] == "paused"
 
     # 2. shutdown: keeps active status (does not fake blocked) and does not auto-enqueue
@@ -995,6 +1043,7 @@ def test_observer_run_finished_stop_causes(tmp_path: Path) -> None:
     )
     goal_observer(fact_shutdown, ctx, services)
     st2, _ = services.get_state("session")
+    assert st2 is not None
     assert st2["status"] == "active"  # Preserved active for core recovery!
 
     # 3. completed: auto-enqueues continuation
@@ -1009,6 +1058,7 @@ def test_observer_run_finished_stop_causes(tmp_path: Path) -> None:
     )
     goal_observer(fact_completed, ctx, services)
     st3, _ = services.get_state("session")
+    assert st3 is not None
     assert st3["status"] == "active"  # a completed turn on an active goal keeps pursuing it
 
 
@@ -1037,8 +1087,10 @@ def test_consumer_edit_flow_preserves_identity_and_usage(tmp_path: Path) -> None
         services,
     )
     assert set_res.status == "ok"
-    created_id = set_res.data["goal"]["goal_id"]
-    created_at = set_res.data["goal"]["created_at"]
+    created_goal = _data(set_res)["goal"]
+    assert isinstance(created_goal, Mapping)
+    created_id = created_goal["goal_id"]
+    created_at = created_goal["created_at"]
 
     # Seed the counters an already-charged goal would carry after its first turn.
     state, _ = goal_plugin._store(services).load()
@@ -1060,15 +1112,18 @@ def test_consumer_edit_flow_preserves_identity_and_usage(tmp_path: Path) -> None
     load_action = str(form.data["load_action"])
 
     loaded = commands[load_action].invoke(CommandInvocation(context=ctx, name=load_action), services)
-    assert loaded.data["objective"] == original
+    assert _data(loaded)["objective"] == original
 
-    edited_text = loaded.data["objective"] + "\n附加要求：保持全部原始约束。"
+    loaded_objective = _data(loaded)["objective"]
+    assert isinstance(loaded_objective, str)
+    edited_text = loaded_objective + "\n附加要求：保持全部原始约束。"
     edit_res = commands[action].invoke(
         CommandInvocation(context=ctx, name=action, arguments={"objective": edited_text}),
         services,
     )
     assert edit_res.status == "ok"
-    edited = edit_res.data["goal"]
+    edited = _data(edit_res)["goal"]
+    assert isinstance(edited, Mapping)
 
     assert edited["goal_id"] == created_id
     assert edited["created_at"] == created_at
@@ -1079,7 +1134,7 @@ def test_consumer_edit_flow_preserves_identity_and_usage(tmp_path: Path) -> None
     assert edited["objective_file_ref"] != state.objective_file_ref
 
     reloaded = commands[load_action].invoke(CommandInvocation(context=ctx, name=load_action), services)
-    assert reloaded.data["objective"] == edited_text
+    assert _data(reloaded)["objective"] == edited_text
 
 
 def test_update_goal_blocked_without_turn_identity_never_credits_a_turn(tmp_path: Path) -> None:
@@ -1100,6 +1155,7 @@ def test_update_goal_blocked_without_turn_identity_never_credits_a_turn(tmp_path
         assert isinstance(res, ToolFailure)
 
     st, _ = services.get_state("session")
+    assert st is not None
     assert st["blocked_turns_count"] == 0
     assert st["status"] == "active"
 
@@ -1204,7 +1260,7 @@ def test_prepare_deactivation_rejects_malformed_input_instead_of_resetting() -> 
     ).to_dict()
 
     with pytest.raises(ValueError, match="scope"):
-        prepare_goal_deactivation(base, "galaxy", "session-1", 8)
+        prepare_goal_deactivation(base, "galaxy", "session-1", 8)  # ty: ignore[invalid-argument-type]
     # The scope/tip contract holds regardless of status, windows or an empty state.
     with pytest.raises(ValueError, match="non-negative integer"):
         prepare_goal_deactivation(base, "session", "session-1", True)
@@ -1335,7 +1391,7 @@ def test_goal_details_offer_applicable_actions_without_mutation(tmp_path: Path, 
     services.replace_state(goal.to_dict(), expected_version=0)
     before = services.get_state("session")
     result = GoalCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
-    detail = MarkdownViewData.from_payload(result.presentation.data)
+    detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert {action.action for action in detail.actions} == expected | {"goal.set"}
     assert {action.action for action in detail.actions if action.prepare_input} == {"goal.edit", "goal.set"}
     assert "Unbounded" in detail.content
@@ -1377,7 +1433,7 @@ class _QueueServices(FakeServices):
         payload: Mapping[str, object],
         *,
         idempotency_key: str | None = None,
-        role: str = "system",
+        role: Literal["system", "user"] = "system",
     ) -> str:
         key = idempotency_key or f"anonymous-{len(self.staged_continuations)}"
         if key not in self.pending_pursuits:
@@ -1402,9 +1458,16 @@ class _StateCopySource:
     def plugin_state_rows(self, scope: str, scope_key: str) -> tuple[PluginStateRow, ...]:
         return (self._row,) if (scope, scope_key) == ("session", "session-1") else ()
 
-    def session(self, session_id: str) -> SimpleNamespace:
-        _ = session_id
-        return SimpleNamespace(last_event_sequence=10)
+    def session(self, session_id: str) -> SessionRecord:
+        return SessionRecord(
+            session_id=session_id,
+            workspace="/workspace",
+            status=SessionStatus.IDLE,
+            active_revision_id="rev-1",
+            run_id=None,
+            turn=0,
+            last_event_sequence=10,
+        )
 
 
 def _deactivate_copy(owner: str, payload: Mapping[str, object], scope: str, scope_key: str, tip: int | None) -> Mapping[str, object]:
@@ -1434,7 +1497,7 @@ def test_goal_edit_refuses_finite_budget_at_or_below_closed_spend(tmp_path: Path
         services,
     )
     assert result.status == "error"
-    assert "at or below already spent tokens" in result.error
+    assert "at or below already spent tokens" in (result.error or "")
     assert services.get_state() == before
     assert services.budget is None
     assert not services.staged_events
@@ -1461,7 +1524,7 @@ def test_goal_edit_refuses_finite_budget_underfunding_the_open_window(tmp_path: 
         services,
     )
     assert result.status == "error"
-    assert "no tokens for the current open window" in result.error
+    assert "no tokens for the current open window" in (result.error or "")
     assert services.get_state() == before
     assert services.budget is None
 
@@ -1499,7 +1562,7 @@ def test_goal_edit_non_active_budget_edit_matches_resume_refusal_and_allowance(t
         services,
     )
     assert refused.status == "error"
-    assert "at or below already spent tokens" in refused.error
+    assert "at or below already spent tokens" in (refused.error or "")
 
     accepted = GoalEditCommand().invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 1000}),
@@ -1708,7 +1771,7 @@ def test_goal_state_distinguishes_cleared_state_from_falsey_non_mappings(bad: ob
     assert GoalState.from_dict(None) is None
     assert GoalState.from_dict({}) is None
     with pytest.raises(ValueError, match="mapping"):
-        GoalState.from_dict(bad)  # type: ignore[arg-type]
+        GoalState.from_dict(bad)  # ty: ignore[invalid-argument-type]
 
 
 def test_state_parse_requires_window_end_key() -> None:
@@ -1746,7 +1809,7 @@ def test_update_goal_rejects_blocked_from_complete_and_paused(tmp_path: Path) ->
         before = services.get_state()
         result = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx, services=services)
         assert isinstance(result, ToolFailure)
-        assert "cannot mark" in result.error
+        assert "cannot mark" in (result.error or "")
         assert services.get_state() == before
         assert not services.staged_events
 
@@ -1761,6 +1824,7 @@ def test_update_goal_repeated_same_status_is_idempotent(tmp_path: Path) -> None:
     before = complete_services.get_state()
     result = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "complete"}), context=ctx, services=complete_services)
     assert isinstance(result, ToolSuccess)
+    assert result.body is not None
     assert result.body.as_payload()["mutated"] is False
     assert complete_services.get_state() == before
     assert not complete_services.staged_events
@@ -1779,6 +1843,7 @@ def test_update_goal_repeated_same_status_is_idempotent(tmp_path: Path) -> None:
     before_blocked = blocked_services.get_state()
     result_blocked = tool.invoke(ToolCall(tool_name="update_goal", arguments={"status": "blocked"}), context=ctx, services=blocked_services)
     assert isinstance(result_blocked, ToolSuccess)
+    assert result_blocked.body is not None
     assert result_blocked.body.as_payload()["mutated"] is False
     assert blocked_services.get_state() == before_blocked
     assert not blocked_services.staged_events
@@ -1944,7 +2009,7 @@ def test_goal_panel_form_cannot_update_a_replaced_goal(tmp_path: Path, name: str
     setter = GoalSetCommand()
     assert setter.invoke(CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Original"}), services).status == "ok"
     panel = GoalCommand().invoke(CommandInvocation(context=ctx, name="goal"), services)
-    detail = MarkdownViewData.from_payload(panel.presentation.data)
+    detail = MarkdownViewData.from_payload(_presentation(panel).data)
     action = next(action for action in detail.actions if action.action == name)
     command = GoalEditCommand() if name == "goal.edit" else setter
     prepare = CommandInvocation(context=ctx, name=name, arguments=action.arguments)
@@ -1954,7 +2019,9 @@ def test_goal_panel_form_cannot_update_a_replaced_goal(tmp_path: Path, name: str
     assert setter.invoke(CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Replacement"}), services).status == "ok"
     current = services.get_state("session")
     blocked = command.prepare_input(prepare, services)
-    assert blocked.view_type == "notice" and "reopen /goal" in blocked.data["message"]
+    blocked_message = blocked.data["message"]
+    assert isinstance(blocked_message, str)
+    assert blocked.view_type == "notice" and "reopen /goal" in blocked_message
     submitted = validate_form_submission(form, {"objective": "Stale edit"})
     result = command.invoke(CommandInvocation(context=ctx, name=name, arguments=submitted), services)
     assert result.status == "error" and "reopen /goal" in (result.error or "")
@@ -1977,11 +2044,13 @@ def test_goal_details_note_truncated_objective_and_pause_reports_remaining(tmp_p
     )
     services.replace_state(goal.to_dict(), expected_version=0)
     details = GoalDetailsView().render("session-1", services)
-    rows = {row["label"]: row["value"] for row in details.data["rows"]}  # type: ignore[index]
+    detail_rows = details.data["rows"]
+    assert isinstance(detail_rows, Sequence)
+    rows = {row["label"]: row["value"] for row in detail_rows if isinstance(row, Mapping)}
     assert "Objective preview" in rows["Objective"]
     pause = GoalPauseCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services)
     assert pause.status == "ok"
-    assert pause.data["remaining_tokens"] == 800
+    assert _data(pause)["remaining_tokens"] == 800
 
 
 def test_model_query_usage_fact_counts_open_window_once(tmp_path: Path) -> None:
@@ -2379,7 +2448,7 @@ def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> N
     def actions_for(services: FakeServices) -> dict[str, Mapping[str, object]]:
         result = GoalCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
         assert result.presentation is not None
-        markdown = MarkdownViewData.from_payload(result.presentation.data)
+        markdown = MarkdownViewData.from_payload(_presentation(result).data)
         return {action.action: action.arguments for action in markdown.actions}
 
     services = FakeServices(through_sequence=5)
@@ -2422,7 +2491,7 @@ def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> N
     ],
     ids=["limit", "user-stop"],
 )
-def test_run_requested_binds_and_stale_terminal_fact_is_ignored(tmp_path: Path, stop_cause: str, exhaustion: BudgetExhaustion | None) -> None:
+def test_run_requested_binds_and_stale_terminal_fact_is_ignored(tmp_path: Path, stop_cause: StopCause, exhaustion: BudgetExhaustion | None) -> None:
     services = FakeServices(through_sequence=10)
     services.set_budget(since_sequence=0, max_total_tokens=1000)
     goal = GoalState(
@@ -2464,7 +2533,7 @@ def test_run_requested_binds_and_stale_terminal_fact_is_ignored(tmp_path: Path, 
             logical_turn="turn-old",
             event_sequence=20,
             status="interrupted",
-            stop_cause=stop_cause,  # type: ignore[arg-type]
+            stop_cause=stop_cause,
             budget_exhaustion=exhaustion,
         ),
         ctx,
@@ -2482,14 +2551,15 @@ def test_run_requested_binds_and_stale_terminal_fact_is_ignored(tmp_path: Path, 
             logical_turn="turn-new",
             event_sequence=30,
             status="interrupted",
-            stop_cause=stop_cause,  # type: ignore[arg-type]
+            stop_cause=stop_cause,
             budget_exhaustion=exhaustion,
         ),
         ctx,
         services,
     )
     current, _ = services.get_state("session")
-    assert current is not None and current["status"] == "paused"
+    assert current is not None
+    assert current["status"] == "paused"
     assert current["active_run_id"] is None
     assert services.cancelled_continuations
     assert [event[0] for event in services.staged_events] == ["goal_paused"]

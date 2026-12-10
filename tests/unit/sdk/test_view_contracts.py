@@ -1,4 +1,4 @@
-"""Behavioral checks for P5 view/command typed contracts and dispatch helpers."""
+"""Behavioral checks for view and command typed contracts and dispatch helpers."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def test_malformed_view_payloads_fail_visibly() -> None:
     with pytest.raises(ValueError):
         PluginViewDescriptor.from_payload({"owner": "o", "name": "n", "title": "t", "view_type": "notice", "data": {"message": 5}})
     with pytest.raises(ValueError):
-        parse_view_data("bogus", {})  # type: ignore[arg-type]
+        parse_view_data("bogus", {})  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         NoticeViewData.from_payload({"message": "m", "level": None})  # type: ignore[dict-item]
     with pytest.raises(ValueError):
@@ -217,7 +217,7 @@ def test_form_options_are_immutable_and_reject_unknown_values() -> None:
 
 def test_direct_command_presentation_cannot_fake_a_confirmation() -> None:
     with pytest.raises(ValueError, match="cannot carry confirmations"):
-        CommandPresentation(title="Invalid", view_type="confirmation", data={"request_id": "not-durable", "message": "Confirm?"})  # type: ignore[arg-type]
+        CommandPresentation(title="Invalid", view_type="confirmation", data={"request_id": "not-durable", "message": "Confirm?"})  # ty: ignore[invalid-argument-type]
 
 
 def test_form_fixed_arguments_are_submitted_without_editable_shadow_fields() -> None:

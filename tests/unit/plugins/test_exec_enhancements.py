@@ -6,9 +6,11 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Literal
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.exec.background_models import (
     BackgroundProcessExternalBody,
     BackgroundProcessListBody,
@@ -29,12 +31,23 @@ from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
     ResourcePage,
+    ResourceProcessStatus,
     ResourceReadCaller,
     ResourceReadRequest,
     ResourceUnavailable,
 )
-from voidcode.sdk.services import EvictedJob, ProcessHandle, ProcessOutput
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ChildOutcome,
+    ChildSessionSnapshot,
+    DescendantNode,
+    EvictedJob,
+    HistoryPageView,
+    ProcessHandle,
+    ProcessOutput,
+    ProcessStream,
+)
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
 
 
 def _python(*lines: str) -> list[str]:
@@ -51,7 +64,7 @@ def _wait_entry_exit(host: ProcessHost, process_id: str, *, timeout: float = 10.
     raise AssertionError(f"process {process_id} never exited")
 
 
-class _ScriptedExecServices:
+class _ScriptedExecServices(FakeServices):
     """Minimal scripted ProcessServices + StateServices + ResourceReaderServices."""
 
     def __init__(
@@ -61,27 +74,28 @@ class _ScriptedExecServices:
         evicted: list[EvictedJob] | None = None,
         logs: dict[tuple[str, str], bytes] | None = None,
     ) -> None:
+        super().__init__()
         self.handles = list(handles or [])
         self.evicted = list(evicted or [])
         self.logs: dict[tuple[str, str], bytes] = dict(logs or {})
-        self.state: dict[str, object] = {}
+        self._stored_state: dict[str, object] = {}
         self.version = 0
 
-    def get_state(self, scope: str = "session") -> tuple[Mapping[str, object] | None, int]:
-        _ = scope
-        return (self.state or None), self.version
+    def get_state(self, scope: str = "session", owner: str | None = None) -> tuple[Mapping[str, object] | None, int]:
+        _ = (scope, owner)
+        return (self._stored_state or None), self.version
 
     def replace_state(
         self,
-        value: Mapping[str, object],
-        *,
+        state: Mapping[str, object] | None,
         expected_version: int,
-        scope: str = "session",
+        scope: Literal["session", "workspace"] = "session",
+        owner: str | None = None,
     ) -> int:
-        _ = scope
+        _ = (scope, owner)
         if expected_version != self.version:
             raise ValueError("version mismatch")
-        self.state = dict(value)
+        self._stored_state = dict(state or {})
         self.version += 1
         return self.version
 
@@ -95,7 +109,7 @@ class _ScriptedExecServices:
         self,
         process_id: str,
         *,
-        stream: str = "stdout",
+        stream: ProcessStream = "stdout",
         offset: int = 0,
         limit: int = 65536,
     ) -> ProcessOutput:
@@ -104,7 +118,7 @@ class _ScriptedExecServices:
         handle = next((item for item in self.handles if item.process_id == process_id), None)
         return ProcessOutput(
             process_id=process_id,
-            stream=stream,  # type: ignore[arg-type]
+            stream=stream,
             offset=offset,
             total_bytes=len(raw),
             data=chunk,
@@ -115,6 +129,51 @@ class _ScriptedExecServices:
     def cancel_process(self, process_id: str, reason: str = "owner cancellation") -> bool:
         _ = (process_id, reason)
         return False
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface a ``proc://`` reader may use, over the scripted fake."""
+
+    owner = "exec"
+
+    def __init__(self, inner: _ScriptedExecServices) -> None:
+        self._inner = inner
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        return self._inner.get_state(scope)
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        _ = offset, limit
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return tuple(
+            ResourceProcessStatus(process_id=handle.process_id, running=handle.running, exit_code=handle.exit_code)
+            for handle in self._inner.list_processes()
+        )
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return self._inner.list_evicted_processes()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        return self._inner.read_process_output(process_id, stream=stream, offset=offset, limit=limit)
 
 
 def _exec_ctx(workspace: Path, *, session_id: str = "s1") -> ToolContext:
@@ -179,10 +238,10 @@ def test_process_host_lru_eviction_tombstones_and_surfaces(tmp_path: Path) -> No
             description="second job",
             origin_session_id="s-evict",
         )
-        _write_records(services, {"proc-evict-1": record1, "proc-evict-2": record2}, 0)  # type: ignore[arg-type]
+        _write_records(services, {"proc-evict-1": record1, "proc-evict-2": record2}, 0)
 
         tool = BackgroundProcessTool()
-        ps_result = tool.invoke(ToolCall("background_process", {"op": "ps"}), context=_exec_ctx(tmp_path, session_id="s-evict"), services=services)  # type: ignore[arg-type]
+        ps_result = tool.invoke(ToolCall("background_process", {"op": "ps"}), context=_exec_ctx(tmp_path, session_id="s-evict"), services=services)
         assert isinstance(ps_result, ToolSuccess)
         assert isinstance(ps_result.body, BackgroundProcessListBody)
         row_map = {row.process_id: row for row in ps_result.body.processes}
@@ -192,7 +251,7 @@ def test_process_host_lru_eviction_tombstones_and_surfaces(tmp_path: Path) -> No
         logs_result = tool.invoke(
             ToolCall("background_process", {"op": "logs", "process_id": "proc-evict-1"}),
             context=_exec_ctx(tmp_path, session_id="s-evict"),
-            services=services,  # type: ignore[arg-type]
+            services=services,
         )
         assert isinstance(logs_result, ToolFailure)
         assert isinstance(logs_result.body, BackgroundProcessExternalBody)
@@ -202,7 +261,7 @@ def test_process_host_lru_eviction_tombstones_and_surfaces(tmp_path: Path) -> No
         reader_page = read_process_resource(
             ResourceReadRequest(uri="proc://proc-evict-1"),
             ResourceReadCaller(session_id="s-evict", workspace=tmp_path, revision_id="rev-evict", run_id="run-evict"),
-            services,  # type: ignore[arg-type]
+            _ReaderServices(services),
         )
         assert reader_page is not None and reader_page.body is not None
         assert reader_page.body["status"] == "evicted"
@@ -234,9 +293,9 @@ def test_notify_pattern_wait_wakeup_and_incremental_context_alerts(tmp_path: Pat
         origin_session_id="s-notify",
         notify_pattern="READY|ERROR",
     )
-    _write_records(services, {"proc-notify": record}, 0)  # type: ignore[arg-type]
+    _write_records(services, {"proc-notify": record}, 0)
 
-    contrib1 = exec_context_contributor(_exec_ctx(tmp_path, session_id="s-notify"), services)  # type: ignore[arg-type]
+    contrib1 = exec_context_contributor(_exec_ctx(tmp_path, session_id="s-notify"), services)
     assert isinstance(contrib1, ContextContribution)
     assert contrib1.role == "user"
     assert "READY port=8080" in contrib1.content
@@ -250,7 +309,7 @@ def test_notify_pattern_wait_wakeup_and_incremental_context_alerts(tmp_path: Pat
     waited = tool.invoke(
         ToolCall("background_process", {"op": "wait", "process_id": "proc-notify", "timeout_seconds": 1}),
         context=_exec_ctx(tmp_path, session_id="s-notify"),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     assert isinstance(waited, ToolSuccess)
     assert isinstance(waited.body, BackgroundProcessWaitBody)
@@ -278,12 +337,13 @@ def test_detect_restart_orphan_uses_psutil_identity_and_session_env() -> None:
     assert detect_restart_orphan(proc.pid, identity, "session-orphan-test") is False
 
 
-class _FakeWaitServices:
+class _FakeWaitServices(FakeServices):
     def __init__(self, pages: dict[str, list[ResourcePage | None]], *, unavailable: bool = False) -> None:
+        super().__init__()
         self.pages = pages
         self.unavailable = unavailable
         self.calls: list[ResourceReadRequest] = []
-        self.state: dict[str, object] | None = None
+        self._stored_state: dict[str, object] | None = None
 
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
         self.calls.append(request)
@@ -311,15 +371,15 @@ class _FakeWaitServices:
             return None
         return seq.pop(0) if len(seq) > 1 else seq[0]
 
-    def get_state(self, scope: str = "session") -> tuple[Mapping[str, object] | None, int]:
-        _ = scope
-        return self.state, 0
+    def get_state(self, scope: str = "session", owner: str | None = None) -> tuple[Mapping[str, object] | None, int]:
+        _ = (scope, owner)
+        return self._stored_state, 0
 
-    def wait_children(self, child_session_ids: object) -> tuple[object, ...]:
+    def wait_children(self, child_session_ids: Sequence[str]) -> tuple[ChildOutcome, ...]:
         _ = child_session_ids
         return ()
 
-    def list_descendants(self) -> tuple[object, ...]:
+    def list_descendants(self) -> tuple[DescendantNode, ...]:
         return ()
 
 
@@ -348,7 +408,7 @@ def test_wait_args_validation_and_tail_preview_truncation_notice(tmp_path: Path)
     res = tool.invoke(
         ToolCall("wait", {"process_ids": ["proc://proc-big"], "timeout_seconds": 2}),
         context=_exec_ctx(tmp_path),
-        services=fake,  # type: ignore[arg-type]
+        services=fake,
     )
     assert isinstance(res, ToolSuccess)
     assert isinstance(res.body, WaitBody)
@@ -357,12 +417,14 @@ def test_wait_args_validation_and_tail_preview_truncation_notice(tmp_path: Path)
     assert row["truncated"] is True
     assert row["byte_offset"] == 9000 - 4096
     assert row["output_preview"] == "tail-chunk"
-    assert "truncated preview from byte_offset=" in res.output.text
+    output = res.output
+    assert isinstance(output, TextOutput)
+    assert "truncated preview from byte_offset=" in output.text
 
     unavailable_res = tool.invoke(
         ToolCall("wait", {"process_ids": ["proc-big"]}),
         context=_exec_ctx(tmp_path),
-        services=_FakeWaitServices({}, unavailable=True),  # type: ignore[arg-type]
+        services=_FakeWaitServices({}, unavailable=True),
     )
     assert isinstance(unavailable_res, ToolFailure)
     assert "unavailable" in unavailable_res.error.lower()

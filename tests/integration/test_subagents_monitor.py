@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import tomllib
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,16 +13,25 @@ import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, register_core
 from tests.fixtures.core_factory import loopback_server as _server
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine import Core
+from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import child_completion_notice_id
 from voidcode.core.history_renderer import iter_event_blocks
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk.commands import CommandResult
+from voidcode.sdk.services import CancelSubtreeReceipt, ChildOutcome
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch
+
+
+def _narrow[T](value: object, expected: type[T], what: str) -> T:
+    assert isinstance(value, expected), f"{what}: {value!r}"
+    return value
+
 
 _SUBAGENTS_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "subagents"
 
@@ -69,7 +78,7 @@ def _request_texts(payload: Mapping[str, object]) -> str:
 
 
 @contextmanager
-def _gated_markers(server: OpenAILoopbackServer, markers: list[str], *, release: threading.Event) -> Iterator[dict[str, threading.Event]]:
+def _gated_markers(server: OpenAILoopbackServer, markers: list[str], *, release: threading.Event) -> Generator[dict[str, threading.Event]]:
     """Hold provider replies until the test releases; entry keyed by child prompt marker.
 
     ``before_reply`` is global, so each gate fires only when the request body
@@ -282,7 +291,7 @@ def test_cancel_deny_leaves_work_running_and_allow_requests_cancellation(tmp_pat
             assert pending.status == "pending_confirmation" and pending.confirmation is not None
             receipt = core.confirm_action("root", pending.confirmation.request_id, "allow", expected_revision=rev)
             assert receipt.status == "ok", receipt.error
-            assert receipt.data is not None and child in receipt.data["cancelled"]
+            assert receipt.data is not None and child in as_sequence(receipt.data["cancelled"])
             assert "requested" in (receipt.output or "")
             release.set()
             wait_for(lambda: core.session(child).status == "interrupted", what="the owner-cancel settle")
@@ -318,11 +327,16 @@ def test_cancel_subtree_covers_nested_queued_work_and_refuses_siblings(tmp_path:
             receipt = core.confirm_action("root", pending_receipt.confirmation.request_id, "allow", expected_revision=rev)
             assert receipt.status == "ok", receipt.error
             assert receipt.data is not None
-            assert set(receipt.data["cancelled"] + receipt.data["disarmed_queued"] + receipt.data["claimed_reserved"]) >= {
+            receipt_data = as_mapping(receipt.data)
+            assert {
+                *as_sequence(receipt_data["cancelled"]),
+                *as_sequence(receipt_data["disarmed_queued"]),
+                *as_sequence(receipt_data["claimed_reserved"]),
+            } >= {
                 child,
                 grandchild,
             }
-            assert sibling not in receipt.data["cancelled"]
+            assert sibling not in as_sequence(receipt_data["cancelled"])
             assert core.store.pending_continuations(grandchild, limit=10) == ()
             release.set()
             wait_for(lambda: core.session(grandchild).status == "interrupted", what="the grandchild settle")
@@ -361,13 +375,14 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                 if session_id == child and not at_signal.is_set():
                     at_signal.set()
                     assert sweep_release.wait(timeout=30), "race test never released the sweep gate"
-                return original_bound(session_id, reason, **kwargs)  # type: ignore[arg-type]
+                return original_bound(session_id, reason, **kwargs)  # ty: ignore[invalid-argument-type]
 
             core._delegation.core._cancel_session_run = _gated_bound  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
                 try:
+                    assert pending.confirmation is not None
                     outcome["result"] = core.confirm_action("root", pending.confirmation.request_id, "allow", expected_revision=rev)
                 except Exception as exc:  # noqa: BLE001 - the race outcome is asserted below
                     outcome["error"] = exc
@@ -407,17 +422,18 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                     worker.join(timeout=30)
                     assert not worker.is_alive(), "confirm worker never finished"
                     assert "error" not in outcome, outcome.get("error")
-                    result = outcome["result"]
+                    result = _narrow(outcome["result"], CommandResult, "confirmation result")
                     assert result.status == "ok", result.error
                     assert result.data is not None
                     # The sweep observed the old run; the newer live run is
                     # reported distinctly, never as the old run's cancellation,
                     # and its signal was never touched.
-                    assert child in result.data.get("observed_newer_run", ())
+                    assert child in as_sequence(as_mapping(result.data).get("observed_newer_run", ()))
                     assert core.session(child).status == "running"
                     newer_release.set()
                     runner_thread.join(timeout=30)
-                    assert runner.get("result") is not None and runner["result"].status == "completed", runner.get("error")
+                    run_result = _narrow(runner.get("result"), CoreResult, "racing run result")
+                    assert run_result.status == "completed", runner.get("error")
                     assert core.store.latest_stop_cause(child, core.session(child).run_id) != "owner_cancel"
             finally:
                 sweep_release.set()
@@ -471,7 +487,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
             def _gated_run(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
                 driver_gate.set()
                 assert driver_release.wait(timeout=30), "driver gate never released"
-                return original_run(*args, **kwargs)
+                return original_run(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
             core._run = _gated_run  # type: ignore[method-assign]
             try:
@@ -500,6 +516,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
 
                 def _confirm() -> None:
                     try:
+                        assert pending.confirmation is not None
                         outcome["result"] = core.confirm_action("root", pending.confirmation.request_id, "allow", expected_revision=rev)
                     except Exception as exc:  # noqa: BLE001 - asserted below
                         outcome["error"] = exc
@@ -514,11 +531,11 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
                     worker.join(timeout=30)
                     assert not worker.is_alive(), "confirm worker never finished"
                     assert "error" not in outcome, outcome.get("error")
-                    result = outcome["result"]
+                    result = _narrow(outcome["result"], CommandResult, "confirmation result")
                     assert result.status == "ok", result.error
                     assert result.data is not None
-                    assert child in result.data.get("observed_newer_run", ())
-                    assert child not in result.data.get("claimed_reserved", ())
+                    assert child in as_sequence(as_mapping(result.data).get("observed_newer_run", ()))
+                    assert child not in as_sequence(as_mapping(result.data).get("claimed_reserved", ()))
                     release.set()
                     wait_for(lambda: core.session(child).status == "completed", what="the first run")
                 finally:
@@ -606,6 +623,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
 
             def _confirm() -> None:
                 try:
+                    assert pending.confirmation is not None
                     outcome["result"] = core.confirm_action("root", pending.confirmation.request_id, "allow", expected_revision=rev)
                 except Exception as exc:  # noqa: BLE001 - asserted below
                     outcome["error"] = exc
@@ -615,7 +633,9 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                 worker.start()
                 assert at_batch.wait(timeout=30), "settle never reached the batch boundary"
                 approval = next(e for e in core.store.events(child) if e.event_type == "core.approval_requested")
-                denied = core.resume(child, ResumeSpec(approval_request_id=approval.payload["request_id"], decision="deny"))
+                approval_request_id = as_mapping(approval.payload)["request_id"]
+                assert isinstance(approval_request_id, str)
+                denied = core.resume(child, ResumeSpec(approval_request_id=approval_request_id, decision="deny"))
                 assert denied.status in ("completed", "failed", "interrupted", "waiting"), denied
                 wait_for(lambda: core.session(child).status in ("completed", "failed"), what="the denied settle")
                 runner: dict[str, object] = {}
@@ -643,14 +663,15 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                 worker.join(timeout=30)
                 assert not worker.is_alive(), "confirm worker never finished"
                 assert "error" not in outcome, outcome.get("error")
-                result = outcome["result"]
+                result = _narrow(outcome["result"], CommandResult, "confirmation result")
                 assert result.status == "ok", result.error
                 assert result.data is not None
-                assert child in result.data.get("observed_newer_run", ())
+                assert child in as_sequence(as_mapping(result.data).get("observed_newer_run", ()))
                 assert core.session(child).status == "running"
                 release.set()
                 runner_thread.join(timeout=30)
-                assert runner.get("result") is not None and runner["result"].status == "completed", runner.get("error")
+                run_result = _narrow(runner.get("result"), CoreResult, "racing run result")
+                assert run_result.status == "completed", runner.get("error")
                 assert core.store.latest_stop_cause(child, core.session(child).run_id) != "owner_cancel"
             finally:
                 batch_release.set()
@@ -700,6 +721,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
                 assert core.session(child).run_id == child_run
                 assert core.session(child).status == "interrupted"
                 assert core.store.latest_stop_cause(child, child_run) == "owner_cancel"
+                assert grandchild_run is not None
                 notice_id = child_completion_notice_id(child, grandchild, grandchild_run)
                 assert any(row.continuation_id == notice_id for row in core.store.pending_continuations(child, limit=100))
 
@@ -811,8 +833,9 @@ def create_plugin(config):
             assert "error" not in outcome, outcome.get("error")
             # Join vocabulary for an owner-cancelled run: session interrupted with
             # the owner cause surfaces as cancelled, never completed.
-            assert outcome["result"].status == "cancelled"
-            assert outcome["result"].stop_cause == "owner_cancel"
+            joined = _narrow(outcome["result"], ChildOutcome, "joined child outcome")
+            assert joined.status == "cancelled"
+            assert joined.stop_cause == "owner_cancel"
             assert {node.session_id for node in core.list_descendants("root")} == {child, grandchild}
             assert core.session(grandchild).run_id == old_grandchild_run
             assert core.store.pending_continuations(grandchild, limit=100) == ()
@@ -905,11 +928,11 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
                 release_disarm.set()
                 canceller.join(timeout=30)
                 assert not canceller.is_alive()
-                assert child in outcome["cancel"].observed_newer_run
+                assert child in _narrow(outcome["cancel"], CancelSubtreeReceipt, "cancel receipt").observed_newer_run
                 assert any(row.payload.get("prompt") == "INPUT-FOR-NEXT-RUN" for row in core.store.pending_continuations(child, limit=100))
                 release_merge.set()
                 runner.join(timeout=30)
-                assert not runner.is_alive() and outcome["run"].status == "completed"
+                assert not runner.is_alive() and _narrow(outcome["run"], CoreResult, "racing run").status == "completed"
                 assert "INPUT-FOR-NEXT-RUN" in _request_texts(server.requests[-1])
             finally:
                 release_disarm.set()

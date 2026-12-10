@@ -223,9 +223,11 @@ def test_rewind_refusals_and_waiting_session(tmp_path: Path) -> None:
         assert core.store.session(sid).status is SessionStatus.WAITING
 
         # Finish turn 2 so we can test validation guards cleanly.
+        approval_request_id = waiting.pending_approval["request_id"]
+        assert isinstance(approval_request_id, str)
         resumed = core.resume(
             sid,
-            ResumeSpec(approval_request_id=waiting.pending_approval["request_id"], decision="allow"),
+            ResumeSpec(approval_request_id=approval_request_id, decision="allow"),
         )
         assert resumed.status == "completed"
 

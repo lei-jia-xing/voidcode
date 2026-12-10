@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient as _StubClient
 from tests.fixtures.tui_stubs import StubTerminal
 from tests.fixtures.tui_stubs import make_stream_event as _make_event
-from voidcode.sdk.client import SessionClient, StreamEvent
+from voidcode.sdk.client import StreamEvent
 from voidcode.sdk.codec import encode_tool_call, encode_tool_result
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import CompositeOutput, MediaPart, OutputBounds, TextOutput, ToolCall, ToolSuccess
 from voidcode.sdk.transcript import TranscriptTool
 from voidcode.tui.stream_handlers import handle_stream_event
-from voidcode.tui.term import Terminal
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
 def _app() -> CoreTuiApp:
-    return CoreTuiApp(cast(SessionClient, _StubClient()), session_id="s1", terminal=cast(Terminal, StubTerminal(width=80, chrome_only=True)))
+    return CoreTuiApp(_StubClient(), session_id="s1", terminal=StubTerminal(width=80, chrome_only=True))
 
 
 def _event(
@@ -30,7 +29,13 @@ def _event(
     content: Any = None,
     **payload: object,
 ) -> StreamEvent:
-    return _make_event(sequence, event_type, session_id=session_id, source="core", actor="model", content=content, **payload)
+    run_id = payload.pop("run_id", "run-1")
+    revision_id = payload.pop("revision_id", "rev-1")
+    assert isinstance(run_id, str)
+    assert isinstance(revision_id, str)
+    return _make_event(
+        sequence, event_type, session_id=session_id, run_id=run_id, revision_id=revision_id, source="core", actor="model", content=content, **payload
+    )
 
 
 def _transcript_tool() -> TranscriptTool:

@@ -4,38 +4,46 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.lsp import create_plugin
 from voidcode.plugins.lsp.diagnostics_ledger import DiagnosticsLedger, diagnostic_identity
 from voidcode.plugins.lsp.edits import (
+    WorkspaceTextOp,
     apply_text_edits_to_string,
     apply_workspace_edit,
     missing_occurrences_note,
     plan_document_changes,
 )
-from voidcode.plugins.lsp.lsp_manager import LspRequestResult
+from voidcode.plugins.lsp.lsp_manager import DisabledLspManager, LspRequest, LspRequestResult
 from voidcode.plugins.lsp.lsp_tool import LspApplyTool, LspTool
 from voidcode.plugins.lsp.lsp_types import LspDocumentState
 from voidcode.plugins.lsp.protocol import encode_lsp_message, try_read_lsp_frame
 from voidcode.plugins.lsp.server_registry import RunningLspServer
 from voidcode.sdk.hooks import ToolOutcome
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, ProcessOutput
-from voidcode.sdk.tools import Change, ToolCall, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.services import ProcessOutput, ProcessServices, ProcessStream
+from voidcode.sdk.tools import Change, TextOutput, ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 
-class _Services:
+class _Services(FakeServices):
     def __init__(self) -> None:
+        super().__init__()
         self._stdout_chunks: dict[str, bytes] = {}
 
-    def spill_artifact(self, content: str, *, media_type: str) -> ArtifactReference:
-        encoded = content.encode("utf-8")
-        return ArtifactReference(sha256=hashlib.sha256(encoded).hexdigest(), bytes=len(encoded), media_type=media_type)
-
-    def read_process_output(self, process_id: str, *, stream: str = "stdout", offset: int = 0, limit: int = 65536) -> ProcessOutput:
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: ProcessStream = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
         _ = stream
         raw = self._stdout_chunks.get(process_id, b"")
         chunk = raw[offset : offset + limit]
@@ -48,6 +56,12 @@ class _Services:
             eof=offset + len(chunk) >= len(raw),
             running=True,
         )
+
+
+def _text(result: ToolResult) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
 
 
 def _ctx(workspace: Path) -> ToolContext:
@@ -74,29 +88,32 @@ def test_lsp_tool_rename_and_code_action_emit_machine_applicable_workspace_edit_
         }
     }
 
-    class _FakeManager:
+    class _FakeManager(DisabledLspManager):
         def __init__(self) -> None:
+            super().__init__()
             self._docs = {target.resolve(): LspDocumentState(version=3, content_hash=target_hash, position_encoding="utf-16")}
 
-        def request(self, req):
-            _ = req
+        def request(self, request: LspRequest) -> LspRequestResult:
+            _ = request
             return LspRequestResult(
                 response={"jsonrpc": "2.0", "id": 1, "result": rename_edit},
                 document_state=self._docs[target.resolve()],
                 position_encoding="utf-16",
             )
 
-        def document_state(self, *, session_id: str, file_path: Path, workspace: Path):
+        def document_state(self, *, session_id: str, file_path: Path, workspace: Path) -> LspDocumentState | None:
             _ = session_id, workspace
             return self._docs.get(file_path.resolve())
 
-    result = LspTool(_FakeManager()).invoke(  # type: ignore[arg-type]
+    result = LspTool(_FakeManager()).invoke(
         ToolCall("lsp", {"operation": "rename", "path": "mod.py", "line": 1, "character": 1, "newName": "new_name"}),
         context=_ctx(tmp_path),
-        services=_Services(),  # type: ignore[arg-type]
+        services=_Services(),
     )
     assert isinstance(result, ToolSuccess)
-    body = result.body.as_payload()
+    tool_body = result.body
+    assert tool_body is not None
+    body = tool_body.as_payload()
     assert body["workspace_edit"] == rename_edit
     assert body["file_states"]["mod.py"] == {
         "exists": True,
@@ -153,7 +170,9 @@ def test_apply_workspace_edit_plans_flushes_before_rename_and_rolls_back_on_erro
     ]
     ops = plan_document_changes({"documentChanges": doc_changes})
     assert [op.kind for op in ops] == ["text", "rename", "text"]
-    assert ops[0].uri == src.as_uri()  # type: ignore[union-attr]
+    first_op = ops[0]
+    assert isinstance(first_op, WorkspaceTextOp)
+    assert first_op.uri == src.as_uri()
 
     # Rollback proof #1: create a conflicting destination file so rename raises mid-apply after editing src
     conflict = tmp_path / "new_mod.py"
@@ -262,9 +281,9 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
         }
     )
     services._stdout_chunks["proc-1"] = notif
-    frame = try_read_lsp_frame(services, server)  # type: ignore[arg-type]
+    frame = try_read_lsp_frame(services, server)
     assert frame is not None and frame["method"] == "textDocument/publishDiagnostics"
-    assert try_read_lsp_frame(services, server) is None  # type: ignore[arg-type]
+    assert try_read_lsp_frame(services, server) is None
 
     # Plugin registration: WRITE lsp_apply + read-only post_tool hook
     plugin = create_plugin({"enabled": True, "servers": {}})
@@ -277,8 +296,15 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
     assert plugin.post_tool is not None
 
     # Mock manager returning cached diagnostics for hook verification
-    class _HookManager:
-        def collect_pushed_diagnostics(self, *, session_id, workspace, file_paths, services):
+    class _HookManager(DisabledLspManager):
+        def collect_pushed_diagnostics(
+            self,
+            *,
+            session_id: str,
+            workspace: Path,
+            file_paths: Sequence[Path],
+            services: ProcessServices,
+        ) -> dict[Path, list[dict[str, object]]]:
             _ = session_id, workspace, services
             return {
                 p.resolve(): [
@@ -287,14 +313,23 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
                 for p in file_paths
             }
 
-        def reconcile_changes(self, *, session_id, workspace, paths, deleted_paths, services, abort_signal=None):
+        def reconcile_changes(
+            self,
+            *,
+            session_id: str,
+            workspace: Path,
+            paths: Sequence[Path],
+            deleted_paths: Sequence[Path],
+            services: ProcessServices,
+            abort_signal: ProviderAbortSignal | None = None,
+        ) -> dict[Path, list[dict[str, object]]]:
             _ = session_id, workspace, deleted_paths, services, abort_signal
             return self.collect_pushed_diagnostics(session_id="x", workspace=tmp_path, file_paths=paths, services=services)
 
     from voidcode.plugins.lsp import _lsp_post_tool_hook
 
     hook_ledger = DiagnosticsLedger()
-    hook_fn = _lsp_post_tool_hook(_HookManager(), hook_ledger)  # type: ignore[arg-type]
+    hook_fn = _lsp_post_tool_hook(_HookManager(), hook_ledger)
     outcome = ToolOutcome(
         tool_name="edit",
         tool_call_id="c1",
@@ -303,13 +338,13 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
         arguments={},
         changes=(Change(path="app.py", operation="update"),),
     )
-    first_note = hook_fn(outcome, _ctx(tmp_path), _Services())  # type: ignore[arg-type]
+    first_note = hook_fn(outcome, _ctx(tmp_path), _Services())
     assert first_note is not None and "Undefined 'bad'" in first_note
     # Second identical hook pass produces no repeat noise
-    assert hook_fn(outcome, _ctx(tmp_path), _Services()) is None  # type: ignore[arg-type]
+    assert hook_fn(outcome, _ctx(tmp_path), _Services()) is None
 
     # LspApplyTool end-to-end with reconciled diagnostics
-    apply_tool = LspApplyTool(_HookManager(), DiagnosticsLedger())  # type: ignore[arg-type]
+    apply_tool = LspApplyTool(_HookManager(), DiagnosticsLedger())
     edit_res = apply_tool.invoke(
         ToolCall(
             "lsp_apply",
@@ -324,12 +359,12 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
             },
         ),
         context=_ctx(tmp_path),
-        services=_Services(),  # type: ignore[arg-type]
+        services=_Services(),
     )
     assert isinstance(edit_res, ToolSuccess)
     assert [c.path for c in edit_res.changes] == ["app.py"]
-    assert "Applied 1 edit(s) to app.py" in edit_res.output.text
-    assert "Undefined 'bad'" in edit_res.output.text
+    assert "Applied 1 edit(s) to app.py" in _text(edit_res)
+    assert "Undefined 'bad'" in _text(edit_res)
 
     # Symlink rejection cleanly returns ToolFailure
     real = tmp_path / "real.py"
@@ -348,6 +383,6 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
             },
         ),
         context=_ctx(tmp_path),
-        services=_Services(),  # type: ignore[arg-type]
+        services=_Services(),
     )
     assert isinstance(sym_fail, ToolFailure)

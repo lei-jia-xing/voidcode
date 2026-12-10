@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 
-from tests.fixtures.tui_stubs import StubTerminal
-from voidcode.sdk.client import CommandCatalog
+from tests.fixtures.tui_stubs import StubClient, StubTerminal
+from voidcode.sdk.client import CommandCatalog, HealthStatus
 from voidcode.sdk.commands import CommandDescriptor, CommandInputSnapshot, CommandPresentation
 from voidcode.tui import catalog
 from voidcode.tui.events import LiveInputReadyEvent
@@ -19,10 +20,11 @@ def _StubTerminal() -> StubTerminal:
     return StubTerminal(width=80, height=24)
 
 
-class _LiveClient:
+class _LiveClient(StubClient):
     """command_input answers from a script; catalog stays one revision."""
 
     def __init__(self, snapshots: list[CommandInputSnapshot]) -> None:
+        super().__init__()
         self.snapshots = list(snapshots)
         self.calls: list[tuple[str, str, dict[str, object], str]] = []
 
@@ -32,7 +34,18 @@ class _LiveClient:
             commands=(CommandDescriptor(name="monitor", owner="p", description="Monitor", has_input=True, default_shortcut="alt+a"),),
         )
 
-    def command_input(self, session_id: str, name: str, expected_revision: str, *, arguments=None) -> CommandInputSnapshot:  # type: ignore[no-untyped-def]
+    def health(self) -> HealthStatus:
+        # Undriven: refresh_health drops failures and keeps the last known state.
+        raise NotImplementedError("health refresh is not driven by this stub")
+
+    def command_input(
+        self,
+        session_id: str,
+        name: str,
+        expected_revision: str,
+        *,
+        arguments: Mapping[str, object] | None = None,
+    ) -> CommandInputSnapshot:
         self.calls.append((session_id, name, dict(arguments or {}), expected_revision))
         assert self.snapshots, "unexpected extra command_input call"
         return self.snapshots.pop(0)
@@ -55,9 +68,9 @@ def _choices(ids: list[str], *, refresh_after_ms: int | None = 1000, title: str 
     )
 
 
-def _app(client: _LiveClient) -> tuple[CoreTuiApp, _StubTerminal]:
+def _app(client: _LiveClient) -> tuple[CoreTuiApp, StubTerminal]:
     terminal = _StubTerminal()
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     catalog.cache(app, client.command_catalog().commands, "rev-1")
     return app, terminal
 

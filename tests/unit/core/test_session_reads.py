@@ -1,4 +1,4 @@
-"""S5 acceptance: one session's own facts, and its chain's child events, read through the SDK."""
+"""Session reads: one session's own facts, and its chain's child events, read through the SDK."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from tests.fixtures.core_factory import loopback_server, register_core
-from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_s5_plugin
+from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -83,7 +83,7 @@ def _text(core: Core, session_id: str, tool_name: str, index: int = 0) -> str:
 
 
 def test_session_info_reports_one_running_session_and_its_chain_budget(tmp_path: Path) -> None:
-    source = write_s5_plugin(tmp_path / "plugin")
+    source = write_seam_plugin(tmp_path / "plugin")
     replies = [
         # The child reads its own facts first: a core-delegated session of this chain.
         _turn(_call("child-facts", PROBE_TOOL, action="session_info")),
@@ -154,7 +154,7 @@ def test_session_info_reports_one_running_session_and_its_chain_budget(tmp_path:
 
 
 def test_child_event_reads_are_bounded_cursor_scoped_and_descendant_checked(tmp_path: Path) -> None:
-    source = write_s5_plugin(tmp_path / "plugin")
+    source = write_seam_plugin(tmp_path / "plugin")
     big_prompt = "x" * 100_000
     replies: list[dict[str, object]] = []
     with loopback_server(replies) as server:
@@ -233,7 +233,7 @@ def test_child_event_reads_are_bounded_cursor_scoped_and_descendant_checked(tmp_
 
 
 def test_tool_actions_carry_json_bodies_and_failures_stay_failures(tmp_path: Path) -> None:
-    source = write_s5_plugin(tmp_path / "plugin")
+    source = write_seam_plugin(tmp_path / "plugin")
     replies = [
         _turn(
             _call("echo-probe", PROBE_TOOL, action="echo", text="probe echo"),
@@ -259,7 +259,7 @@ def test_tool_actions_carry_json_bodies_and_failures_stay_failures(tmp_path: Pat
 
 
 def test_post_tool_hook_reads_the_session_row_under_a_hook_lease(tmp_path: Path) -> None:
-    source = write_s5_plugin(tmp_path / "plugin", hooks=True)
+    source = write_seam_plugin(tmp_path / "plugin", hooks=True)
     replies = [
         _turn(_call("echo-hooked", PROBE_TOOL, action="echo", text="hooked")),
         _turn(output="hook observed"),

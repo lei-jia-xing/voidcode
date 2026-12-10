@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
@@ -133,14 +134,22 @@ def test_mcp_elicitation_accept_and_cancel_round_trips_through_core_ask(tmp_path
                 reqs = [ev for ev in core.store.events(sid) if ev.event_type == EventType.ASK_REQUESTED]
                 if not reqs:
                     return None
-                return str(reqs[-1].payload["request"]["request_id"])
+                request = as_mapping(reqs[-1].payload["request"], what="request")
+                return str(request["request_id"])
 
             wait_for(lambda: _ask_request_id("s-accept") is not None, what="ASK_REQUESTED from MCP deploy")
             req_id = _ask_request_id("s-accept")
             assert req_id is not None
-            ask_req = [ev for ev in core.store.events("s-accept") if ev.event_type == EventType.ASK_REQUESTED][-1].payload["request"]
+            ask_req = as_mapping(
+                [ev for ev in core.store.events("s-accept") if ev.event_type == EventType.ASK_REQUESTED][-1].payload["request"],
+                what="request",
+            )
             assert ask_req["title"] == "Approve deploy of api"
-            assert {q["name"] for q in ask_req["questions"]} == {"env", "replicas", "approve"}
+            assert {as_mapping(q, what="question")["name"] for q in as_sequence(ask_req["questions"], what="questions")} == {
+                "env",
+                "replicas",
+                "approve",
+            }
 
             settled = core.answer_ask(
                 "s-accept",
@@ -153,9 +162,7 @@ def test_mcp_elicitation_accept_and_cancel_round_trips_through_core_ask(tmp_path
             events_accept = core.store.events("s-accept")
             assert any(ev.event_type == EventType.COMPOSITION_SETTLED for ev in events_accept)
             assert any("deployed:api:prod:4:True" in item for item in _completed_tool_texts(core, "s-accept"))
-            assert any(
-                ev.event_type == EventType.MODEL_TURN and ev.payload.get("result", {}).get("output") == "deploy finished" for ev in events_accept
-            )
+            assert any(ev.event_type == EventType.MODEL_TURN and at_path(ev.payload, "result", "output") == "deploy finished" for ev in events_accept)
             assert any(ev.event_type == EventType.RUN_COMPLETED for ev in events_accept)
 
             # 2. Cancel elicitation through Core cancel_ask -> MCP server receives action="cancel"
@@ -172,7 +179,7 @@ def test_mcp_elicitation_accept_and_cancel_round_trips_through_core_ask(tmp_path
             assert any(ev.event_type == EventType.COMPOSITION_SETTLED for ev in events_cancel)
             assert any("aborted:web:cancel" in item for item in _completed_tool_texts(core, "s-cancel"))
             assert any(
-                ev.event_type == EventType.MODEL_TURN and ev.payload.get("result", {}).get("output") == "deploy cancelled" for ev in events_cancel
+                ev.event_type == EventType.MODEL_TURN and at_path(ev.payload, "result", "output") == "deploy cancelled" for ev in events_cancel
             )
             assert any(ev.event_type == EventType.RUN_COMPLETED for ev in events_cancel)
 
@@ -240,7 +247,10 @@ def test_mcp_elicitation_pauses_request_timeout_while_awaiting_human_ask(tmp_pat
 
             def _ask_req_id() -> str | None:
                 reqs = [ev for ev in core.store.events("s-slow-human") if ev.event_type == EventType.ASK_REQUESTED]
-                return None if not reqs else str(reqs[-1].payload["request"]["request_id"])
+                if not reqs:
+                    return None
+                request = as_mapping(reqs[-1].payload["request"], what="request")
+                return str(request["request_id"])
 
             wait_for(lambda: _ask_req_id() is not None, what="ASK_REQUESTED for slow-human test")
             req_id = _ask_req_id()
@@ -255,6 +265,4 @@ def test_mcp_elicitation_pauses_request_timeout_while_awaiting_human_ask(tmp_pat
             wait_for(lambda: core.session("s-slow-human").status == "completed", what="slow-human session completion")
             events = core.store.events("s-slow-human")
             assert any("deployed:slow-human:staging:2:True" in item for item in _completed_tool_texts(core, "s-slow-human"))
-            assert any(
-                ev.event_type == EventType.MODEL_TURN and ev.payload.get("result", {}).get("output") == "slow human succeeded" for ev in events
-            )
+            assert any(ev.event_type == EventType.MODEL_TURN and at_path(ev.payload, "result", "output") == "slow human succeeded" for ev in events)

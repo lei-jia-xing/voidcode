@@ -8,19 +8,20 @@ import json
 import shlex
 import sys
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Mapping
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
 
 import pytest
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.fixtures.png import decode_rgb_png, rgb_png
-from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL, write_s5_plugin
+from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, write_seam_plugin
 from tests.unit.core.test_nested_tools import _call, _turn
 from tests.unit.plugins.test_providers_auth_catalog import _JsonLoopback, _provider, _request
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
@@ -34,7 +35,7 @@ from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ImageAttachment, ProviderMessage
-from voidcode.sdk.services import ArtifactPage, ArtifactReference, PluginServices
+from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.tools import (
     TOOL_OUTPUT_BYTES,
     AttachmentOutput,
@@ -49,7 +50,7 @@ from voidcode.sdk.tools import (
 )
 
 
-class _ArtifactServices(PluginServices):
+class _ArtifactServices(FakeServices):
     def __init__(self, root: Path) -> None:
         self.store = ArtifactStore(root)
         self.reads: list[tuple[int, int]] = []
@@ -83,10 +84,20 @@ def _canonical(services: _ArtifactServices, result):
     return replace(original, result_reference=reference)
 
 
-def _configure(tmp_path: Path, *, provider: str, base_url: str, extra_plugins: dict[str, object] | None = None) -> Path:
+def _tool_content(request: Mapping[str, object]) -> str:
+    """Return the text content of the first tool message in a recorded provider request."""
+    messages = as_sequence(request["messages"], what="messages")
+    content = next(
+        as_mapping(message, what="message")["content"] for message in messages if as_mapping(message, what="message").get("role") == "tool"
+    )
+    assert isinstance(content, str)
+    return content
+
+
+def _configure(tmp_path: Path, *, provider: str, base_url: str, extra_plugins: Mapping[str, object] | None = None) -> Path:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
-    plugins = {identity: {"enabled": identity in {"providers", "files", "exec"}} for identity in BUNDLED_PLUGIN_IDS}
+    plugins: dict[str, object] = {identity: {"enabled": identity in {"providers", "files", "exec"}} for identity in BUNDLED_PLUGIN_IDS}
     plugins.update(extra_plugins or {})
     model = "claude-sonnet-4-5" if provider == "anthropic" else "exact-model"
     (workspace / "voidcode.toml").write_text(
@@ -226,7 +237,8 @@ class _ImageMessagesServer(ThreadingHTTPServer):
 
 class _ImageMessagesHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        server = cast(_ImageMessagesServer, self.server)
+        server = self.server
+        assert isinstance(server, _ImageMessagesServer)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
         first = len(server.requests) == 1
@@ -279,7 +291,7 @@ class _ImageMessagesHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _messages_server(*, deferred: bool = False, image_count: int = 1) -> Iterator[_ImageMessagesServer]:
+def _messages_server(*, deferred: bool = False, image_count: int = 1) -> Generator[_ImageMessagesServer]:
     server = _ImageMessagesServer(deferred=deferred, image_count=image_count)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -294,7 +306,7 @@ def _messages_server(*, deferred: bool = False, image_count: int = 1) -> Iterato
 @pytest.mark.parametrize("deferred,image_count", [(False, 1), (True, 1), (False, 10)])
 def test_real_core_native_and_untrusted_deferred_images_reach_anthropic_sdk_wire(tmp_path: Path, deferred: bool, image_count: int) -> None:
     with _messages_server(deferred=deferred, image_count=image_count) as server:
-        extras = {PLUGIN_ID: {"path": str(write_s5_plugin(tmp_path / "probe"))}} if deferred else None
+        extras = {PLUGIN_ID: {"path": str(write_seam_plugin(tmp_path / "probe"))}} if deferred else None
         workspace = _configure(tmp_path, provider="anthropic", base_url=f"http://127.0.0.1:{server.server_port}", extra_plugins=extras)
         png = rgb_png()
         (workspace / "screen.png").write_bytes(png)
@@ -317,16 +329,18 @@ def test_real_core_native_and_untrusted_deferred_images_reach_anthropic_sdk_wire
                 received = base64.b64decode(image["source"]["data"], validate=True)
                 assert received == png and decode_rgb_png(received)[:2] == (384, 300)
             events = core.events_after(result.session_id)
-            reads = [event for event in events if event.event_type == "core.tool_completed" and event.payload["call"]["tool_name"] == "read"]
+            reads = [event for event in events if event.event_type == "core.tool_completed" and at_path(event.payload, "call", "tool_name") == "read"]
             assert len(reads) == image_count
             for event in reads:
-                wire = event.payload["result"]
-                assert wire["output"]["data_uri"] is None and len(json.dumps(json_wire_object(wire))) < 4096
+                wire = as_mapping(event.payload["result"], what="result")
+                output = as_mapping(wire["output"], what="output")
+                assert output["data_uri"] is None and len(json.dumps(json_wire_object(wire))) < 4096
                 # Small-result contract: the durable event is complete, so no canonical
                 # spill exists; the image bytes stay recoverable via the output reference.
                 assert wire.get("result_reference") is None
-                reference = wire["output"]["bounds"]["reference"]
-                assert reference is not None and int(reference["bytes"]) == len(png)
+                reference = as_mapping(at_path(wire, "output", "bounds", "reference"), what="reference")
+                size = reference["bytes"]
+                assert isinstance(size, int) and size == len(png)
                 recovered = bytearray()
                 offset = 0
                 while True:
@@ -424,7 +438,12 @@ def test_real_core_openai_tool_image_preserves_tool_structure_and_feedback(tmp_p
                     image_urls.extend(urls)
             assert len(feedback_messages) == 1
             assert len(image_urls) == 1
-            labels = [block["text"] for block in feedback_messages[0]["content"] if isinstance(block, dict) and block.get("type") == "text"]
+            labels: list[str] = []
+            for block in as_sequence(feedback_messages[0]["content"], what="content"):
+                if isinstance(block, Mapping) and block.get("type") == "text":
+                    text = block["text"]
+                    assert isinstance(text, str)
+                    labels.append(text)
             assert len(labels) == 1 and "image" in labels[0] and "read" in labels[0] and "Tool output" in labels[0]
 
             prefix, _, data = image_urls[0].partition(",")
@@ -468,6 +487,7 @@ def test_near_budget_whole_file_read_is_not_projection_clipped(tmp_path: Path) -
     text, images, clipped = project_tool_result(canonical, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=services.page)
     document = json.loads(text)
     assert not clipped
+    assert isinstance(result.output, TextOutput)
     assert document["text"] == result.output.text
     assert "text_partial" not in document
     assert document["body_omitted"] is True
@@ -495,7 +515,7 @@ def test_real_core_selected_file_page_preserves_coverage_and_allows_edit(tmp_pat
             assert result.status == "completed", result.error
             assert target.read_text() == original.replace(old, new, 1)
             completed = [event for event in core.events_after(result.session_id) if event.event_type == "core.tool_completed"]
-            assert len(completed) == 2 and isinstance(decode_tool_result(completed[1].payload["result"]), ToolSuccess)
+            assert len(completed) == 2 and isinstance(decode_tool_result(as_mapping(completed[1].payload["result"], what="result")), ToolSuccess)
             observed = next(
                 fact
                 for fact in core.plugin_runtime.fact_page(result.session_id, 0, 200).facts
@@ -504,10 +524,10 @@ def test_real_core_selected_file_page_preserves_coverage_and_allows_edit(tmp_pat
             assert not observed.truncated and not observed.partial
             assert len(observed.reads) == 1 and observed.reads[0].whole_file
             assert not observed.reads[0].clipped and observed.reads[0].lines == tuple(range(1, 257))
-            projected = json.loads(next(message["content"] for message in server.requests[1]["messages"] if message.get("role") == "tool"))
+            projected = json.loads(_tool_content(server.requests[1]))
             assert projected["text"].count(original) == 1 and "body" not in projected
             assert "text_partial" not in projected
-            reference = decode_tool_result(completed[0].payload["result"]).result_reference
+            reference = decode_tool_result(as_mapping(completed[0].payload["result"], what="result")).result_reference
             assert reference is not None and projected["result_uri"] == reference.uri
             complete = json.loads(read_artifact_content(reference, core.artifact_page))
             assert complete["body"]["raw_content"] == original and len(complete["body"]["lines"]) == 256
@@ -551,7 +571,7 @@ def test_real_core_projects_application_json_web_fetch_content(tmp_path: Path, m
             with open_core(workspace, state_dir=tmp_path / "state") as core:
                 result = core.run("Fetch the JSON page and use its content.")
                 assert result.status == "completed", result.error
-                message = next(item["content"] for item in provider.requests[-1]["messages"] if item.get("role") == "tool")
+                message = _tool_content(provider.requests[-1])
                 projection = json.loads(message)
                 assert projection["text"] == content.decode("utf-8")
                 assert projection["body"]["content_type"] == "application/json"
@@ -574,13 +594,18 @@ def test_real_shell_capture_larger_than_wire_frame_is_retrievable_but_not_duplic
             result = core.run("Capture the command output.")
             assert result.status == "completed", result.error
             event = next(event for event in core.store.events(result.session_id) if event.event_type == "core.tool_completed")
-            wire = event.payload["result"]
+            wire = as_mapping(event.payload["result"], what="result")
             assert len(json.dumps(json_wire_object(wire)).encode()) < 4096
-            reference = ArtifactReference(**wire["body"]["stdout"])
+            stdout = as_mapping(at_path(wire, "body", "stdout"), what="stdout")
+            sha256 = stdout["sha256"]
+            size = stdout["bytes"]
+            media_type = stdout.get("media_type", "application/octet-stream")
+            assert isinstance(sha256, str) and isinstance(size, int) and isinstance(media_type, str)
+            reference = ArtifactReference(sha256, size, media_type)
             assert reference.bytes > 4 * 1024 * 1024
             captured = read_artifact_content(reference, core.artifact_page).decode()
             assert captured == pattern * repeats
-            projection = next(message["content"] for message in server.requests[-1]["messages"] if message.get("role") == "tool")
+            projection = _tool_content(server.requests[-1])
             assert len(projection.encode()) <= TOOL_OUTPUT_BYTES
             document = json.loads(projection)
             assert document["text"].startswith(pattern) and document["text_partial"]
@@ -661,7 +686,7 @@ def test_real_core_persists_canonical_original_before_compacting_large_result(tm
             result = core.run("Read the structured result, keeping its recovery identity.")
             assert result.status == "completed", result.error
             event = next(event for event in core.events_after(result.session_id) if event.event_type == "core.tool_completed")
-            compact = decode_tool_result(event.payload["result"])
+            compact = decode_tool_result(as_mapping(event.payload["result"], what="result"))
             assert isinstance(compact, ToolFailure) and compact.body is None
             assert isinstance(compact.output, TextOutput) and compact.output.text == "recoverable preview"
             assert not compact.output.bounds.partial
@@ -674,7 +699,7 @@ def test_real_core_persists_canonical_original_before_compacting_large_result(tm
             assert original["error"].endswith("LATE_ROOT_CAUSE")
             assert original["diagnostics"]["summary"] == "diagnostic" * 1000
             assert len(json.dumps(encode_tool_result(compact)).encode()) < 256 * 1024
-            provider_text = next(message["content"] for message in server.requests[-1]["messages"] if message.get("role") == "tool")
+            provider_text = _tool_content(server.requests[-1])
             assert reference.uri in provider_text and len(provider_text.encode()) <= TOOL_OUTPUT_BYTES
         with open_core(workspace, state_dir=tmp_path / "state") as reopened:
             assert read_artifact_content(reference, reopened.artifact_page) == original_bytes
@@ -692,7 +717,8 @@ def test_missing_image_page_fails_durably_without_dispatching_a_text_only_fallba
 
             monkeypatch.setattr(core._artifacts, "resolve", missing)
             result = core.run("Read the screenshot.")
-            assert result.status == "failed" and "artifact is not stored" in result.error
+            error = result.error
+            assert result.status == "failed" and error is not None and "artifact is not stored" in error
             assert len(server.requests) == 1
             assert any(event.event_type == "core.tool_completed" for event in core.store.events(result.session_id))
             assert any(event.event_type == "core.run_failed" for event in core.store.events(result.session_id))

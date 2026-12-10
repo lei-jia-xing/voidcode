@@ -45,7 +45,8 @@ def test_plan_enter_role_routing_draft_approve_and_completion_handoff(tmp_path: 
     assert entered.status == "ok"
     assert entered.data == {"active": True, "changed": True, "model": "openai/gpt-5.4", "focus": "Refactor scheduler"}
     assert services.overlay == "read-only"
-    assert services.overlay_state() is not None and services.overlay_state().model == "openai/gpt-5.4"  # type: ignore[union-attr]
+    overlay_state = services.overlay_state()
+    assert overlay_state is not None and overlay_state.model == "openai/gpt-5.4"
     assert services.staged_events[-1] == ("plan_mode_enabled", {"model": "openai/gpt-5.4", "focus": "Refactor scheduler"})
     assert ENABLED_OUTPUT in str(entered.output)
 

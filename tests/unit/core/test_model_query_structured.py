@@ -8,11 +8,12 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.storage.store import SessionStatus, StagedBudgetUpdate, StoreConflict
+from voidcode.core.storage.store import EventDraft, SessionStatus, StagedBudgetUpdate, StoreConflict
 from voidcode.sdk.hooks import UsageFact
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import ModelQueryBudgetExhausted, ModelQueryPromptTooLong, ModelQueryToolCalls, PluginBudget
@@ -138,9 +139,9 @@ def test_invalid_result_schema_fails_before_dispatch(tmp_path: Path) -> None:
     with loopback_server([_turn('{"path": "a.py", "line": 1}')]) as server:
         core = _open(tmp_path, server)
         with pytest.raises(ValueError, match="not a valid JSON schema"):
-            core.governed_model_query_structured("sess-structured", "extract", {"type": 42})  # type: ignore[dict-item]
+            core.governed_model_query_structured("sess-structured", "extract", {"type": 42})
         with pytest.raises(ValueError, match="must be an object"):
-            core.governed_model_query_structured("sess-structured", "extract", ["not", "an", "object"])  # type: ignore[arg-type]
+            core.governed_model_query_structured("sess-structured", "extract", ["not", "an", "object"])  # ty: ignore[invalid-argument-type]
     assert server.requests == []
 
 
@@ -185,7 +186,9 @@ def test_query_usage_is_counted_once_and_owner_attributed(tmp_path: Path) -> Non
     assert report.total_cost_usd is None
     assert len(events) == 1
     assert events[0].payload["owner"] == "find"
-    assert events[0].payload["elapsed_ms"] >= 0
+    elapsed_ms = events[0].payload["elapsed_ms"]
+    assert isinstance(elapsed_ms, int)
+    assert elapsed_ms >= 0
 
 
 def test_query_missing_usage_stays_unknown(tmp_path: Path) -> None:
@@ -244,10 +247,10 @@ def test_query_fails_when_its_usage_cannot_be_recorded(tmp_path: Path, monkeypat
         original = core.store.commit_staged
 
         def fail_model_query_commit(session_id: str, **kwargs: object) -> object:
-            events = kwargs.get("events", ())
-            if any(event.event_type == "core.model_query" for event in events):  # type: ignore[attr-defined]
+            events = as_sequence(kwargs.get("events", ()))
+            if any(isinstance(event, EventDraft) and event.event_type == "core.model_query" for event in events):
                 raise StoreConflict("forced accounting failure")
-            return original(session_id, **kwargs)
+            return original(session_id, **kwargs)  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(core.store, "commit_staged", fail_model_query_commit)
         with pytest.raises(StoreConflict, match="forced accounting failure"):

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, SessionRow
+from voidcode.sdk.client import CommandCatalog, HealthStatus, SessionRow
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData, FormField, FormViewData
 from voidcode.tui import catalog
@@ -12,19 +13,22 @@ from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import InteractiveChoices, InteractiveForm
 
 
-class _FlakyClient:
-    capabilities = ClientCapabilities()
-
+class _FlakyClient(_BaseStubClient):
     def __init__(self) -> None:
+        super().__init__()
         self.fail = True
         self.descriptors: tuple[CommandDescriptor, ...] = ()
+
+    def health(self) -> HealthStatus:
+        # Undriven: refresh_health drops failures, preserving the old missing-method behavior.
+        raise NotImplementedError("health refresh is not driven by this stub")
 
     def command_catalog(self) -> CommandCatalog:
         if self.fail:
             raise RuntimeError("server unavailable")
         return CommandCatalog(revision_id="rev-2", commands=self.descriptors)
 
-    def list_sessions(self, limit: int = 20, *, include_archived: bool = False) -> list[SessionRow]:
+    def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         return [
             SessionRow(
                 session_id="s1",
@@ -41,7 +45,7 @@ class _FlakyClient:
 def _app(client: _FlakyClient | None = None) -> tuple[CoreTuiApp, _StubTerminal, _FlakyClient]:
     terminal = _StubTerminal()
     stub = client or _FlakyClient()
-    app = CoreTuiApp(stub, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(stub, session_id="s1", terminal=terminal)
     return app, terminal, stub
 
 

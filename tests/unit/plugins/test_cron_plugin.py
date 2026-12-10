@@ -11,6 +11,7 @@ from typing import Literal
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_dict, as_mapping, at_path
 from voidcode.core.activation import validate_state_payload
 from voidcode.plugins.cron import create_plugin, cron_plugin
 from voidcode.plugins.cron.cron_plugin import (
@@ -30,10 +31,10 @@ from voidcode.plugins.cron.cron_plugin import (
 from voidcode.plugins.cron.loop_command import DEFAULT_INTERVAL, USAGE_MESSAGE, loop_confirmation_message
 from voidcode.plugins.cron.schedule_expr import next_fire_after, parse_schedule
 from voidcode.sdk.commands import CommandInvocation
-from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, WakeupFiredFact
+from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, PluginFact, RunFinishedFact, RunRequestedFact, WakeupFiredFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import BudgetExhaustion
-from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolSuccess
 
 OWNER = "cron"
 SESSION_ID = "session-1"
@@ -128,7 +129,7 @@ def _schedule_payload(
         pending = None
     entry = ScheduleEntry(
         schedule_text=schedule_text,
-        kind=kind,  # type: ignore[arg-type]
+        kind=kind,  # ty: ignore[invalid-argument-type]
         prompt=prompt,
         enabled=enabled,
         expires_at=expires_at,
@@ -174,11 +175,11 @@ def _run_requested(sequence: int, *, run_id: str = "run-1", resumed: bool = Fals
     )
 
 
-def _trigger(services: FakeServices, tmp_path: Path, *facts: object, trigger: object | None = None) -> None:
+def _trigger(services: FakeServices, tmp_path: Path, *facts: PluginFact, trigger: PluginFact | None = None) -> None:
     """Seed the committed fact stream and invoke the observer's catch-up trigger."""
     services.facts = list(facts)
     chosen = trigger if trigger is not None else (facts[-1] if facts else _run_requested(9999))
-    cron_observer(chosen, _context(tmp_path), services)  # type: ignore[arg-type]
+    cron_observer(chosen, _context(tmp_path), services)
 
 
 def _run_finished(
@@ -288,7 +289,7 @@ def test_create_rejects_schedules_outside_the_recurring_policy(services: FakeSer
     result = _invoke_tool(CronCreateTool(), services, tmp_path, {"schedule": schedule, "prompt": "x"})
 
     assert isinstance(result, ToolFailure)
-    assert fragment in result.error
+    assert fragment in (result.error or "")
     assert services.staged_wakeups == []
     assert services.staged_events == []
     assert services.read_state("session") == (CronState().to_payload(), 3)
@@ -342,7 +343,7 @@ def test_schedule_cap_is_enforced_per_session(services: FakeServices, tmp_path: 
 
     result = _invoke_tool(CronCreateTool(), services, tmp_path, {"schedule": "every 10m", "prompt": "x"})
     assert isinstance(result, ToolFailure)
-    assert f"maximum {MAX_SCHEDULES_PER_SESSION} jobs" in result.error
+    assert f"maximum {MAX_SCHEDULES_PER_SESSION} jobs" in (result.error or "")
     assert services.staged_wakeups == []
     assert len(_stored(services).schedules) == MAX_SCHEDULES_PER_SESSION
 
@@ -686,7 +687,7 @@ def test_limit_stop_disables_a_recurring_schedule_without_rearming(services: Fak
     event = services.staged_events[0][1]
     assert event["outcome"] == "disabled"
     assert event["reason"] == "limit"
-    assert event["budget_exhaustion"]["source"] == "root_action_budget"
+    assert as_mapping(event["budget_exhaustion"])["source"] == "root_action_budget"
 
 
 def test_untyped_limit_stop_disables_a_recurring_schedule(services: FakeServices, tmp_path: Path) -> None:
@@ -774,7 +775,7 @@ def test_late_wakeup_replay_pauses_visibly_instead_of_sticking_enabled(services:
 def test_catch_up_pages_more_than_200_facts_without_a_cap(services: FakeServices, tmp_path: Path) -> None:
     schedule_id = _create(services, tmp_path, "every 10m")
     entry = _entry(services, schedule_id)
-    facts: list[object] = [_run_requested(sequence) for sequence in range(1, 251)]
+    facts: list[PluginFact] = [_run_requested(sequence) for sequence in range(1, 251)]
     facts.append(_fired_event(sequence=251, schedule_id=schedule_id, wakeup_id=str(entry.wakeup_id)))
     facts.append(_run_requested(252))
     facts.append(_run_finished("completed", sequence=253))
@@ -829,13 +830,13 @@ def test_catch_up_does_not_advance_the_cursor_when_a_later_page_fails(services: 
     real_read = services.read_facts
     calls = {"n": 0}
 
-    def _flaky_read(*, after_sequence, limit):
+    def _flaky_read(*, after_sequence: int = 0, limit: int = 100) -> FactPage:
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("second page failed")
         return real_read(after_sequence=after_sequence, limit=limit)
 
-    services.read_facts = _flaky_read  # type: ignore[method-assign]
+    services.read_facts = _flaky_read
     with pytest.raises(RuntimeError, match="second page failed"):
         cron_observer(facts[-1], _context(tmp_path), services)
     assert _stored(services).facts_cursor == 0
@@ -905,13 +906,13 @@ def test_failed_catch_up_read_keeps_the_cursor_and_the_next_trigger_recovers(ser
     real_read = services.read_facts
     calls = {"n": 0}
 
-    def _flaky_read(*, after_sequence, limit):
+    def _flaky_read(*, after_sequence: int = 0, limit: int = 100) -> FactPage:
         if calls["n"] == 0:
             calls["n"] += 1
             raise RuntimeError("facts read failed")
         return real_read(after_sequence=after_sequence, limit=limit)
 
-    services.read_facts = _flaky_read  # type: ignore[method-assign]
+    services.read_facts = _flaky_read
     with pytest.raises(RuntimeError, match="facts read failed"):
         cron_observer(finish, _context(tmp_path), services)
 
@@ -951,7 +952,7 @@ def test_observer_ignores_facts_it_does_not_settle(services: FakeServices, tmp_p
             tool_call_id="call-1",
             status="ok",
             owner=OWNER,
-            effects=("session",),
+            effects=(ToolEffect.SESSION,),
         ),
     )
 
@@ -1063,14 +1064,16 @@ def test_loop_receipt_can_cancel_its_schedule_and_return_empty_browser(services:
     from voidcode.sdk.views import MarkdownViewData
 
     created = _invoke_loop(services, tmp_path, {"input": "5m check deployment"})
+    assert created.presentation is not None
     detail = MarkdownViewData.from_payload(created.presentation.data)
     cancel = next(action for action in detail.actions if action.action == "loop.delete")
-    wakeup_id = _entry(services, str(created.data["schedule_id"])).wakeup_id  # type: ignore[index]
+    wakeup_id = _entry(services, str(as_mapping(created.data)["schedule_id"])).wakeup_id
     result = CronDeleteCommand().invoke(CommandInvocation(_context(tmp_path), cancel.action, cancel.arguments), services)
     assert result.status == "ok"
-    assert DELETE_IN_FLIGHT_NOTE in result.output
+    assert DELETE_IN_FLIGHT_NOTE in (result.output or "")
     assert services.staged_wakeup_cancels == [wakeup_id]
     assert _stored(services).schedules == {}
+    assert result.presentation is not None
     empty = MarkdownViewData.from_payload(result.presentation.data)
     assert "No scheduled prompts" in empty.content
     assert empty.actions[0].prepare_input
@@ -1085,10 +1088,12 @@ def test_loop_browser_pages_without_mutation(services: FakeServices, tmp_path: P
         _invoke_loop(services, tmp_path, {"input": f"5m check {index}"})
     before = services.get_state("session")
     listed = CronListCommand().invoke(CommandInvocation(_context(tmp_path), "loop.list"), services)
+    assert listed.presentation is not None
     view = MarkdownViewData.from_payload(listed.presentation.data)
     assert len([action for action in view.actions if action.action == "loop.delete"]) == 10
     next_page = next(action for action in view.actions if action.label == "Next schedules")
     page = CronListCommand().invoke(CommandInvocation(_context(tmp_path), next_page.action, next_page.arguments), services)
+    assert page.presentation is not None
     assert len([action for action in MarkdownViewData.from_payload(page.presentation.data).actions if action.action == "loop.delete"]) == 2
     assert services.get_state("session") == before
     assert len(services.staged_wakeups) == 12
@@ -1100,7 +1105,7 @@ def test_loop_and_tool_share_schedule_capacity_guard(services: FakeServices, tmp
     before = services.get_state("session")
     staged = len(services.staged_wakeups)
     refused = _invoke_loop(services, tmp_path, {"input": "5m second"})
-    assert refused.status == "error" and "schedule limit reached" in refused.error
+    assert refused.status == "error" and "schedule limit reached" in (refused.error or "")
     refused_tool = _invoke_tool(CronCreateTool(), services, tmp_path, {"schedule": "every 5m", "prompt": "third"})
     assert isinstance(refused_tool, ToolFailure)
     assert refused_tool.error == refused.error
@@ -1181,10 +1186,10 @@ def test_malformed_state_tools_fail_visibly(services: FakeServices, tmp_path: Pa
 
     listed = _invoke_tool(CronListTool(), services, tmp_path, {})
     assert isinstance(listed, ToolFailure)
-    assert "Cron state is invalid" in listed.error
+    assert "Cron state is invalid" in (listed.error or "")
     created = _invoke_tool(CronCreateTool(), services, tmp_path, {"schedule": "every 10m", "prompt": "x"})
     assert isinstance(created, ToolFailure)
-    assert "Cron state is invalid" in created.error
+    assert "Cron state is invalid" in (created.error or "")
 
 
 # --- state document, registration ---
@@ -1192,9 +1197,9 @@ def test_malformed_state_tools_fail_visibly(services: FakeServices, tmp_path: Pa
 
 def test_state_schema_rejects_more_than_the_session_cap_at_activation() -> None:
     plugin = create_plugin(None)
-    schedules_schema = plugin.state.schema["properties"]["schedules"]  # type: ignore[index]
+    schedules_schema = as_mapping(at_path(plugin.state.schema, "properties", "schedules"))
     assert schedules_schema["maxProperties"] == MAX_SCHEDULES_PER_SESSION
-    entry = _schedule_payload(schedule_id="sched-0")["schedules"]["sched-0"]  # type: ignore[index]
+    entry = as_mapping(at_path(_schedule_payload(schedule_id="sched-0"), "schedules", "sched-0"))
     payload = {
         "schema_version": SCHEMA_VERSION,
         "schedules": {f"sched-{index}": dict(entry) for index in range(MAX_SCHEDULES_PER_SESSION + 1)},
@@ -1230,7 +1235,7 @@ def test_state_document_is_strict() -> None:
         CronState.from_payload(
             {
                 "schema_version": SCHEMA_VERSION,
-                "schedules": {"sched-1": {**payload["schedules"]["sched-1"], "bogus": 1}},  # type: ignore[index]
+                "schedules": {"sched-1": {**as_dict(at_path(payload, "schedules", "sched-1")), "bogus": 1}},
                 "last_finished_sequence": 0,
             }
         )
@@ -1238,7 +1243,7 @@ def test_state_document_is_strict() -> None:
         CronState.from_payload(
             {
                 "schema_version": SCHEMA_VERSION,
-                "schedules": {"sched-1": {**payload["schedules"]["sched-1"], "kind": "hourly"}},  # type: ignore[index]
+                "schedules": {"sched-1": {**as_dict(at_path(payload, "schedules", "sched-1")), "kind": "hourly"}},
                 "last_finished_sequence": 0,
             }
         )
@@ -1288,11 +1293,11 @@ def test_state_rejects_inconsistent_schedule_and_pending_fields() -> None:
     with pytest.raises(ValueError, match="at or after the 7-day recurring expiry"):
         CronState.from_payload(_schedule_payload(schedule_id="sched-1", expires_at=NOW_MS + 5 * 60_000, next_fire_at=NOW_MS + 10 * 60_000))
     disabled_with_wakeup = _schedule_payload(schedule_id="sched-1")
-    disabled_with_wakeup["schedules"]["sched-1"]["enabled"] = False  # type: ignore[index]
+    as_dict(at_path(disabled_with_wakeup, "schedules", "sched-1"))["enabled"] = False
     with pytest.raises(ValueError, match="disabled schedules cannot keep a wakeup"):
         CronState.from_payload(disabled_with_wakeup)
     disabled_pending = _schedule_payload(schedule_id="sched-1", pending=pending)
-    disabled_pending["schedules"]["sched-1"]["enabled"] = False  # type: ignore[index]
+    as_dict(at_path(disabled_pending, "schedules", "sched-1"))["enabled"] = False
     with pytest.raises(ValueError, match="cannot be disabled with a pending settlement"):
         CronState.from_payload(disabled_pending)
 
@@ -1317,6 +1322,6 @@ def test_cron_factory_and_state_reject_coercion() -> None:
         with pytest.raises(ValueError, match="schema_version"):
             CronState.from_payload({"schema_version": version, "schedules": {}, "last_finished_sequence": 0})
     payload = _schedule_payload(schedule_id="bad")
-    payload["schedules"]["bad"]["kind"] = []  # type: ignore[index]
+    as_dict(at_path(payload, "schedules", "bad"))["kind"] = []
     with pytest.raises(ValueError, match="kind must be one of"):
         CronState.from_payload(payload)

@@ -6,12 +6,19 @@ import json
 import threading
 from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
-from voidcode.sdk.provider import ProviderExecutionError, ProviderMessage, ProviderTurnRequest
+from voidcode.sdk.provider import (
+    ProviderAbortSignal,
+    ProviderCacheRetention,
+    ProviderExecutionError,
+    ProviderMessage,
+    ProviderReasoningEffort,
+    ProviderTurnRequest,
+)
 from voidcode.sdk.tools import ToolCall, ToolDefinition
 
 
@@ -33,7 +40,8 @@ class _ResponsesLoopback(ThreadingHTTPServer):
 
 class _ResponsesHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        server = cast(_ResponsesLoopback, self.server)
+        server = self.server
+        assert isinstance(server, _ResponsesLoopback)
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(payload)
         server.paths.append(self.path)
@@ -91,16 +99,32 @@ def provider(server: _ResponsesLoopback) -> Iterator[RegisteredProvider]:
         adapter.close()
 
 
-def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
-    fields: dict[str, object] = {
-        "messages": messages,
-        "provider_name": "openai",
-        "model_name": "loopback-model",
-        "raw_model": "openai/loopback-model",
-        "reasoning_effort": "medium",
-    }
-    fields.update(overrides)
-    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+def _request(
+    *messages: ProviderMessage,
+    available_tools: tuple[ToolDefinition, ...] = (),
+    raw_model: str | None = "openai/loopback-model",
+    provider_name: str | None = "openai",
+    model_name: str | None = "loopback-model",
+    reasoning_effort: ProviderReasoningEffort | None = "medium",
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
+) -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=messages,
+        available_tools=available_tools,
+        raw_model=raw_model,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata={} if metadata is None else metadata,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def _tool() -> ToolDefinition:
@@ -197,13 +221,12 @@ def test_non_streaming_response_preserves_reasoning_summary_and_usage(provider: 
         result.usage.cache_read_tokens,
         result.usage.uncached_input_tokens,
     ) == (100, 20, 5, 95)
-    state = result.metadata["openai_responses"]
-    assert isinstance(state, Mapping)
+    metadata = result.metadata
+    assert metadata is not None
+    state = as_mapping(metadata["openai_responses"], what="openai_responses")
     assert state["id"] == "resp_summary"
-    saved_items = state["output"]
-    assert isinstance(saved_items, list)
-    saved_reasoning = saved_items[0]
-    assert isinstance(saved_reasoning, Mapping)
+    saved_items = as_sequence(state["output"], what="output")
+    saved_reasoning = as_mapping(saved_items[0], what="output[0]")
     assert saved_reasoning["encrypted_content"] == reasoning["encrypted_content"]
     assert saved_reasoning["summary"] == reasoning["summary"]
 
@@ -223,12 +246,11 @@ def test_tool_call_continuation_uses_prior_response_id_and_keeps_opaque_items(pr
 
     assert first.done_reason == "tool_calls"
     assert first.tool_calls == (ToolCall("read_file", {"path": "a.txt"}, "call-1"),)
-    first_state = first.metadata["openai_responses"]
-    assert isinstance(first_state, Mapping)
-    first_items = first_state["output"]
-    assert isinstance(first_items, list)
-    saved_reasoning = first_items[0]
-    assert isinstance(saved_reasoning, Mapping)
+    first_metadata = first.metadata
+    assert first_metadata is not None
+    first_state = as_mapping(first_metadata["openai_responses"], what="openai_responses")
+    first_items = as_sequence(first_state["output"], what="output")
+    saved_reasoning = as_mapping(first_items[0], what="output[0]")
     assert saved_reasoning["encrypted_content"] == reasoning["encrypted_content"]
 
     next_turn = provider.propose_turn(
@@ -319,8 +341,9 @@ def test_streaming_responses_emit_summary_tool_events_and_terminal_usage(provide
     assert done.done_reason == "tool_calls"
     assert done.usage is not None
     assert (done.usage.input_tokens, done.usage.output_tokens, done.usage.cache_read_tokens, done.usage.uncached_input_tokens) == (41, 22, 7, 34)
-    state = done.metadata["openai_responses"]
-    assert isinstance(state, Mapping)
+    done_metadata = done.metadata
+    assert done_metadata is not None
+    state = as_mapping(done_metadata["openai_responses"], what="openai_responses")
     assert state["id"] == "resp_stream"
 
 

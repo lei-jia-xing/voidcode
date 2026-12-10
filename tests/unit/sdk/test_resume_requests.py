@@ -82,7 +82,7 @@ def test_resume_reason_has_one_shared_length_bound() -> None:
 def test_resume_is_frozen_and_request_reuses_the_same_contract() -> None:
     spec = ResumeSpec(max_steps=2)
     with pytest.raises(ValidationError):
-        spec.max_steps = 3
+        spec.max_steps = 3  # ty: ignore[invalid-assignment]
 
     request = ResumeRequest(session_id="session-1", **spec.model_dump())
     assert request.spec == spec

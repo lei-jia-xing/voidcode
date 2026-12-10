@@ -138,7 +138,7 @@ def test_terminal_run_capture_rejects_contradictory_identity_or_capture() -> Non
     with pytest.raises(ValueError, match="terminal_sequence"):
         TerminalRunCapture(run_id="run-1", terminal_sequence=0, status="completed", capture="empty")
     with pytest.raises(ValueError, match="capture kind"):
-        TerminalRunCapture(run_id="run-1", terminal_sequence=1, status="completed", capture="mystery")  # type: ignore[arg-type]
+        TerminalRunCapture(run_id="run-1", terminal_sequence=1, status="completed", capture="mystery")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="completed terminal status"):
         TerminalRunCapture(run_id="run-1", terminal_sequence=1, status="failed", capture="inline")
     with pytest.raises(ValueError, match="output_sha256"):

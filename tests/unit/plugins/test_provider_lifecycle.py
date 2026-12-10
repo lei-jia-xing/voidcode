@@ -1,5 +1,7 @@
 """Owned provider clients close through routing; borrowed clients remain usable."""
 
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,24 @@ from voidcode.capabilities.providers.native.config import ProviderConfigs
 from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
 from voidcode.capabilities.providers.native.model_routing import RoutedTurnProvider, WireRouting
 from voidcode.capabilities.providers.native.openai_native import OpenAIChatCompletionsProvider, OpenAIChatCompletionsTransport
+from voidcode.sdk.provider import ProviderStreamEvent, ProviderTurnRequest, ProviderTurnResult
+
+
+@dataclass(frozen=True, slots=True)
+class _CloseableProvider:
+    """Cached-provider fake: only ``close`` is exercised; turns are never served."""
+
+    on_close: Callable[[], None]
+    name: str = "fake"
+
+    def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
+        raise AssertionError("close fakes do not serve turns")
+
+    def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
+        raise AssertionError("close fakes do not serve turns")
+
+    def close(self) -> None:
+        self.on_close()
 
 
 @pytest.mark.parametrize("provider_type", [OpenAIChatCompletionsProvider, AnthropicMessagesProvider])
@@ -56,10 +76,16 @@ def test_close_releases_all_cached_providers_even_after_failure(routed):
         raise OSError("close failed")
 
     if routed:
-        provider = RoutedTurnProvider("gateway", WireRouting("gateway", {}, "chat"), lambda *_: None)
+        provider = RoutedTurnProvider("gateway", WireRouting("gateway", {}, "openai-completions"), lambda _route: _CloseableProvider(lambda: None))
+        provider._providers.update(
+            {
+                "openai-chat-completions": _CloseableProvider(lambda: closed.append("good")),
+                "anthropic-messages": _CloseableProvider(fail),
+            }
+        )
     else:
         provider = RegisteredProvider("openai", ProviderConfigs())
-    provider._providers.update({"good": SimpleNamespace(close=lambda: closed.append("good")), "bad": SimpleNamespace(close=fail)})
+        provider._providers.update({"good": _CloseableProvider(lambda: closed.append("good")), "bad": _CloseableProvider(fail)})
     with pytest.raises(OSError, match="close failed"):
         provider.close()
     assert set(closed) == {"failed", "good"}
@@ -88,23 +114,26 @@ def test_parallel_first_use_keeps_one_owned_resource(monkeypatch, layer):
 
     if layer == "registry":
         monkeypatch.setattr(dispatch, "_materialize", build)
-        provider = RegisteredProvider("openai", ProviderConfigs())
+        registered_provider = RegisteredProvider("openai", ProviderConfigs())
+        provider = registered_provider
 
         def action():
-            return provider._provider_for("openai")
+            return registered_provider._provider_for("openai")
     elif layer == "routing":
         route = "openai-chat-completions"
-        provider = RoutedTurnProvider("gateway", WireRouting("gateway", {"openai-completions": route}, "openai-completions"), build)
+        routed_provider = RoutedTurnProvider("gateway", WireRouting("gateway", {"openai-completions": route}, "openai-completions"), build)
+        provider = routed_provider
         request = ProviderTurnRequest(model_name="model", messages=(), available_tools=())
 
         def action():
-            return provider._dispatch(request)[0]
+            return routed_provider._dispatch(request)[0]
     elif layer == "google":
         monkeypatch.setattr(google_native.GoogleGenAIProvider, "_create_client", build)
-        provider = GoogleGenAIProvider()
+        google_provider = GoogleGenAIProvider()
+        provider = google_provider
 
         def action():
-            return provider._client(provider_name="google", model_name="model")
+            return google_provider._client(provider_name="google", model_name="model")
     elif layer.endswith("sdk"):
         module, sdk, factory = (
             (openai_native, "OpenAI", OpenAIChatCompletionsTransport)
@@ -143,8 +172,11 @@ def test_gateway_defaults_preserve_organization_and_project():
     from voidcode.capabilities.providers.native.config import ProviderEndpointConfig
 
     provider = _materialize("openrouter", ProviderEndpointConfig(openai_organization="organization", openai_project="project"))
+    assert isinstance(provider, OpenAIChatCompletionsProvider)
     try:
-        client = provider._transport()._sdk()
+        transport = provider._transport()
+        assert isinstance(transport, OpenAIChatCompletionsTransport)
+        client = transport._sdk()
         assert client.organization == "organization"
         assert client.project == "project"
     finally:
@@ -160,7 +192,7 @@ def test_unimplemented_upstream_protocol_does_not_fall_back_to_chat(monkeypatch)
     def build(*_):
         raise AssertionError("unsupported wire must fail before client construction")
 
-    provider = RoutedTurnProvider("gateway", WireRouting("gateway", {"chat": "openai-chat-completions"}, "chat"), build)
+    provider = RoutedTurnProvider("gateway", WireRouting("gateway", {"openai-completions": "openai-chat-completions"}, "openai-completions"), build)
     with pytest.raises(ProviderExecutionError) as caught:
         provider.propose_turn(ProviderTurnRequest(messages=(), model_name="new-model"))
     assert caught.value.kind == "unsupported_feature"

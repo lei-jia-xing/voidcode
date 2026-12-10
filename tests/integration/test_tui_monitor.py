@@ -17,10 +17,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
+from voidcode.sdk.client import RunResult
 from voidcode.tui.client import CoreRpcClient
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
@@ -251,7 +253,7 @@ def create_plugin(config):
 
 def _write_live_config(workspace: Path, server: OpenAILoopbackServer, plugin_dir: Path) -> None:
     """Config with two fixture owners sharing one factory: cross-plugin evidence."""
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, dict[str, object]] = {name: {"enabled": False} for name in bundled_sources()}
     plugins["subagents"] = {"enabled": True}
     plugins["providers"] = {"enabled": True}
     plugins["livemon"] = {"path": str(plugin_dir), "enabled": True, "config": {"command_id": "livemon.spawn_one"}}
@@ -542,15 +544,15 @@ class _LiveScene:
         revision = client.command_catalog().revision_id
         child = client.invoke_command(self.root, "livemon.spawn_one", {"marker": "LIVE-CHILD"}, expected_revision=revision)
         assert child.status == "ok", child.error
-        self.child_id = str(child.data["child"])
+        self.child_id = str(as_mapping(child.data, what="child")["child"])
         assert self.entered.setdefault("LIVE-CHILD", threading.Event()).wait(timeout=30), "child never hit provider"
         grandchild = client.invoke_command(self.child_id, "livemon2.spawn_one", {"marker": "LIVE-GRAND"}, expected_revision=revision)
         assert grandchild.status == "ok", grandchild.error
-        self.grandchild_id = str(grandchild.data["child"])
+        self.grandchild_id = str(as_mapping(grandchild.data, what="grandchild")["child"])
         assert self.entered.setdefault("LIVE-GRAND", threading.Event()).wait(timeout=30), "grandchild never hit provider"
         sibling = client.invoke_command(self.root, "livemon.spawn_one", {"marker": "LIVE-SIB"}, expected_revision=revision)
         assert sibling.status == "ok", sibling.error
-        self.sibling_id = str(sibling.data["child"])
+        self.sibling_id = str(as_mapping(sibling.data, what="sibling")["child"])
         assert self.entered.setdefault("LIVE-SIB", threading.Event()).wait(timeout=30), "sibling never hit provider"
         assert client.get_session(self.child_id).status == "running"
         assert client.get_session(self.grandchild_id).status == "running"
@@ -588,7 +590,9 @@ class _LiveScene:
         self.run_thread.join(timeout=90)
         assert self.run_thread.is_alive() is False, "root run thread never returned"
         assert "error" not in self.run_outcome, self.run_outcome["error"]
-        assert self.run_outcome["result"].status == "completed", self.run_outcome["result"]
+        result = self.run_outcome["result"]
+        assert isinstance(result, RunResult), result
+        assert result.status == "completed", result
 
     def __exit__(self, *args: object) -> None:
         self.gate.set()

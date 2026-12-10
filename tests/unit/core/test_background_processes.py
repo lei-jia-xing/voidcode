@@ -1,11 +1,4 @@
-"""S5 background-process acceptance: supervised processes outlive their invocation, not their owner.
-
-`run_process` dies with the lease; a background process is supervised instead: it keeps running
-after the tool call returns, its logs are real files the caller named, another session can neither
-read nor stop it, a retried start cannot create a second process, and the core's own shutdown
-ends it by group. One core owns a workspace, so each scenario drives several runs (and sessions)
-of the same core — which is also what keeps a supervised process alive to be inspected.
-"""
+"""Background-process acceptance: supervised processes outlive their invocation, not their owner."""
 
 from __future__ import annotations
 
@@ -17,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 
@@ -45,6 +39,26 @@ def _payload(server: OpenAILoopbackServer, request_index: int) -> dict[str, obje
             payloads.append(json.loads(envelope["text"]))
     assert payloads, f"dispatch {request_index} carried no tool result"
     return payloads[-1]
+
+
+def _handle(server: OpenAILoopbackServer, request_index: int) -> Mapping[str, object]:
+    return as_mapping(_payload(server, request_index)["handle"], what="handle")
+
+
+def _handles(server: OpenAILoopbackServer, request_index: int) -> list[Mapping[str, object]]:
+    return [as_mapping(entry, what="handle") for entry in as_sequence(_payload(server, request_index)["handles"], what="handles")]
+
+
+def _pid(handle: Mapping[str, object]) -> int:
+    pid = handle["pid"]
+    assert isinstance(pid, int)
+    return pid
+
+
+def _stdout_path(handle: Mapping[str, object]) -> Path:
+    stdout_path = handle["stdout_path"]
+    assert isinstance(stdout_path, str)
+    return Path(stdout_path)
 
 
 def _tool_text(server: OpenAILoopbackServer, request_index: int) -> str:
@@ -123,17 +137,17 @@ def test_a_supervised_process_outlives_the_call_and_lists_itself(tmp_path: Path)
         core.create_session("sess-bg")
         assert core.run("start it", session_id="sess-bg").status == "completed"
 
-        handle = _payload(server, 1)["handle"]
+        handle = _handle(server, 1)
         assert handle["running"] is True
-        assert handle["pid"] > 0
+        assert _pid(handle) > 0
         assert handle["start_time"] != ""
 
         # The call has returned; the process is still alive and its log is a real file.
-        _wait_content(Path(handle["stdout_path"]), "daemon up")
-        assert _pid_alive(handle["pid"])
+        _wait_content(_stdout_path(handle), "daemon up")
+        assert _pid_alive(_pid(handle))
 
         assert core.run("list them", session_id="sess-bg").status == "completed"
-        listed = _payload(server, 3)["handles"]
+        listed = _handles(server, 3)
         assert [entry["process_id"] for entry in listed] == [handle["process_id"]]
         assert listed[0]["running"] is True
 
@@ -158,8 +172,8 @@ def test_pages_read_the_log_by_offset_and_report_liveness(tmp_path: Path) -> Non
         core = open_core_for_test(tmp_path)
         core.create_session("sess-bg-pages")
         assert core.run("start it", session_id="sess-bg-pages").status == "completed"
-        handle = _payload(server, 1)["handle"]
-        _wait_content(Path(handle["stdout_path"]), "0123456789")
+        handle = _handle(server, 1)
+        _wait_content(_stdout_path(handle), "0123456789")
 
         # A later run of the same core reads the log by the identity it persisted, page by page.
         server.replies.extend(
@@ -207,12 +221,12 @@ def test_written_stdin_reaches_the_process(tmp_path: Path) -> None:
         core = open_core_for_test(tmp_path)
         core.create_session("sess-bg-stdin")
         assert core.run("start it", session_id="sess-bg-stdin").status == "completed"
-        handle = _payload(server, 1)["handle"]
+        handle = _handle(server, 1)
         assert handle["process_id"] == "echo-service"
 
         assert core.run("write to it", session_id="sess-bg-stdin").status == "completed"
         assert _payload(server, 3)["written"] == len("hello\n")
-        _wait_content(Path(handle["stdout_path"]), "echo:hello")
+        _wait_content(_stdout_path(handle), "echo:hello")
 
 
 def test_a_live_id_cannot_be_started_twice_and_cancel_kills_the_group(tmp_path: Path) -> None:
@@ -240,9 +254,9 @@ def test_a_live_id_cannot_be_started_twice_and_cancel_kills_the_group(tmp_path: 
         core = open_core_for_test(tmp_path)
         core.create_session("sess-bg-cancel")
         assert core.run("start it", session_id="sess-bg-cancel").status == "completed"
-        handle = _payload(server, 1)["handle"]
+        handle = _handle(server, 1)
         assert handle["process_id"] == "fixed-id"
-        assert _pid_alive(handle["pid"])
+        assert _pid_alive(_pid(handle))
 
         # A retried start must never silently create a second process.
         assert core.run("start it again", session_id="sess-bg-cancel").status == "completed"
@@ -250,7 +264,7 @@ def test_a_live_id_cannot_be_started_twice_and_cancel_kills_the_group(tmp_path: 
 
         assert core.run("stop it", session_id="sess-bg-cancel").status == "completed"
         assert _payload(server, 5)["stopped"] is True
-        assert _wait_gone(handle["pid"])
+        assert _wait_gone(_pid(handle))
 
 
 def test_another_session_cannot_see_or_stop_a_supervised_process(tmp_path: Path) -> None:
@@ -279,13 +293,17 @@ def test_another_session_cannot_see_or_stop_a_supervised_process(tmp_path: Path)
         core.create_session("sess-owner")
         core.create_session("sess-intruder")
         assert core.run("start it", session_id="sess-owner").status == "completed"
-        handle = _payload(server, 1)["handle"]
+        handle = _handle(server, 1)
 
         assert core.run("poke it", session_id="sess-intruder").status == "completed"
         assert _payload(server, -3)["handles"] == []
-        assert _payload(server, -2)["error"].startswith("ValueError:")
-        assert _payload(server, -1)["error"].startswith("ValueError:")
-        assert _pid_alive(handle["pid"])
+        output_error = _payload(server, -2)["error"]
+        cancel_error = _payload(server, -1)["error"]
+        assert isinstance(output_error, str)
+        assert isinstance(cancel_error, str)
+        assert output_error.startswith("ValueError:")
+        assert cancel_error.startswith("ValueError:")
+        assert _pid_alive(_pid(handle))
 
 
 def test_core_shutdown_stops_supervised_processes_by_group(tmp_path: Path) -> None:
@@ -318,7 +336,7 @@ def test_core_shutdown_stops_supervised_processes_by_group(tmp_path: Path) -> No
         core = open_core_for_test(tmp_path)
         core.create_session("sess-bg-shutdown")
         assert core.run("start it", session_id="sess-bg-shutdown").status == "completed"
-        assert _pid_alive(int(_payload(server, 1)["handle"]["pid"]))
+        assert _pid_alive(_pid(_handle(server, 1)))
 
         leader = int(_wait_file(leader_file))
         grandchild = int(_wait_file(grandchild_file))

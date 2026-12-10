@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.s5_plugin import PLUGIN_ID, WRITE_TOOL, write_s5_plugin
+from tests.fixtures.seam_plugin import PLUGIN_ID, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -23,7 +23,7 @@ def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, obj
 
 
 def _configure(tmp_path: Path, server: OpenAILoopbackServer) -> Path:
-    source = write_s5_plugin(tmp_path / "source")
+    source = write_seam_plugin(tmp_path / "source")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text(
@@ -128,7 +128,7 @@ def test_approval_policy_operations_enforce_workspace_ownership(tmp_path: Path) 
         ws_b = tmp_path / "workspace_b"
         ws_a.mkdir()
         ws_b.mkdir()
-        source = write_s5_plugin(tmp_path / "source")
+        source = write_seam_plugin(tmp_path / "source")
         cfg = {
             "schema_version": 1,
             "model": {"model": "endpoint/exact-model"},
@@ -142,10 +142,12 @@ def test_approval_policy_operations_enforce_workspace_ownership(tmp_path: Path) 
         with open_core(ws_a, state_dir=state) as core_a:
             res = core_a.run("write")
             assert res.pending_approval is not None
+            request_id = res.pending_approval["request_id"]
+            assert isinstance(request_id, str)
             res2 = core_a.resume(
                 res.session_id,
                 ResumeSpec(
-                    approval_request_id=res.pending_approval["request_id"],
+                    approval_request_id=request_id,
                     decision="allow",
                     grant_session_policy=True,
                 ),

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -22,6 +24,10 @@ from voidcode.tui.local_client import CoreLocalClient
 
 def _reply(text: str) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": text}, finish="stop")
+
+
+def _tool_names(request: Mapping[str, object]) -> list[object]:
+    return [as_mapping(as_mapping(tool, what="tool")["function"], what="function")["name"] for tool in as_sequence(request["tools"], what="tools")]
 
 
 _OVERLAY_PLUGIN = """
@@ -163,12 +169,12 @@ def test_overlay_state_validation_and_reasoning_effort() -> None:
 
     for bad_effort in (True, False, -1, "turbo", 1.5):
         with pytest.raises(ValueError, match="reasoning_effort"):
-            OverlayState(reasoning_effort=bad_effort)  # type: ignore[arg-type]
+            OverlayState(reasoning_effort=bad_effort)  # ty: ignore[invalid-argument-type]
     for bad_model in ("", " openai/gpt-5", "noslash", "/model", "provider/", "provider/bad\0model"):
         with pytest.raises(ValueError, match="overlay model"):
             OverlayState(model=bad_model)
     with pytest.raises(ValueError, match="unsupported overlay tier"):
-        OverlayState(tier="writable")  # type: ignore[arg-type]
+        OverlayState(tier="writable")  # ty: ignore[invalid-argument-type]
 
 
 def test_store_session_overlays_v7_roundtrip_and_conflict_guards(tmp_path: Path) -> None:
@@ -252,7 +258,7 @@ def test_overlay_model_override_precedence_and_reload_failure(tmp_path: Path, mo
             assert r1.status == "completed"
             assert len(endpoint_srv.requests) == 1
             assert endpoint_srv.requests[-1]["model"] == "impl-default"
-            assert "demo_write" in [t["function"]["name"] for t in endpoint_srv.requests[-1]["tools"]]  # type: ignore[index]
+            assert "demo_write" in _tool_names(endpoint_srv.requests[-1])
 
             # Activate overlay with deepseek/plan-model and verify read-only filtering + model routing.
             on = core.invoke_command(
@@ -272,7 +278,7 @@ def test_overlay_model_override_precedence_and_reload_failure(tmp_path: Path, mo
             assert len(deepseek_srv.requests) == 1
             assert deepseek_srv.requests[-1]["model"] == "plan-model"
             # Read-only overlay must hide WRITE tools from the advertised catalog.
-            advertised = [t["function"]["name"] for t in deepseek_srv.requests[-1]["tools"]]  # type: ignore[index]
+            advertised = _tool_names(deepseek_srv.requests[-1])
             assert "demo_write" not in advertised
 
             # Remove deepseek from voidcode.toml and reload -> active overlay points at
@@ -392,7 +398,7 @@ def test_session_metas_batch_projection_and_index_plan(tmp_path: Path) -> None:
         store.record_workspace_revision(str(workspace), rev)
 
         total = 620
-        expected: dict[str, tuple[str | None, int, int]] = {}
+        expected: dict[str, tuple[str | None, int | None, int | None]] = {}
         for idx in range(total):
             sid = f"s-{idx:04d}"
             rec = store.create_session(sid, str(workspace), rev)

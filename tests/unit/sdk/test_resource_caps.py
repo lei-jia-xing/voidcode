@@ -54,11 +54,11 @@ def test_reader_defaults_and_slot_validation() -> None:
     full = ResourceReader(scheme="proc", handler=handler, capabilities=caps, enumerate=handler, search=handler)  # type: ignore[arg-type]
     assert full.capabilities == caps
     with pytest.raises(ValueError, match="capabilities"):
-        ResourceReader(scheme="proc", handler=handler, capabilities="nope")  # type: ignore[arg-type]
+        ResourceReader(scheme="proc", handler=handler, capabilities="nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="enumerate"):
-        ResourceReader(scheme="proc", handler=handler, enumerate="nope")  # type: ignore[arg-type]
+        ResourceReader(scheme="proc", handler=handler, enumerate="nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="search"):
-        ResourceReader(scheme="proc", handler=handler, search="nope")  # type: ignore[arg-type]
+        ResourceReader(scheme="proc", handler=handler, search="nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="same scheme"):
         ResourceReader(
             scheme="proc",
@@ -100,7 +100,7 @@ def test_enum_entry_and_page_validation() -> None:
     with pytest.raises(ValueError, match="total_count"):
         ResourceEnumPage(entries=(), next_offset=None, total_count=-1)
     with pytest.raises(ValueError, match="entries"):
-        ResourceEnumPage(entries=("nope",), next_offset=None)  # type: ignore[arg-type]
+        ResourceEnumPage(entries=("nope",), next_offset=None)  # ty: ignore[invalid-argument-type]
 
 
 def test_search_request_validation_and_scheme_lowering() -> None:
@@ -109,9 +109,9 @@ def test_search_request_validation_and_scheme_lowering() -> None:
     with pytest.raises(ValueError, match="pattern"):
         ResourceSearchRequest(uri="proc://", pattern="")
     with pytest.raises(ValueError, match="regex"):
-        ResourceSearchRequest(uri="proc://", pattern="x", regex=1)  # type: ignore[arg-type]
+        ResourceSearchRequest(uri="proc://", pattern="x", regex=1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="ignore_case"):
-        ResourceSearchRequest(uri="proc://", pattern="x", ignore_case="yes")  # type: ignore[arg-type]
+        ResourceSearchRequest(uri="proc://", pattern="x", ignore_case="yes")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="offset"):
         ResourceSearchRequest(uri="proc://", pattern="x", offset=0)
     with pytest.raises(ValueError, match="URI"):
@@ -127,13 +127,13 @@ def test_search_match_and_page_validation() -> None:
     with pytest.raises(ValueError, match="byte_offset"):
         ResourceSearchMatch(uri="proc://a", text="x", byte_offset=-1)
     with pytest.raises(ValueError, match="text"):
-        ResourceSearchMatch(uri="proc://a", text=5)  # type: ignore[arg-type]
+        ResourceSearchMatch(uri="proc://a", text=5)  # ty: ignore[invalid-argument-type]
     page = ResourceSearchPage(matches=(match,), next_offset=None, truncated=True)
     assert page.truncated is True
     with pytest.raises(ValueError, match="truncated"):
-        ResourceSearchPage(matches=(), next_offset=None, truncated=1)  # type: ignore[arg-type]
+        ResourceSearchPage(matches=(), next_offset=None, truncated=1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="matches"):
-        ResourceSearchPage(matches=("nope",), next_offset=None)  # type: ignore[arg-type]
+        ResourceSearchPage(matches=("nope",), next_offset=None)  # ty: ignore[invalid-argument-type]
 
 
 def test_resource_unsupported_is_plain_value() -> None:
@@ -152,10 +152,10 @@ def test_resource_requests_and_pages_have_shared_hard_bounds() -> None:
     with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
         ResourceSearchRequest(uri="proc://", pattern="x" * MAX_RESOURCE_PAGE_BYTES)
 
-    entries = (ResourceEnumEntry(uri="proc://entry") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
+    entries = tuple(ResourceEnumEntry(uri="proc://entry") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
     with pytest.raises(ValueError, match="item resource page limit"):
         ResourceEnumPage(entries=entries, next_offset=None)
-    matches = (ResourceSearchMatch(uri="proc://entry", text="x") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
+    matches = tuple(ResourceSearchMatch(uri="proc://entry", text="x") for _ in range(MAX_RESOURCE_PAGE_ITEMS + 1))
     with pytest.raises(ValueError, match="item resource page limit"):
         ResourceSearchPage(matches=matches, next_offset=None)
 

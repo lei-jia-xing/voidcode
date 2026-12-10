@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import register_core
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import locate_sandbox_helper, open_core
 from voidcode.config import dumps_toml
@@ -100,9 +101,11 @@ def test_confined_exec_changes_land_in_facts_with_zero_tool_edits(tmp_path: Path
         assert core.run("make the file", session_id="s1").status == "completed"
         completed = [e for e in core.store.events("s1") if e.event_type == "core.tool_completed"]
         assert len(completed) == 1
-        metadata = json_wire_object(completed[0].payload.get("fact_metadata", {}))
-        assert {"old_path": None, "operation": "create", "path": str(core.workspace / "merged.txt")} in metadata["changes"]
-        assert str(core.workspace / "merged.txt") in metadata["resource_paths"]
+        metadata = json_wire_object(as_mapping(completed[0].payload.get("fact_metadata", {}), what="fact_metadata"))
+        changes = as_sequence(metadata["changes"], what="changes")
+        resource_paths = as_sequence(metadata["resource_paths"], what="resource_paths")
+        assert {"old_path": None, "operation": "create", "path": str(core.workspace / "merged.txt")} in changes
+        assert str(core.workspace / "merged.txt") in resource_paths
     finally:
         server.shutdown()
         worker.join(timeout=5)
@@ -118,7 +121,8 @@ def test_confined_shell_command_preserves_observed_changes(tmp_path: Path) -> No
     assert (core.workspace / "command.txt").read_text() == "changed\n"
     completed = [e for e in core.store.events("shell") if e.event_type == "core.command_completed"]
     assert len(completed) == 1
-    changes = json_wire_object(completed[0].payload)["observed_changes"]
+    payload = json_wire_object(completed[0].payload)
+    changes = [as_mapping(change, what="change") for change in as_sequence(payload["observed_changes"], what="observed_changes")]
     assert any(change["path"] == str(core.workspace / "command.txt") and change["operation"] == "create" for change in changes)
 
 

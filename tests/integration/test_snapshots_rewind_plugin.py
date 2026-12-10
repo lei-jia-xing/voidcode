@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.tui_stubs import StubTerminal, plain_rows
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
@@ -157,11 +158,16 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
         # 1) Preview back to before step 2 -> restore app.py to v1, delete created.txt & sub/child.txt, warn shell_exec.
         p2 = core.invoke_command(sid, "snapshots.preview", {"through_sequence": points[1].through_sequence}, expected_revision=rev)
         assert p2.status == "ok" and p2.data is not None
-        by_path = {item["path"]: item for item in p2.data["files"]}  # type: ignore[index]
+        preview_data = p2.data
+        files = [as_mapping(item, what="file") for item in as_sequence(preview_data["files"], what="files")]
+        by_path = {item["path"]: item for item in files}
         assert by_path["app.py"]["status"] == "restore"
         assert by_path["created.txt"]["status"] == "delete"
         assert by_path["sub/child.txt"]["status"] == "delete"
-        assert [dict(w) for w in p2.data["external_warnings"]] == [{"tool_name": "shell_exec", "count": 1}]
+        external_warnings = [
+            dict(as_mapping(warning, what="external_warning")) for warning in as_sequence(preview_data["external_warnings"], what="external_warnings")
+        ]
+        assert external_warnings == [{"tool_name": "shell_exec", "count": 1}]
 
         # 2) Client callers hit ConfirmationRequest before mutating workspace files.
         gate = core.invoke_command(
@@ -600,7 +606,8 @@ def create_plugin(_config=None):
 
         restored_ast = _confirm_restore(ast_core, s_ast, {"through_sequence": 0}, expected_revision=rev_ast)
         assert restored_ast.status == "ok" and restored_ast.data is not None
-        assert set(restored_ast.data["restored"]) == {"ast_a.py", "ast_b.py"}
+        restored_files = as_sequence(restored_ast.data["restored"], what="restored")
+        assert set(restored_files) == {"ast_a.py", "ast_b.py"}
         assert restored_ast.data["uncaptured"] == ()
         assert ast_a.read_text(encoding="utf-8") == "foo(1)\n"
         assert ast_b.read_text(encoding="utf-8") == "foo(2)\n"

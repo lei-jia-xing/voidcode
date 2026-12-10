@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL, write_s5_plugin
+from tests.fixtures.narrowing import at_path
+from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -22,7 +23,7 @@ def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, obj
 
 
 def _configure(tmp_path: Path, server: OpenAILoopbackServer) -> Path:
-    source = write_s5_plugin(tmp_path / "source")
+    source = write_seam_plugin(tmp_path / "source")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text(
@@ -52,18 +53,18 @@ def test_readonly_tool_batch_runs_and_commits_in_strict_order(tmp_path: Path) ->
             session = core.create_session("sess-batch-ro")
             result = core.run("run read-only batch", session_id=session.session_id)
             assert result.output == "all probes finished"
-            assert result.status.value == "completed"
+            assert result.status == "completed"
 
             # Check that events were committed in strict order 0, 1, 2
             completed_events = [ev for ev in core.store.events(session.session_id) if ev.event_type == EventType.TOOL_COMPLETED]
             assert len(completed_events) == 3
-            ids = [ev.payload["call"]["tool_call_id"] for ev in completed_events]
+            ids = [at_path(ev.payload, "call", "tool_call_id") for ev in completed_events]
             assert ids == ["call_0", "call_1", "call_2"]
 
             # Verify intents were committed in order before their completions
             all_events = list(core.store.events(session.session_id))
             tool_event_types = [
-                (ev.event_type, ev.payload.get("call", {}).get("tool_call_id"))
+                (ev.event_type, at_path(ev.payload, "call", "tool_call_id"))
                 for ev in all_events
                 if ev.event_type in (EventType.TOOL_INTENT, EventType.TOOL_COMPLETED)
             ]
@@ -151,7 +152,7 @@ def test_stream_provider_turn_does_not_retry_after_bytes_flowed(tmp_path: Path) 
         yield ProviderStreamEvent(
             kind="error",
             error="connection dropped",
-            error_kind="network_error",
+            error_kind="transient_failure",
             retryable=True,
             retry_after=0.01,
         )

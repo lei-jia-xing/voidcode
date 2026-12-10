@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -183,9 +184,10 @@ def _model_messages(server: OpenAILoopbackServer) -> list[str]:
     """Every message text the model was actually sent, oldest first."""
     texts: list[str] = []
     for request in server.requests:
-        for message in request.get("messages", ()):  # type: ignore[union-attr]
-            if isinstance(message, Mapping) and isinstance(message.get("content"), str):
-                texts.append(str(message["content"]))
+        for message in as_sequence(request.get("messages", ()), what="messages"):
+            content = as_mapping(message, what="message").get("content")
+            if isinstance(content, str):
+                texts.append(content)
     return texts
 
 
@@ -206,9 +208,9 @@ def test_pre_tool_hook_denies_the_write_before_it_runs(tmp_path: Path) -> None:
         # Denied before effects: no intent was recorded, the call never completed ok, and no file exists.
         events = list(core.events_after(session_id))
         assert not [event for event in events if event.event_type == "core.tool_intent"]
-        results = [dict(event.payload)["result"] for event in events if event.event_type == "core.tool_completed"]
-        assert [result["status"] for result in results] == ["error"]  # type: ignore[index]
-        assert diagnostic in str(results[0]["error"])  # type: ignore[index]
+        results = [as_mapping(event.payload["result"], what="result") for event in events if event.event_type == "core.tool_completed"]
+        assert [result["status"] for result in results] == ["error"]
+        assert diagnostic in str(results[0]["error"])
         assert not (tmp_path / "workspace" / "note.txt").exists()
 
 
@@ -318,7 +320,9 @@ def test_post_tool_failure_is_a_visible_note_without_failing_the_write(tmp_path:
         assert "post-hook failed" in texts[0]
         assert stderr_text in texts[0]
 
-        completed = [dict(event.payload)["result"] for event in core.events_after(session_id) if event.event_type == "core.tool_completed"]
+        completed = [
+            as_mapping(event.payload["result"], what="result") for event in core.events_after(session_id) if event.event_type == "core.tool_completed"
+        ]
         assert completed[0]["status"] == "ok"
         assert stderr_text in json.dumps(completed[0], default=str)
 

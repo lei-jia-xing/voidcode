@@ -3,6 +3,7 @@
 import time
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.narrowing import as_mapping
 from tests.unit.core.test_nested_tools import _turn
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -56,7 +57,7 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
     state = tmp_path / "state"
     due = int(time.time() * 1000) + 600_000
     with loopback_server([_turn(output="awake")]) as server:
-        plugins = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+        plugins: dict[str, dict[str, object]] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
         plugins["providers"] = {"enabled": True}
         plugins["probe"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(
@@ -76,9 +77,10 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
             live = core.create_session("live").session_id
             armed = core.invoke_command(live, "arm", {"due": due}, expected_revision=core.revision_id)
             assert armed.status == "ok", armed.error
-            assert tick(now_ms=due)["fired"] == armed.data["wakeup_id"]
+            armed_data = as_mapping(armed.data, what="armed.data")
+            assert tick(now_ms=due)["fired"] == armed_data["wakeup_id"]
             fact = _fact(core, live)
-            assert fact.owner == "probe" and fact.wakeup_id == armed.data["wakeup_id"]
+            assert fact.owner == "probe" and fact.wakeup_id == armed_data["wakeup_id"]
             assert fact.payload == {"text": "wake up", "kind": "probe"} and fact.role == "user"
             seen = _seen(core, live)
             assert len(seen) == 1 and seen[0].payload["sequence"] == fact.event_sequence
@@ -91,7 +93,9 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
             claim = core.store.claim_and_start_wakeup(
                 str(workspace), due + 1, run_id="recover-run", logical_turn="recover-turn", revision_id=core.revision_id, eligible_owners=("probe",)
             )
-            assert claim[0].wakeup_id == arm.data["wakeup_id"]
+            assert claim is not None
+            arm_data = as_mapping(arm.data, what="arm.data")
+            assert claim[0].wakeup_id == arm_data["wakeup_id"]
             assert _seen(core, recovered) == []
         for _ in range(2):
             with open_core(workspace, state_dir=state) as core:

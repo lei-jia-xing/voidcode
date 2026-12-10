@@ -9,6 +9,7 @@ from threading import Thread
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -93,18 +94,23 @@ def test_file_tools_use_any_optional_workspace_provider(tmp_path: Path, mode: st
             result = core.run("Read a file and apply a version-constrained edit")
             assert result.status == "completed", result.error
             answers = [
-                decode_tool_result(event.payload["result"])
+                decode_tool_result(as_mapping(event.payload["result"], what="result"))
                 for event in core.store.events(result.session_id)
                 if event.event_type == "core.tool_completed"
             ]
             assert len(answers) == 2 and isinstance(answers[0], ToolSuccess)
             expected = ToolSuccess if mode == "replacement" else ToolFailure
-            assert isinstance(answers[1], expected), answers[1]
+            second = answers[1]
+            assert isinstance(second, expected), second
             assert target.read_text() == ("Zbc\n" if mode == "replacement" else "abc\n")
             if mode == "absent":
-                assert answers[1].diagnostics.details["reason"] == "document_version_unavailable"
+                assert isinstance(second, ToolFailure), second
+                assert second.diagnostics is not None, second
+                assert second.diagnostics.details["reason"] == "document_version_unavailable"
             elif mode == "broken":
-                assert answers[1].diagnostics.details["reason"] == "document_answer_shape_violation"
+                assert isinstance(second, ToolFailure), second
+                assert second.diagnostics is not None, second
+                assert second.diagnostics.details["reason"] == "document_answer_shape_violation"
     finally:
         server.shutdown()
         worker.join(timeout=5)

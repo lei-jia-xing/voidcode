@@ -1,11 +1,4 @@
-"""S5/7.2 acceptance: artifacts are content-addressed, spilled before they are referenced.
-
-The store is the core's own; what the tests drive through the real runtime is the whole path: a
-tool spills, the reference it returns is what the model and the durable result carry, the bytes are
-on disk under their digest before that result commits, pages read back bounded and honest, a
-repeated spill is free, and the refusals (foreign paths, hook leases, oversized pages) are loud
-instead of silent. Nothing here needs the workspace to be writable.
-"""
+"""Artifacts are content-addressed, spilled before they are referenced."""
 
 from __future__ import annotations
 
@@ -16,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.narrowing import at_path
 from tests.fixtures.reload_plugin import SERVICES_READ_TOOL, SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.artifacts import ArtifactStore
@@ -114,9 +108,9 @@ def test_pages_are_bounded_and_report_their_own_geometry(tmp_path: Path) -> None
         assert core.run("page it", session_id="sess-page").status == "completed"
 
         first, last, beyond = (_tool_payloads(server, index)[-1] for index in (2, 3, 4))
-        assert (first["data"], first["offset"], first["artifact"]["bytes"], first["eof"]) == ("0123456789", 0, 200, False)
+        assert (first["data"], first["offset"], at_path(first, "artifact", "bytes"), first["eof"]) == ("0123456789", 0, 200, False)
         assert (last["data"], last["offset"], last["eof"]) == ("0123456789", 190, True)
-        assert (beyond["data"], beyond["eof"], beyond["artifact"]["bytes"]) == ("", True, 200)
+        assert (beyond["data"], beyond["eof"], at_path(beyond, "artifact", "bytes")) == ("", True, 200)
 
 
 def test_spilling_the_same_bytes_again_is_free(tmp_path: Path) -> None:
@@ -163,7 +157,7 @@ def test_the_media_type_survives_the_reference(tmp_path: Path) -> None:
         assert reference["media_type"] == "image/png"
         page = _tool_payloads(server, index=2)[-1]
         # A later reader holding only the digest recovers the producer's type.
-        assert page["artifact"]["media_type"] == "image/png"
+        assert at_path(page, "artifact", "media_type") == "image/png"
         assert page["bytes"] == len(payload)
         assert (tmp_path / "state" / "artifacts" / f"{sha}.media").read_text(encoding="utf-8") == "image/png"
 
@@ -216,7 +210,7 @@ def test_empty_payloads_are_stored_and_read_back(tmp_path: Path) -> None:
         assert reference["sha256"] == EMPTY_SHA
         assert reference["bytes"] == 0
         page = _tool_payloads(server, index=2)[-1]
-        assert (page["data"], page["eof"], page["artifact"]["bytes"]) == ("", True, 0)
+        assert (page["data"], page["eof"], at_path(page, "artifact", "bytes")) == ("", True, 0)
 
 
 def test_a_foreign_reference_is_refused_and_never_read(tmp_path: Path) -> None:

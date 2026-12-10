@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.tui_pty import TuiPty
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
@@ -114,10 +115,13 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
     try:
         session_id = store.sessions(workspace=str(workspace))[0].session_id
         data, _version = store.plugin_state("todo", "session", session_id)
-        assert data["revision"] == 1
-        assert [task["content"] for task in data["phases"][0]["tasks"]] == ["PTY first", "PTY second"]
-        assert [task["status"] for task in data["phases"][0]["tasks"]] == ["in_progress", "pending"]
-        stored_ids = [task["id"] for task in data["phases"][0]["tasks"]]
+        state_data = as_mapping(data, what="todo session state")
+        assert state_data["revision"] == 1
+        phase = as_mapping(as_sequence(state_data["phases"], what="phases")[0], what="phase")
+        tasks = [as_mapping(task, what="task") for task in as_sequence(phase["tasks"], what="tasks")]
+        assert [task["content"] for task in tasks] == ["PTY first", "PTY second"]
+        assert [task["status"] for task in tasks] == ["in_progress", "pending"]
+        stored_ids = [str(task["id"]) for task in tasks]
         assert len(stored_ids) == len(set(stored_ids)) == 2
         assert all(len(task_id) == 32 for task_id in stored_ids)
     finally:
@@ -263,8 +267,9 @@ def test_prefix_feedback_and_safe_shell_path_completion_in_real_terminal(tmp_pat
         shell_events = [event for event in events if event.event_type == "plugin.user_shell.shell_executed"]
         assert len(shell_events) == 1
         payload = shell_events[0].payload
-        assert payload["command"].strip() == "cat 'shell completion.txt'"
+        assert str(payload["command"]).strip() == "cat 'shell completion.txt'"
         assert payload["exit_code"] == 0
-        assert payload["stdout_artifact"]["bytes"] == len(b"FILE-COMPLETION-OK\n")
-        assert core.read_artifact(payload["stdout_artifact"]["sha256"]).data == b"FILE-COMPLETION-OK\n"
+        stdout_artifact = as_mapping(payload["stdout_artifact"], what="stdout_artifact")
+        assert stdout_artifact["bytes"] == len(b"FILE-COMPLETION-OK\n")
+        assert core.read_artifact(str(stdout_artifact["sha256"])).data == b"FILE-COMPLETION-OK\n"
         assert not any(event.event_type == "core.user_message" for event in events)

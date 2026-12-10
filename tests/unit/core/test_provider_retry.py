@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import pytest
 
@@ -16,6 +17,7 @@ from voidcode.sdk.provider import (
     ProviderExecutionError,
     ProviderMessage,
     ProviderTurnRequest,
+    TurnProvider,
 )
 
 
@@ -89,6 +91,20 @@ def create_plugin(config=None):
 """
 
 
+@runtime_checkable
+class _FlakyProvider(TurnProvider, Protocol):
+    """The scripted fixture provider admitted from ``_PROVIDER_MODULE``: the ``TurnProvider`` surface plus the script and calls the tests drive."""
+
+    script: list[ProviderExecutionError]
+    calls: list[int]
+
+
+def _flaky_provider(runtime: PluginRuntime) -> _FlakyProvider:
+    provider, _owner = runtime._providers["flaky"]  # noqa: SLF001 — the fixture exposes its script
+    assert isinstance(provider, _FlakyProvider), "the flaky fixture must expose its script and calls"
+    return provider
+
+
 def _request(*, abort: ProviderAbortSignal | None = None) -> ProviderTurnRequest:
     return ProviderTurnRequest(
         messages=(ProviderMessage("user", "hi"),),
@@ -116,7 +132,7 @@ def test_provider_retry_replays_approved_failures_and_fails_fast_otherwise(tmp_p
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with PluginRuntime((PluginSource(root=source, plugin_id="flaky-fixture", config={}),), workspace=workspace, revision_id="rev-retry") as runtime:
-        flaky = runtime._providers["flaky"][0]  # noqa: SLF001 — the fixture exposes its script
+        flaky = _flaky_provider(runtime)
 
         # Approved failures replay: an explicit adapter opt-in, then a rate limit
         # the adapter left undecided for the runtime to decide.
@@ -179,7 +195,7 @@ def test_retry_fallback_without_subscription_checks_cancel_around_the_wait(tmp_p
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with PluginRuntime((PluginSource(root=source, plugin_id="flaky-fixture", config={}),), workspace=workspace, revision_id="rev-retry") as runtime:
-        flaky = runtime._providers["flaky"][0]  # noqa: SLF001 — the fixture exposes its script
+        flaky = _flaky_provider(runtime)
         flaky.script = [_failure("transient_failure", retryable=True, retry_after=0.0)]
         with pytest.raises(ProviderExecutionError) as excinfo:
             runtime.propose_turn(_request(abort=_PlainAbort()), provider="flaky")

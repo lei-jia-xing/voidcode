@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -409,5 +410,6 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
                 expected_revision=rev,
             )
         assert snap_res.status == "ok" and snap_res.data is not None
-        assert "child_created.txt" in snap_res.data["deleted"]
+        deleted = as_sequence(snap_res.data["deleted"], what="deleted")
+        assert "child_created.txt" in deleted
         assert not (workspace / "child_created.txt").exists()

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import openai_response
 from voidcode.core.engine import CoreResult
@@ -122,27 +123,29 @@ def test_cancelled_tool_stop_observation_commits_before_run_stop(tmp_path: Path,
             event
             for event in events
             if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
-            and event.payload.get("call", {}).get("tool_call_id") == "stop-1"
+            and at_path(event.payload, "call", "tool_call_id") == "stop-1"
         ]
         assert len(first) == 1
         assert first[0].event_type == EventType.TOOL_INTERRUPTED
         assert first[0].sequence < run_stop.sequence
-        decoded = decode_tool_result(first[0].payload["result"])
+        decoded = decode_tool_result(as_mapping(first[0].payload["result"], what="result"))
         assert isinstance(decoded, ToolFailure)
-        assert type(decoded.execution) is observation
-        assert decoded.execution.cancellation_signalled is True
-        assert decoded.execution.execution_stopped is (observation is ConfirmedStop)
-        assert decoded.execution.side_effect_state == ("settled" if observation is ConfirmedStop else "unknown")
+        execution = decoded.execution
+        assert isinstance(execution, (ConfirmedStop, UnconfirmedStop))
+        assert type(execution) is observation
+        assert execution.cancellation_signalled is True
+        assert execution.execution_stopped is (observation is ConfirmedStop)
+        assert execution.side_effect_state == ("settled" if observation is ConfirmedStop else "unknown")
 
         remaining = [
             event
             for event in events
             if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
-            and event.payload.get("call", {}).get("tool_call_id") == "never-1"
+            and at_path(event.payload, "call", "tool_call_id") == "never-1"
         ]
         assert len(remaining) == 1
         assert remaining[0].event_type == EventType.TOOL_INTERRUPTED
-        remaining_result = decode_tool_result(remaining[0].payload["result"])
+        remaining_result = decode_tool_result(as_mapping(remaining[0].payload["result"], what="result"))
         assert isinstance(remaining_result, ToolFailure)
         assert "not executed" in remaining_result.error
         assert remaining_result.execution is None

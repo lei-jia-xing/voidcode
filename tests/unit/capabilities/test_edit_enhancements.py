@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.files import syntax_check
 from voidcode.capabilities.files.edit_tool import EditTool
 from voidcode.capabilities.files.syntax_check import tree_sitter_warnings
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
-class _NoopServices(PluginServices):
+class _NoopServices(FakeServices):
     pass
 
 
@@ -194,6 +194,8 @@ def test_tree_sitter_parse_warning_warns_without_blocking_or_rewriting(
     assert isinstance(res, ToolSuccess)
     # Warn-only, NEVER auto-rewrites broken syntax:
     assert target.read_text(encoding="utf-8") == broken_source
-    assert "Warning: syntax warning (python)" in res.output.text
+    output = res.output
+    assert isinstance(output, TextOutput)
+    assert "Warning: syntax warning (python)" in output.text
     assert res.body is not None
     assert "warnings" in res.body.as_payload()

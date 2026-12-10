@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.provider_loopback import openai_response
 from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
@@ -37,6 +38,7 @@ def _results(core, session_id: str) -> dict[str, str]:
         call = decode_tool_call(event.payload["call"])
         result = decode_tool_result(event.payload["result"])
         assert isinstance(result.output, TextOutput)
+        assert call.tool_call_id is not None
         results[call.tool_call_id] = result.output.text
     return results
 
@@ -94,9 +96,9 @@ def create_plugin(config=None):
         assert core.run("use dynamic echo", session_id=first).status == "completed"
         assert core.run("use dynamic echo again", session_id=second).status == "completed"
 
-        advertised = server.requests[0]["tools"]
-        dynamic = next(tool for tool in advertised if tool["function"]["name"] == "mcp__demo__echo")
-        assert dynamic["function"]["parameters"]["required"] == ["text"]
+        advertised = as_sequence(server.requests[0]["tools"], what="tools")
+        dynamic = next(tool for tool in advertised if at_path(tool, "function", "name") == "mcp__demo__echo")
+        assert at_path(dynamic, "function", "parameters", "required") == ["text"]
         assert _results(core, first)["echo-a"] == "echo:session-a:alpha"
         assert _results(core, second)["echo-b"] == "echo:session-b:beta"
 
@@ -269,7 +271,9 @@ def create_plugin(config=None):
         assert resumed.status == "completed"
 
         dynamic_results = [
-            decode_tool_result(event.payload["result"]) for event in core.events_after("session-a") if event.event_type == "core.tool_completed"
+            decode_tool_result(as_mapping(event.payload["result"], what="result"))
+            for event in core.events_after("session-a")
+            if event.event_type == "core.tool_completed"
         ]
         assert len(dynamic_results) == 1
         assert dynamic_results[0].status == "error"

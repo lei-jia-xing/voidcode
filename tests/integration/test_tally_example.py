@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server as _provider
+from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -111,4 +112,6 @@ def test_example_command_and_tool_share_durable_session_state(tmp_path: Path) ->
                 assert stored == {"schema_version": 1, "total": 8, "updates": 2}, stored
                 assert type(stored["total"]) is int
                 completions = [event for event in store.events("tally-session") if event.event_type == "core.tool_completed"]
-                assert completions and completions[0].payload["result"]["status"] == "ok"
+                assert completions
+                result = as_mapping(completions[0].payload["result"], what="result")
+                assert result["status"] == "ok"

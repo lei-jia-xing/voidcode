@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.exec.shell_exec import SHELL_CAPTURE_BYTES, shell_argv
 from voidcode.plugins.user_shell.user_shell import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -24,7 +25,6 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import (
     ArtifactPage,
     ArtifactReference,
-    PluginServices,
     ProcessFailure,
     ProcessResult,
     ProcessStream,
@@ -50,7 +50,7 @@ class _Abort:
         self._cancelled = value
 
 
-class ProcessServices(PluginServices):
+class ProcessServices(FakeServices):
     def __init__(
         self,
         result: ProcessResult | None = None,
@@ -60,13 +60,14 @@ class ProcessServices(PluginServices):
         capture_error_stream: ProcessStream = "stdout",
         raw_output: tuple[bytes, bytes] | None = None,
     ) -> None:
+        super().__init__()
         self.result = result or ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=0)
         self.error = error
         self.capture_error = capture_error
         self.capture_error_stream = capture_error_stream
         self.raw_output = raw_output
         self.calls: list[tuple[list[str], dict[str, object]]] = []
-        self.events: list[tuple[str, Mapping[str, object]]] = []
+        self.recorded_events: list[tuple[str, Mapping[str, object]]] = []
         self.artifacts: dict[str, bytes] = {}
         self.references: dict[str, ArtifactReference] = {}
         self.reads: list[tuple[str, int, int]] = []
@@ -128,7 +129,7 @@ class ProcessServices(PluginServices):
         )
 
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
-        self.events.append((event_type, payload))
+        self.recorded_events.append((event_type, payload))
 
 
 def _invoke(
@@ -161,8 +162,8 @@ def _sha(value: str | bytes) -> str:
 
 
 def _event(services: ProcessServices) -> Mapping[str, object]:
-    assert len(services.events) == 1
-    event_type, payload = services.events[0]
+    assert len(services.recorded_events) == 1
+    event_type, payload = services.recorded_events[0]
     assert event_type == "shell_executed"
     return payload
 
@@ -219,7 +220,7 @@ def test_empty_command_never_starts_a_process(tmp_path: Path, command: str) -> N
     assert result.status == "error"
     assert result.data is not None and result.data["error"] == ShellErrorCode.EMPTY_COMMAND.value
     assert services.calls == []
-    assert services.events == []
+    assert services.recorded_events == []
 
 
 @pytest.mark.parametrize("timeout", [0, -1, 601, True, 1.5, "5"])
@@ -231,7 +232,7 @@ def test_invalid_timeout_is_a_stable_error(tmp_path: Path, timeout: object) -> N
     assert result.data is not None and result.data["error"] == ShellErrorCode.INVALID_TIMEOUT.value
     assert "guidance" in result.data
     assert services.calls == []
-    assert services.events == []
+    assert services.recorded_events == []
 
 
 def test_default_timeout_is_600(tmp_path: Path) -> None:
@@ -341,7 +342,7 @@ def test_nonzero_exit_is_a_command_error_with_recoverable_output(tmp_path: Path)
     assert result.data["exit_code"] == 7
     assert result.data["guidance"]
     assert result.output == "stdout\nstderr\n"
-    assert services.events and services.artifacts
+    assert services.recorded_events and services.artifacts
 
 
 def test_timeout_is_a_command_error_with_captured_prefix(tmp_path: Path) -> None:
@@ -444,7 +445,7 @@ def test_process_errors_have_stable_codes(tmp_path: Path, error: BaseException, 
     assert result.data["error"] == code.value
     assert result.data["guidance"]
     assert result.data["detail"]
-    assert services.events == []
+    assert services.recorded_events == []
 
 
 def test_artifact_failure_keeps_bounded_preview_and_reports_code(tmp_path: Path) -> None:

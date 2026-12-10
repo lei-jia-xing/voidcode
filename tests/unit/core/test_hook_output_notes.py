@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Literal
+
+from jsonschema.protocols import Validator
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import openai_response
-from voidcode.core.engine.governance import ToolGovernance
+from voidcode.core.engine.governance import GovernanceSnapshot, ToolGovernance
 from voidcode.core.execution import _Cursor, _Execution
-from voidcode.core.storage.store import SessionRecord, SessionStatus
+from voidcode.core.plugins import EffectiveTool, PluginRuntime
+from voidcode.core.storage.store import EventDraft, SessionRecord, SessionStatus, SqliteStore
 from voidcode.sdk.codec import decode_tool_call, decode_tool_result
+from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import (
     Change,
@@ -24,6 +31,8 @@ from voidcode.sdk.tools import (
     TextOutput,
     TextPart,
     ToolCall,
+    ToolDefinition,
+    ToolEffect,
     ToolSuccess,
 )
 
@@ -204,36 +213,118 @@ def test_post_hook_note_preserves_mcp_web_and_text_output(tmp_path: Path) -> Non
         assert text.coverage and text.changes
 
         # All three notes are visible to the model on the very next dispatch.
-        tool_messages = [
-            str(message.get("content", ""))
-            for message in server.requests[1]["messages"]
-            if isinstance(message, dict) and message.get("role") == "tool"
-        ]
+        messages = as_sequence(server.requests[1]["messages"], what="messages")
+        tool_messages = [str(message.get("content", "")) for message in messages if isinstance(message, dict) and message.get("role") == "tool"]
         assert len(tool_messages) == 3
         assert all(NOTE in message for message in tool_messages), tool_messages
 
 
-class _Runtime:
-    post_tool_hooks = (("fixture", ("*",), False),)
+class _Runtime(PluginRuntime):
+    """Post-tool-only fake runtime: governance touches only hooks, lookup, and contributions.
 
-    def post_tool(self, owner, **kwargs):
+    It does not call ``PluginRuntime.__init__``: there is no generation to load.
+    """
+
+    def __init__(self) -> None:
+        self.last_kwargs: dict[str, object] = {}
+
+    @property
+    def post_tool_hooks(self) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
+        return (("fixture", ("*",), False),)
+
+    def post_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
+        _ = effects
+        return tuple(hook for hook in self.post_tool_hooks if tool_name in hook[1] or "*" in hook[1])
+
+    def contribute_tools(self, context: ToolContext) -> tuple[EffectiveTool, ...]:
+        _ = context
+        return ()
+
+    def post_tool(
+        self,
+        owner: str,
+        *,
+        session_id: str,
+        run_id: str,
+        tool_name: str,
+        tool_call_id: str | None,
+        status: Literal["ok", "error", "cancelled"],
+        text: str,
+        arguments: Mapping[str, object],
+        readonly: bool,
+        logical_turn: str = "",
+        changes: tuple[Change, ...] = (),
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> str | None:
         _ = owner
-        self.last_kwargs = kwargs
+        self.last_kwargs = {
+            "session_id": session_id,
+            "run_id": run_id,
+            "tool_name": tool_name,
+            "tool_call_id": tool_call_id,
+            "status": status,
+            "text": text,
+            "arguments": arguments,
+            "readonly": readonly,
+            "logical_turn": logical_turn,
+            "changes": changes,
+            "abort_signal": abort_signal,
+        }
         return NOTE
 
 
 class _Snapshot:
-    plugin_runtime = _Runtime()
+    def __init__(self, runtime: _Runtime) -> None:
+        self.plugin_runtime = runtime
+
+    @property
+    def tools(self) -> tuple[ToolDefinition, ...]:
+        return ()
+
+    @property
+    def native_tools(self) -> Mapping[str, ToolDefinition]:
+        return {}
+
+    @property
+    def revision_id(self) -> str:
+        return "rev"
+
+    def definition_of(self, name: str) -> ToolDefinition | None:
+        return self.native_tools.get(name)
+
+    def validator_of(self, name: str) -> Validator | None:
+        _ = name
+        return None
+
+
+class _Store(SqliteStore):
+    """Overlay-free store stand-in; it does not call ``SqliteStore.__init__`` (no DB)."""
+
+    def __init__(self) -> None:
+        pass
+
+    def session_overlays(self, session_id: str) -> tuple[str, ...]:
+        _ = session_id
+        return ()
 
 
 class _Host:
     policy_read_only = False
-    store = SimpleNamespace(session_overlays=lambda session_id: ())
-    default_abort = None
+    approval_mode = "yolo"
+    default_abort: ProviderAbortSignal | None = None
+    snapshot: GovernanceSnapshot | None = None
 
-    def active_abort(self, session_id: str) -> None:
+    @property
+    def store(self) -> SqliteStore:
+        return _Store()
+
+    def active_abort(self, session_id: str) -> ProviderAbortSignal | None:
         _ = session_id
         return None
+
+    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
+        _ = execution, events
+        raise NotImplementedError("post-tool governance tests do not commit hook events")
 
 
 def test_governance_preserves_every_success_field_and_reference(tmp_path: Path) -> None:
@@ -261,11 +352,12 @@ def test_governance_preserves_every_success_field_and_reference(tmp_path: Path) 
             steering_context="steer",
             result_reference=reference,
         )
-        updated = ToolGovernance(_Host()).post_tool_hooks(execution, _Snapshot(), call, original)
+        updated = ToolGovernance(_Host()).post_tool_hooks(execution, _Snapshot(_Runtime()), call, original)
         assert updated.changes == changes
         assert type(updated.output) is type(output)
         assert updated.output.bounds == output.bounds
         assert updated.body is original.body
+        assert isinstance(updated, ToolSuccess)
         assert updated.coverage == coverage and updated.changes == changes
         assert updated.steering_context == "steer"
         assert updated.result_reference == reference

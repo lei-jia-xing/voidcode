@@ -25,25 +25,33 @@ def _descriptor(name: str) -> McpToolDescriptor:
     return McpToolDescriptor(server_name="demo", tool_name=name, description="", input_schema={"type": "object"})
 
 
-def _running(key, token: str, session: object | None = None):
-    return SimpleNamespace(
-        key=key,
-        server_name=key[1],
-        io_lock=asyncio.Lock(),
-        session=session if session is not None else SimpleNamespace(),
-        process_id=None,
-        transport=None,
-        notification_token=token,
-        surface_epochs={"tools": 0, "prompts": 0},
-    )
+class _Running:
+    """Typed stand-in for `_RunningMcpServer` on the exercised notification paths."""
+
+    def __init__(self, key: tuple[str, str], token: str, session: object | None = None) -> None:
+        self.key = key
+        self.server_name = key[1]
+        self.io_lock = asyncio.Lock()
+        self.session: object = session if session is not None else SimpleNamespace()
+        self.process_id: str | None = None
+        self.transport: object | None = None
+        self.notification_token = token
+        self.surface_epochs: dict[str, int] = {"tools": 0, "prompts": 0}
+        self.transport_context: object | None = None
+        self.session_context: object | None = None
+        self.active_elicitation_bridge: object | None = None
 
 
-def _manager(monkeypatch: pytest.MonkeyPatch, session: object, *, token: str = "token-a") -> tuple[ManagedMcpManager, object]:
+def _running(key: tuple[str, str], token: str, session: object | None = None) -> _Running:
+    return _Running(key, token, session)
+
+
+def _manager(monkeypatch: pytest.MonkeyPatch, session: object, *, token: str = "token-a") -> tuple[ManagedMcpManager, _Running]:
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
     running = _running(_KEY_A, token, session)
 
     async def install() -> None:
-        manager._running_servers[_KEY_A] = running
+        manager._running_servers[_KEY_A] = running  # ty: ignore[invalid-assignment]
 
     async def ensure(**_kwargs: object) -> object:
         return running
@@ -62,7 +70,7 @@ def test_tool_notification_invalidates_only_exact_session(monkeypatch: pytest.Mo
     other = _running(_KEY_B, "token-b")
 
     async def install_other() -> None:
-        manager._running_servers[_KEY_B] = other
+        manager._running_servers[_KEY_B] = other  # ty: ignore[invalid-assignment]
         manager._tool_descriptors_by_server[_KEY_A] = {"a": _descriptor("a")}
         manager._tool_descriptors_by_server[_KEY_B] = {"b": _descriptor("b")}
         manager._prompt_descriptors_by_server[_KEY_A] = {"p": McpPromptDescriptor(server_name="demo", name="p")}
@@ -123,7 +131,7 @@ def test_old_connection_notification_cannot_touch_replacement(monkeypatch: pytes
     replacement = _running(_KEY_A, "new-token")
 
     async def replace() -> None:
-        manager._running_servers[_KEY_A] = replacement
+        manager._running_servers[_KEY_A] = replacement  # ty: ignore[invalid-assignment]
         manager._tool_descriptors_by_server[_KEY_A] = {"new": _descriptor("new")}
 
     manager._submit(replace())
@@ -170,7 +178,7 @@ def test_notification_before_send_forces_rediscovery_and_revalidation(monkeypatc
         async def list_tools(self, *, params=None):
             nonlocal list_calls
             list_calls += 1
-            schema = (
+            schema: dict[str, object] = (
                 {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
                 if list_calls == 1
                 else {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]}

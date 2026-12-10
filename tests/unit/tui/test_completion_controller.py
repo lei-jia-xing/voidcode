@@ -6,7 +6,9 @@ import queue
 from collections.abc import Mapping
 from typing import Any
 
+from tests.fixtures.tui_stubs import StubClient
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
+from voidcode.sdk.client import HealthStatus
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.completion import CompletionController
 from voidcode.tui.composer import Composer
@@ -26,18 +28,25 @@ CATALOG = InputCatalog(COMMANDS, revision="rev-1")
 EMPTY_CATALOG = InputCatalog()
 
 
-class _Client:
+class _Client(StubClient):
     """Completion never calls the transport synchronously; any call is a bug."""
 
-    def complete_paths(self, session_id: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
-        raise AssertionError(f"unexpected path query: {session_id} {arguments}")
+    def __init__(self) -> None:
+        super().__init__()
+
+    def health(self) -> HealthStatus:
+        # Undriven: refresh_health drops failures and keeps the last known state.
+        raise NotImplementedError("health refresh is not driven by this stub")
+
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
+        raise AssertionError(f"unexpected path query: {session_id} {request}")
 
 
 def _controller(monkeypatch: Any | None = None) -> tuple[CompletionController, Composer, queue.Queue[Any]]:
     composer = Composer(styles=Styles(None), width=100)
     work = WorkGroup()
     events: queue.Queue[Any] = queue.Queue()
-    controller = CompletionController(composer=composer, styles=Styles(None), work=work, event_queue=events, client=_Client())  # type: ignore[arg-type]
+    controller = CompletionController(composer=composer, styles=Styles(None), work=work, event_queue=events, client=_Client())
     if monkeypatch is not None:
         monkeypatch.setattr(work, "submit", lambda *_args, **_kwargs: None)
     return controller, composer, events

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,13 @@ class _FakeLocalClient(CoreLocalClient):
         self.release = threading.Event()
         self.calls: list[tuple[str, str, str]] = []
 
-    def invoke_command(self, session_id: str, name: str, arguments: Any, expected_revision: str) -> CommandResult:
+    def invoke_command(
+        self,
+        session_id: str,
+        name: str,
+        arguments: Mapping[str, object] | None = None,
+        expected_revision: str = "",
+    ) -> CommandResult:
         self.calls.append((session_id, name, expected_revision))
         self.release.wait(5)
         return CommandResult(status="ok", data={"to_revision_id": "rev-2"})
@@ -206,7 +213,13 @@ def test_model_switch_rolls_back_config_and_clears_status_on_reload_failure(tmp_
     config_path.write_text(original, encoding="utf-8")
 
     class _FailingReloadClient(_FakeLocalClient):
-        def invoke_command(self, session_id: str, name: str, arguments: Any, expected_revision: str) -> CommandResult:
+        def invoke_command(
+            self,
+            session_id: str,
+            name: str,
+            arguments: Mapping[str, object] | None = None,
+            expected_revision: str = "",
+        ) -> CommandResult:
             self.calls.append((session_id, name, expected_revision))
             raise CoreClientError("reload rejected", code="reload_failed")
 
@@ -225,7 +238,13 @@ def test_model_switch_removes_newly_created_config_on_reload_failure(tmp_path: P
     config_path = tmp_path / "voidcode.toml"
 
     class _BadStatusReloadClient(_FakeLocalClient):
-        def invoke_command(self, session_id: str, name: str, arguments: Any, expected_revision: str) -> CommandResult:
+        def invoke_command(
+            self,
+            session_id: str,
+            name: str,
+            arguments: Mapping[str, object] | None = None,
+            expected_revision: str = "",
+        ) -> CommandResult:
             return CommandResult(status="error", error="bad reload")
 
     app = CoreTuiApp(_BadStatusReloadClient(), session_id="s1", terminal=_StubTerminal(), workspace_dir=tmp_path)
@@ -240,7 +259,13 @@ def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) ->
     from voidcode.sdk.client import CoreClientError
 
     class _FencedClient(_FakeLocalClient):
-        def invoke_command(self, session_id: str, name: str, arguments: Any, expected_revision: str) -> CommandResult:
+        def invoke_command(
+            self,
+            session_id: str,
+            name: str,
+            arguments: Mapping[str, object] | None = None,
+            expected_revision: str = "",
+        ) -> CommandResult:
             raise CoreClientError("upgrade pending", code="upgrade_pending")
 
     terminal = _StubTerminal()

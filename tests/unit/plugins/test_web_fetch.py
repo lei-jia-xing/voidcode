@@ -26,7 +26,7 @@ from voidcode.plugins.web.web_fetch import FETCH_MAX_BYTES, WebFetchResultBody, 
 from voidcode.plugins.web.web_reader import read_web_snapshot
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 _HTML = (
     '<html><head><title>Smoke</title></head><body><h1>Hello fetch</h1><p>Local <a href="/other">link</a>.</p><script>alert(1)</script></body></html>'
@@ -78,6 +78,18 @@ def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Re
     )
 
 
+def _body(result: ToolSuccess[WebFetchResultBody]) -> WebFetchResultBody:
+    body = result.body
+    assert isinstance(body, WebFetchResultBody), body
+    return body
+
+
+def _text(result: ToolResult) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
+
+
 def _run(context: ToolContext, services: FakeServices, arguments: dict[str, object]) -> ToolResult:
     return _tool().invoke(ToolCall(tool_name="web_fetch", arguments=arguments), context=context, services=cast(Any, services))
 
@@ -127,18 +139,18 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         read_back = runtime.invoke(ToolCall("read", {"path": fetched_payload["uri"]}), context=context).result
         assert isinstance(read_back, ToolSuccess)
         assert read_back.coverage == ()
-        assert "Hello fetch" in str(read_back.output.text)
-        assert "http://example.com/other" in str(read_back.output.text)
+        assert "Hello fetch" in _text(read_back)
+        assert "http://example.com/other" in _text(read_back)
         canonical_uri = f"artifact://{fetched_payload['artifact']['sha256']}"
         canonical = runtime.invoke(ToolCall("read", {"path": canonical_uri}), context=context).result
         assert isinstance(canonical, ToolSuccess)
         assert canonical.coverage == ()
-        assert "Hello fetch" in str(canonical.output.text)
+        assert "Hello fetch" in _text(canonical)
         long_fetch = runtime.invoke(ToolCall("web_fetch", {"url": "http://example.com/long"}), context=context).result
         assert isinstance(long_fetch, ToolSuccess)
         long_payload = long_fetch.body.as_payload() if long_fetch.body is not None else {}
         first = runtime.invoke(ToolCall("read", {"path": long_payload["uri"]}), context=context).result
-        assert isinstance(first, ToolSuccess) and isinstance(first.output.text, str)
+        assert isinstance(first, ToolSuccess) and isinstance(_text(first), str)
         assert first.output.bounds.truncated is True
         assert isinstance(first.body, OpaqueToolBody)
         payload = first.body.as_payload()
@@ -164,7 +176,7 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         assert "unsupported resource URI" in gone.error
         recovered = core.plugin_runtime.invoke(ToolCall("read", {"path": f"artifact://{stored_digest}"}), context=context).result
         assert isinstance(recovered, ToolSuccess)
-        assert "Hello fetch" in str(recovered.output.text)
+        assert "Hello fetch" in _text(recovered)
 
 
 @pytest.mark.parametrize(
@@ -206,7 +218,7 @@ def test_webfetch_renders_html_to_markdown_with_usable_links_and_full_artifact(t
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/page")
 
-    body = result.body
+    body = _body(result)
     assert body.url == "http://example.com/page"
     assert body.final_url == "http://example.com/page"
     assert body.content_type == "text/html"
@@ -241,9 +253,9 @@ def test_webfetch_follows_redirect_and_resolves_links_against_final_url(tool_con
     result = _ok(tool_context, services, "http://example.com/start")
 
     assert seen == ["http://example.com/start", "http://example.com/page"]
-    assert result.body.final_url == "http://example.com/page"
+    assert _body(result).final_url == "http://example.com/page"
     assert result.output.bounds.source == "http://example.com/page"
-    full = services.artifacts[result.body.artifact.sha256].decode("utf-8")
+    full = services.artifacts[_body(result).artifact.sha256].decode("utf-8")
     assert "http://example.com/other" in full
 
 
@@ -333,9 +345,9 @@ def test_webfetch_decodes_declared_charset(tool_context: ToolContext, monkeypatc
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/latin")
 
-    full = services.artifacts[result.body.artifact.sha256].decode("utf-8")
+    full = services.artifacts[_body(result).artifact.sha256].decode("utf-8")
     assert "café naïve" in full
-    assert result.body.artifact.media_type == "text/plain; charset=utf-8"
+    assert _body(result).artifact.media_type == "text/plain; charset=utf-8"
 
 
 def test_webfetch_rejects_undecodable_body_without_leaking_bytes(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,8 +424,8 @@ def test_webfetch_supports_json_body(tool_context: ToolContext, monkeypatch: pyt
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/data.json")
 
-    assert result.body.content_type == "application/json"
-    full = services.artifacts[result.body.artifact.sha256].decode("utf-8")
+    assert _body(result).content_type == "application/json"
+    full = services.artifacts[_body(result).artifact.sha256].decode("utf-8")
     assert "hello" in full
 
 
@@ -432,8 +444,8 @@ def test_webfetch_returns_complete_document_reference_and_host_projects_a_page(t
     from voidcode.sdk.codec import encode_tool_result
 
     assert isinstance(result.output, EmptyOutput)
-    assert result.output.bounds.reference == result.body.artifact
-    full = services.artifacts[result.body.artifact.sha256].decode("utf-8")
+    assert result.output.bounds.reference == _body(result).artifact
+    full = services.artifacts[_body(result).artifact.sha256].decode("utf-8")
     assert full == long_text
     assert result.output.presentation is not None and long_text not in result.output.presentation
     canonical = services.spill_artifact(json.dumps(encode_tool_result(result)), media_type="application/json")
@@ -443,7 +455,7 @@ def test_webfetch_returns_complete_document_reference_and_host_projects_a_page(t
         artifact_reader=lambda digest, offset, limit: services.read_artifact(digest, offset=offset, limit=limit),
     )
     assert clipped and len(projected.encode("utf-8")) <= 2048
-    assert result.body.uri in projected and result.body.artifact.uri in projected
+    assert _body(result).uri in projected and _body(result).artifact.uri in projected
     assert json.loads(projected)["text"].startswith("lorem ipsum")
 
 
@@ -561,7 +573,7 @@ def test_webfetch_test_override_allows_local_network(tool_context: ToolContext, 
     services = FakeServices()
     result = _ok(tool_context, services, "http://127.0.0.1:8080/page")
 
-    assert services.artifacts[result.body.artifact.sha256] == b"local"
+    assert services.artifacts[_body(result).artifact.sha256] == b"local"
 
 
 def test_webfetch_disables_proxy_environment(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -572,14 +584,14 @@ def test_webfetch_disables_proxy_environment(tool_context: ToolContext, monkeypa
 
     def factory(*args: object, **kwargs: object) -> httpx.Client:
         seen["trust_env"] = kwargs.get("trust_env")
-        return original(*args, transport=transport, **kwargs)
+        return original(*args, transport=transport, **kwargs)  # ty: ignore[invalid-argument-type]
 
     monkeypatch.setattr("voidcode.plugins.web.web_fetch.httpx.Client", factory)
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/page")
 
     assert seen["trust_env"] is False
-    assert services.artifacts[result.body.artifact.sha256] == b"direct"
+    assert services.artifacts[_body(result).artifact.sha256] == b"direct"
 
 
 def test_webfetch_connect_time_dns_rebinding_is_blocked(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -655,7 +667,7 @@ def test_webfetch_pins_validated_ip_and_preserves_host_header(tool_context: Tool
     try:
         services = FakeServices()
         result = _ok(tool_context, services, f"http://pinned.example:{server.server_port}/ok")
-        assert services.artifacts[result.body.artifact.sha256] == b"pinned socket ok"
+        assert services.artifacts[_body(result).artifact.sha256] == b"pinned socket ok"
         assert dialed_hosts == ["93.184.216.34"]
         assert seen_hosts == [f"pinned.example:{server.server_port}"]
     finally:

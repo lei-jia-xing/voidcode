@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from websockets.exceptions import ConnectionClosed
 
-from voidcode.sdk.client import EventFrame, StreamEvent
+from voidcode.sdk.client import EventFrame, SessionFrame, StreamEvent
 from voidcode.tui.client import _END, CoreRpcClient
 
 
@@ -50,12 +50,12 @@ def _client(socket: _FakeSocket) -> CoreRpcClient:
         return {}
 
     client._call = call  # type: ignore[method-assign]
-    client._socket = socket  # type: ignore[assignment]
+    client._socket = socket  # ty: ignore[invalid-assignment]
     return client
 
 
-async def _consume(client: CoreRpcClient) -> list[EventFrame]:
-    frames: list[EventFrame] = []
+async def _consume(client: CoreRpcClient) -> list[SessionFrame]:
+    frames: list[SessionFrame] = []
 
     async def collect() -> None:
         async for frame in client.events_stream("s", follow=False):
@@ -79,7 +79,10 @@ def test_ack_connection_close_is_ignored() -> None:
     socket = _FakeSocket(ack_error=ConnectionClosed(None, None))
     client = _client(socket)
     frames = asyncio.run(_consume(client))
-    assert [frame.event.sequence for frame in frames] == [4]
+    assert len(frames) == 1
+    frame = frames[0]
+    assert isinstance(frame, EventFrame)
+    assert frame.event.sequence == 4
     assert socket.methods == []
 
 

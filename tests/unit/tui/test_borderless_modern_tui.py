@@ -11,10 +11,11 @@ from rich import box as rich_box
 from rich.color import ColorSystem
 from rich.text import Text
 
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from voidcode.config import parse_config
 from voidcode.plugins.files import create_plugin as create_files_plugin
 from voidcode.sdk import ui
-from voidcode.sdk.client import ClientCapabilities, HealthModel, HealthStatus
+from voidcode.sdk.client import HealthModel, HealthStatus
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
@@ -47,8 +48,14 @@ def _has_bg_sgr(rows: list[str] | str) -> bool:
     return any(span.style is not None and not isinstance(span.style, str) and span.style.bgcolor is not None for span in text.spans)
 
 
-class _StubClient:
-    capabilities = ClientCapabilities()
+class _StubClient(_BaseStubClient):
+    def __init__(self) -> None:
+        super().__init__()
+
+    def health(self) -> HealthStatus:
+        # Undriven: the old stub had no health(), so refresh_health swallowed the
+        # resulting failure; fixture health() returning None would crash _handle_health.
+        raise NotImplementedError("health refresh is not driven by this stub")
 
 
 class _StubServices:
@@ -123,7 +130,7 @@ def test_transparent_surfaces_avoid_bg_blocks_while_tinted_opts_in() -> None:
     status_snap = StatuslineSnapshot(
         chrome=snap_cfg,
         upgrade=health,
-        client=_StubClient(),  # type: ignore[arg-type]
+        client=_StubClient(),
         session_id="s-1",
         show_session=False,
         catalog_revision="rev-1",
@@ -267,7 +274,7 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
 
 
 def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
-    from tests.fixtures.tui_stubs import StubClient, StubTerminal
+    from tests.fixtures.tui_stubs import StubTerminal
     from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
     from voidcode.core.events import EventType
     from voidcode.sdk.client import StreamEvent
@@ -357,7 +364,7 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     assert "│ 42" in eval_rows and "│ done" in eval_rows
 
     # 3) Consecutive quiet `read` entries stay tightly grouped, separated by 1 blank row from cards.
-    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())  # type: ignore[arg-type]
+    app = CoreTuiApp(_StubClient(), session_id="s1", terminal=StubTerminal())
     rows: list[str] = []
 
     def _emit_tool(seq: int, name: str, args: dict[str, object], result: ToolSuccess[Any]) -> None:

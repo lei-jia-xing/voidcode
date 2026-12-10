@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from tests.fixtures.narrowing import as_mapping
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.json_values import json_wire_object
@@ -78,5 +79,6 @@ def test_declared_schema_round_trips_on_the_wire() -> None:
     schema = {"type": "object", "required": ["line"], "properties": {"line": {"type": "integer"}}}
     definition = ToolDefinition(name="x", description="y", output_schema=schema)
     payload = encode_tool_definition(definition)
-    assert json_wire_object(payload["output_schema"]) == schema  # type: ignore[arg-type]
+    output_schema = as_mapping(payload["output_schema"], what="output_schema")
+    assert json_wire_object(output_schema) == schema
     assert json_wire_object(decode_tool_definition(payload).output_schema or {}) == schema

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _Terminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
@@ -22,8 +23,9 @@ from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
-class _PathClient:
-    def __init__(self, answers: Mapping[str, object] | None = None, *, error: Exception | None = None) -> None:
+class _PathClient(_BaseStubClient):
+    def __init__(self, answers: Mapping[str, Mapping[str, object]] | None = None, *, error: Exception | None = None) -> None:
+        super().__init__()
         self.answers = answers or {}
         self.error = error
         self.queries: list[str] = []
@@ -35,9 +37,9 @@ class _PathClient:
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
 
-    def complete_paths(self, session_id: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
         self.sessions.append(session_id)
-        query = str(arguments.get("query", ""))
+        query = str(request.get("query", ""))
         self.queries.append(query)
         event = threading.Event()
         self.releases[query] = event
@@ -53,12 +55,12 @@ class _PathClient:
                 entries=(PathCompletionEntry(path="src/", kind="directory"), PathCompletionEntry(path="README.md", kind="file")),
                 truncated=False,
             ).as_payload()
-        return answer  # type: ignore[return-value]
+        return answer
 
 
 def _app(client: _PathClient) -> tuple[CoreTuiApp, _Terminal]:
     terminal = _Terminal()
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     catalog.cache(app, (), "rev-1")
     return app, terminal
 

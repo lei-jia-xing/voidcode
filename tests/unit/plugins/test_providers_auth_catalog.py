@@ -27,16 +27,21 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_metadata
 from voidcode.capabilities.providers.pricing import price_usage, usage_cost_usd
 from voidcode.sdk.provider import (
+    ProviderAbortSignal,
+    ProviderCacheRetention,
     ProviderExecutionError,
     ProviderMessage,
+    ProviderReasoningEffort,
     ProviderTokenUsage,
     ProviderTurnRequest,
 )
+from voidcode.sdk.tools import ToolDefinition
 
 _ANTHROPIC_REPLY: dict[str, object] = {
     "id": "msg_loopback",
@@ -181,16 +186,32 @@ def _provider(entries: dict[str, object], *, name: str = "deepseek") -> Register
     return providers[name]
 
 
-def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
-    fields: dict[str, object] = {
-        "messages": messages or (ProviderMessage("user", "hi"),),
-        "raw_model": "deepseek/deepseek-chat",
-        "provider_name": "deepseek",
-        "model_name": "deepseek-chat",
-        "reasoning_effort": None,
-    }
-    fields.update(overrides)
-    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+def _request(
+    *messages: ProviderMessage,
+    available_tools: tuple[ToolDefinition, ...] = (),
+    raw_model: str | None = "deepseek/deepseek-chat",
+    provider_name: str | None = "deepseek",
+    model_name: str | None = "deepseek-chat",
+    reasoning_effort: ProviderReasoningEffort | None = None,
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
+) -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=messages or (ProviderMessage("user", "hi"),),
+        available_tools=available_tools,
+        raw_model=raw_model,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata={} if metadata is None else metadata,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def _self_signed_certificate(directory: Path) -> tuple[Path, Path]:
@@ -651,7 +672,9 @@ def test_a_model_without_a_shipped_rate_stays_unknown() -> None:
     )
 
     assert priced is None
-    assert price_usage(provider_name="deepseek", model_name="deepseek-chat", usage=usage).cost_usd is None
+    unpriced = price_usage(provider_name="deepseek", model_name="deepseek-chat", usage=usage)
+    assert unpriced is not None
+    assert unpriced.cost_usd is None
 
 
 def test_a_tiered_row_cannot_price_a_wire_that_reports_no_cache_write_bucket(servers: _Servers) -> None:
@@ -695,7 +718,7 @@ def test_google_timeout_bounds_the_real_sdk_request(servers: _Servers) -> None:
         with pytest.raises(ProviderExecutionError) as caught:
             provider.propose_turn(_request(provider_name="google", model_name="gemini-2.5-flash", raw_model="google/gemini-2.5-flash"))
         assert caught.value.retryable is True
-        assert caught.value.details["network_failure"] is True
+        assert as_mapping(caught.value.details, what="details")["network_failure"] is True
         assert time.monotonic() - started < 0.8
         assert len(server.requests) == 1
     finally:

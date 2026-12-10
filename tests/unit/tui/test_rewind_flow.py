@@ -30,6 +30,7 @@ class _RewindStubClient(StubClient):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
+        cancel_active: bool = True,
     ) -> RewindReceipt:
         self.rewind_calls.append((session_id, before_sequence))
         if before_sequence is None:
@@ -57,7 +58,7 @@ class _RewindStubClient(StubClient):
 def _app(points: tuple[RewindPoint, ...] = ()) -> tuple[CoreTuiApp, _RewindStubClient, StubTerminal]:
     terminal = StubTerminal(width=90, height=24)
     client = _RewindStubClient(points=points)
-    app = CoreTuiApp(client, session_id="orig-sess-1234", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="orig-sess-1234", terminal=terminal)
     return app, client, terminal
 
 
@@ -201,7 +202,7 @@ def test_session_picker_renders_derived_branch_tree_and_selects_current() -> Non
 
     terminal = StubTerminal(width=110, height=24)
     client = _RewindStubClient()
-    app = CoreTuiApp(client, session_id="fork2222dddd", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="fork2222dddd", terminal=terminal)
 
     # Intentionally pass children before parents to verify deterministic tree grouping.
     app._present_sessions([fork_2, unrelated, fork_1, orphan_fork, root])
@@ -250,8 +251,22 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
                 effects=self._summary,
             )
 
-        def rewind(self, session_id: str, **kwargs: object) -> RewindReceipt:
-            receipt = super().rewind(session_id, before_sequence=kwargs.get("before_sequence"))  # type: ignore[arg-type]
+        def rewind(
+            self,
+            session_id: str,
+            *,
+            before_sequence: int | None = None,
+            through_sequence: int | None = None,
+            new_session_id: str | None = None,
+            cancel_active: bool = True,
+        ) -> RewindReceipt:
+            receipt = super().rewind(
+                session_id,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+                new_session_id=new_session_id,
+                cancel_active=cancel_active,
+            )
             return RewindReceipt(
                 session=receipt.session,
                 source_session_id=receipt.source_session_id,
@@ -270,7 +285,7 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
     assert isinstance(ev, SessionRewoundEvent)
 
     terminal = StubTerminal(width=100, height=24)
-    app = CoreTuiApp(stub, session_id="orig", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(stub, session_id="orig", terminal=terminal)
     app.event_queue.put(ev)
     settle_app(app)
     committed = plain_rows(terminal.committed)

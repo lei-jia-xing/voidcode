@@ -10,12 +10,15 @@ from types import SimpleNamespace
 import pytest
 from mcp.types import GetPromptResult, ImageContent, InputRequiredResult, ListPromptsResult, Prompt, PromptMessage, TextContent
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import _mcp_config
-from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
+from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
 from voidcode.plugins.mcp.prompt_command import McpPromptCommand
-from voidcode.plugins.mcp.types import McpCallError
+from voidcode.plugins.mcp.types import McpCallError, McpPromptMessage, McpPromptResult
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.services import ProcessServices
 
 _KEY = ("prompt-session", "demo")
 
@@ -38,7 +41,7 @@ def _manager(monkeypatch: pytest.MonkeyPatch, session: object) -> ManagedMcpMana
     )
 
     async def install() -> None:
-        manager._running_servers[_KEY] = running
+        manager._running_servers[_KEY] = running  # ty: ignore[invalid-assignment]
         manager._set_server_state_owned(key=_KEY, status="running")
 
     async def ensure(**_kwargs: object) -> object:
@@ -113,7 +116,7 @@ def test_get_prompt_validates_required_unknown_and_string_arguments(
             manager.get_prompt(
                 server_name="demo",
                 prompt_name="review",
-                arguments=arguments,  # type: ignore[arg-type]
+                arguments=arguments,  # ty: ignore[invalid-argument-type]
                 workspace=tmp_path,
                 session_id=_KEY[0],
             )
@@ -169,29 +172,23 @@ def test_prompt_result_preserves_role_and_content_order(monkeypatch: pytest.Monk
         manager.shutdown()
 
 
-class CommandServices:
-    def __init__(self) -> None:
-        self.continuations: list[tuple[dict[str, object], str]] = []
-        self.artifacts: dict[str, bytes] = {}
-
-    def enqueue_continuation(self, payload, *, role):
-        self.continuations.append((dict(payload), role))
-
-    def spill_artifact(self, content: str | bytes, *, media_type: str):
-        data = content.encode() if isinstance(content, str) else content
-        from hashlib import sha256
-
-        from voidcode.sdk.services import ArtifactReference
-
-        digest = sha256(data).hexdigest()
-        self.artifacts[digest] = data
-        return ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
+class CommandServices(FakeServices):
+    """In-memory plugin services retaining continuations and spilled artifacts."""
 
 
-class PromptManager:
-    def get_prompt(self, **kwargs):
-        from voidcode.plugins.mcp.types import McpPromptMessage, McpPromptResult
-
+class PromptManager(DisabledMcpManager):
+    def get_prompt(
+        self,
+        *,
+        server_name: str,
+        prompt_name: str,
+        arguments: dict[str, str],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpPromptResult:
+        _ = server_name, prompt_name, arguments, workspace, session_id, process_services, abort_signal
         return McpPromptResult(description=None, messages=(McpPromptMessage(role="user", content={"type": "text", "text": "rendered"}),))
 
 
@@ -200,9 +197,11 @@ def test_prompt_command_enqueues_rendered_user_message(tmp_path: Path) -> None:
     context = ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="client")
     result = McpPromptCommand(PromptManager()).invoke(
         CommandInvocation(context=context, name="mcp.prompt", arguments={"server": "demo", "prompt": "review"}),
-        services,  # type: ignore[arg-type]
+        services,
     )
     assert result.status == "ok"
-    assert services.continuations[0][1] == "user"
-    assert "rendered" in services.continuations[0][0]["text"]
-    assert "artifact://" in services.continuations[0][0]["text"]
+    assert services.staged_continuations[0][2] == "user"
+    text = services.staged_continuations[0][0]["text"]
+    assert isinstance(text, str)
+    assert "rendered" in text
+    assert "artifact://" in text

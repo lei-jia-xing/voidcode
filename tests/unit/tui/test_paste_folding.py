@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
-from voidcode.sdk.client import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS, RunResult
+from voidcode.sdk.client import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS, CommandCatalog, HealthStatus, RunResult, RunSpec
 from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles
@@ -265,16 +266,20 @@ def test_history_browse_preserves_draft_blocks() -> None:
     assert "[pasted" in composer.display_text
 
 
-class _StubClient:
+class _StubClient(_BaseStubClient):
     def __init__(self) -> None:
+        super().__init__()
         self.runs: list[str] = []
 
-    def command_catalog(self) -> Any:
-        from voidcode.sdk.client import CommandCatalog
-
+    def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
 
-    def run(self, session_id: str, spec: Any) -> RunResult:
+    def health(self) -> HealthStatus:
+        # Undriven: the old stub had no health(), so refresh_health swallowed the
+        # resulting failure; fixture health() returning None would crash _handle_health.
+        raise NotImplementedError("health refresh is not driven by this stub")
+
+    def run(self, session_id: str, spec: RunSpec) -> RunResult:
         self.runs.append(spec.prompt)
         return RunResult(session_id=session_id, run_id="r1", revision_id="rev-1", status="completed")
 
@@ -282,7 +287,7 @@ class _StubClient:
 def _app() -> tuple[CoreTuiApp, _StubTerminal, _StubClient]:
     terminal = _StubTerminal()
     client = _StubClient()
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     app.status_line = ""
     return app, terminal, client
 

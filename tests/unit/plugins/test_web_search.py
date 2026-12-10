@@ -18,7 +18,7 @@ from voidcode.plugins.web.web_search import (
     WebSearchTool,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.tools import ConfirmedStop, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import ConfirmedStop, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 
 class _DummyServices:
@@ -98,13 +98,19 @@ def _run_search(context: ToolContext, arguments: dict[str, object]) -> ToolResul
     )
 
 
+def _text(result: ToolResult) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
+
+
 def _assert_single_result(result: ToolResult, source: str, item: WebSearchItem) -> None:
     assert result.status == "ok"
     assert isinstance(result.body, WebSearchResultBody)
     assert result.body.source == source
     assert result.body.results == (item,)
     assert result.output.bounds.source == source
-    assert f"1. {item.title}" in result.output.text and item.url in result.output.text
+    assert f"1. {item.title}" in _text(result) and item.url in _text(result)
 
 
 def test_websearch_tool_rejects_empty_query(tool_context: ToolContext) -> None:
@@ -296,8 +302,8 @@ def test_websearch_tool_discloses_deepseek_query_truncation(
     assert result.body.query == long_query
     assert result.body.effective_query == "x" * 128
     assert result.body.query_truncated is True
-    assert result.output.text.startswith("Note: the DeepSeek backend accepts at most 128 characters;")
-    assert '"' + "x" * 128 + '"' in result.output.text
+    assert _text(result).startswith("Note: the DeepSeek backend accepts at most 128 characters;")
+    assert '"' + "x" * 128 + '"' in _text(result)
 
 
 def test_websearch_tool_returns_structured_tinyfish_results(
@@ -520,7 +526,7 @@ def test_websearch_tool_uses_keyless_jina_without_any_credential(
         "jina (keyless)",
         WebSearchItem(1, "Keyless Jina", "https://example.com/keyless", "No key needed."),
     )
-    assert "Search source: jina (keyless)" in result.output.text
+    assert "Search source: jina (keyless)" in _text(result)
 
 
 def test_websearch_tool_reports_keyless_jina_refusal_without_fallback(
@@ -537,7 +543,7 @@ def test_websearch_tool_reports_keyless_jina_refusal_without_fallback(
     assert isinstance(result, ToolFailure)
     assert isinstance(result.body, WebSearchResultBody)
     assert result.body.source == "jina (keyless)"
-    assert "Search source: jina (keyless)" in result.output.text
+    assert "Search source: jina (keyless)" in _text(result)
 
 
 def test_websearch_tool_winner_failure_is_final(
@@ -711,9 +717,9 @@ def test_websearch_disables_proxy_environment(tool_context: ToolContext, monkeyp
     original = httpx.Client
     transport = httpx.MockTransport(lambda request: _json_response({"results": []}, request))
 
-    def factory(*args: object, **kwargs: object) -> httpx.Client:
-        seen["trust_env"] = kwargs.get("trust_env")
-        return original(*args, transport=transport, **kwargs)
+    def factory(*, timeout: float | httpx.Timeout | None, trust_env: bool) -> httpx.Client:
+        seen["trust_env"] = trust_env
+        return original(timeout=timeout, transport=transport, trust_env=trust_env)
 
     monkeypatch.setattr("voidcode.plugins.web.web_search.httpx.Client", factory)
     result = _run_search(tool_context, {"query": "test"})

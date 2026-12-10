@@ -1,8 +1,19 @@
 """Retry scheduling follows structured provider hints, not guessed prose."""
 
+from collections.abc import Mapping
+
 import pytest
 
 from voidcode.capabilities.providers.native.errors import parse_provider_error
+
+
+def _configs(raw: Mapping[str, object]):
+    """The parsed provider configs; an accepted configuration is never None."""
+    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
+
+    configs = parse_provider_configs_payload(raw, source="test")
+    assert configs is not None
+    return configs
 
 
 @pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), float("-inf"), "NaN", "Infinity", True])
@@ -34,7 +45,7 @@ def test_google_stream_error_keeps_stream_identity():
         APIError(429, {"error": {"message": "rate limited"}}), provider_name="google", model_name="model", source="stream"
     )
     assert error.kind == "rate_limit"
-    assert error.details["source"] == "stream"
+    assert (error.details or {})["source"] == "stream"
     assert error.message == "rate limited"
 
 
@@ -58,8 +69,10 @@ def test_copilot_auth_requires_a_token_from_the_admitted_config():
 
     with pytest.raises(ValueError, match="requires token"):
         parse_provider_configs_payload({"github-copilot": {"auth": {"method": "token"}}}, source="test")
-    configs = parse_provider_configs_payload({"github-copilot": {"auth": {"method": "token", "token": "test-token"}}}, source="test")
-    assert configs.github_copilot.auth.token == "test-token"
+    configs = _configs({"github-copilot": {"auth": {"method": "token", "token": "test-token"}}})
+    copilot = configs.github_copilot
+    assert copilot is not None and copilot.auth is not None
+    assert copilot.auth.token == "test-token"
 
 
 @pytest.mark.parametrize("value", [0, -1, True, "30", float("nan"), float("inf"), float("-inf")])
@@ -72,10 +85,11 @@ def test_provider_timeout_requires_a_finite_positive_number(value):
 
 @pytest.mark.parametrize("value", [None, 1, 0.25])
 def test_provider_timeout_accepts_null_and_positive_numbers(value):
-    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
 
-    configs = parse_provider_configs_payload({"openai": {"timeout_seconds": value}}, source="test")
-    assert configs.openai.timeout_seconds == value
+    configs = _configs({"openai": {"timeout_seconds": value}})
+    openai = configs.openai
+    assert openai is not None
+    assert openai.timeout_seconds == value
 
 
 @pytest.mark.parametrize("api", ["chat", "responses_api", "", None])
@@ -102,7 +116,7 @@ def test_google_oauth_still_rejects_an_explicit_api_key():
 
 
 def test_provider_config_representations_omit_credentials():
-    from voidcode.capabilities.providers.native.config import ProviderConfigsPayload, parse_provider_configs_payload
+    from voidcode.capabilities.providers.native.config import ProviderConfigsPayload
 
     secret = "credential-sentinel-do-not-print"
     raw = {
@@ -115,12 +129,16 @@ def test_provider_config_representations_omit_credentials():
         "custom": {"gateway": {"api_key": secret}},
     }
     payload = ProviderConfigsPayload.model_validate(raw)
-    configs = parse_provider_configs_payload(raw, source="test")
+    configs = _configs(raw)
     assert secret not in repr(payload)
     assert secret not in repr(configs)
-    assert configs.openai.api_key == secret
-    assert configs.google.auth.access_token == secret
-    assert configs.github_copilot.auth.token == secret
+    openai = configs.openai
+    google = configs.google
+    copilot = configs.github_copilot
+    assert openai is not None and google is not None and google.auth is not None and copilot is not None and copilot.auth is not None
+    assert openai.api_key == secret
+    assert google.auth.access_token == secret
+    assert copilot.auth.token == secret
 
 
 def test_invalid_provider_config_traceback_omits_credential_input():
@@ -136,12 +154,16 @@ def test_invalid_provider_config_traceback_omits_credential_input():
 
 def test_zen_google_route_preserves_configured_timeout():
     from voidcode.capabilities.providers.native.config import ProviderEndpointConfig
+    from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
     from voidcode.capabilities.providers.native.opencode import OpenCodeZenModelProvider
 
     gateway = OpenCodeZenModelProvider(config=ProviderEndpointConfig(api_key="gateway-key", timeout_seconds=17))
     provider = gateway._wire("google-generative-ai")
-    assert provider.config.timeout_seconds == 17
-    assert provider.config.auth.api_key == "gateway-key"
+    assert isinstance(provider, GoogleGenAIProvider)
+    provider_config = provider.config
+    assert provider_config is not None and provider_config.auth is not None
+    assert provider_config.timeout_seconds == 17
+    assert provider_config.auth.api_key == "gateway-key"
 
 
 @pytest.mark.parametrize("providers", [[], "invalid", {1: {}}, {" ": {}}, {"openai": []}, {"gateway": None}])
@@ -166,9 +188,14 @@ def test_registered_provider_ingress_rejects_case_collisions(name):
 )
 def test_nested_auth_accepts_the_empty_flat_key_injected_by_core(name, auth):
     from voidcode.capabilities.providers.dispatch import provider_configs
+    from voidcode.capabilities.providers.native.config import CopilotProviderConfig, GoogleProviderConfig
 
     configs = provider_configs({"providers": {name: {"api_key": None, "auth": auth}}})
-    assert configs.entry(name).auth.method == auth["method"]
+    assert configs is not None
+    entry = configs.entry(name)
+    assert isinstance(entry, (GoogleProviderConfig, CopilotProviderConfig))
+    assert entry.auth is not None
+    assert entry.auth.method == auth["method"]
 
 
 @pytest.mark.parametrize("name", ["google", "github-copilot"])
@@ -202,15 +229,16 @@ def test_provider_collection_and_literal_constraints_reject_invalid_values(provi
 
 
 def test_provider_collection_nulls_and_valid_values_have_one_typed_result():
-    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
 
-    empty = parse_provider_configs_payload({"anthropic": {"beta_headers": None}, "endpoint": {"model_map": None, "auth_scheme": None}}, source="test")
+    empty = _configs({"anthropic": {"beta_headers": None}, "endpoint": {"model_map": None, "auth_scheme": None}})
+    assert empty.anthropic is not None and empty.endpoint is not None
     assert empty.anthropic.beta_headers == ()
     assert empty.endpoint.model_map == {}
     assert empty.endpoint.auth_scheme == "bearer"
-    configured = parse_provider_configs_payload(
-        {"anthropic": {"beta_headers": ["feature-v1"]}, "endpoint": {"model_map": {"alias": "Case-Preserved"}, "auth_scheme": "none"}}, source="test"
+    configured = _configs(
+        {"anthropic": {"beta_headers": ["feature-v1"]}, "endpoint": {"model_map": {"alias": "Case-Preserved"}, "auth_scheme": "none"}}
     )
+    assert configured.anthropic is not None and configured.endpoint is not None
     assert configured.anthropic.beta_headers == ("feature-v1",)
     assert configured.endpoint.model_map == {"alias": "Case-Preserved"}
     assert configured.endpoint.auth_scheme == "none"
@@ -241,7 +269,7 @@ def test_openai_rejects_anthropic_cache_control_at_request_boundary():
     with pytest.raises(ProviderExecutionError) as caught:
         OpenAIChatCompletionsProvider()._payload(ProviderTurnRequest(messages=(), model_name="model", cache_retention="long"), stream=False)
     assert caught.value.kind == "unsupported_feature"
-    assert caught.value.details["reason"] == "unsupported_cache_retention"
+    assert (caught.value.details or {})["reason"] == "unsupported_cache_retention"
 
 
 @pytest.mark.parametrize(

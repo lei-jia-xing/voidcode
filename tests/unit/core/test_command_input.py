@@ -58,7 +58,7 @@ def core(tmp_path: Path):
     source = tmp_path / "probe"
     source.mkdir()
     (source / "__init__.py").write_text(_SOURCE)
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
     plugins["probe"] = {"path": str(source)}
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}))
     with open_core(workspace, state_dir=tmp_path / "state") as instance:
@@ -77,7 +77,9 @@ def test_preparation_does_not_invoke_and_submission_uses_normal_command(core):
     assert core.events_after("s") == before
     assert core.store.plugin_state("probe", "session", "s")[0] is None
     form = FormViewData.from_payload(snapshot.presentation.data)
-    assert form.fields[0].options[0].label == "workspace"
+    options = form.fields[0].options
+    assert options is not None
+    assert options[0].label == "workspace"
     args = validate_form_submission(form, {"target": "workspace"})
     assert core.invoke_command("s", form.action, args, expected_revision=snapshot.revision_id).output == "workspace"
     assert core.store.plugin_state("probe", "session", "s")[0] == {"target": "workspace"}
@@ -132,7 +134,7 @@ def create_plugin(config):
 """,
         encoding="utf-8",
     )
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
     plugins["invalid_binding"] = {"path": str(source)}
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}))
     with pytest.raises(ValueError, match="entry argument"):

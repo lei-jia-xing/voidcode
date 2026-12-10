@@ -9,11 +9,12 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import uvicorn
 
+from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.transport.http import create_core_app
@@ -21,25 +22,17 @@ from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.local_client import CoreLocalClient
 from voidcode.tui.terminal_app import CoreTuiApp
 
+if TYPE_CHECKING:
+    from voidcode.tui.region import TuiFrame
+
 TOKEN = "path-test-secret"
 
 
-class _Terminal:
-    width = 120
-    height = 30
-    eof = False
-    color_system = None
-
-    def query_default_background_rgb(self) -> None:
-        return None
-
+class _Terminal(StubTerminal):
     def __init__(self) -> None:
-        self.committed: list[str] = []
+        super().__init__(width=120, height=30)
 
-    def commit_rows(self, rows: list[str]) -> None:
-        self.committed.extend(rows)
-
-    def paint_frame(self, frame: Any) -> None:
+    def paint_frame(self, frame: TuiFrame) -> None:
         return None
 
 

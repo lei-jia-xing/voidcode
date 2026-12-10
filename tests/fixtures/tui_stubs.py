@@ -4,24 +4,43 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from rich.color import ColorSystem
 
 from voidcode.sdk.client import (
     ApprovalPolicyRule,
+    ArtifactPage,
     CancelReceipt,
     ClientCapabilities,
     CommandCatalog,
+    CommandInputSnapshot,
+    CommandResult,
+    ContextHistory,
+    ContinuationResult,
     FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    PrunePlan,
+    ResumeSpec,
     RewindEffectSummary,
     RewindPlanReceipt,
+    RewindReceipt,
+    RunResult,
+    RunSpec,
+    SessionFrame,
     SessionRow,
+    SessionTraceReport,
+    SessionUsageReport,
+    StateGcPlan,
+    StreamCancellation,
     StreamEvent,
+    TranscriptPage,
 )
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import ViewsSnapshot
+from voidcode.tui.term import Terminal
+from voidcode.tui.term_kitty import TerminalKittyReply
 
 if TYPE_CHECKING:
     from voidcode.tui.region import TuiFrame
@@ -74,8 +93,13 @@ def settle_app(app: CoreTuiApp, *, timeout: float = 5.0) -> None:
     raise AssertionError("TUI background work did not settle")
 
 
-class StubTerminal:
-    """In-memory Terminal surface recording committed rows and painted frames."""
+class StubTerminal(Terminal):
+    """In-memory Terminal surface recording committed rows and painted frames.
+
+    It is a real ``Terminal`` subclass so callers typed against the terminal
+    surface accept it; the base constructor initializes the bookkeeping the
+    inherited helpers read, while the overrides below never touch an fd.
+    """
 
     def __init__(
         self,
@@ -87,16 +111,29 @@ class StubTerminal:
         record_objects: bool = False,
         chrome_only: bool = False,
     ) -> None:
-        self.width = width
-        self.height = height
+        super().__init__(is_tty=False, size=(width, height), color_system=color_system)
+        self._stub_eof = eof
         self._content_width: int | None = None
-        self.eof = eof
-        self.color_system = color_system
         self._record_objects = record_objects
         self._chrome_only = chrome_only
         self.committed: list[str] = []
         self.frames: list[Any] = []
-        self.cell_pixel_size = (0, 0)
+
+    @property
+    def width(self) -> int:
+        return self._size[0]
+
+    @width.setter
+    def width(self, value: int) -> None:
+        self._size = (value, self._size[1])
+
+    @property
+    def height(self) -> int:
+        return self._size[1]
+
+    @height.setter
+    def height(self, value: int) -> None:
+        self._size = (self._size[0], value)
 
     @property
     def content_width(self) -> int:
@@ -106,22 +143,32 @@ class StubTerminal:
     def content_width(self, value: int) -> None:
         self._content_width = value
 
+    @property
+    def cell_pixel_size(self) -> tuple[float, float] | None:
+        return (0, 0)
+
+    @property
+    def eof(self) -> bool:
+        return self._stub_eof
+
     def query_default_background_rgb(self) -> None:
         return None
 
-    def read_bytes(self, *, timeout: float = 0.0) -> bytes:
+    def read_bytes(self, timeout: float | None = None) -> bytes:
+        _ = timeout
         return b""
 
-    def drain_kitty_replies(self) -> tuple[()]:
+    def drain_kitty_replies(self) -> tuple[TerminalKittyReply, ...]:
         return ()
 
     def resize_pending(self) -> bool:
         return False
 
     def kitty_placement_id(self, sha256: str) -> int | None:
+        _ = sha256
         return None
 
-    def commit_rows(self, rows: list[str]) -> None:
+    def commit_rows(self, rows: Sequence[str]) -> None:
         self.committed.extend(rows)
 
     def paint_frame(self, frame: TuiFrame) -> None:
@@ -194,3 +241,118 @@ class StubClient:
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         return False
+
+    # --- Remaining SessionClient surface -----------------------------------
+    # Undriven paths raise instead of inventing behavior, so a test that
+    # reaches one fails loudly rather than silently passing on a fake answer.
+
+    def close(self) -> None:
+        pass
+
+    def create_session(self, session_id: str | None = None) -> SessionRow:
+        return self.get_session(session_id or "s1")
+
+    def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
+        _ = (limit, include_archived)
+        return []
+
+    def run(self, session_id: str, spec: RunSpec) -> RunResult:
+        raise NotImplementedError("StubClient.run is not driven by this test")
+
+    def resume(self, session_id: str, spec: ResumeSpec | None = None) -> RunResult:
+        raise NotImplementedError("StubClient.resume is not driven by this test")
+
+    def answer_ask(self, session_id: str, request_id: str, values: Mapping[str, object], *, expected_revision: str) -> RunResult:
+        raise NotImplementedError("StubClient.answer_ask is not driven by this test")
+
+    def cancel_ask(self, session_id: str, request_id: str, *, expected_revision: str) -> RunResult:
+        raise NotImplementedError("StubClient.cancel_ask is not driven by this test")
+
+    def command_input(
+        self,
+        session_id: str,
+        name: str,
+        expected_revision: str,
+        *,
+        arguments: Mapping[str, object] | None = None,
+    ) -> CommandInputSnapshot:
+        raise NotImplementedError("StubClient.command_input is not driven by this test")
+
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
+        raise NotImplementedError("StubClient.complete_paths is not driven by this test")
+
+    def confirm(self, session_id: str, request_id: str, decision: Literal["allow", "deny"], expected_revision: str = "") -> CommandResult:
+        raise NotImplementedError("StubClient.confirm is not driven by this test")
+
+    def context_history(self, session_id: str, *, limit: int = 100) -> ContextHistory:
+        raise NotImplementedError("StubClient.context_history is not driven by this test")
+
+    def drain(self, session_id: str, *, limit: int = 10) -> list[ContinuationResult]:
+        raise NotImplementedError("StubClient.drain is not driven by this test")
+
+    async def events_stream(
+        self,
+        session_id: str,
+        after_sequence: int = 0,
+        *,
+        follow: bool = True,
+        cancel: StreamCancellation | None = None,
+        tail_limit: int | None = None,
+    ) -> AsyncGenerator[SessionFrame]:
+        _ = (session_id, after_sequence, follow, cancel, tail_limit)
+        raise NotImplementedError("StubClient.events_stream is not driven by this test")
+        yield  # pragma: no cover - keeps this an async generator
+
+    def invoke_command(
+        self,
+        session_id: str,
+        name: str,
+        arguments: Mapping[str, object] | None = None,
+        expected_revision: str = "",
+    ) -> CommandResult:
+        raise NotImplementedError("StubClient.invoke_command is not driven by this test")
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        raise NotImplementedError("StubClient.read_artifact is not driven by this test")
+
+    def rewind(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+        cancel_active: bool = True,
+    ) -> RewindReceipt:
+        raise NotImplementedError("StubClient.rewind is not driven by this test")
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan:
+        raise NotImplementedError("StubClient.session_prune_plan is not driven by this test")
+
+    def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
+        raise NotImplementedError("StubClient.set_session_archived is not driven by this test")
+
+    def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]:
+        raise NotImplementedError("StubClient.show is not driven by this test")
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+        raise NotImplementedError("StubClient.state_gc_plan is not driven by this test")
+
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport:
+        raise NotImplementedError("StubClient.trace is not driven by this test")
+
+    def transcript(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
+        raise NotImplementedError("StubClient.transcript is not driven by this test")
+
+    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
+        raise NotImplementedError("StubClient.usage is not driven by this test")
+
+    def withdraw_followup(self, session_id: str, continuation_id: str, expected_revision: str = "") -> FollowupWithdrawReceipt:
+        raise NotImplementedError("StubClient.withdraw_followup is not driven by this test")

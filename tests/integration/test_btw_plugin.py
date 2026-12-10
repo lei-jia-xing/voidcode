@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -415,8 +416,9 @@ def test_btw_cancellation_stops_the_side_provider_call(tmp_path: Path, monkeypat
     assert results[0].status == "error"
     assert "cancelled" in (results[0].error or "")
     assert payload["cancelled"] is True
-    assert payload["result"]["output"] is None
-    assert payload["result"]["data"] == {"cancelled": True}
+    completed_result = as_mapping(payload["result"], what="result")
+    assert completed_result["output"] is None
+    assert completed_result["data"] == {"cancelled": True}
     assert not [event for event in events if event.event_type == "core.model_query"]
 
 
@@ -442,7 +444,7 @@ def test_btw_tool_call_reply_is_a_typed_error_and_never_an_answer(tmp_path: Path
     assert result.status == "error"
     assert result.error == "side question was answered with a tool call instead of text"
     assert result.data == {"error": "tool_call"}
-    assert payload["result"]["output"] is None
+    assert at_path(payload, "result", "output") is None
     assert report.turn_count == 2
 
 
@@ -478,8 +480,10 @@ def test_btw_oversize_answer_is_clipped_and_stored_once(tmp_path: Path) -> None:
     assert len(result.output.encode("utf-8")) <= MAX_ANSWER_BYTES
     assert result.data == {"question": "give me everything", "truncated": True}
     assert "answer" not in result.data
-    assert payload["result"]["output"] == result.output
-    assert "answer" not in payload["result"]["data"]
+    completed_result = as_mapping(payload["result"], what="result")
+    completed_data = as_mapping(completed_result["data"], what="result data")
+    assert completed_result["output"] == result.output
+    assert "answer" not in completed_data
 
 
 def test_btw_usage_fact_reaches_usage_observers_once(tmp_path: Path) -> None:

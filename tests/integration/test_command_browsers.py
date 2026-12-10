@@ -19,7 +19,7 @@ def client(tmp_path: Path):
     skills = workspace / ".voidcode" / "skills" / "guide"
     skills.mkdir(parents=True)
     (skills / "SKILL.md").write_text("---\nname: guide\ndescription: Test guide\n---\n\n" + "Read the workspace.\n" * 300)
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
     plugins.update({"skills": {"enabled": True, "config": {"enabled": True}}, "todo": {"enabled": True}})
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}))
     with open_core(workspace, state_dir=tmp_path / "state") as core:

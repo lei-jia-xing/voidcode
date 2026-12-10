@@ -82,9 +82,13 @@ def test_project_overrides_user_and_builtin_and_discovers_nested_files(tmp_path)
     _write(project_agent_dir(workspace), "nested/work.md", _document("helper", body="project body"))
     _write(project_agent_dir(workspace), "override.md", _document("explore", body="custom explore"))
     registry = load_agent_registry(workspace, env={"CLAUDE_CONFIG_DIR": str(user)})
-    assert registry.get("helper").prompt == "project body"
-    assert registry.get("helper").source_scope == "project"
-    assert registry.get("explore").prompt == "custom explore"
+    helper = registry.get("helper")
+    assert helper is not None
+    assert helper.prompt == "project body"
+    assert helper.source_scope == "project"
+    explore = registry.get("explore")
+    assert explore is not None
+    assert explore.prompt == "custom explore"
     assert registry.get("missing") is None
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable, Mapping
 
 import pytest
 from mcp import types
 
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from voidcode.plugins.mcp._elicitation import (
     MCP_ELICITATION_ACTION,
     ElicitationBridge,
@@ -16,13 +18,15 @@ from voidcode.plugins.mcp._elicitation import (
 )
 from voidcode.plugins.mcp.remote_tools import _project_tool_result
 from voidcode.sdk.foreground import CompositionDraft
-from voidcode.sdk.tools import ToolFailure
+from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.services import PluginServices, ToolAwaitResult, ToolInvocationReceipt
+from voidcode.sdk.tools import ToolFailure, ToolResult
 
 
 def test_elicit_form_maps_primitives_enums_optional_arrays_and_empty_schema() -> None:
     params = types.ElicitRequestFormParams(
         message="Configure release settings",
-        requestedSchema={
+        requested_schema={
             "type": "object",
             "properties": {
                 "target": {
@@ -48,7 +52,10 @@ def test_elicit_form_maps_primitives_enums_optional_arrays_and_empty_schema() ->
 
     ask_args, accept_builder = elicit_params_to_ask(server_name="demo", tool_name="release", params=params)
     assert ask_args["title"] == "Configure release settings"
-    questions = {q["name"]: q for q in ask_args["questions"]}  # type: ignore[index]
+    questions: dict[object, Mapping[str, object]] = {}
+    for raw_question in as_sequence(ask_args["questions"], what="questions"):
+        question = as_mapping(raw_question, what="question")
+        questions[question["name"]] = question
     assert questions["target"] == {
         "kind": "field",
         "name": "target",
@@ -94,9 +101,9 @@ def test_elicit_form_maps_primitives_enums_optional_arrays_and_empty_schema() ->
         },
     )
 
-    empty_params = types.ElicitRequestFormParams(message="Proceed?", requestedSchema={"type": "object", "properties": {}})
+    empty_params = types.ElicitRequestFormParams(message="Proceed?", requested_schema={"type": "object", "properties": {}})
     empty_args, empty_builder = elicit_params_to_ask(server_name="demo", tool_name="ping", params=empty_params)
-    assert len(empty_args["questions"]) == 1  # type: ignore[arg-type]
+    assert len(as_sequence(empty_args["questions"], what="questions")) == 1
     assert empty_builder({"_confirm": True}) == types.ElicitResult(action="accept", content={})
     assert empty_builder({"_confirm": False}) == types.ElicitResult(action="decline")
 
@@ -105,12 +112,12 @@ def test_elicit_url_params_maps_to_boolean_confirmation() -> None:
     params = types.ElicitRequestURLParams(
         message="Authorize OAuth token",
         url="https://example.invalid/oauth/start",
-        elicitationId="elicit-url-1",
+        elicitation_id="elicit-url-1",
     )
     ask_args, accept_builder = elicit_params_to_ask(server_name="demo", tool_name="connect", params=params)
     assert ask_args["title"] == "Authorize OAuth token"
-    assert ask_args["context"][0]["view_type"] == "notice"  # type: ignore[index]
-    assert "https://example.invalid/oauth/start" in ask_args["context"][0]["data"]["message"]  # type: ignore[index]
+    assert at_path(ask_args, "context", 0, "view_type") == "notice"
+    assert "https://example.invalid/oauth/start" in str(at_path(ask_args, "context", 0, "data", "message"))
     assert accept_builder({"_confirm": True}) == types.ElicitResult(action="accept")
     assert accept_builder({"_confirm": False}) == types.ElicitResult(action="decline")
 
@@ -118,24 +125,59 @@ def test_elicit_url_params_maps_to_boolean_confirmation() -> None:
 def test_elicit_unsupported_schema_type_fails_visibly() -> None:
     params = types.ElicitRequestFormParams(
         message="Bad schema",
-        requestedSchema={"type": "object", "properties": {"nested": {"type": "object"}}},
+        requested_schema={"type": "object", "properties": {"nested": {"type": "object"}}},
     )
     with pytest.raises(ValueError, match="unsupported MCP elicitation schema type"):
         elicit_params_to_ask(server_name="demo", tool_name="bad", params=params)
 
 
 def test_mcp_driver_stages_non_replay_failure_when_call_missing_after_restart() -> None:
-    staged: list[tuple[object, str]] = []
+    staged: list[tuple[ToolResult, str]] = []
 
     class _FakeContext:
-        payload = CompositionDraft(
-            action=MCP_ELICITATION_ACTION,
-            payload={"call_id": "lost-call", "server": "demo", "tool": "deploy", "public_tool": "mcp__demo__deploy"},
-            tool_allowlist=("ask",),
-        ).as_payload()
-        abort_signal = threading.Event()
+        """ForegroundContext stub for the missing-bridge path, which only reads payload and stages."""
 
-        def stage_terminal(self, result: object, *, for_tool: str) -> None:
+        def __init__(self) -> None:
+            self._payload = CompositionDraft(
+                action=MCP_ELICITATION_ACTION,
+                payload={"call_id": "lost-call", "server": "demo", "tool": "deploy", "public_tool": "mcp__demo__deploy"},
+                tool_allowlist=("ask",),
+            ).as_payload()
+            self._abort_signal = threading.Event()
+
+        @property
+        def composition_id(self) -> str:
+            return "composition-1"
+
+        @property
+        def session_id(self) -> str:
+            return "session-1"
+
+        @property
+        def owner(self) -> str:
+            return "test-owner"
+
+        @property
+        def payload(self) -> Mapping[str, object]:
+            return self._payload
+
+        @property
+        def abort_signal(self) -> threading.Event:
+            return self._abort_signal
+
+        def invoke[T](self, callback: Callable[[ToolContext, PluginServices], T]) -> T:
+            _ = callback
+            raise AssertionError("missing-bridge path must not invoke a lease")
+
+        def wait_tool(self, receipt: ToolInvocationReceipt) -> ToolAwaitResult:
+            _ = receipt
+            raise AssertionError("missing-bridge path must not wait for a tool")
+
+        def cancel_service_process(self, process_id: str) -> None:
+            _ = process_id
+            raise AssertionError("missing-bridge path must not cancel a service process")
+
+        def stage_terminal(self, result: ToolResult, *, for_tool: str) -> None:
             staged.append((result, for_tool))
 
     driver = make_mcp_foreground_driver(
@@ -143,7 +185,7 @@ def test_mcp_driver_stages_non_replay_failure_when_call_missing_after_restart() 
         release_bridge=lambda _cid: None,
         project_result=_project_tool_result,
     )
-    driver(_FakeContext())  # type: ignore[arg-type]
+    driver(_FakeContext())
     assert len(staged) == 1
     result, tool_name = staged[0]
     assert tool_name == "mcp__demo__deploy"

@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable, Mapping
 from io import BytesIO
 from pathlib import Path
-from typing import Any, cast
+from typing import Literal
 
 import pytest
 from PIL import Image
 
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import at_path
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.files import create_plugin
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactPage, ArtifactReference
-from voidcode.sdk.tools import AttachmentOutput, OpaqueToolBody, TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.services import ArtifactPage, ArtifactReference, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
+from voidcode.sdk.tools import AttachmentOutput, OpaqueToolBody, TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
 
 
 def _minimal_jpeg_bytes() -> bytes:
@@ -26,10 +30,11 @@ def _minimal_jpeg_bytes() -> bytes:
 _JPEG_BYTES = _minimal_jpeg_bytes()
 
 
-class FakeArtifactStore:
+class FakeArtifactStore(FakeServices):
     """Minimal stand-in for the core store: content-addressed bytes, bounded pages."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.blobs: dict[str, bytes] = {}
         self.media_types: dict[str, str] = {}
         self.spills: list[str] = []
@@ -42,7 +47,7 @@ class FakeArtifactStore:
         self.spills.append(media_type)
         return ArtifactReference(sha256=sha256, bytes=len(raw), media_type=media_type)
 
-    def spill_artifact_stream(self, chunks, *, media_type="application/octet-stream"):
+    def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
         return self.spill_artifact(b"".join(chunks), media_type=media_type)
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
@@ -59,13 +64,54 @@ class FakeArtifactStore:
             eof=start + len(page) >= len(raw),
         )
 
-    def read_resource(self, request):  # type: ignore[no-untyped-def]
+    def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
         from voidcode.capabilities.files.resource_readers import read_artifact_resource
-        from voidcode.sdk.resources import ResourceReadCaller
 
         assert request.scheme == "artifact"
         caller = ResourceReadCaller(session_id="session-artifacts", workspace=Path("."), revision_id="rev-test", run_id="run-test")
-        return read_artifact_resource(request, caller, self)
+        return read_artifact_resource(request, caller, _ReaderServices(self))
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface an ``artifact://`` reader may use, over the fake store."""
+
+    owner = "files"
+
+    def __init__(self, store: FakeArtifactStore) -> None:
+        self._store = store
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        _ = scope
+        return None, 0
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        return self._store.read_artifact(sha256, offset=offset, limit=limit)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return ()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
 
 
 def _context(tmp_path: Path) -> ToolContext:
@@ -81,7 +127,7 @@ def _context(tmp_path: Path) -> ToolContext:
 
 def _read_success(store: FakeArtifactStore, tmp_path: Path, **arguments: object) -> ToolSuccess:
     tool = next(tool for tool in create_plugin({}).tools if tool.definition.name == "read")
-    result = tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=cast(Any, store))
+    result = tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=store)
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, OpaqueToolBody)
     return result
@@ -89,19 +135,23 @@ def _read_success(store: FakeArtifactStore, tmp_path: Path, **arguments: object)
 
 def _read_body(store: FakeArtifactStore, tmp_path: Path, **arguments: object) -> tuple[dict[str, object], str]:
     result = _read_success(store, tmp_path, **arguments)
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
     assert isinstance(result.output, TextOutput)
-    return result.body.as_payload(), result.output.text
+    return body.as_payload(), result.output.text
 
 
 def _read_attachment(store: FakeArtifactStore, tmp_path: Path, **arguments: object) -> tuple[dict[str, object], AttachmentOutput]:
     result = _read_success(store, tmp_path, **arguments)
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
     assert isinstance(result.output, AttachmentOutput)
-    return result.body.as_payload(), result.output
+    return body.as_payload(), result.output
 
 
 def _read_failure(store: FakeArtifactStore, tmp_path: Path, **arguments: object) -> ToolFailure:
     tool = next(tool for tool in create_plugin({}).tools if tool.definition.name == "read")
-    result = tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=cast(Any, store))
+    result = tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=store)
     assert isinstance(result, ToolFailure)
     return result
 
@@ -120,8 +170,8 @@ def test_spill_then_read_line_page_round_trips(tmp_path: Path) -> None:
     assert body["limit"] == 2
     assert body["line_count"] == 2
     assert body["raw_content"] == "artifact-line-2\nartifact-line-3\n"
-    assert body["artifact"]["sha256"] == sha256
-    assert body["artifact"]["bytes"] == len(text.encode("utf-8"))
+    assert at_path(body, "artifact", "sha256") == sha256
+    assert at_path(body, "artifact", "bytes") == len(text.encode("utf-8"))
     assert body["next_offset"] == 4
     assert body["truncated"] is True
     assert "artifact-line-2" in output
@@ -144,10 +194,10 @@ def test_artifact_byte_page_honors_byte_window(tmp_path: Path) -> None:
     assert body["byte_limit"] == 4
     assert body["raw_content"] == "4567"
     assert body["byte_count"] == 4
-    assert body["artifact"]["bytes"] == 16
+    assert at_path(body, "artifact", "bytes") == 16
     assert body["next_byte_offset"] == 8
     assert body["truncated"] is True
-    assert body["artifact"]["sha256"] == artifact.sha256
+    assert at_path(body, "artifact", "sha256") == artifact.sha256
 
     tail, _ = _read_body(store, tmp_path, path=uri, byte_offset=8, byte_limit=8)
     assert tail["raw_content"] == "89abcdef"
@@ -161,7 +211,7 @@ def test_unknown_artifact_id_is_refused(tmp_path: Path) -> None:
     result = tool.invoke(
         ToolCall(tool_name="read", arguments={"path": f"artifact://{'0' * 64}"}),
         context=_context(tmp_path),
-        services=cast(Any, store),
+        services=store,
     )
     assert isinstance(result, ToolFailure)
     assert "no such resource" in result.error
@@ -171,7 +221,7 @@ def test_invalid_artifact_id_is_refused(tmp_path: Path) -> None:
     store = FakeArtifactStore()
     tool = next(tool for tool in create_plugin({}).tools if tool.definition.name == "read")
     for uri, fragment in (("artifact://not-a-sha256", "invalid artifact id"), ("artifact://", "requires an artifact id")):
-        result = tool.invoke(ToolCall(tool_name="read", arguments={"path": uri}), context=_context(tmp_path), services=cast(Any, store))
+        result = tool.invoke(ToolCall(tool_name="read", arguments={"path": uri}), context=_context(tmp_path), services=store)
         assert isinstance(result, ToolFailure)
         assert result.diagnostics is not None
         assert result.diagnostics.kind == "tool_input_mismatch"
@@ -186,10 +236,11 @@ def test_extensionless_raster_files_use_magic_mime(tmp_path: Path) -> None:
     body, output = _read_attachment(store, tmp_path, path="screen")
     assert output.mime == "image/png"
     assert output.data_uri is None
-    assert output.bounds.reference is not None
-    assert output.bounds.reference.sha256 == hashlib.sha256(png).hexdigest()
+    reference = output.bounds.reference
+    assert isinstance(reference, ArtifactReference)
+    assert reference.sha256 == hashlib.sha256(png).hexdigest()
     assert body["type"] == "attachment"
-    assert body["artifact"]["bytes"] == len(png)
+    assert at_path(body, "artifact", "bytes") == len(png)
     assert store.spills == ["image/png"]
 
     (tmp_path / "photo").write_bytes(_JPEG_BYTES)
@@ -204,7 +255,7 @@ def test_non_raster_suffix_with_raster_magic_uses_proven_mime(tmp_path: Path) ->
     (tmp_path / "chart.txt").write_bytes(png)
     body, output = _read_attachment(store, tmp_path, path="chart.txt")
     assert output.mime == "image/png"
-    assert body["artifact"]["sha256"] == hashlib.sha256(png).hexdigest()
+    assert at_path(body, "artifact", "sha256") == hashlib.sha256(png).hexdigest()
     assert store.spills == ["image/png"]
 
 
@@ -286,8 +337,9 @@ def test_image_artifact_renders_as_attachment(tmp_path: Path) -> None:
 
     assert output.mime == "image/png"
     assert output.data_uri is None
-    assert output.bounds.reference is not None
-    assert output.bounds.reference.uri == uri
+    reference = output.bounds.reference
+    assert isinstance(reference, ArtifactReference)
+    assert reference.uri == uri
     assert output.bounds.truncated is False
     assert body == {"path": uri, "type": "attachment", "artifact": artifact.as_payload()}
     # The artifact is its own reference; reads never duplicate it.
@@ -305,8 +357,9 @@ def test_large_image_artifact_reuses_stored_reference(tmp_path: Path) -> None:
 
     assert output.data_uri is None
     assert uri in (output.presentation or "")
-    assert output.bounds.reference is not None
-    assert output.bounds.reference.uri == uri
+    reference = output.bounds.reference
+    assert isinstance(reference, ArtifactReference)
+    assert reference.uri == uri
     assert output.bounds.truncated is False
     assert output.bounds.partial is False
     assert body == {"path": uri, "type": "attachment", "artifact": artifact.as_payload()}

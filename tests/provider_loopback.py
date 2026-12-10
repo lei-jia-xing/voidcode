@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self, cast
+
+from tests.fixtures.narrowing import as_mapping
 
 
 class OpenAILoopbackServer(ThreadingHTTPServer):
@@ -237,7 +239,7 @@ class _LoopbackHttpServer(ThreadingHTTPServer):
         super().serve_forever(poll_interval=poll_interval)
 
     @contextmanager
-    def running(self) -> Iterator[Self]:
+    def running(self) -> Generator[Self]:
         worker = threading.Thread(target=self.serve_forever, daemon=True)
         worker.start()
         try:
@@ -633,7 +635,7 @@ def anthropic_response(
                 "type": "tool_use",
                 "id": call.get("id", f"toolu_{idx + 1}"),
                 "name": call["name"],
-                "input": dict(call.get("input", {})),  # type: ignore[arg-type]
+                "input": dict(as_mapping(call.get("input", {}), what="input")),
             }
         )
     resolved_stop = stop_reason if stop_reason is not None else ("tool_use" if tool_calls else "end_turn")
@@ -729,7 +731,7 @@ def google_genai_response(
                 "functionCall": {
                     "id": call.get("id", f"call-{idx + 1}"),
                     "name": call["name"],
-                    "args": dict(call.get("args", {})),  # type: ignore[arg-type]
+                    "args": dict(as_mapping(call.get("args", {}), what="args")),
                 }
             }
         )

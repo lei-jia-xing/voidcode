@@ -111,10 +111,15 @@ def test_bind_log_context_nested_merge_reset_and_filter_override() -> None:
         record.session_id = "explicit-sess"
         assert filt.filter(record) is True
 
-    assert record.session_id == "explicit-sess"
-    assert record.run_id == "run-ctx"
-    assert record.revision_id == "-"
-    assert record.invocation_id == "-"
+    for field_name, expected in (
+        ("session_id", "explicit-sess"),
+        ("run_id", "run-ctx"),
+        ("revision_id", "-"),
+        ("invocation_id", "-"),
+    ):
+        value = getattr(record, field_name)
+        assert isinstance(value, str)
+        assert value == expected
 
 
 def test_redact_log_text_and_web_fetch_safe_url() -> None:

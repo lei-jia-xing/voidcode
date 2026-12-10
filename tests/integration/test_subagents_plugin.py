@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -266,6 +267,7 @@ def test_profile_child_inherits_parent_scope_or_uses_explicit_narrowing(tmp_path
         stored = core.store.plugin_state("subagents", "session", parent_id)
         assert stored is not None
         payload, _version = stored
+        assert payload is not None
         children = payload["children"]
         assert isinstance(children, Mapping)
         assert children[child_id]["subagent_type"] == "explore"
@@ -291,6 +293,7 @@ def test_readonly_parent_spawns_a_default_child_readonly(tmp_path: Path) -> None
 
         assert result.status == "completed", result.error
         child_id = next(event.payload["child_session_id"] for event in core.events_after(parent) if event.event_type == "core.child_spawned")
+        assert isinstance(child_id, str)
         assert core.store.session_overlays(child_id) == ("read-only",), "a read-only parent's stance reaches an unprofiled child"
         assert core.session(child_id).status == "completed"
         tool_messages = [message for message in _messages(server.requests[2]) if message.get("role") == "tool"]
@@ -350,17 +353,19 @@ def test_parent_cancel_during_foreground_join_keeps_mapping_and_stops_promptly(t
 
         stored = core.store.plugin_state("subagents", "session", parent)
         assert stored is not None
-        children = stored[0]["children"]
+        payload, _version = stored
+        assert payload is not None
+        children = payload["children"]
         assert isinstance(children, Mapping)
         assert child_id in children, "the created child mapping survived the parent stop"
 
         interrupted = [
             event
             for event in events
-            if event.event_type == "core.tool_interrupted" and event.payload.get("call", {}).get("tool_call_id") == "call-cancel-1"
+            if event.event_type == "core.tool_interrupted" and at_path(event.payload, "call", "tool_call_id") == "call-cancel-1"
         ]
         assert len(interrupted) == 1
-        decoded = decode_tool_result(interrupted[0].payload["result"])
+        decoded = decode_tool_result(as_mapping(interrupted[0].payload["result"], what="result"))
         assert isinstance(decoded, ToolFailure)
         if decoded.execution is not None:
             assert decoded.execution.cancellation_signalled is True
@@ -392,6 +397,7 @@ def test_standard_markdown_agent_applies_its_prompt_and_turn_cap(tmp_path: Path)
         result = core.run("delegate inspection", session_id=parent)
         assert result.status == "completed", result.error
         child_id = next(event.payload["child_session_id"] for event in core.events_after(parent) if event.event_type == "core.child_spawned")
+        assert isinstance(child_id, str)
         child = core.session(child_id)
         assert child.status == "completed" and child.tool_allowlist is None
         assert any(message.get("content") == "Inspect carefully.\n\ninspect" for message in _messages(server.requests[1]))

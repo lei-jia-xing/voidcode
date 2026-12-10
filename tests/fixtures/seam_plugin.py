@@ -1,26 +1,26 @@
-"""Fixture plugin source for the P4 S5 core/SDK seams.
+"""Fixture plugin source for the core/SDK seam contracts.
 
-`s5_probe` (READ) and `s5_write` (WRITE) share one generic action surface, so the same seam can
+`seam_probe` (READ) and `seam_write` (WRITE) share one generic action surface, so the same seam can
 be driven under either lease stance: this session's own durable facts (`session_info`), one
 child's committed events (`read_child_events`), nested governed work (`invoke_tool`, `recurse`),
 a real file mutation (`write`), one file version with the coverage claim a read tool makes
 (`observe`), the invocation context a tool was handed (`coverage_context`), mid-invocation
-progress (`progress`), and a command (`s5_command`) that asks for the same nested work through
+progress (`progress`), and a command (`seam_command`) that asks for the same nested work through
 its own dispatch. Every action answers with a real `ToolSuccess` whose `OpaqueToolBody` carries
 the action's JSON, which is also its model-visible `TextOutput` text.
 """
 
 from pathlib import Path
 
-PLUGIN_ID = "s5-fixture"
-PROBE_TOOL = "s5_probe"
-WRITE_TOOL = "s5_write"
-COMMAND_NAME = "s5_command"
+PLUGIN_ID = "seam-fixture"
+PROBE_TOOL = "seam_probe"
+WRITE_TOOL = "seam_write"
+COMMAND_NAME = "seam_command"
 #: Diagnostic a hook writes when the core refuses its nested invocation attempt.
 HOOK_DIAGNOSTIC = "hook_refusal.txt"
 
 
-def write_s5_plugin(
+def write_seam_plugin(
     source: Path,
     *,
     plugin_id: str = PLUGIN_ID,
@@ -32,7 +32,7 @@ def write_s5_plugin(
     return source
 
 
-_MODULE_CODE = r'''"""Generated S5 fixture: session facts, child reads, coverage and nested work."""
+_MODULE_CODE = r'''"""Generated seam fixture: session facts, child reads, coverage and nested work."""
 
 from __future__ import annotations
 
@@ -47,9 +47,9 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
 
-PROBE_TOOL = "s5_probe"
-WRITE_TOOL = "s5_write"
-COMMAND_NAME = "s5_command"
+PROBE_TOOL = "seam_probe"
+WRITE_TOOL = "seam_write"
+COMMAND_NAME = "seam_command"
 HOOK_DIAGNOSTIC = "hook_refusal.txt"
 #: How long `progress` and a waiting `write` hold their invocation open for the caller.
 PROGRESS_WAIT_SECONDS = 60.0
@@ -302,7 +302,7 @@ def _pre_tool(intent, context, services):
     asks for that attempt the fixture records what the core answered, in its own file.
     """
     if intent.arguments.get("gate_denied"):
-        return f"{intent.tool_name} refused by the s5 fixture gate"
+        return f"{intent.tool_name} refused by the seam fixture gate"
     if intent.arguments.get("hook_nested_probe"):
         try:
             services.invoke_tool(PROBE_TOOL, {"action": "echo", "text": "from a hook"}, expected_revision=context.revision_id)

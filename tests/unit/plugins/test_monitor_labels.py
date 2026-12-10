@@ -9,16 +9,17 @@ from pathlib import Path
 import pytest
 from jsonschema import validate
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.core.history_renderer import HistoryPage
 from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, MonitorCommand, SubagentStatusView
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.services import DescendantNode, PluginServices
+from voidcode.sdk.services import DescendantNode
 from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoicesViewData, MarkdownViewData, StatusViewData, TableViewData, ViewAction, choices_dispatch
 
 
-class MonitorServices(PluginServices):
+class MonitorServices(FakeServices):
     def __init__(self, nodes: tuple[DescendantNode, ...]) -> None:
         self.nodes = nodes
         self.history_reads: list[str] = []
@@ -43,7 +44,7 @@ class MonitorServices(PluginServices):
 def _open(tmp_path: Path, services: MonitorServices, arguments: Mapping[str, object], *, invoke: bool) -> CommandPresentation:
     command = MonitorCommand()
     validate(json_wire_object(arguments), json_wire_object(command.args_model.model_json_schema()))
-    context = ToolContext(workspace=tmp_path, session_id="root", run_id=None, invocation_id="monitor", revision_id="revision", actor="user")
+    context = ToolContext(workspace=tmp_path, session_id="root", run_id="run", invocation_id="monitor", revision_id="revision", actor="user")
     call = CommandInvocation(context=context, name=MONITOR_COMMAND, arguments=arguments)
     if invoke:
         result = command.invoke(call, services)
@@ -90,11 +91,15 @@ def test_roster_pagination_reaches_every_full_label_and_detail(tmp_path: Path, i
                 following = selected
                 continue
             node = nodes[visited]
-            assert node.label in option.label
-            assert node.activity in option.label
+            label = node.label
+            activity = node.activity
+            assert isinstance(label, str)
+            assert isinstance(activity, str)
+            assert label in option.label
+            assert activity in option.label
             detail = MarkdownViewData.from_payload(_open(tmp_path, services, selected, invoke=invoke).data)
-            assert node.label in detail.content
-            assert node.activity in detail.content
+            assert label in detail.content
+            assert activity in detail.content
             assert f"session {node.session_id}\n" in detail.content
             cancel = next(action for action in detail.actions if action.label == "Cancel subtree")
             assert dict(cancel.arguments) == {"target_session_id": node.session_id, "expected_run_id": node.run_id}
@@ -157,9 +162,15 @@ def test_single_oversized_label_and_parent_activity_are_readable_via_detail_page
         cursors.add(cursor)
         arguments = following.arguments
     full = "".join(pieces)
-    assert parent.label in full
-    assert node.label in full
-    assert node.activity in full
+    parent_label = parent.label
+    node_label = node.label
+    node_activity = node.activity
+    assert isinstance(parent_label, str)
+    assert isinstance(node_label, str)
+    assert isinstance(node_activity, str)
+    assert parent_label in full
+    assert node_label in full
+    assert node_activity in full
     assert f"session {node.session_id}\n" in full
     assert full.count("history-marker") == 1
     assert len(pieces) > 1

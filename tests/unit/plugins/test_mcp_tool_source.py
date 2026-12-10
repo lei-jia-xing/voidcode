@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import create_plugin
+from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager
 from voidcode.plugins.mcp.remote_tools import McpDiscoverTool, McpRemoteTool, mcp_tool_source
 from voidcode.plugins.mcp.types import (
     McpCachedServerSurface,
@@ -20,14 +23,16 @@ from voidcode.plugins.mcp.types import (
     McpToolDescriptor,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactPage, ArtifactReference
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.services import ArtifactPage, ArtifactReference, ProcessServices
 from voidcode.sdk.tools import ToolCall
 
 
-class Manager:
+class Manager(DisabledMcpManager):
     def __init__(self) -> None:
-        self.configuration = McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])})
-        self.configuration_digest = "config-digest"
+        super().__init__()
+        self._configuration = McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])})
+        self._configuration_digest = "config-digest"
         self.surface = McpCachedSurface()
         self.result = McpToolCallResult(content=[{"type": "text", "text": "remote result"}])
 
@@ -35,55 +40,70 @@ class Manager:
         _ = workspace, session_id
         return self.surface
 
-    def list_tools(self, *, server_name: str, **kwargs):
-        _ = kwargs
-        self.surface = McpCachedSurface(
-            {
-                "demo": McpCachedServerSurface(
-                    tools=(McpToolDescriptor(server_name=server_name, tool_name="echo", description="Echo", input_schema={"type": "object"}),)
-                )
-            }
-        )
-        return self.surface.servers["demo"].tools
+    def list_tools(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpToolDescriptor, ...]:
+        _ = workspace, session_id, process_services, abort_signal
+        tools = (McpToolDescriptor(server_name=server_name, tool_name="echo", description="Echo", input_schema={"type": "object"}),)
+        self.surface = McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)})
+        return tools
 
-    def list_prompts(self, *, server_name: str, **kwargs):
-        _ = kwargs
+    def list_prompts(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpPromptDescriptor, ...]:
+        _ = workspace, session_id, process_services, abort_signal
+        prompts = (McpPromptDescriptor(server_name=server_name, name="review"),)
         self.surface = McpCachedSurface(
             {
                 "demo": McpCachedServerSurface(
                     tools=self.surface.servers.get("demo", McpCachedServerSurface()).tools,
-                    prompts=(McpPromptDescriptor(server_name=server_name, name="review"),),
+                    prompts=prompts,
                 )
             }
         )
-        return self.surface.servers["demo"].prompts
+        return prompts
 
-    def call_tool(self, **kwargs):
-        _ = kwargs
+    def call_tool(
+        self,
+        *,
+        server_name: str,
+        tool_name: str,
+        arguments: dict[str, object],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpToolCallResult:
+        _ = server_name, tool_name, arguments, workspace, session_id, process_services, abort_signal
         return self.result
 
 
-class Services:
+class Services(FakeServices):
     def __init__(self) -> None:
-        self.artifacts: dict[str, bytes] = {}
-        self.state: dict[str, object] | None = None
+        super().__init__()
         self.version = 0
 
-    def spill_artifact(self, content: str | bytes, *, media_type: str) -> ArtifactReference:
-        data = content.encode() if isinstance(content, str) else content
-        digest = sha256(data).hexdigest()
-        self.artifacts[digest] = data
-        return ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
-
-    def get_state(self, scope="session"):
-        _ = scope
-        return self.state, self.version
-
-    def replace_state(self, state, expected_version, scope="session"):
-        _ = scope
+    def replace_state(
+        self,
+        state: Mapping[str, object] | None,
+        expected_version: int,
+        scope: Literal["session", "workspace"] = "session",
+        owner: str | None = None,
+    ) -> int:
         assert expected_version == self.version
-        self.state = dict(state)
-        self.version += 1
+        self.version = super().replace_state(state, expected_version, scope, owner=owner)
         return self.version
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
@@ -109,16 +129,18 @@ def test_plugin_registers_discovery_resources_and_prompt_commands_without_call_p
         assert {command.definition.name for command in plugin.commands} == {"mcp", "mcp.prompts", "mcp.prompt"}
         assert plugin.tool_source is not None
     finally:
-        plugin.close()
+        close = plugin.close
+        assert close is not None
+        close()
 
 
 def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    result = McpDiscoverTool(manager=manager).invoke(  # type: ignore[arg-type]
+    result = McpDiscoverTool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     assert result.status == "ok"
     assert services.state is not None
@@ -130,7 +152,7 @@ def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path
 
     restored_manager = Manager()
     restored_manager.surface = McpCachedSurface()
-    contributions = mcp_tool_source(restored_manager)(_context(tmp_path), services)  # type: ignore[arg-type]
+    contributions = mcp_tool_source(restored_manager)(_context(tmp_path), services)
     assert [item.tool.definition.name for item in contributions] == ["mcp__demo__echo"]
     assert contributions[0].tool.definition.input_schema == {"type": "object"}
 
@@ -138,10 +160,10 @@ def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path
 def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    result = McpDiscoverTool(manager=manager).invoke(  # type: ignore[arg-type]
+    result = McpDiscoverTool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     assert result.status == "ok"
     assert services.state is not None
@@ -173,7 +195,7 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
 
     cache_document()
     manager.surface = McpCachedSurface()
-    contributions = mcp_tool_source(manager)(_context(tmp_path), services)  # type: ignore[arg-type]
+    contributions = mcp_tool_source(manager)(_context(tmp_path), services)
     assert len(contributions) == 2
     tools = [contribution.tool for contribution in contributions]
     assert all(isinstance(tool, McpRemoteTool) for tool in tools)
@@ -188,16 +210,16 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
     cache_document()
     manager.surface = McpCachedSurface()
     with pytest.raises(ValueError, match=r"^stored MCP tool descriptor has an invalid safety source$"):
-        mcp_tool_source(manager)(_context(tmp_path), services)  # type: ignore[arg-type]
+        mcp_tool_source(manager)(_context(tmp_path), services)
 
 
 def test_invalidated_manager_surface_does_not_restore_stale_persisted_tools(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    McpDiscoverTool(manager=manager).invoke(  # type: ignore[arg-type]
+    McpDiscoverTool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     manager.surface = McpCachedSurface({"demo": McpCachedServerSurface(tools=None, prompts=None)})
-    assert mcp_tool_source(manager)(_context(tmp_path), services) == ()  # type: ignore[arg-type]
+    assert mcp_tool_source(manager)(_context(tmp_path), services) == ()

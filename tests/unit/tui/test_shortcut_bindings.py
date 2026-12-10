@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog
+from voidcode.sdk.client import CommandCatalog, CommandInputSnapshot
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui import catalog
 from voidcode.tui.formatting import shortcut_bindings as _shortcut_bindings
@@ -12,24 +15,31 @@ from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
-class _StubClient:
-    capabilities = ClientCapabilities()
-
+class _StubClient(_BaseStubClient):
     def __init__(self, descriptors: tuple[CommandDescriptor, ...] = ()) -> None:
+        super().__init__()
         self.descriptors = descriptors
         self.inputs: list[tuple[str, str, dict[str, object]]] = []
 
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=self.descriptors)
 
-    def command_input(self, session_id: str, name: str, expected_revision: str, *, arguments=None):  # type: ignore[no-untyped-def]
+    def command_input(
+        self,
+        session_id: str,
+        name: str,
+        expected_revision: str,
+        *,
+        arguments: Mapping[str, object] | None = None,
+    ) -> CommandInputSnapshot:
+        _ = (session_id, name, expected_revision, arguments)
         raise AssertionError("must not block the UI thread")
 
 
 def _app(descriptors: tuple[CommandDescriptor, ...]) -> tuple[CoreTuiApp, _StubTerminal, _StubClient]:
     terminal = _StubTerminal()
     client = _StubClient(descriptors)
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     catalog.cache(app, descriptors, "rev-1")
     return app, terminal, client
 
@@ -63,7 +73,7 @@ def test_shortcut_routes_through_command_input_without_touching_draft() -> None:
     app.composer.set_text("keep me")
     caret = app.composer.cursor
     calls: list[tuple[str, dict[str, object]]] = []
-    app._prepare_command_input_async = lambda entry, **kwargs: calls.append((entry.name, dict(kwargs.get("arguments") or {})))  # type: ignore[method-assign]
+    app._prepare_command_input_async = lambda descriptor, *, arguments=None: calls.append((descriptor.name, dict(arguments or {})))
     app._handle_composer_key(Key("alt+a"))
     assert calls == [("monitor", {})]
     assert app.composer.value == "keep me"
@@ -77,7 +87,7 @@ def test_shortcut_ignored_under_gates_and_overlays() -> None:
     descriptor = CommandDescriptor(name="monitor", owner="p", description="Monitor", has_input=True, default_shortcut="alt+a")
     app, _, _ = _app((descriptor,))
     calls: list[str] = []
-    app._prepare_command_input_async = lambda entry, **kwargs: calls.append(entry.name)  # type: ignore[method-assign]
+    app._prepare_command_input_async = lambda descriptor, *, arguments=None: calls.append(descriptor.name)
     app.state.overlays.show(InteractiveForm(FormViewData(fields=(FormField(name="f", label="F"),), action="edit"), revision_id="rev-1"))
     # Overlay branch owns the key: the composer shortcut path never runs.
     app._handle_overlay_key(Key("alt+a"))
@@ -89,7 +99,7 @@ def test_catalog_refresh_disables_conflicting_shortcuts_and_names_claimants() ->
     monitor = CommandDescriptor(name="monitor", owner="p", description="Monitor", has_input=True, default_shortcut="alt+a")
     app, terminal, _ = _app((monitor,))
     calls: list[str] = []
-    app._prepare_command_input_async = lambda entry, **kwargs: calls.append(entry.name)  # type: ignore[method-assign]
+    app._prepare_command_input_async = lambda descriptor, *, arguments=None: calls.append(descriptor.name)
     app._handle_composer_key(Key("alt+a"))
     assert calls == ["monitor"]
 

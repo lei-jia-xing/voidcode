@@ -27,9 +27,9 @@ def test_overlay_action_outcome_snapshots_and_freezes_arguments() -> None:
     arguments["target"] = "b"
     assert outcome.arguments == {"target": "a"}
     with pytest.raises(TypeError):
-        outcome.arguments["target"] = "c"  # type: ignore[index]
+        outcome.arguments["target"] = "c"  # ty: ignore[invalid-assignment]
     with pytest.raises(FrozenInstanceError):
-        outcome.action = "other"  # type: ignore[misc]
+        outcome.action = "other"  # ty: ignore[invalid-assignment]
 
 
 def test_form_prefill_is_a_bounded_json_snapshot() -> None:

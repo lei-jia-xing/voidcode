@@ -1,4 +1,4 @@
-"""P3 crash boundaries: a capability switch is either not committed at all or committed once."""
+"""Crash boundaries: a capability switch is either not committed at all or committed once."""
 
 from __future__ import annotations
 

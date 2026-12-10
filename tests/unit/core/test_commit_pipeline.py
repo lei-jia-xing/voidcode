@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.fixtures.narrowing import as_sequence
 from voidcode.core.engine.commit_pipeline import (
     CheckpointBinding,
     CommitHost,
@@ -191,9 +192,12 @@ def test_stamp_fact_owners() -> None:
 
     stamped = pipeline.stamp_fact_owners((ev_tool, ev_intent, ev_already_stamped, ev_non_fact))
     assert len(stamped) == 4
-    assert tuple(stamped[0].payload["eligible_owners"]) == ("plugin_tools",)
-    assert tuple(stamped[1].payload["eligible_owners"]) == ("plugin_usage",)
-    assert tuple(stamped[2].payload["eligible_owners"]) == ("pre_stamped",)
+    eligible_owners = as_sequence(stamped[0].payload["eligible_owners"], what="eligible_owners")
+    assert tuple(eligible_owners) == ("plugin_tools",)
+    eligible_owners = as_sequence(stamped[1].payload["eligible_owners"], what="eligible_owners")
+    assert tuple(eligible_owners) == ("plugin_usage",)
+    eligible_owners = as_sequence(stamped[2].payload["eligible_owners"], what="eligible_owners")
+    assert tuple(eligible_owners) == ("pre_stamped",)
     assert "eligible_owners" not in stamped[3].payload
 
 

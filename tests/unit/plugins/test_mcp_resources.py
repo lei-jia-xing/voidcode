@@ -6,7 +6,6 @@ import asyncio
 import base64
 import json
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -19,6 +18,7 @@ from mcp.types import BlobResourceContents, ListResourcesResult, ReadResourceRes
 import voidcode.plugins.mcp._resources as resource_module
 import voidcode.plugins.mcp._session as session_module
 import voidcode.plugins.mcp.mcp_manager as manager_module
+from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
@@ -26,24 +26,50 @@ from voidcode.plugins.mcp.resource_tools import McpListResourcesTool, McpReadRes
 from voidcode.plugins.mcp.types import (
     McpBlobResourceContents,
     McpCallError,
+    McpManager,
     McpResourceDescriptor,
     McpResourceReadResult,
     McpTextResourceContents,
+    McpToolCallResult,
+    McpToolDescriptor,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.services import ArtifactReference, ProcessServices
 from voidcode.sdk.tools import (
     CompositeOutput,
     ConfirmedStop,
     MediaPart,
+    OpaqueToolBody,
     TextPart,
     ToolCall,
     ToolEffect,
+    ToolResult,
     UnconfirmedStop,
     composite_ordered_text,
 )
 
 _KEY = ("resource-session", "demo")
+
+
+class _AbortSignal:
+    """Minimal `ProviderAbortSignal` with a mutable cancelled flag."""
+
+    def __init__(self, cancelled: bool = False) -> None:
+        self._cancelled = cancelled
+        self._reason: str | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled
+
+    @property
+    def reason(self) -> str | None:
+        return self._reason
+
+    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+        self._cancelled = value
+        self._reason = reason
 
 
 def _resource(uri: str = "test://one", **kwargs: Any) -> Resource:
@@ -64,7 +90,7 @@ def _paged_manager(monkeypatch: pytest.MonkeyPatch, session: object) -> ManagedM
     )
 
     async def install() -> None:
-        manager._running_servers[_KEY] = running
+        manager._running_servers[_KEY] = running  # ty: ignore[invalid-assignment]
         manager._set_server_state_owned(key=_KEY, status="running")
 
     async def ensure(**_kwargs: object) -> object:
@@ -263,7 +289,9 @@ def test_read_resource_preserves_exact_uri_and_mixed_content_order(monkeypatch: 
         assert calls == [exact_uri]
         assert [type(item) for item in result.contents] == [McpTextResourceContents, McpBlobResourceContents]
         assert result.contents[0].uri == "returned://text"
-        assert result.contents[1].blob == b"\x00\xff"
+        blob_contents = result.contents[1]
+        assert isinstance(blob_contents, McpBlobResourceContents)
+        assert blob_contents.blob == b"\x00\xff"
     finally:
         manager.shutdown()
 
@@ -350,7 +378,7 @@ def test_pre_aborted_resource_read_never_starts(monkeypatch: pytest.MonkeyPatch,
             return ReadResourceResult(contents=[])
 
     manager = _paged_manager(monkeypatch, Session())
-    abort = SimpleNamespace(cancelled=True)
+    abort = _AbortSignal(cancelled=True)
     try:
         with pytest.raises(McpCallError) as caught:
             manager.read_resource(server_name="demo", uri="test://one", workspace=tmp_path, session_id=_KEY[0], abort_signal=abort)
@@ -371,7 +399,7 @@ def test_in_flight_resource_read_abort_is_prompt_and_unconfirmed(monkeypatch: py
             await asyncio.Event().wait()
 
     manager = _paged_manager(monkeypatch, Session())
-    abort = SimpleNamespace(cancelled=False)
+    abort = _AbortSignal()
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
@@ -383,7 +411,7 @@ def test_in_flight_resource_read_abort_is_prompt_and_unconfirmed(monkeypatch: py
                 abort_signal=abort,
             )
             assert started.wait(timeout=5)
-            abort.cancelled = True
+            abort.set_cancelled(True)
             with pytest.raises(McpCallError) as caught:
                 future.result(timeout=2)
         assert caught.value.boundary == "cancelled"
@@ -438,45 +466,69 @@ def test_disabled_manager_rejects_resource_operations(tmp_path: Path) -> None:
     assert listed.value.request_may_have_started is read.value.request_may_have_started is False
 
 
-class Services:
-    def __init__(self) -> None:
-        self.artifacts: dict[str, bytes] = {}
-
-    def spill_artifact(self, content: str | bytes, *, media_type: str) -> ArtifactReference:
-        data = content.encode() if isinstance(content, str) else content
-        digest = sha256(data).hexdigest()
-        self.artifacts[digest] = data
-        return ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
+class Services(FakeServices):
+    """In-memory plugin services retaining spilled artifacts for assertions."""
 
 
-class ResourceManager:
+class ResourceManager(DisabledMcpManager):
     def __init__(self, *, resources: tuple[McpResourceDescriptor, ...] = (), result: McpResourceReadResult | None = None) -> None:
+        super().__init__()
         self.resources = resources
         self.result = result or McpResourceReadResult(())
         self.read_uri: str | None = None
 
-    def list_resources(self, **kwargs: object) -> tuple[McpResourceDescriptor, ...]:
-        _ = kwargs
+    def list_resources(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceDescriptor, ...]:
+        _ = server_name, workspace, session_id, process_services, abort_signal
         return self.resources
 
-    def read_resource(self, **kwargs: object) -> McpResourceReadResult:
-        self.read_uri = kwargs["uri"]  # type: ignore[assignment]
+    def read_resource(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpResourceReadResult:
+        _ = server_name, workspace, session_id, process_services, abort_signal
+        self.read_uri = uri
         return self.result
 
-    def call_tool(self, **_kwargs: object) -> object:
+    def call_tool(
+        self,
+        *,
+        server_name: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpToolCallResult:
+        _ = server_name, tool_name, arguments, workspace, session_id, process_services, abort_signal
         raise AssertionError("resource operation dispatched a tool call")
 
-    def descriptor_for(self, **_kwargs: object) -> None:
+    def descriptor_for(self, *, server_name: str, tool_name: str, session_id: str) -> McpToolDescriptor | None:
+        _ = server_name, tool_name, session_id
         return None
 
 
-def _invoke(tmp_path: Path, manager: object, arguments: dict[str, object]):
+def _invoke(tmp_path: Path, manager: McpManager, arguments: dict[str, object]) -> tuple[ToolResult, Services]:
     services = Services()
     tool_type = McpReadResourceTool if "uri" in arguments else McpListResourcesTool
-    result = tool_type(manager=manager).invoke(  # type: ignore[arg-type]
+    result = tool_type(manager=manager).invoke(
         ToolCall(tool_type.definition.name, arguments),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     return result, services
 
@@ -494,22 +546,27 @@ def test_tool_resource_list_is_bounded_but_complete_artifact_is_retained(tmp_pat
     assert len(text.encode()) < 40 * 1024
     assert "private detail" not in text
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     document = json.loads(services.artifacts[reference.sha256])
     assert len(document["resources"]) == 150
-    assert result.body.as_payload()["resource_count"] == 150
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["resource_count"] == 150
     assert result.output.bounds.truncated is True
-    assert result.body.as_payload()["truncated"] is True
+    assert body.as_payload()["truncated"] is True
 
 
 def test_tool_empty_resource_list_is_explicit_success(tmp_path: Path) -> None:
     result, services = _invoke(tmp_path, ResourceManager(), {"server": "demo"})
     assert result.status == "ok"
+    assert isinstance(result.output, CompositeOutput)
     assert "[no resources]" in composite_ordered_text(result.output)
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     assert json.loads(services.artifacts[reference.sha256])["resources"] == []
-    assert result.body.as_payload()["resource_count"] == 0
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["resource_count"] == 0
     assert result.output.bounds.truncated is False
 
 
@@ -533,7 +590,7 @@ def test_tool_resource_read_projects_mixed_contents_in_order(tmp_path: Path) -> 
     assert isinstance(media, MediaPart)
     assert services.artifacts[media.reference.sha256] == payload
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     document = json.loads(services.artifacts[reference.sha256])
     assert document["uri"] == "CUSTOM://Exact"
     assert document["contents"][1]["blob"] == base64.b64encode(payload).decode()
@@ -545,6 +602,7 @@ def test_tool_large_resource_text_uses_full_text_reference(tmp_path: Path) -> No
     manager = ResourceManager(result=McpResourceReadResult((McpTextResourceContents(uri="test://large", text=text),)))
     result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://large"})
     assert result.status == "ok"
+    assert isinstance(result.output, CompositeOutput)
     part = result.output.parts[1]
     assert isinstance(part, TextPart)
     assert part.reference is not None
@@ -552,7 +610,9 @@ def test_tool_large_resource_text_uses_full_text_reference(tmp_path: Path) -> No
     assert services.artifacts[part.reference.sha256] == text.encode()
     assert part.reference.media_type == "text/plain; charset=utf-8"
     assert result.output.bounds.truncated is True
-    assert result.body.as_payload()["truncated"] is True
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["truncated"] is True
 
 
 def test_tool_many_resource_contents_use_bounded_inline_preview(tmp_path: Path) -> None:
@@ -560,22 +620,27 @@ def test_tool_many_resource_contents_use_bounded_inline_preview(tmp_path: Path) 
     manager = ResourceManager(result=McpResourceReadResult(contents))
     result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://many"})
     assert result.status == "ok"
+    assert isinstance(result.output, CompositeOutput)
     text = composite_ordered_text(result.output)
     assert "showing 64/100" in text
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     assert len(json.loads(services.artifacts[reference.sha256])["contents"]) == 100
     assert result.output.bounds.truncated is True
-    assert result.body.as_payload()["truncated"] is True
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["truncated"] is True
 
 
 def test_tool_empty_resource_read_is_success_with_full_json(tmp_path: Path) -> None:
     result, services = _invoke(tmp_path, ResourceManager(), {"server": "demo", "uri": "test://empty"})
     assert result.status == "ok"
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     assert json.loads(services.artifacts[reference.sha256])["contents"] == []
-    assert result.body.as_payload()["content_count"] == 0
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["content_count"] == 0
 
 
 def test_tool_resource_raster_is_fully_validated(tmp_path: Path) -> None:
@@ -583,6 +648,7 @@ def test_tool_resource_raster_is_fully_validated(tmp_path: Path) -> None:
     manager = ResourceManager(result=McpResourceReadResult((McpBlobResourceContents(uri="test://image", blob=data, mime_type="image/png"),)))
     result, services = _invoke(tmp_path, manager, {"server": "demo", "uri": "test://image"})
     assert result.status == "ok"
+    assert isinstance(result.output, CompositeOutput)
     media = result.output.parts[1]
     assert isinstance(media, MediaPart)
     assert services.artifacts[media.reference.sha256] == data
@@ -595,28 +661,48 @@ def test_tool_invalid_resource_raster_keeps_raw_result_and_fails_partially(tmp_p
     assert result.status == "error"
     assert isinstance(result.execution, UnconfirmedStop)
     assert result.output.bounds.partial is True
-    assert result.output.bounds.reference is not None
-    document = json.loads(services.artifacts[result.output.bounds.reference.sha256])
+    reference = result.output.bounds.reference
+    assert isinstance(reference, ArtifactReference)
+    document = json.loads(services.artifacts[reference.sha256])
     assert base64.b64decode(document["contents"][0]["blob"]) == data
 
 
 def test_tool_resource_manager_failure_uses_operation_identity(tmp_path: Path) -> None:
     class FailingManager(ResourceManager):
-        def read_resource(self, **kwargs: object) -> McpResourceReadResult:
-            _ = kwargs
+        def read_resource(
+            self,
+            *,
+            server_name: str,
+            uri: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None = None,
+            abort_signal: ProviderAbortSignal | None = None,
+        ) -> McpResourceReadResult:
+            _ = server_name, uri, workspace, session_id, process_services, abort_signal
             raise McpCallError("read failed", boundary="in_flight", request_may_have_started=True)
 
     result, _ = _invoke(tmp_path, FailingManager(), {"server": "demo", "uri": "test://one"})
     assert result.status == "error"
     assert isinstance(result.execution, UnconfirmedStop)
     assert result.tool_name == "mcp_read_resource"
-    assert result.body.as_payload()["uri"] == "test://one"
+    body = result.body
+    assert isinstance(body, OpaqueToolBody)
+    assert body.as_payload()["uri"] == "test://one"
 
 
 def test_tool_resource_pre_send_failure_is_confirmed(tmp_path: Path) -> None:
     class FailingManager(ResourceManager):
-        def list_resources(self, **kwargs: object) -> tuple[McpResourceDescriptor, ...]:
-            _ = kwargs
+        def list_resources(
+            self,
+            *,
+            server_name: str,
+            workspace: Path,
+            session_id: str,
+            process_services: ProcessServices | None = None,
+            abort_signal: ProviderAbortSignal | None = None,
+        ) -> tuple[McpResourceDescriptor, ...]:
+            _ = server_name, workspace, session_id, process_services, abort_signal
             raise McpCallError("not sent", boundary="pre_send", request_may_have_started=False)
 
     result, _ = _invoke(tmp_path, FailingManager(), {"server": "demo"})

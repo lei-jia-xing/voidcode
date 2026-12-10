@@ -194,7 +194,9 @@ def test_compaction_btw_find_and_review_consume_role_models(tmp_path: Path) -> N
             2, "core.model_turn", "r1", "rev", "provider", "model", {"dispatch_sequence": 1, "result": {"output": "world", "done_reason": "stop"}}
         ),
     )
-    recs = context_records(tuple(StoredEvent("s1", e.sequence, e.run_id, e.event_type, e.source, e.actor, e.revision_id, e.payload) for e in evs))
+    recs = context_records(
+        tuple(StoredEvent("s1", e.sequence, e.run_id, e.event_type, e.source, e.actor, e.revision_id, e.payload or {}) for e in evs)
+    )
     comp_services = _RoleServices(evs, model_answer="summary")
     apply_projection(
         comp_services,

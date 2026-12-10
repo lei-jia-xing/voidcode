@@ -44,17 +44,25 @@ def test_capture_requires_exactly_one_of_artifact_or_error() -> None:
         RawStreamCapture(stream="stdout", bytes_captured=1, bytes_dropped=0, artifact=None)
 
 
-@pytest.mark.parametrize("counts", [(-1, 0), (0, -1), (1.0, 0), (0, "1"), (True, 0)])
-def test_capture_rejects_bad_counts(counts: tuple[object, object]) -> None:
+@pytest.mark.parametrize("counts", [(-1, 0), (0, -1)])
+def test_capture_rejects_bad_counts(counts: tuple[int, int]) -> None:
     with pytest.raises(ValueError, match="bytes_"):
-        RawStreamCapture(stream="stdout", bytes_captured=counts[0], bytes_dropped=counts[1], artifact=REF)  # type: ignore[arg-type]
+        RawStreamCapture(stream="stdout", bytes_captured=counts[0], bytes_dropped=counts[1], artifact=REF)
+
+
+def test_capture_rejects_bad_count_types() -> None:
+    for counts in ((1.0, 0), (0, "1")):
+        with pytest.raises(ValueError, match="bytes_"):
+            RawStreamCapture(stream="stdout", bytes_captured=counts[0], bytes_dropped=counts[1], artifact=REF)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="bytes_"):
+        RawStreamCapture(stream="stdout", bytes_captured=True, bytes_dropped=0, artifact=REF)
 
 
 def test_capture_rejects_bad_stream_artifact_and_error() -> None:
     with pytest.raises(ValueError, match="stdout"):
-        RawStreamCapture(stream="stdin", bytes_captured=0, bytes_dropped=0, artifact=REF)  # type: ignore[arg-type]
+        RawStreamCapture(stream="stdin", bytes_captured=0, bytes_dropped=0, artifact=REF)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="artifact"):
-        RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=0, artifact="ref")  # type: ignore[arg-type]
+        RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=0, artifact="ref")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="capture_error"):
         RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=0, artifact=None, capture_error="")
 
@@ -75,7 +83,7 @@ def test_capture_from_payload_is_strict() -> None:
     with pytest.raises(ValueError, match="truncated"):
         RawStreamCapture.from_payload({**good, "truncated": True})
     with pytest.raises(ValueError, match="object"):
-        RawStreamCapture.from_payload([])  # type: ignore[arg-type]
+        RawStreamCapture.from_payload([])  # ty: ignore[invalid-argument-type]
 
 
 def test_process_result_raw_pair_rules() -> None:
@@ -87,7 +95,7 @@ def test_process_result_raw_pair_rules() -> None:
         artifact=ArtifactReference(sha256="cd" * 32, bytes=0, media_type="application/octet-stream"),
     )
     assert ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3).raw == ()
-    paired = ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=[out, err])
+    paired = ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=[out, err])  # ty: ignore[invalid-argument-type]
     assert paired.raw == (out, err)
     with pytest.raises(ValueError, match="stdout/stderr pair"):
         ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=(out,))
@@ -98,7 +106,7 @@ def test_process_result_raw_pair_rules() -> None:
     with pytest.raises(ValueError, match="order"):
         ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=(out, out))
     with pytest.raises(ValueError, match="RawStreamCapture"):
-        ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=("x",))  # type: ignore[arg-type]
+        ProcessResult(exit_code=0, stdout="", stderr="", duration_ms=3, raw=("x",))  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="text empty"):
         ProcessResult(exit_code=0, stdout="text", stderr="", duration_ms=3, raw=(out, err))
     dropped = RawStreamCapture(stream="stdout", bytes_captured=0, bytes_dropped=1, artifact=None, capture_error="full")

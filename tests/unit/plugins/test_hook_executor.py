@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -21,6 +22,7 @@ from voidcode.plugins.hooks.hook_config import MAX_TIMEOUT_SECONDS, RuntimeHooks
 from voidcode.plugins.hooks.hook_executor import (
     MAX_CAPTURE_BYTES,
     MAX_PAYLOAD_JSON_CHARACTERS,
+    HookAbortSignal,
     HookExecutionPolicy,
     HookExecutionRequest,
     LifecycleHookExecutionRequest,
@@ -40,30 +42,30 @@ def _tool_request(
     workspace: Path,
     *,
     hooks: RuntimeHooksConfig | None = None,
-    phase: str = "pre",
+    phase: Literal["pre", "post"] = "pre",
     tool_name: str = "write_file",
     policy: HookExecutionPolicy | None = None,
     environment: dict[str, str] | None = None,
     tool_call_id: str | None = "call-1",
     arguments: dict[str, object] | None = None,
-    tool_status: str | None = None,
+    tool_status: Literal["ok", "error", "cancelled"] | None = None,
     tool_text: str | None = None,
-    abort_signal: object = None,
+    abort_signal: HookAbortSignal | None = None,
 ) -> HookExecutionRequest:
     return HookExecutionRequest(
         hooks=hooks or RuntimeHooksConfig(),
         workspace=workspace,
         session_id="sess-1",
         tool_name=tool_name,
-        phase=phase,  # type: ignore[arg-type]
+        phase=phase,
         recursion_env_var=RECURSION_ENV_VAR,
         environment=environment or {},
         policy=policy or HookExecutionPolicy(),
         tool_call_id=tool_call_id,
         arguments=arguments or {},
-        tool_status=tool_status,  # type: ignore[arg-type]
+        tool_status=tool_status,
         tool_text=tool_text,
-        abort_signal=abort_signal,  # type: ignore[arg-type]
+        abort_signal=abort_signal,
     )
 
 
@@ -71,7 +73,7 @@ def _lifecycle_request(
     workspace: Path,
     *,
     hooks: RuntimeHooksConfig | None = None,
-    surface: str = "session_start",
+    surface: Literal["session_start", "session_end"] = "session_start",
     payload: dict[str, object] | None = None,
     policy: HookExecutionPolicy | None = None,
 ) -> LifecycleHookExecutionRequest:
@@ -79,7 +81,7 @@ def _lifecycle_request(
         hooks=hooks or RuntimeHooksConfig(),
         workspace=workspace,
         session_id="sess-1",
-        surface=surface,  # type: ignore[arg-type]
+        surface=surface,
         recursion_env_var=RECURSION_ENV_VAR,
         environment={},
         payload=payload or {},
@@ -290,9 +292,9 @@ def test_cancel_is_ignored_on_advisory_lifecycle_surface(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("surface", ["session_start", "session_end"])
-def test_lifecycle_surfaces_keep_running_after_cancel(tmp_path: Path, surface: str) -> None:
-    field = "on_session_start" if surface == "session_start" else "on_session_end"
-    hooks = RuntimeHooksConfig(**{field: (_emit({"action": "cancel"}), MARKER_WRITER)})
+def test_lifecycle_surfaces_keep_running_after_cancel(tmp_path: Path, surface: Literal["session_start", "session_end"]) -> None:
+    commands = (_emit({"action": "cancel"}), MARKER_WRITER)
+    hooks = RuntimeHooksConfig(on_session_start=commands) if surface == "session_start" else RuntimeHooksConfig(on_session_end=commands)
     outcome = run_lifecycle_hooks(_lifecycle_request(tmp_path, hooks=hooks, surface=surface))
 
     assert outcome.action == "continue"
@@ -456,7 +458,7 @@ def test_hook_stdin_is_devnull(tmp_path: Path) -> None:
 def test_tool_hook_receives_the_bounded_context_payload(tmp_path: Path) -> None:
     recorder = tmp_path / "payload.json"
     command = (sys.executable, "-c", _PAYLOAD_RECORDER, str(recorder))
-    arguments = {"path": "a" * 5000, "nested": {"values": list(range(40))}}
+    arguments: dict[str, object] = {"path": "a" * 5000, "nested": {"values": list(range(40))}}
 
     pre = run_tool_hooks(_tool_request(tmp_path, hooks=RuntimeHooksConfig(pre_tool=(command,)), arguments=arguments, tool_call_id="call-9"))
     assert pre.failed_error is None

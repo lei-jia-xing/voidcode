@@ -76,7 +76,9 @@ def test_pages_advance_over_private_events_and_keep_batch_observations_together(
     assert fact.effects == ("write",)
     assert runtime.fact_page("session", 4, 2).next_sequence == 4
     source = runtime.require_store().events("session")[2]
-    kind, payload = fact_for_event(source, ())
+    decoded = fact_for_event(source, ())
+    assert decoded is not None
+    kind, payload = decoded
     assert runtime._typed_fact(kind, payload, "session", "run", runtime.revision_id, "") == fact
 
 
@@ -132,7 +134,9 @@ def test_usage_fact_carries_the_persisted_projection_allocation_input_limit(runt
     assert asdict(fact)["input_limit_tokens"] == 150_000
     # The historical page and the live observer decode the same committed intent.
     source = runtime.require_store().events("session")[1]
-    kind, payload = fact_for_event(source, runtime.require_store().events("session"))
+    decoded = fact_for_event(source, runtime.require_store().events("session"))
+    assert decoded is not None
+    kind, payload = decoded
     assert runtime._typed_fact(kind, payload, "session", "run", runtime.revision_id, str(payload.get("logical_turn", ""))) == fact
 
 
@@ -162,7 +166,7 @@ def test_projection_and_fact_commit_or_rollback_together(runtime):
     bad = event("core.window_projected", **{**lease.staging.events[0].payload, "replacement": "different"})
     with pytest.raises(IntegrityError):
         # An invalid event insert rolls back the projection upsert in the same transaction.
-        append(runtime, bad, EventDraft(None, "core", "core", {}))
+        append(runtime, bad, EventDraft(None, "core", "core", {}))  # ty: ignore[invalid-argument-type]  # deliberate NULL event_type
     assert store.window_projection("session") == projection
     assert len(store.events("session")) == 2
 

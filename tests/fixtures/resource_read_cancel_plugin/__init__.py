@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 import time
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-
-from voidcode_test_resource_read_cancel_gate import read_entered, read_page_ready, release_read
+from threading import Event
+from typing import Protocol, runtime_checkable
 
 from voidcode.capabilities.exec.process_reader import read_process_resource
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.resources import (
     ResourcePage,
@@ -21,7 +23,25 @@ from voidcode.sdk.resources import (
     ResourceReaderServices,
     ResourceReadRequest,
 )
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.services import PluginServices, ProcessHandle, ProcessServices
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+
+
+@runtime_checkable
+class _ResourceReadCancelGate(Protocol):
+    """Event surface the host installs in ``sys.modules`` before importing this fixture plugin."""
+
+    read_entered: Event
+    read_page_ready: Event
+    release_read: Event
+
+
+_gate_module = importlib.import_module("voidcode_test_resource_read_cancel_gate")
+if not isinstance(_gate_module, _ResourceReadCancelGate):
+    raise ImportError("voidcode_test_resource_read_cancel_gate does not expose the resource-read cancellation events")
+read_entered = _gate_module.read_entered
+read_page_ready = _gate_module.read_page_ready
+release_read = _gate_module.release_read
 
 _LSP_FIXTURE = Path(__file__).resolve().parents[1] / "lsp_echo_server.py"
 
@@ -55,11 +75,11 @@ def _has_response(data: bytes, identity: int) -> bool:
         remaining = remaining[body_end:]
 
 
-def _find_handle(services: object, process_id: str) -> object | None:
+def _find_handle(services: ProcessServices, process_id: str) -> ProcessHandle | None:
     return next((handle for handle in services.list_processes() if handle.process_id == process_id), None)
 
 
-def _wait_response(services: object, process_id: str, identity: int) -> bool:
+def _wait_response(services: ProcessServices, process_id: str, identity: int) -> bool:
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         page = services.read_process_output(process_id, stream="stdout", offset=0, limit=65536)
@@ -81,7 +101,7 @@ class StartService:
             effects=frozenset({ToolEffect.SPAWN, ToolEffect.WRITE}),
         )
 
-    def invoke(self, call, *, context, services):
+    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
         record = context.workspace / "resource-reader-lsp.jsonl"
         handle = services.spawn_service_process([sys.executable, "-u", str(_LSP_FIXTURE), "--record", str(record)])
         request = {
@@ -119,7 +139,7 @@ class FinishService:
         busy_gate=False,
     )
 
-    def invoke(self, invocation: CommandInvocation, services) -> CommandResult:
+    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         process_id = str(invocation.arguments["process_id"])
         try:
             services.write_process(

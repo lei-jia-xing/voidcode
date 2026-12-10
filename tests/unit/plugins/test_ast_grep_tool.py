@@ -8,20 +8,24 @@ import shutil
 import subprocess
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.plugins.ast_grep.ast_grep_tool import AstGrepArgs, AstGrepReplaceArgs, AstGrepReplaceTool, AstGrepTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessResult
-from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 BINARY = shutil.which("ast-grep")
 
 
-class NativeResults(PluginServices):
+class NativeResults(FakeServices):
     def __init__(self, result: ProcessResult, target: Path) -> None:
+        super().__init__()
         self.result = result
         self.apply_result: ProcessResult | None = None
         self.apply_writes: str | None = None
@@ -31,7 +35,7 @@ class NativeResults(PluginServices):
         self.query_commands: list[Sequence[str]] = []
         self.run_kwargs: list[dict[str, object]] = []
         self.query_kwargs: list[dict[str, object]] = []
-        self.artifacts: list[str] = []
+        self.spilled: list[str] = []
         self.outline_language = "Python"
 
     def _outline(self, argv: Sequence[str]) -> ProcessResult | None:
@@ -65,7 +69,7 @@ class NativeResults(PluginServices):
 
     def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
         assert isinstance(data, str)
-        self.artifacts.append(data)
+        self.spilled.append(data)
         raw = data.encode()
         return ArtifactReference(hashlib.sha256(raw).hexdigest(), len(raw), media_type)
 
@@ -77,12 +81,13 @@ class ReadOnlyLeaseServices(NativeResults):
         raise PermissionError("this lease may not run processes: read-only and hook leases do not touch the machine")
 
 
-class RealAstGrepServices(PluginServices):
+class RealAstGrepServices(FakeServices):
     """Real ast-grep binary through a plain subprocess, with artifact spill recorded in memory."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.commands: list[Sequence[str]] = []
-        self.artifacts: list[str] = []
+        self.spilled: list[str] = []
 
     def _run(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
         self.commands.append(argv)
@@ -112,7 +117,7 @@ class RealAstGrepServices(PluginServices):
 
     def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
         text = data if isinstance(data, str) else data.decode("utf-8", errors="replace")
-        self.artifacts.append(text)
+        self.spilled.append(text)
         raw = text.encode()
         return ArtifactReference(hashlib.sha256(raw).hexdigest(), len(raw), media_type)
 
@@ -130,6 +135,17 @@ def test_facade_reexports_the_public_tool_and_args_surface() -> None:
     assert replace.expectedHash == "0" * 64
     assert AstGrepTool.definition.name == "ast_grep"
     assert AstGrepReplaceTool.definition.name == "ast_grep_replace"
+
+
+def _text(result: ToolResult) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
+
+
+def _matched_files(payload: object) -> list[str]:
+    """The file column of every match in one decoded ast-grep payload."""
+    return [str(as_mapping(match)["file"]) for match in as_sequence(as_mapping(payload)["matches"])]
 
 
 def _context(tmp_path: Path) -> ToolContext:
@@ -210,12 +226,12 @@ def _payload(result: ToolSuccess) -> dict[str, object]:
 def test_search_returns_matches_and_full_artifact(tmp_path: Path) -> None:
     services = _services(tmp_path)
     result = _success(_invoke_search(tmp_path, services))
-    assert "Found 1 AST match" in result.output.text
+    assert "Found 1 AST match" in _text(result)
     assert result.output.bounds.reference is not None
     payload = _payload(result)
     assert payload["match_count"] == 1
     assert payload["matches_truncated"] is False
-    assert services.artifacts == [services.result.stdout]
+    assert services.spilled == [services.result.stdout]
     assert len(services.query_commands) == 1
     assert services.commands == []
 
@@ -223,8 +239,8 @@ def test_search_returns_matches_and_full_artifact(tmp_path: Path) -> None:
 def test_zero_matches_is_success_without_an_artifact(tmp_path: Path) -> None:
     services = _services(tmp_path, ProcessResult(1, "", "", 1))
     result = _success(_invoke_search(tmp_path, services))
-    assert "Found 0 AST match" in result.output.text
-    assert services.artifacts == []
+    assert "Found 0 AST match" in _text(result)
+    assert services.spilled == []
     assert result.output.bounds.reference is None
 
 
@@ -242,7 +258,7 @@ def test_directory_search_and_preview_require_lang(tmp_path: Path) -> None:
 def test_file_target_infers_language_before_search(tmp_path: Path) -> None:
     services = _services(tmp_path)
     result = _success(_invoke_search(tmp_path, services, lang=None))
-    assert "Found 1 AST match" in result.output.text
+    assert "Found 1 AST match" in _text(result)
     assert tuple(services.query_commands[0][:2]) == ("ast-grep", "outline")
     assert tuple(services.query_commands[1][:2]) == ("ast-grep", "run")
     assert "--lang" in services.query_commands[1]
@@ -267,14 +283,14 @@ def test_malformed_pattern_warning_is_visible_with_zero_matches(tmp_path: Path) 
     services = _services(tmp_path, ProcessResult(0, "", stderr, 1))
     for mode in ("search", "preview"):
         result = _success(_invoke_search(tmp_path, services, mode=mode, rewrite="bar()"))
-        assert "Warnings:" in result.output.text
-        assert "Pattern contains an ERROR node" in result.output.text
+        assert "Warnings:" in _text(result)
+        assert "Pattern contains an ERROR node" in _text(result)
         assert _payload(result)["warnings"] == [
             "Warning: Pattern contains an ERROR node and may cause unexpected results.",
             "Help: ast-grep parsed the pattern but it matched nothing in this run.",
         ]
-        assert "0 AST" in result.output.text
-    assert services.artifacts == []
+        assert "0 AST" in _text(result)
+    assert services.spilled == []
 
 
 def test_cli_argument_errors_are_classified_by_exit_code_not_stderr_text(tmp_path: Path) -> None:
@@ -289,8 +305,8 @@ def test_cli_argument_errors_are_classified_by_exit_code_not_stderr_text(tmp_pat
 def test_success_warnings_are_visible_in_output_and_body(tmp_path: Path) -> None:
     services = _services(tmp_path, ProcessResult(0, services_stdout(tmp_path), "Warning: check this\n", 1))
     result = _success(_invoke_search(tmp_path, services))
-    assert "Warnings:" in result.output.text
-    assert "Warning: check this" in result.output.text
+    assert "Warnings:" in _text(result)
+    assert "Warning: check this" in _text(result)
     assert _payload(result)["warnings"] == ["Warning: check this"]
 
 
@@ -340,10 +356,10 @@ def test_search_filters_match_grep_semantics(tmp_path: Path) -> None:
         )
     )
     payload = _payload(result)
-    assert [match["file"] for match in payload["matches"]] == ["sample.py"]  # type: ignore[index]
+    assert _matched_files(payload) == ["sample.py"]
     assert payload["match_count"] == 1
-    assert "node_modules/y.py" not in services.artifacts[0]
-    assert ".hidden/h.py" not in services.artifacts[0]
+    assert "node_modules/y.py" not in services.spilled[0]
+    assert ".hidden/h.py" not in services.spilled[0]
 
 
 def test_search_explicit_default_ignored_root_is_still_searched(tmp_path: Path) -> None:
@@ -375,10 +391,10 @@ def test_search_include_paths_use_workspace_relative_spelling(tmp_path: Path) ->
 def test_search_file_target_applies_include_exclude_without_globs(tmp_path: Path) -> None:
     services = _services(tmp_path)
     result = _success(_invoke_search(tmp_path, services, include=["*.js"]))
-    assert "Found 0 AST match" in result.output.text
+    assert "Found 0 AST match" in _text(result)
     assert services.query_commands == []
     result = _success(_invoke_search(tmp_path, services, exclude=["sample.py"]))
-    assert "Found 0 AST match" in result.output.text
+    assert "Found 0 AST match" in _text(result)
     assert services.query_commands == []
 
 
@@ -396,9 +412,9 @@ def test_search_limit_truncates_body_but_keeps_full_artifact(tmp_path: Path) -> 
     result = _success(_invoke_search(tmp_path, services, limit=2))
     payload = _payload(result)
     assert payload["match_count"] == 5
-    assert len(payload["matches"]) == 2  # type: ignore[arg-type]
+    assert len(_matched_files(payload)) == 2
     assert payload["matches_truncated"] is True
-    assert len(services.artifacts[0].splitlines()) == 5
+    assert len(services.spilled[0].splitlines()) == 5
 
 
 def test_search_projection_stays_within_the_output_budget(tmp_path: Path) -> None:
@@ -416,7 +432,7 @@ def test_search_projection_stays_within_the_output_budget(tmp_path: Path) -> Non
     payload = _payload(result)
     assert payload["match_count"] == 300
     assert payload["matches_truncated"] is True
-    assert len(result.output.text.encode("utf-8")) <= TOOL_OUTPUT_BYTES
+    assert len(_text(result).encode("utf-8")) <= TOOL_OUTPUT_BYTES
     assert len(json.dumps(payload, separators=(",", ":")).encode("utf-8")) <= TOOL_OUTPUT_BYTES
 
 
@@ -429,7 +445,16 @@ def test_incomplete_process_is_typed_partial_with_artifact(tmp_path: Path, flag:
             "range": {"start": {"line": 0, "column": 0}, "end": {"line": 0, "column": 5}},
         }
     )
-    services = _services(tmp_path, ProcessResult(None, partial + "\n", "", 1, **{flag: True}))
+    incomplete = ProcessResult(None, partial + "\n", "", 1)
+    services = _services(
+        tmp_path,
+        replace(
+            incomplete,
+            timed_out=flag == "timed_out",
+            cancelled=flag == "cancelled",
+            truncated=flag == "truncated",
+        ),
+    )
     result = _failure(_invoke_search(tmp_path, services))
     assert result.diagnostics is not None
     assert label in result.error
@@ -442,7 +467,7 @@ def test_incomplete_process_is_typed_partial_with_artifact(tmp_path: Path, flag:
         assert _detail(result, "reason") == "process_capture_failed"
     assert result.output.bounds.reference is not None
     assert result.output.bounds.partial is True
-    assert services.artifacts == [partial + "\n"]
+    assert services.spilled == [partial + "\n"]
 
 
 def test_output_truncation_never_claims_complete_matches(tmp_path: Path) -> None:
@@ -493,7 +518,7 @@ def test_missing_binary_is_a_typed_environment_error(tmp_path: Path) -> None:
 )
 def test_search_invalid_arguments_are_typed_validation_failures(tmp_path: Path, extra: dict[str, object]) -> None:
     services = _services(tmp_path)
-    result = _failure(_invoke_search(tmp_path, services, **extra))
+    result = _failure(_invoke_search(tmp_path, services, **extra))  # ty: ignore[invalid-argument-type]
     assert result.diagnostics is not None
     assert result.diagnostics.kind == "tool_input_validation"
     assert services.query_commands == []
@@ -600,7 +625,7 @@ def test_replace_no_matches_is_a_noop_without_artifact(tmp_path: Path) -> None:
     payload = _payload(result)
     assert payload["applied"] is False
     assert payload["replacement_count"] == 0
-    assert services.artifacts == []
+    assert services.spilled == []
     assert result.changes == ()
     assert len(services.commands) == 1
 
@@ -615,7 +640,7 @@ def test_replace_apply_timeout_reports_possible_partial_prefix(tmp_path: Path) -
     assert result.timeout_seconds == 30
     assert "may have been partially rewritten" in result.error
     assert len(result.changes) == 1
-    assert services.artifacts == []
+    assert services.spilled == []
     assert result.changes[0].content_hash == hashlib.sha256(services.target.read_bytes()).hexdigest()
     assert services.target.read_text(encoding="utf-8") == "bar()\n"
 
@@ -690,26 +715,26 @@ def test_real_binary_search_infers_language_and_honors_visibility_flags(tmp_path
     services = RealAstGrepServices()
     inferred = _success(_invoke_search(tmp_path, services, path="a.py", lang=None))
     assert _payload(inferred)["lang"] == "Python"
-    assert "Found 1 AST match" in inferred.output.text
+    assert "Found 1 AST match" in _text(inferred)
 
     services = RealAstGrepServices()
     all_files = _success(_invoke_search(tmp_path, services, path=".", lang="python"))
-    files = {match["file"] for match in _payload(all_files)["matches"]}  # type: ignore[index]
+    files = set(_matched_files(_payload(all_files)))
     assert files == {"a.py", ".hidden/h.py", "ignored.py"}
 
     services = RealAstGrepServices()
     hidden_off = _success(_invoke_search(tmp_path, services, path=".", lang="python", include_hidden=False))
-    files = {match["file"] for match in _payload(hidden_off)["matches"]}  # type: ignore[index]
+    files = set(_matched_files(_payload(hidden_off)))
     assert ".hidden/h.py" not in files
 
     services = RealAstGrepServices()
     ignored = _success(_invoke_search(tmp_path, services, path=".", lang="python", respect_gitignore=True))
-    files = {match["file"] for match in _payload(ignored)["matches"]}  # type: ignore[index]
+    files = set(_matched_files(_payload(ignored)))
     assert "ignored.py" not in files
 
     services = RealAstGrepServices()
     ignored_with_filter = _success(_invoke_search(tmp_path, services, path=".", lang="python", include=["*.py"], respect_gitignore=True))
-    files = {match["file"] for match in _payload(ignored_with_filter)["matches"]}  # type: ignore[index]
+    files = set(_matched_files(_payload(ignored_with_filter)))
     assert "ignored.py" not in files
 
 
@@ -718,8 +743,8 @@ def test_real_binary_malformed_pattern_is_a_visible_warning(tmp_path: Path) -> N
     (tmp_path / "a.py").write_text("foo()\n", encoding="utf-8")
     services = RealAstGrepServices()
     result = _success(_invoke_search(tmp_path, services, path="a.py", lang="python", pattern="foo("))
-    assert "Found 0 AST match" in result.output.text
-    assert "Warnings:" in result.output.text
+    assert "Found 0 AST match" in _text(result)
+    assert "Warnings:" in _text(result)
     warnings = _payload(result)["warnings"]
     assert isinstance(warnings, list)
     assert any("Pattern contains an ERROR node" in str(line) for line in warnings)
@@ -744,7 +769,7 @@ def test_real_binary_accepts_a_flag_shaped_path_after_the_separator(tmp_path: Pa
     target.write_text("foo()\n", encoding="utf-8")
     services = RealAstGrepServices()
     result = _success(_invoke_search(tmp_path, services, path="-U.py", lang="python"))
-    assert "Found 1 AST match" in result.output.text
+    assert "Found 1 AST match" in _text(result)
     assert target.read_text(encoding="utf-8") == "foo()\n"
 
 
@@ -755,5 +780,5 @@ def test_real_binary_include_and_exclude_filters(tmp_path: Path) -> None:
     (tmp_path / "skip.js").write_text("foo();\n", encoding="utf-8")
     services = RealAstGrepServices()
     result = _success(_invoke_search(tmp_path, services, path=".", lang="python", include=["*.py"], exclude=["a.py"]))
-    files = {match["file"] for match in _payload(result)["matches"]}  # type: ignore[index]
+    files = set(_matched_files(_payload(result)))
     assert files == {"keep.py"}

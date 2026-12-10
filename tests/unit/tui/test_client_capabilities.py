@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.tui_stubs import StubTerminal
+from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.sdk.client import (
     ClientCapabilities,
@@ -34,13 +34,18 @@ def _Terminal() -> StubTerminal:
     return StubTerminal(width=120, height=30)
 
 
-class _Client:
+class _Client(StubClient):
     def __init__(self, capabilities: ClientCapabilities) -> None:
+        super().__init__()
         self.capabilities = capabilities
         self.invoked: list[tuple[str, str, str]] = []
 
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
+
+    def health(self) -> HealthStatus:
+        # Undriven: refresh_health drops failures and keeps the upgrade each test installs directly.
+        raise NotImplementedError("health refresh is not driven by this stub")
 
     def invoke_command(
         self,
@@ -94,7 +99,7 @@ def test_client_arms_declare_their_capabilities() -> None:
     remote = CoreRpcClient("http://127.0.0.1:1")
     assert remote.capabilities == ClientCapabilities()
     try:
-        remote.capabilities.supported = frozenset({ClientCapability.EMBEDDED})  # type: ignore[misc]
+        remote.capabilities.supported = frozenset({ClientCapability.EMBEDDED})  # ty: ignore[invalid-assignment]
     except dataclasses.FrozenInstanceError:
         pass
     else:  # pragma: no cover - a mutable declaration would be a contract break

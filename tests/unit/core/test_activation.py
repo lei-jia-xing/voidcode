@@ -1,4 +1,4 @@
-"""P3 activation: same-session revision switches, migration, barriers, trust, and restart restore."""
+"""Activation: same-session revision switches, migration, barriers, trust, and restart restore."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from voidcode.core.engine import Core
 from voidcode.core.storage.store import PluginStateRow, SqliteStore
 from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.plugin import StateScope
 
 PLUGIN_ID = "reload-fixture"
 
@@ -241,7 +242,7 @@ def test_activation_is_blocked_by_a_waiting_session(tmp_path: Path) -> None:
         assert _tool_outputs(core, parked.session_id)[0] == "probe=v1"
 
 
-def _owner_row(store: SqliteStore, scope: str, scope_key: str) -> PluginStateRow:
+def _owner_row(store: SqliteStore, scope: StateScope, scope_key: str) -> PluginStateRow:
     """This plugin's own state row: the bundled plugins keep rows of their own in the same session."""
     rows = [row for row in store.plugin_state_rows(scope, scope_key) if row.owner == PLUGIN_ID]
     assert len(rows) == 1, [row.owner for row in store.plugin_state_rows(scope, scope_key)]

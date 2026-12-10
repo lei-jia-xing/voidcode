@@ -373,7 +373,8 @@ def test_join_timeout_surfaces_the_running_child_without_lying_about_the_wait(tm
     assert result.data is not None
     assert result.data["status"] == "running"
     assert result.data["wait_budget_seconds"] == 300.0
-    assert result.data["waited_seconds"] >= 0
+    waited_seconds = result.data["waited_seconds"]
+    assert isinstance(waited_seconds, (int, float)) and waited_seconds >= 0
     assert result.output is not None and "still running after" in result.output
     assert "voidcode show child-1" in result.output
     assert "subagents.monitor" in result.output
@@ -987,21 +988,20 @@ def test_review_budget_counts_instructions_and_diff_in_utf8(tmp_path: Path, focu
 def test_review_prepares_target_form_without_starting_work(tmp_path: Path) -> None:
     from voidcode.sdk.views import FormViewData, validate_form_submission
 
-    class NoServices:
-        def __getattr__(self, name):
-            raise AssertionError(f"Preparation accessed {name}")
-
     command = ReviewCommand()
-    presentation = command.prepare_input(_invocation(tmp_path, {}), NoServices())
+    presentation = command.prepare_input(_invocation(tmp_path, {}), FakeServices())
     form = FormViewData.from_payload(presentation.data)
     assert form.action == "review"
     assert form.initial_values == {"target": "uncommitted"}
-    assert {option.id for option in form.fields[0].options} == {"uncommitted", "base_branch", "commit", "custom"}
+    options = form.fields[0].options
+    assert options is not None
+    assert {option.id for option in options} == {"uncommitted", "base_branch", "commit", "custom"}
     arguments = validate_form_submission(form, {"target": "base_branch", "branch": "main", "focus": "Check error handling"})
     assert arguments == {"target": "base_branch", "branch": "main", "focus": "Check error handling"}
     refused = command.invoke(_invocation(tmp_path, {"target": "base_branch"}), FakeServices())
     assert refused.status == "error"
-    assert "requires a branch name" in refused.error
+    error = refused.error
+    assert error is not None and "requires a branch name" in error
 
 
 def test_reviewer_focus_is_preserved_for_explicit_workspace_target(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -118,7 +119,7 @@ def _write_replies() -> list[dict[str, object]]:
 
 
 @contextmanager
-def _provider(script: list[dict[str, object]] | None = None) -> Iterator[OpenAILoopbackServer]:
+def _provider(script: list[dict[str, object]] | None = None) -> Generator[OpenAILoopbackServer]:
     with loopback_server(_replies() if script is None else script) as server:
         yield server
 
@@ -154,7 +155,7 @@ def _configure(
 
 
 @contextmanager
-def _client(arm: str, workspace: Path, state: Path) -> Iterator[SessionClient]:
+def _client(arm: str, workspace: Path, state: Path) -> Generator[SessionClient]:
     if arm == "local":
         with open_core(workspace, state_dir=state) as core:
             yield CoreLocalClient(core, workspace=workspace)
@@ -336,8 +337,9 @@ def test_run_drives_tool_and_history_pages_advance(arm_client: tuple[str, Sessio
     full = client.transcript(session.session_id, after_sequence=0)
     assert [entry.sequence for entry in seen] == [entry.sequence for entry in full.entries]
     assert [type(entry.content).__name__ for entry in seen] == [type(entry.content).__name__ for entry in full.entries]
-    user = next(entry for entry in seen if isinstance(entry.content, ProviderMessage))
-    assert user.content.content == "add five to the tally"
+    user_message = next(entry.content for entry in seen if isinstance(entry.content, ProviderMessage))
+    assert isinstance(user_message, ProviderMessage)
+    assert user_message.content == "add five to the tally"
     tool = next(entry for entry in seen if isinstance(entry.content, TranscriptTool))
     assert isinstance(tool.content, TranscriptTool)
     assert tool.content.call.tool_name == "tally_add"
@@ -407,7 +409,7 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
                     for event in _stored_events(state, session.session_id)
                     if event.event_type == EventType.TOOL_COMPLETED
                     and isinstance(event.payload.get("call"), Mapping)
-                    and event.payload["call"].get("tool_name") == "eval"
+                    and as_mapping(event.payload["call"], what="call").get("tool_name") == "eval"
                 ]
 
             def wait_for_eval_count(count: int) -> list[StoredEvent]:
@@ -439,7 +441,7 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
                 if event.event_type == EventType.COMPOSITION_REQUESTED and event.payload.get("composition_id") == first_id
             )
             assert first_request.payload["tool_name"] == "eval"
-            first_tool = decode_tool_result(first_events[0].payload["result"])
+            first_tool = decode_tool_result(as_mapping(first_events[0].payload["result"], what="result"))
             assert isinstance(first_tool, ToolSuccess) and isinstance(first_tool.output, TextOutput)
             assert "counter 1" in first_tool.output.text
             nested_reads = [
@@ -447,7 +449,7 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
                 for event in _stored_events(state, session.session_id)
                 if event.event_type == EventType.TOOL_COMPLETED
                 and isinstance(event.payload.get("call"), Mapping)
-                and event.payload["call"].get("tool_name") == "read"
+                and as_mapping(event.payload["call"], what="call").get("tool_name") == "read"
             ]
             assert len(nested_reads) == 1
 
@@ -461,7 +463,7 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
                 if event.event_type == EventType.COMPOSITION_REQUESTED and event.payload.get("composition_id") == second_id
             )
             assert second_request.payload["tool_name"] == "eval"
-            second_tool = decode_tool_result(second_events[1].payload["result"])
+            second_tool = decode_tool_result(as_mapping(second_events[1].payload["result"], what="result"))
             assert isinstance(second_tool, ToolSuccess) and isinstance(second_tool.output, TextOutput)
             assert "counter 1" in second_tool.output.text
             assert len(nested_reads) == 1
@@ -510,7 +512,7 @@ def test_invalid_inputs_refused_identically(arm_client: tuple[str, SessionClient
     with pytest.raises(ValueError, match="max_steps"):
         client.run(session.session_id, RunSpec(prompt="hi", max_steps=True))  # type: ignore[arg-type]
     with pytest.raises(CoreClientError) as bad_decision:
-        client.confirm(session.session_id, "req-1", "maybe", expected_revision=catalog.revision_id)  # type: ignore[arg-type]
+        client.confirm(session.session_id, "req-1", "maybe", expected_revision=catalog.revision_id)  # ty: ignore[invalid-argument-type]  # deliberate invalid decision for runtime refusal
     assert bad_decision.value.status_code == 400 and bad_decision.value.code == "invalid_params"
     with pytest.raises(ValueError, match="prompt"):
         client.run(session.session_id, RunSpec(prompt="   "))

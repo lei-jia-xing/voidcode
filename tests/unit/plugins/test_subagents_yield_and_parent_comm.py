@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -12,9 +13,57 @@ from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
 from voidcode.plugins.subagents.child_tools import SendParentTool, SubmitResultTool, subagents_tool_source
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.services import ChildOutcome, ChildSessionSnapshot, DescendantNode, TerminalRunCapture
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.resources import ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ChildOutcome,
+    ChildSessionSnapshot,
+    DescendantNode,
+    EvictedJob,
+    HistoryPageView,
+    ProcessOutput,
+    TerminalRunCapture,
+)
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface an ``agent://`` reader may use."""
+
+    owner = "subagents"
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        _ = scope
+        return None, 0
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return ()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
 
 
 def _ctx(tmp_path: Path, session_id: str = "child-1") -> ToolContext:
@@ -127,32 +176,32 @@ def test_agent_reader_traverses_json_path_and_surfaces_accepted_yield(tmp_path: 
         ),
     )
 
-    class _AgentServices:
+    class _AgentServices(_ReaderServices):
         def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
             return snapshot if child_session_id == "child-1" else None
 
-        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536):  # type: ignore[no-untyped-def]
+        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
             return services.read_artifact(sha256, offset=offset, limit=limit)
 
     caller = ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1")
 
-    root_page = read_agent_resource(ResourceReadRequest(uri="agent://child-1"), caller, _AgentServices())  # type: ignore[arg-type]
+    root_page = read_agent_resource(ResourceReadRequest(uri="agent://child-1"), caller, _AgentServices())
     assert root_page is not None and isinstance(root_page.output, TextOutput)
     assert "Accepted yield: yes." in root_page.output.text
     latest = root_page.body["latest_output"]
     assert isinstance(latest, Mapping) and latest["accepted_yield"] is True
 
-    summary_page = read_agent_resource(ResourceReadRequest(uri="agent://child-1/summary"), caller, _AgentServices())  # type: ignore[arg-type]
+    summary_page = read_agent_resource(ResourceReadRequest(uri="agent://child-1/summary"), caller, _AgentServices())
     assert summary_page is not None and summary_page.body["raw_content"] == "all checks ok"
     assert summary_page.body["accepted_yield"] is True
 
-    nested = read_agent_resource(ResourceReadRequest(uri="agent://child-1/items/0/file"), caller, _AgentServices())  # type: ignore[arg-type]
+    nested = read_agent_resource(ResourceReadRequest(uri="agent://child-1/items/0/file"), caller, _AgentServices())
     assert nested is not None and nested.body["raw_content"] == "src/a.py"
 
-    encoded = read_agent_resource(ResourceReadRequest(uri="agent://child-1/items/1/file"), caller, _AgentServices())  # type: ignore[arg-type]
+    encoded = read_agent_resource(ResourceReadRequest(uri="agent://child-1/items/1/file"), caller, _AgentServices())
     assert encoded is not None and encoded.body["raw_content"] == "with space/b.py"
 
-    assert read_agent_resource(ResourceReadRequest(uri="agent://unknown/summary"), caller, _AgentServices()) is None  # type: ignore[arg-type]
+    assert read_agent_resource(ResourceReadRequest(uri="agent://unknown/summary"), caller, _AgentServices()) is None
 
     for bad_uri, pattern in (
         ("agent://child-1/missing", "not found"),
@@ -162,4 +211,4 @@ def test_agent_reader_traverses_json_path_and_surfaces_accepted_yield(tmp_path: 
         ("agent://child-1?progress=1", "queries or fragments"),
     ):
         with pytest.raises(ValueError, match=pattern):
-            read_agent_resource(ResourceReadRequest(uri=bad_uri), caller, _AgentServices())  # type: ignore[arg-type]
+            read_agent_resource(ResourceReadRequest(uri=bad_uri), caller, _AgentServices())

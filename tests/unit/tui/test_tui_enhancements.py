@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from tests.fixtures.tui_stubs import StubTerminal
+from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from voidcode.capabilities.files.edit_tool import EditTool
 from voidcode.capabilities.files.write_tool import WriteTool
 from voidcode.config import parse_config
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, HealthModel, HealthStatus
+from voidcode.sdk.client import CommandCatalog, HealthModel, HealthStatus
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.tools import ApprovalDiffPreview, ApprovalPreviewSpec, ToolDefinition, extract_diff_preview
@@ -42,17 +42,22 @@ def _plain(rows: list[str] | str) -> str:
     return _ANSI_RE.sub("", joined)
 
 
-class _MiniClient:
-    capabilities = ClientCapabilities()
+class _MiniClient(StubClient):
+    def __init__(self) -> None:
+        super().__init__(revision_id="rev-enh")
 
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-enh", commands=())
+
+    def health(self) -> HealthStatus:
+        # Undriven: refresh_health drops failures and keeps the upgrade each test installs directly.
+        raise NotImplementedError("_MiniClient health is not driven by these tests")
 
 
 def _make_app(*commands: CommandDescriptor, tui_overrides: dict[str, Any] | None = None) -> CoreTuiApp:
     cfg = parse_config({"tui": tui_overrides} if tui_overrides else {})
     terminal = StubTerminal(width=90, height=30)
-    app = CoreTuiApp(_MiniClient(), session_id="s-1", terminal=terminal, tui_config=cfg.tui)  # type: ignore[arg-type]
+    app = CoreTuiApp(_MiniClient(), session_id="s-1", terminal=terminal, tui_config=cfg.tui)
     cache_catalog(app, commands, "rev-enh")
     return app
 
@@ -343,7 +348,7 @@ def test_word_diff_emphasis_fit_columns_and_elastic_statusline() -> None:
     snap = StatuslineSnapshot(
         chrome=chrome,
         upgrade=health,
-        client=_MiniClient(),  # type: ignore[arg-type]
+        client=_MiniClient(),
         session_id="sess-1",
         show_session=False,
         catalog_revision="rev-1",
@@ -363,7 +368,7 @@ def test_word_diff_emphasis_fit_columns_and_elastic_statusline() -> None:
     snap_model = StatuslineSnapshot(
         chrome=resolve_chrome(parse_config({"tui": {"statusline": {"segments": ["model", "effort"]}}}).tui),
         upgrade=health,
-        client=_MiniClient(),  # type: ignore[arg-type]
+        client=_MiniClient(),
         session_id="sess-1",
         show_session=False,
         catalog_revision="rev-1",

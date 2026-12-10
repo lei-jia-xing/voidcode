@@ -6,6 +6,7 @@ import json
 import threading
 from pathlib import Path
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -71,7 +72,7 @@ def test_bundle_dispatches_one_tool_per_tool_plugin(tmp_path: Path) -> None:
             assert len(completed) == len(_REPRESENTATIVE_CALLS)
             expected_by_tool = {name: expected for name, _arguments, expected in _REPRESENTATIVE_CALLS}
             for event in completed:
-                decoded = decode_tool_result(event.payload["result"])
+                decoded = decode_tool_result(as_mapping(event.payload["result"], what="result"))
                 assert decoded.tool_name in expected_by_tool, decoded.tool_name
                 assert isinstance(decoded, expected_by_tool[decoded.tool_name]), f"{decoded.tool_name}: {decoded}"
 
@@ -79,7 +80,7 @@ def test_bundle_dispatches_one_tool_per_tool_plugin(tmp_path: Path) -> None:
             tool_outputs: dict[str, str] = {}
             shell_decoded = None
             for e in completed:
-                decoded_r = decode_tool_result(e.payload["result"])
+                decoded_r = decode_tool_result(as_mapping(e.payload["result"], what="result"))
                 text = getattr(getattr(decoded_r, "output", None), "text", None)
                 if text:
                     tool_outputs[decoded_r.tool_name] = text
@@ -95,7 +96,8 @@ def test_bundle_dispatches_one_tool_per_tool_plugin(tmp_path: Path) -> None:
             assert "bundle-ok" in captured
 
             # Tool results reached model in message history
-            reports = [message for message in server.requests[1]["messages"] if message.get("role") == "tool"]
+            messages = [as_mapping(message, what="message") for message in as_sequence(server.requests[1]["messages"], what="messages")]
+            reports = [message for message in messages if message.get("role") == "tool"]
             assert [report["tool_call_id"] for report in reports] == [f"bundle-{name}" for name, _a, _e in _REPRESENTATIVE_CALLS]
     finally:
         server.shutdown()

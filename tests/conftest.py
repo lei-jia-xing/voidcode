@@ -5,7 +5,7 @@ import os
 import socket
 import ssl
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Buffer, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -99,12 +99,12 @@ def _deny_live_sockets(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
 
-    def guarded_connect(self: socket.socket, address: object, *args: Any, **kwargs: Any) -> Any:
+    def guarded_connect(self: socket.socket, address: tuple[Any, ...] | str | Buffer | int, *args: Any, **kwargs: Any) -> Any:
         if self.family != socket.AF_UNIX and not _is_loopback_address(address):
             raise OSError(f"tests must not open a real network connection: {address!r}")
         return real_connect(self, address, *args, **kwargs)
 
-    def guarded_connect_ex(self: socket.socket, address: object, *args: Any, **kwargs: Any) -> Any:
+    def guarded_connect_ex(self: socket.socket, address: tuple[Any, ...] | str | Buffer | int, *args: Any, **kwargs: Any) -> Any:
         if self.family != socket.AF_UNIX and not _is_loopback_address(address):
             raise OSError(f"tests must not open a real network connection: {address!r}")
         return real_connect_ex(self, address, *args, **kwargs)

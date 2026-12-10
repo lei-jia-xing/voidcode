@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -288,8 +289,14 @@ def _questions(tag: str) -> list[dict[str, object]]:
     ]
 
 
+def _payload(event: object) -> Mapping[str, object]:
+    payload = getattr(event, "payload", None)
+    assert isinstance(payload, Mapping), payload
+    return payload
+
+
 def _completions(core: Core, session_id: str) -> list[Any]:
-    return [event for event in core.store.events(session_id) if event.event_type == EventType.TOOL_COMPLETED and not event.payload.get("deferred")]
+    return [event for event in core.store.events(session_id) if event.event_type == EventType.TOOL_COMPLETED and not _payload(event).get("deferred")]
 
 
 def test_ask_park_answer_adopts_typed_body_and_continues(tmp_path: Path) -> None:
@@ -300,14 +307,14 @@ def test_ask_park_answer_adopts_typed_body_and_continues(tmp_path: Path) -> None
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting", parked
             assert parked.pending_ask is not None
-            request_id = str(parked.pending_ask["request"]["request_id"])
-            assert parked.as_payload()["pending_ask"]["request"]["request_id"] == request_id
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
+            assert at_path(parked.as_payload(), "pending_ask", "request", "request_id") == request_id
             requested = [event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]
             assert len(requested) == 1
             checkpoint = core.store.checkpoint("s")
             assert checkpoint is not None and checkpoint.kind == "ready"
-            assert checkpoint.payload["ask_sequence"] == requested[0].sequence
-            assert checkpoint.payload["ask_request_id"] == request_id
+            assert as_mapping(checkpoint.payload)["ask_sequence"] == requested[0].sequence
+            assert as_mapping(checkpoint.payload)["ask_request_id"] == request_id
             answered = core.answer_ask("s", request_id, {"q1": "hello", "n": 3, "tags": ["a", "b"]}, expected_revision=core.revision_id)
             assert answered.status == "completed", answered
             done = _completions(core, "s")
@@ -315,7 +322,7 @@ def test_ask_park_answer_adopts_typed_body_and_continues(tmp_path: Path) -> None
             ask_answered = [event for event in core.store.events("s") if event.event_type == EventType.ASK_ANSWERED]
             assert len(ask_answered) == 1
             assert ask_answered[0].sequence < done[0].sequence
-            result = decode_tool_result(done[0].payload["result"])
+            result = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(result, ToolSuccess)
             assert result.body is not None
             assert result.body.as_payload() == {"answers": {"q1": "hello", "n": 3, "tags": ["a", "b"]}, "status": "answered"}
@@ -324,12 +331,12 @@ def test_ask_park_answer_adopts_typed_body_and_continues(tmp_path: Path) -> None
             intents = [
                 event
                 for event in core.store.events("s")
-                if event.event_type == EventType.TOOL_INTENT and event.payload["call"]["tool_name"] == "ask_probe"
+                if event.event_type == EventType.TOOL_INTENT and as_mapping(_payload(event)["call"])["tool_name"] == "ask_probe"
             ]
             assert len(intents) == 1
             cleared = core.store.checkpoint("s")
             assert cleared is not None
-            assert cleared.payload["ask_sequence"] is None and cleared.payload["ask_request_id"] is None
+            assert as_mapping(cleared.payload)["ask_sequence"] is None and as_mapping(cleared.payload)["ask_request_id"] is None
 
 
 def test_ask_cancel_adopts_failure_and_continues(tmp_path: Path) -> None:
@@ -339,15 +346,15 @@ def test_ask_cancel_adopts_failure_and_continues(tmp_path: Path) -> None:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting"
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             cancelled = core.cancel_ask("s", request_id, expected_revision=core.revision_id)
             assert cancelled.status == "completed", cancelled
             done = _completions(core, "s")
             assert len(done) == 1
-            result = decode_tool_result(done[0].payload["result"])
+            result = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(result, ToolFailure) and "cancelled by the user" in result.error
             answered = [event for event in core.store.events("s") if event.event_type == EventType.ASK_ANSWERED]
-            assert len(answered) == 1 and answered[0].payload["status"] == "cancelled"
+            assert len(answered) == 1 and _payload(answered[0])["status"] == "cancelled"
 
 
 def test_ask_double_answer_refused(tmp_path: Path) -> None:
@@ -356,7 +363,7 @@ def test_ask_double_answer_refused(tmp_path: Path) -> None:
         with _open(tmp_path) as core:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             core.answer_ask("s", request_id, {"q1": "hello", "n": 3, "tags": ["a"]}, expected_revision=core.revision_id)
             with pytest.raises(AskError, match="already answered"):
                 core.answer_ask("s", request_id, {"q1": "again", "n": 4, "tags": ["b"]}, expected_revision=core.revision_id)
@@ -371,7 +378,7 @@ def test_ask_unknown_request_refused(tmp_path: Path) -> None:
         with _open(tmp_path) as core:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             with pytest.raises(AskError, match="not the live parked ask"):
                 core.answer_ask("s", "nope", {"q1": "x", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)
             with pytest.raises(ValueError, match="stale"):
@@ -386,7 +393,7 @@ def test_ask_validation_failure_keeps_park(tmp_path: Path) -> None:
         with _open(tmp_path) as core:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             with pytest.raises(AskValidationError):
                 core.answer_ask("s", request_id, {"q1": "", "n": "abc", "tags": []}, expected_revision=core.revision_id)
             assert core.session("s").status == "waiting"
@@ -402,15 +409,15 @@ def test_ask_expiry_sweep_settles_typed_failure(tmp_path: Path) -> None:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting"
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             time.sleep(0.15)
             core.sweep_expired_asks()
             answered = [event for event in core.store.events("s") if event.event_type == EventType.ASK_ANSWERED]
-            assert len(answered) == 1 and answered[0].payload["status"] == "expired"
-            assert answered[0].payload["request_id"] == request_id
+            assert len(answered) == 1 and _payload(answered[0])["status"] == "expired"
+            assert _payload(answered[0])["request_id"] == request_id
             done = _completions(core, "s")
             assert len(done) == 1
-            result = decode_tool_result(done[0].payload["result"])
+            result = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(result, ToolFailure) and "expired without an answer" in result.error
             assert core.session("s").status == "completed"
             with pytest.raises(AskError, match="expir"):
@@ -423,12 +430,12 @@ def test_ask_late_answer_enforces_expiry(tmp_path: Path) -> None:
         with _open(tmp_path) as core:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             time.sleep(0.15)
             with pytest.raises(AskError, match="expir"):
                 core.answer_ask("s", request_id, {"q1": "late", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)
             answered = [event for event in core.store.events("s") if event.event_type == EventType.ASK_ANSWERED]
-            assert len(answered) == 1 and answered[0].payload["status"] == "expired"
+            assert len(answered) == 1 and _payload(answered[0])["status"] == "expired"
             assert core.session("s").status == "completed"
 
 
@@ -443,7 +450,7 @@ def test_ask_unattended_refused_no_park(tmp_path: Path) -> None:
             assert len([event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]) == 0
             done = _completions(core, "s")
             assert len(done) == 1
-            outcome = decode_tool_result(done[0].payload["result"])
+            outcome = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(outcome, ToolFailure) and "unsupported while unattended" in outcome.error
 
 
@@ -457,7 +464,7 @@ def test_approval_unattended_refused_run_continues(tmp_path: Path) -> None:
             assert len([event for event in core.store.events("s") if event.event_type == EventType.APPROVAL_REQUESTED]) == 0
             done = _completions(core, "s")
             assert len(done) == 1
-            outcome = decode_tool_result(done[0].payload["result"])
+            outcome = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(outcome, ToolFailure) and "approval is unsupported while unattended" in outcome.error
 
 
@@ -473,7 +480,7 @@ def test_resume_interaction_overrides_mode(tmp_path: Path) -> None:
             resumed = core.resume(
                 "s",
                 ResumeSpec(
-                    approval_request_id=str(approvals[0].payload["request_id"]),
+                    approval_request_id=str(_payload(approvals[0])["request_id"]),
                     decision="allow",
                     interaction="unattended",
                 ),
@@ -483,8 +490,8 @@ def test_resume_interaction_overrides_mode(tmp_path: Path) -> None:
             assert len(approvals) == 1
             done = _completions(core, "s")
             assert len(done) == 2
-            first = decode_tool_result(done[0].payload["result"])
-            second = decode_tool_result(done[1].payload["result"])
+            first = decode_tool_result(as_mapping(_payload(done[0])["result"]))
+            second = decode_tool_result(as_mapping(_payload(done[1])["result"]))
             assert isinstance(first, ToolSuccess)
             assert isinstance(second, ToolFailure) and "approval is unsupported while unattended" in second.error
 
@@ -504,14 +511,14 @@ def test_ask_sequential_parks_resolve_in_order(tmp_path: Path) -> None:
             core.create_session("s")
             parked = core.run("ask twice", session_id="s")
             assert parked.status == "waiting"
-            first_id = str(parked.pending_ask["request"]["request_id"])
-            assert str(parked.pending_ask["request"]["title"]) == "First"
+            first_id = str(at_path(parked.pending_ask, "request", "request_id"))
+            assert str(at_path(parked.pending_ask, "request", "title")) == "First"
             again = core.answer_ask("s", first_id, {"q1": "one", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)
             assert again.status == "waiting"
             assert again.pending_ask is not None
-            second_id = str(again.pending_ask["request"]["request_id"])
+            second_id = str(at_path(again.pending_ask, "request", "request_id"))
             assert second_id != first_id
-            assert str(again.pending_ask["request"]["title"]) == "Second"
+            assert str(at_path(again.pending_ask, "request", "title")) == "Second"
             done = core.answer_ask("s", second_id, {"q1": "two", "n": 2, "tags": ["b"]}, expected_revision=core.revision_id)
             assert done.status == "completed", done
             assert len(_completions(core, "s")) == 2
@@ -539,7 +546,7 @@ def test_ask_second_suspend_while_parked_refused(tmp_path: Path) -> None:
             )
             assert isinstance(outcome.result, ToolFailure) and "AskAlreadyParked" in outcome.result.error
             assert len([event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]) == 1
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             done = core.answer_ask("s", request_id, {"q1": "x", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)
             assert done.status == "completed"
 
@@ -554,7 +561,7 @@ def test_ask_second_stage_on_lease_refused(tmp_path: Path) -> None:
             assert len([event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]) == 0
             done = _completions(core, "s")
             assert len(done) == 1
-            outcome = decode_tool_result(done[0].payload["result"])
+            outcome = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(outcome, ToolFailure) and "AskAlreadyParked" in outcome.error
 
 
@@ -568,7 +575,7 @@ def test_ask_swallowed_suspend_fails_visibly(tmp_path: Path) -> None:
             assert len([event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]) == 0
             done = _completions(core, "s")
             assert len(done) == 1
-            outcome = decode_tool_result(done[0].payload["result"])
+            outcome = decode_tool_result(as_mapping(_payload(done[0])["result"]))
             assert isinstance(outcome, ToolFailure) and "swallowed" in outcome.error
 
 
@@ -607,7 +614,7 @@ def test_cancel_parked_composition_settles_before_driver_deferred_request(tmp_pa
             assert core.cancel_session("s") is True
             settled = [event for event in core.store.events("s") if event.event_type == EventType.COMPOSITION_SETTLED]
             assert len(settled) == 1
-            assert settled[0].payload["status"] == "cancelled"
+            assert _payload(settled[0])["status"] == "cancelled"
 
 
 def test_restart_terminalizes_foreground_deferred_request_without_replaying_source(tmp_path: Path) -> None:
@@ -650,12 +657,12 @@ def test_restart_terminalizes_foreground_deferred_request_without_replaying_sour
             deferred_before_recovery = [
                 event
                 for event in before_recovery
-                if event.event_type == EventType.TOOL_DEFERRED and isinstance(event.payload.get("foreground_composition_id"), str)
+                if event.event_type == EventType.TOOL_DEFERRED and isinstance(_payload(event).get("foreground_composition_id"), str)
             ]
             checkpoint = store.checkpoint("s")
             assert len(deferred_before_recovery) == 1
             assert checkpoint is not None
-            assert checkpoint.payload.get("composition_id") == deferred_before_recovery[0].payload["foreground_composition_id"]
+            assert checkpoint.payload.get("composition_id") == _payload(deferred_before_recovery[0])["foreground_composition_id"]
             assert checkpoint.payload.get("foreground_resume_payload") is None
         finally:
             store.close()
@@ -666,8 +673,8 @@ def test_restart_terminalizes_foreground_deferred_request_without_replaying_sour
                 current = core.store.events("s")
                 return any(event.event_type == EventType.COMPOSITION_SETTLED for event in current) and any(
                     event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
-                    and isinstance(event.payload.get("call"), Mapping)
-                    and event.payload["call"].get("tool_name") == "compose_probe"
+                    and isinstance(_payload(event).get("call"), Mapping)
+                    and as_mapping(_payload(event)["call"]).get("tool_name") == "compose_probe"
                     for event in current
                 )
 
@@ -678,12 +685,12 @@ def test_restart_terminalizes_foreground_deferred_request_without_replaying_sour
             deferred = [
                 event
                 for event in events
-                if event.event_type == EventType.TOOL_DEFERRED and isinstance(event.payload.get("foreground_composition_id"), str)
+                if event.event_type == EventType.TOOL_DEFERRED and isinstance(_payload(event).get("foreground_composition_id"), str)
             ]
             cancelled = [
                 event
                 for event in events
-                if event.event_type == EventType.TOOL_DEFERRED_CANCELLED and isinstance(event.payload.get("foreground_composition_id"), str)
+                if event.event_type == EventType.TOOL_DEFERRED_CANCELLED and isinstance(_payload(event).get("foreground_composition_id"), str)
             ]
             assert len(requested) == len(settled) == len(deferred) == len(cancelled) == 1
             assert cancelled[0].payload["request_id"] == deferred[0].payload["request_id"]
@@ -692,18 +699,18 @@ def test_restart_terminalizes_foreground_deferred_request_without_replaying_sour
                 event
                 for event in events
                 if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
-                and isinstance(event.payload.get("call"), Mapping)
-                and event.payload["call"].get("tool_name") == "compose_probe"
+                and isinstance(_payload(event).get("call"), Mapping)
+                and as_mapping(_payload(event)["call"]).get("tool_name") == "compose_probe"
             ]
             assert len(outer) == 1
-            result = decode_tool_result(outer[0].payload["result"])
+            result = decode_tool_result(as_mapping(_payload(outer[0])["result"]))
             assert isinstance(result, ToolFailure)
             nested = [
                 event
                 for event in events
                 if event.event_type in {EventType.TOOL_INTENT, EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}
-                and isinstance(event.payload.get("call"), Mapping)
-                and event.payload["call"].get("tool_name") == "hidden_probe"
+                and isinstance(_payload(event).get("call"), Mapping)
+                and as_mapping(_payload(event)["call"]).get("tool_name") == "hidden_probe"
             ]
             assert nested == []
 
@@ -724,11 +731,11 @@ def test_foreground_tool_allowlist_empty_is_enforced_by_core(tmp_path: Path) -> 
                 event
                 for event in core.store.events("s")
                 if event.event_type == EventType.TOOL_COMPLETED
-                and isinstance(event.payload.get("call"), Mapping)
-                and event.payload["call"].get("tool_name") == "hidden_probe"
+                and isinstance(_payload(event).get("call"), Mapping)
+                and as_mapping(_payload(event)["call"]).get("tool_name") == "hidden_probe"
             ]
             assert len(nested) == 1
-            nested_result = decode_tool_result(nested[0].payload["result"])
+            nested_result = decode_tool_result(as_mapping(_payload(nested[0])["result"]))
             assert isinstance(nested_result, ToolFailure)
             assert nested_result.error == "tool is outside the captured origin scope"
 
@@ -769,9 +776,9 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
                 events = core.store.events("s")
                 has_nested_deferred = any(
                     event.event_type == EventType.TOOL_DEFERRED
-                    and isinstance(event.payload.get("call"), Mapping)
-                    and event.payload["call"].get("tool_name") == "write_probe"
-                    and isinstance(event.payload.get("foreground_composition_id"), str)
+                    and isinstance(_payload(event).get("call"), Mapping)
+                    and as_mapping(_payload(event)["call"]).get("tool_name") == "write_probe"
+                    and isinstance(_payload(event).get("foreground_composition_id"), str)
                     for event in events
                 )
                 if not has_nested_deferred:
@@ -781,8 +788,8 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
                         event
                         for event in events
                         if event.event_type == EventType.APPROVAL_REQUESTED
-                        and isinstance(event.payload.get("call"), Mapping)
-                        and event.payload["call"].get("tool_name") == "write_probe"
+                        and isinstance(_payload(event).get("call"), Mapping)
+                        and as_mapping(_payload(event)["call"]).get("tool_name") == "write_probe"
                     ),
                     None,
                 )
@@ -802,11 +809,11 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
             assert len(settled) == 1
             assert any(
                 event.event_type == EventType.APPROVAL_DECIDED
-                and event.payload.get("request_id") == request_id
-                and event.payload.get("decision") == "deny"
+                and _payload(event).get("request_id") == request_id
+                and _payload(event).get("decision") == "deny"
                 for event in events
             )
-            assert any(event.event_type == EventType.TOOL_DEFERRED_CANCELLED and event.payload.get("status") == "cancelled" for event in events)
+            assert any(event.event_type == EventType.TOOL_DEFERRED_CANCELLED and _payload(event).get("status") == "cancelled" for event in events)
             assert core.session("s").status == "interrupted"
 
 
@@ -847,7 +854,7 @@ def test_ask_session_cancel_while_parked_settles_interrupted(tmp_path: Path) -> 
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting"
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             assert core.cancel_session("s") is True
             assert core.session("s").status == "interrupted"
             interrupted = [event for event in core.store.events("s") if event.event_type == EventType.RUN_INTERRUPTED]
@@ -864,11 +871,11 @@ def test_ask_reconnect_rerenders_request(tmp_path: Path) -> None:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting"
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
         with _open(tmp_path) as core:
             requested = [event for event in core.store.events("s") if event.event_type == EventType.ASK_REQUESTED]
             assert len(requested) == 1
-            request = AskRequest.from_payload(requested[0].payload["request"])
+            request = AskRequest.from_payload(as_mapping(_payload(requested[0])["request"]))
             assert request.request_id == request_id and request.title == "Pick"
             assert [question.name for question in request.questions] == ["q1", "n", "tags"]
             done = core.answer_ask("s", request_id, {"q1": "x", "n": 1, "tags": ["a"]}, expected_revision=core.revision_id)
@@ -882,7 +889,7 @@ def test_resume_refuses_ask_parked_session(tmp_path: Path) -> None:
             core.create_session("s")
             parked = core.run("ask me", session_id="s")
             assert parked.status == "waiting"
-            request_id = str(parked.pending_ask["request"]["request_id"])
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
             with pytest.raises(ValueError, match="ask.answer"):
                 core.resume("s")
             assert core.session("s").status == "waiting"
@@ -891,7 +898,7 @@ def test_resume_refuses_ask_parked_session(tmp_path: Path) -> None:
             intents = [
                 event
                 for event in core.store.events("s")
-                if event.event_type == EventType.TOOL_INTENT and event.payload["call"]["tool_name"] == "ask_probe"
+                if event.event_type == EventType.TOOL_INTENT and as_mapping(_payload(event)["call"])["tool_name"] == "ask_probe"
             ]
             assert len(intents) == 1
 
@@ -905,7 +912,7 @@ def test_bundled_ask_tool_round_trips_structured_answer(tmp_path: Path) -> None:
 
             assert parked.status == "waiting"
             assert parked.pending_ask is not None
-            request = AskRequest.from_payload(parked.pending_ask["request"])
+            request = AskRequest.from_payload(as_mapping(parked.pending_ask["request"]))
             assert request.owner == "ask"
             assert request.title == "Pick"
 
@@ -918,7 +925,7 @@ def test_bundled_ask_tool_round_trips_structured_answer(tmp_path: Path) -> None:
             assert answered.status == "completed", answered
             completed = _completions(core, "s")
             assert len(completed) == 1
-            result = decode_tool_result(completed[0].payload["result"])
+            result = decode_tool_result(as_mapping(_payload(completed[0])["result"]))
             assert isinstance(result, ToolSuccess)
             assert result.body is not None
             assert result.body.as_payload() == {"answers": {"q1": "hello", "n": 3, "tags": ["a", "b"]}, "status": "answered"}

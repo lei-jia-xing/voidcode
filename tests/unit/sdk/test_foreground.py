@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping
 from voidcode.sdk.foreground import (
     CompositionDraft,
     CompositionNestedRefused,
@@ -23,19 +24,23 @@ def test_composition_draft_round_trip() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("cell_source", "namespace_key", "tool_allowlist"),
     [
-        {"cell_source": "", "namespace_key": "ns"},
-        {"cell_source": "x", "namespace_key": ""},
-        {"cell_source": "x", "namespace_key": "ns", "tool_allowlist": ("read", "")},
-        {"cell_source": "x", "namespace_key": "ns", "tool_allowlist": ("read", "read")},
-        {"cell_source": "x", "namespace_key": "ns", "tool_allowlist": ("read", 3)},
-        {"cell_source": None, "namespace_key": "ns"},
+        ("", "ns", None),
+        ("x", "", None),
+        ("x", "ns", ("read", "")),
+        ("x", "ns", ("read", "read")),
+        (None, "ns", None),
     ],
 )
-def test_composition_draft_rejects_bad_shape(kwargs: dict[str, object]) -> None:
+def test_composition_draft_rejects_bad_shape(cell_source: str | None, namespace_key: str | None, tool_allowlist: tuple[str, ...] | None) -> None:
     with pytest.raises(ValueError):
-        CompositionDraft(**kwargs)  # type: ignore[arg-type]
+        CompositionDraft(cell_source=cell_source, namespace_key=namespace_key, tool_allowlist=tool_allowlist)
+
+
+def test_composition_draft_rejects_bad_tool_allowlist_type() -> None:
+    with pytest.raises(ValueError):
+        CompositionDraft(cell_source="x", namespace_key="ns", tool_allowlist=("read", 3))  # ty: ignore[invalid-argument-type]
 
 
 def test_composition_draft_from_payload_is_strict() -> None:
@@ -49,7 +54,7 @@ def test_composition_draft_from_payload_is_strict() -> None:
     with pytest.raises(ValueError):
         CompositionDraft.from_payload({**good, "tool_allowlist": "read"})
     with pytest.raises(ValueError, match="object"):
-        CompositionDraft.from_payload([])  # type: ignore[arg-type]
+        CompositionDraft.from_payload([])  # ty: ignore[invalid-argument-type]
 
 
 def test_composition_receipt_payload_and_validation() -> None:
@@ -62,7 +67,7 @@ def test_composition_receipt_payload_and_validation() -> None:
     with pytest.raises(ValueError):
         CompositionReceipt(composition_id="c", tool_name="t", depth=-1)
     with pytest.raises(ValueError):
-        CompositionReceipt(composition_id="c", tool_name="t", depth=True)  # type: ignore[arg-type]
+        CompositionReceipt(composition_id="c", tool_name="t", depth=True)
 
 
 def test_suspend_composition_carries_draft_intent() -> None:
@@ -71,13 +76,13 @@ def test_suspend_composition_carries_draft_intent() -> None:
     assert raised.park_kind == "composition"
     assert raised.draft == draft
     assert raised.idempotency_key == "idem-1"
-    assert CompositionDraft.from_payload(raised.intent["draft"]) == draft  # type: ignore[arg-type]
+    assert CompositionDraft.from_payload(as_mapping(raised.intent["draft"], what="draft")) == draft
     assert raised.intent["idempotency_key"] == "idem-1"
     bare = SuspendComposition(draft)
     assert bare.idempotency_key is None
     assert "idempotency_key" not in bare.intent
     with pytest.raises(ValueError):
-        SuspendComposition("nope")  # type: ignore[arg-type]
+        SuspendComposition("nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         SuspendComposition(draft, idempotency_key="")
 

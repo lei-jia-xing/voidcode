@@ -71,8 +71,18 @@ def test_cli_tui_prefs_reject_unknown_theme_before_launch(tmp_path: Path) -> Non
 
 
 def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> None:
-    class _Client:
+    from tests.fixtures.tui_stubs import StubClient
+
+    class _Client(StubClient):
         capabilities = ClientCapabilities()
+
+        def __init__(self) -> None:
+            super().__init__()
+
+        def health(self) -> HealthStatus:
+            # Undriven: refresh_health swallows failures, whereas StubClient's
+            # None would crash _handle_health (precedent: test_client_capabilities).
+            raise NotImplementedError("health refresh is not driven by this stub")
 
     health = HealthStatus(
         status="ok",
@@ -114,7 +124,7 @@ def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> Non
     snap = StatuslineSnapshot(
         chrome=chrome,
         upgrade=health,
-        client=_Client(),  # type: ignore[arg-type]
+        client=_Client(),
         session_id="sess-1234",
         show_session=False,
         catalog_revision="rev-1234",
@@ -168,7 +178,7 @@ def test_app_remapped_shortcut_opens_theme_picker() -> None:
     from voidcode.tui.theme_picker import InteractiveThemePicker
 
     cfg = parse_config({"tui": {"keys": {"alt+t": "theme.picker"}}})
-    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80), tui_config=cfg.tui, themes_dir=Path("/nonexistent"))  # type: ignore[arg-type]
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80), tui_config=cfg.tui, themes_dir=Path("/nonexistent"))
     app._handle_composer_key(Key("alt+t"))
     assert isinstance(app.active_overlay, InteractiveThemePicker)
 

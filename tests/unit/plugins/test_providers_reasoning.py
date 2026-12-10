@@ -13,9 +13,17 @@ from collections.abc import Iterator, Mapping, Sequence
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
-from voidcode.sdk.provider import ProviderExecutionError, ProviderMessage, ProviderTurnRequest
+from voidcode.sdk.provider import (
+    ProviderAbortSignal,
+    ProviderCacheRetention,
+    ProviderExecutionError,
+    ProviderMessage,
+    ProviderReasoningEffort,
+    ProviderTurnRequest,
+)
 from voidcode.sdk.tools import ToolCall, ToolDefinition
 
 #: A reasoning string with the shapes a naive implementation would normalise
@@ -60,25 +68,48 @@ def _tool() -> ToolDefinition:
     )
 
 
-def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
-    fields: dict[str, object] = {
-        "messages": messages,
-        "raw_model": "deepseek/deepseek-chat",
-        "provider_name": "deepseek",
-        "model_name": "deepseek-chat",
-        "reasoning_effort": None,
-    }
-    fields.update(overrides)
-    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+def _request(
+    *messages: ProviderMessage,
+    available_tools: tuple[ToolDefinition, ...] = (),
+    raw_model: str | None = "deepseek/deepseek-chat",
+    provider_name: str | None = "deepseek",
+    model_name: str | None = "deepseek-chat",
+    reasoning_effort: ProviderReasoningEffort | None = None,
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
+) -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=messages,
+        available_tools=available_tools,
+        raw_model=raw_model,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata={} if metadata is None else metadata,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def _replayed_turn(
     *,
     reasoning: str | None = None,
     assistant_metadata: Mapping[str, object] | None = None,
+    available_tools: tuple[ToolDefinition, ...] | None = None,
+    raw_model: str | None = None,
     provider_name: str = "deepseek",
     model_name: str = "deepseek-chat",
-    **overrides: object,
+    reasoning_effort: ProviderReasoningEffort | None = None,
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
 ) -> ProviderTurnRequest:
     """One tool batch already replayed: assistant call, then its result."""
     return _request(
@@ -90,11 +121,16 @@ def _replayed_turn(
             metadata={} if assistant_metadata is None else assistant_metadata,
         ),
         ProviderMessage("tool", content="file contents", tool_call_id="call-1", tool_name="read"),
-        available_tools=(_tool(),),
+        available_tools=(_tool(),) if available_tools is None else available_tools,
+        raw_model=f"{provider_name}/{model_name}" if raw_model is None else raw_model,
         provider_name=provider_name,
         model_name=model_name,
-        raw_model=f"{provider_name}/{model_name}",
-        **overrides,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata=metadata,
+        max_output_tokens=max_output_tokens,
     )
 
 
@@ -212,7 +248,8 @@ def test_a_model_map_alias_onto_a_reasoning_locked_model_replays_without_synthes
 
     wire_request = _wire_requests(loopback_server)[1]
     assert wire_request["model"] == "deepseek-v4-pro"
-    assistant = next(message for message in wire_request["messages"] if message.get("role") == "assistant")
+    messages = [as_mapping(message, what="message") for message in as_sequence(wire_request["messages"], what="messages")]
+    assistant = next(message for message in messages if message.get("role") == "assistant")
     assert assistant["reasoning_content"] == _AUTHENTIC_REASONING
 
 
@@ -234,7 +271,7 @@ def test_a_provider_without_the_reasoning_requirement_replays_without_it(loopbac
 )
 def test_unsupported_reasoning_effort_is_clamped_to_a_supported_level(
     loopback_server: OpenAILoopbackServer,
-    requested: str,
+    requested: ProviderReasoningEffort,
     on_the_wire: str,
 ) -> None:
     """``deepseek-v4-pro`` ships low/high/max: a level between them snaps down, one below all snaps up."""
@@ -313,7 +350,7 @@ def test_an_unreported_or_unrecognized_finish_reason_never_becomes_completed(loo
     assert unrecognized.metadata is not None
     assert unrecognized.metadata["request_id"] == "chatcmpl-loopback"
 
-    loopback_server.replies.append(openai_response(message={"content": "done"}, finish=None))  # type: ignore[arg-type]
+    loopback_server.replies.append(openai_response(message={"content": "done"}, finish=None))  # ty: ignore[invalid-argument-type]
     unreported = provider.propose_turn(_request(ProviderMessage("user", "hi")))
     assert unreported.done_reason == "unknown"
     assert unreported.finish_reason_reported is False
@@ -362,7 +399,7 @@ def test_usage_none_and_zero_are_preserved_as_distinct_facts(loopback_server: Op
 
 def test_an_observed_zero_is_priced_zero_while_an_unpriced_row_stays_unknown(loopback_server: OpenAILoopbackServer) -> None:
     """The catalog distinguishes "cost 0" from "cannot price": a row with no rates stays ``None``."""
-    zeros = {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}}
+    zeros: dict[str, object] = {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}}
 
     priced_provider = _provider(_entries(loopback_server, provider="zai"), name="zai")
     loopback_server.replies.append(openai_response(message={"content": "done"}, finish="stop", usage=zeros))

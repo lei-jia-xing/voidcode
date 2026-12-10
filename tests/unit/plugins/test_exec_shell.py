@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,8 +19,9 @@ import pytest
 from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
 from voidcode.plugins.exec import create_plugin
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ArtifactReference, ProcessFailure, ProcessResult, RawStreamCapture
-from voidcode.sdk.tools import EmptyOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import EmptyOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 _SHELL_WRAPPER = ["cmd.exe", "/c"] if os.name == "nt" else ["/bin/sh", "-c"]
 
@@ -122,7 +124,7 @@ class _FakeLease:
         return ArtifactReference(hashlib.sha256(payload).hexdigest(), len(payload), media_type)
 
 
-def _context_with_progress(workspace: Path, chunks: list[dict[str, object]]) -> ToolContext:
+def _context_with_progress(workspace: Path, chunks: list[Mapping[str, object]]) -> ToolContext:
     """The SDK context carries the progress sink as a field; append to a list to observe it."""
     return ToolContext(
         workspace=workspace,
@@ -139,7 +141,7 @@ def _shell_tool():
     return create_plugin({}).tools[0]
 
 
-def _context(workspace: Path, abort_signal: object | None = None) -> ToolContext:
+def _context(workspace: Path, abort_signal: ProviderAbortSignal | None = None) -> ToolContext:
     return ToolContext(
         workspace=workspace,
         session_id="session-test",
@@ -147,11 +149,11 @@ def _context(workspace: Path, abort_signal: object | None = None) -> ToolContext
         invocation_id="invocation-test",
         revision_id="rev-test",
         actor="model",
-        abort_signal=abort_signal,  # type: ignore[arg-type]
+        abort_signal=abort_signal,
     )
 
 
-def _invoke(command: str, tmp_path: Path, lease: _FakeLease, *, timeout: int | None = None, abort_signal: object | None = None):
+def _invoke(command: str, tmp_path: Path, lease: _FakeLease, *, timeout: int | None = None, abort_signal: ProviderAbortSignal | None = None):
     arguments: dict[str, object] = {"command": command}
     if timeout is not None:
         arguments["timeout"] = timeout
@@ -410,7 +412,7 @@ def test_shell_exec_reuses_raw_artifacts_without_post_run_spills(tmp_path: Path)
 
 def test_shell_exec_forwards_bounded_progress_chunks(tmp_path: Path) -> None:
     lease = _FakeLease(ProcessResult(exit_code=0, stdout="hi\n", stderr="", duration_ms=2))
-    chunks: list[dict[str, object]] = []
+    chunks: list[Mapping[str, object]] = []
     context = _context_with_progress(tmp_path, chunks)
 
     result = _shell_tool().invoke(ToolCall("shell_exec", {"command": "echo hi"}), context=context, services=lease)  # type: ignore[arg-type]
@@ -445,16 +447,20 @@ def test_expected_failure_boundary_is_shared_and_narrow() -> None:
         importlib.import_module("voidcode.capabilities.files.errors")
 
     @expected_failures
-    def invariant(call: ToolCall) -> object:
+    def invariant(call: ToolCall) -> ToolResult:
         raise ValueError("programmer bug")
 
     @expected_failures
-    def infrastructure(call: ToolCall) -> object:
+    def infrastructure(call: ToolCall) -> ToolResult:
         raise OSError("io failure")
 
     @expected_failures
-    def expected(call: ToolCall) -> object:
-        raise_tool_diagnostic(message="expected failure", error_kind="tool_execution_error", reason="expected_failure")
+    def expected(call: ToolCall) -> ToolResult:
+        raise_tool_diagnostic(
+            message="expected failure",
+            error_kind="tool_execution_error",
+            reason="expected_failure",  # ty: ignore[invalid-argument-type]  # deliberate invalid reason; wire details stay open
+        )
 
     with pytest.raises(ValueError, match="programmer bug"):
         invariant(ToolCall("probe", {}))

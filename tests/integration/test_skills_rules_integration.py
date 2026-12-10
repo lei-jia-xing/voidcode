@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
+from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -171,8 +172,11 @@ def test_touched_path_brings_its_rule_file_into_the_next_dispatch(tmp_path: Path
         assert stored is not None
         assert version == 1
         assert stored["schema_version"] == 1
-        assert list(stored["touched_paths"]) == ["sub/file.txt"]  # type: ignore[arg-type]
-        assert stored["cursor_sequence"] >= 1
+        touched_paths = as_sequence(stored["touched_paths"], what="touched_paths")
+        assert list(touched_paths) == ["sub/file.txt"]
+        cursor_sequence = stored["cursor_sequence"]
+        assert isinstance(cursor_sequence, int)
+        assert cursor_sequence >= 1
 
 
 def test_skill_catalog_precedes_the_rule_context_when_skills_are_enabled(tmp_path: Path) -> None:

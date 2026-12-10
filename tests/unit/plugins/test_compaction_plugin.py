@@ -45,7 +45,7 @@ from voidcode.plugins.compaction.projection import (
     summary_prompt,
 )
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
-from voidcode.sdk.commands import CommandInvocation
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry
 from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -185,16 +185,43 @@ def _size(event):
     return len(json.dumps(json_wire_object(event.payload), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
-def _plan(events: tuple[EventView, ...] = (), **overrides: object):
+def _plan(
+    events: tuple[EventView, ...] = (),
+    *,
+    previous_covered_to_sequence: int | None = None,
+    keep_recent_tokens: int = 0,
+    reached_end: bool = True,
+):
     planned = plan_projection(
         _records(events or _session_events()),
-        previous_covered_to_sequence=overrides.pop("previous_covered_to_sequence", None),  # type: ignore[arg-type]
-        keep_recent_tokens=overrides.pop("keep_recent_tokens", 0),  # type: ignore[arg-type]
-        reached_end=overrides.pop("reached_end", True),  # type: ignore[arg-type]
+        previous_covered_to_sequence=previous_covered_to_sequence,
+        keep_recent_tokens=keep_recent_tokens,
+        reached_end=reached_end,
     )
-    assert not overrides, overrides
     assert planned is not None
     return planned
+
+
+def _row(services: FakeServices) -> Mapping[str, object]:
+    assert services.row is not None
+    return services.row
+
+
+def _row_int(services: FakeServices, key: str) -> int:
+    value = _row(services)[key]
+    assert isinstance(value, int)
+    return value
+
+
+def _row_text(services: FakeServices, key: str) -> str:
+    value = _row(services)[key]
+    assert isinstance(value, str)
+    return value
+
+
+def _presentation(result: CommandResult) -> CommandPresentation:
+    assert result.presentation is not None, result
+    return result.presentation
 
 
 def _context() -> ToolContext:
@@ -598,9 +625,9 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
     assert outcome.summary_kind == "model"
     assert outcome.covered_from_sequence == 1
     assert outcome.covered_to_sequence == 8
-    assert outcome.covered_bytes == services.row["covered_bytes"]
-    assert outcome.dropped_bytes == services.row["dropped_bytes"]
-    assert outcome.dropped_bytes == outcome.covered_bytes - len(services.row["replacement"].encode("utf-8"))
+    assert outcome.covered_bytes == _row_int(services, "covered_bytes")
+    assert outcome.dropped_bytes == _row_int(services, "dropped_bytes")
+    assert outcome.dropped_bytes == outcome.covered_bytes - len(_row_text(services, "replacement").encode("utf-8"))
     assert services.staged == [
         (
             CONTEXT_COMPACTED_EVENT,
@@ -613,7 +640,7 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
                 "summary_kind": "model",
                 "reason": "threshold",
                 "measured_input_tokens": 9_000,
-                "replacement_bytes": len(services.row["replacement"].encode("utf-8")),
+                "replacement_bytes": len(_row_text(services, "replacement").encode("utf-8")),
                 "pre_prune": {
                     "superseded_reads_pruned": 0,
                     "cache_protected_skips": 0,
@@ -637,7 +664,7 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
             dropped_bytes=outcome.dropped_bytes,
             summary_kind="model",
             covered_events=8,
-            replacement_bytes=len(services.row["replacement"].encode("utf-8")),
+            replacement_bytes=len(_row_text(services, "replacement").encode("utf-8")),
             reason="threshold",
         ),
         cumulative=CompactionTotals(
@@ -645,7 +672,7 @@ def test_apply_projection_reports_the_core_measured_accounting() -> None:
             threshold_count=1,
             covered_bytes=outcome.covered_bytes,
             dropped_bytes=outcome.dropped_bytes,
-            replacement_bytes=len(services.row["replacement"].encode("utf-8")),
+            replacement_bytes=len(_row_text(services, "replacement").encode("utf-8")),
         ),
     )
 
@@ -669,8 +696,8 @@ def test_model_summary_replaces_the_text_and_keeps_the_real_accounting() -> None
     assert outcome.status == "projected"
     assert outcome.summary_kind == "model"
     anchor = continuity_anchor(summary_text="MODEL SUMMARY TEXT", dropped_count=2, retained_count=0)
-    assert services.row["replacement"] == f"{PROJECTION_PREFIX}\nMODEL SUMMARY TEXT\n{anchor}"
-    assert outcome.covered_bytes == services.row["covered_bytes"]
+    assert _row_text(services, "replacement") == f"{PROJECTION_PREFIX}\nMODEL SUMMARY TEXT\n{anchor}"
+    assert outcome.covered_bytes == _row_int(services, "covered_bytes")
     assert len(services.queries) == 1
     prompt = services.queries[0]
     assert prompt.startswith(CONTINUITY_SUMMARY_SYSTEM_PROMPT)
@@ -903,21 +930,20 @@ def test_compact_command_reports_accounting_and_noops_on_a_second_call() -> None
     assert first.data["noop"] is False
     assert first.data["covered_from_sequence"] == 1
     assert first.data["covered_to_sequence"] == 8
-    assert first.data["covered_bytes"] == services.row["covered_bytes"]
-    assert first.data["dropped_bytes"] == services.row["dropped_bytes"]
+    assert first.data["covered_bytes"] == _row_int(services, "covered_bytes")
+    assert first.data["dropped_bytes"] == _row_int(services, "dropped_bytes")
     assert first.data["summary_kind"] == "model"
     from voidcode.sdk.views import FieldsViewData
 
-    assert first.presentation.view_type == "fields"
-    rows = {row.label: row.value for row in FieldsViewData.from_payload(first.presentation.data).rows}
+    assert _presentation(first).view_type == "fields"
+    rows = {row.label: row.value for row in FieldsViewData.from_payload(_presentation(first).data).rows}
     assert rows["Result"] == "Compacted"
     assert rows["First covered event"] == "1"
     assert rows["Last covered event"] == "8"
-    assert rows["Covered bytes"] == str(services.row["covered_bytes"])
+    assert rows["Covered bytes"] == str(_row_int(services, "covered_bytes"))
     assert rows["Summary source"] == "model"
-    assert (
-        first.output
-        == f"Compacted events 1-8: {services.row['covered_bytes']} bytes covered -> {services.row['dropped_bytes']} dropped (model summary)."
+    assert first.output == (
+        f"Compacted events 1-8: {_row_int(services, 'covered_bytes')} bytes covered -> {_row_int(services, 'dropped_bytes')} dropped (model summary)."
     )
 
     second = command.invoke(invocation, services)
@@ -926,13 +952,13 @@ def test_compact_command_reports_accounting_and_noops_on_a_second_call() -> None
     assert second.data["noop"] is True
     assert second.data["reason"] == "nothing_new_to_cover"
     # The same accounting the core holds, not a re-measurement.
-    assert second.data["covered_bytes"] == services.row["covered_bytes"]
-    assert second.data["dropped_bytes"] == services.row["dropped_bytes"]
+    assert second.data["covered_bytes"] == _row_int(services, "covered_bytes")
+    assert second.data["dropped_bytes"] == _row_int(services, "dropped_bytes")
     assert "Nothing new to compact" in (second.output or "")
     assert len(services.projections) == 1
-    rows = {row.label: row.value for row in FieldsViewData.from_payload(second.presentation.data).rows}
+    rows = {row.label: row.value for row in FieldsViewData.from_payload(_presentation(second).data).rows}
     assert rows["Result"] == "Nothing new to compact"
-    assert rows["Covered bytes"] == str(services.row["covered_bytes"])
+    assert rows["Covered bytes"] == str(_row_int(services, "covered_bytes"))
 
 
 def test_compact_command_size_guard_and_empty_session_are_visible() -> None:
@@ -947,7 +973,7 @@ def test_compact_command_size_guard_and_empty_session_are_visible() -> None:
     assert empty.data == {"noop": True, "reason": "no_events"}
     from voidcode.sdk.views import FieldsViewData
 
-    rows = {row.label: row.value for row in FieldsViewData.from_payload(empty.presentation.data).rows}
+    rows = {row.label: row.value for row in FieldsViewData.from_payload(_presentation(empty).data).rows}
     assert rows["Covered bytes"] == "Unknown"
     assert rows["Measured input tokens"] == "Unknown"
 
@@ -957,8 +983,10 @@ def test_compact_command_declares_a_busy_gated_session_effect() -> None:
     assert definition.name == "compact"
     assert definition.busy_gate is True
     assert {effect.value for effect in definition.effects} == {"session"}
-    assert definition.entry.path == ()
-    assert definition.entry.argument is None
+    entry = definition.entry
+    assert isinstance(entry, SlashEntry)
+    assert entry.path == ()
+    assert entry.argument is None
 
 
 # --- State and config validation ---
@@ -1089,6 +1117,7 @@ def test_summary_material_includes_bounded_declared_arguments_and_ignores_non_tr
         ContextRecord(3, 1_000, True, TranscriptEntry(3, RUN_ID, REVISION_ID, "custom", TranscriptChild("actual-child"))),
     )
     plan = plan_projection(records, previous_covered_to_sequence=None, keep_recent_tokens=0, reached_end=True)
+    assert plan is not None
     assert plan.covered_tool_result_count == 1
     material = "\n\n".join(plan.summary_material)
     # Declared intent is included (bounded), while observed output and status stay separate.

@@ -354,6 +354,7 @@ def test_approval_park_then_resume_completes_without_new_child(tmp_path: Path) -
         approvals = [e for e in core.store.events(child_id) if e.event_type == "core.approval_requested"]
         assert len(approvals) == 1
         request_id = approvals[0].payload["request_id"]
+        assert isinstance(request_id, str)
         resumed_child = core.resume(child_id, ResumeSpec(approval_request_id=request_id, decision="allow"))
         assert resumed_child.status == "completed", resumed_child.error
         resumed = _invoke(core, session_id, "workflow.resume", {"run_id": run_id})

@@ -18,23 +18,31 @@ from voidcode.core.storage.store import StoredEvent
 from voidcode.core.transcript import context_records
 from voidcode.sdk.ask import AskRequestDraft
 from voidcode.sdk.foreground import CompositionDraft
-from voidcode.sdk.hooks import FactPage
+from voidcode.sdk.hooks import FactPage, PluginFact
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderReasoningEffort
 from voidcode.sdk.resources import (
+    ResourceEnumPage,
+    ResourceEnumRequest,
     ResourcePage,
     ResourceReadRequest,
+    ResourceSchemeCaps,
+    ResourceSearchPage,
+    ResourceSearchRequest,
     ResourceUnavailable,
 )
 from voidcode.sdk.services import (
+    PAGE_BYTES,
     ArtifactPage,
     ArtifactReference,
+    BackgroundActionStatus,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildPublicationDraft,
     ChildSendReceipt,
     DescendantNode,
     EventView,
+    EvictedJob,
     OverlayState,
     ParentSendReceipt,
     PluginBudget,
@@ -42,6 +50,8 @@ from voidcode.sdk.services import (
     ProcessHandle,
     ProcessOutput,
     ProcessResult,
+    ProcessStream,
+    ServiceProcessTransport,
     SessionInfo,
     SessionUsageReport,
     StateConflict,
@@ -50,7 +60,7 @@ from voidcode.sdk.services import (
     ToolInvocationReceipt,
 )
 from voidcode.sdk.tools import ToolDefinition
-from voidcode.sdk.transcript import ContextHistory, TranscriptPage
+from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
 
 def _event_size(event: object) -> int:
@@ -69,16 +79,16 @@ def _event_size(event: object) -> int:
 class FakeServices(PluginServices):
     """Clean, minimal in-memory implementation of PluginServices for unit tests."""
 
-    events: Sequence[object] = field(default_factory=list)
+    events: Sequence[EventView] = field(default_factory=list)
     owner: str = "test"
     session_id: str = "session-1"
     workspace_root: Path = field(default_factory=Path.cwd)
     states: dict[tuple[str, str, str], tuple[int, dict[str, object]]] = field(default_factory=dict)
-    staged_events: list[object] = field(default_factory=list)
-    staged_continuations: list[object] = field(default_factory=list)
+    staged_events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
+    staged_continuations: list[tuple[dict[str, object], str | None, Literal["system", "user"]]] = field(default_factory=list)
     row_counts: dict[str, int] = field(default_factory=dict)
 
-    facts: list[object] = field(default_factory=list)
+    facts: list[PluginFact] = field(default_factory=list)
     through_sequence: int = 0
     cancelled_continuations: list[str | None] = field(default_factory=list)
 
@@ -132,6 +142,9 @@ class FakeServices(PluginServices):
     resources_dict: dict[str, ResourcePage | None] = field(default_factory=dict)
     processes: dict[str, ProcessHandle] = field(default_factory=dict)
     process_result: ProcessResult | None = None
+    background_actions: dict[str, str] = field(default_factory=dict)
+    background_action_payloads: dict[str, dict[str, object]] = field(default_factory=dict)
+    background_action_keys: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.events, tuple):
@@ -152,11 +165,11 @@ class FakeServices(PluginServices):
         return self.read_state("session")[0]
 
     @property
-    def staged(self) -> list[object]:
+    def staged(self) -> list[tuple[str, dict[str, object]]]:
         return self.staged_events
 
     @staged.setter
-    def staged(self, value: list[object]) -> None:
+    def staged(self, value: list[tuple[str, dict[str, object]]]) -> None:
         self.staged_events = value
 
     @property
@@ -236,11 +249,10 @@ class FakeServices(PluginServices):
     # --- Facts and History Reading ---
 
     def read_facts(self, *, after_sequence: int = 0, limit: int = 100) -> FactPage:
-        source = self.facts if self.facts else self.events
-        remaining = tuple(fact for fact in source if getattr(fact, "event_sequence", getattr(fact, "sequence", 0)) > after_sequence)
+        remaining = tuple(fact for fact in self.facts if fact.event_sequence > after_sequence)
         page = remaining[:limit]
-        next_seq = getattr(page[-1], "event_sequence", getattr(page[-1], "sequence", after_sequence)) if page else after_sequence
-        return FactPage(page, next_seq, len(remaining) > limit)
+        next_sequence = page[-1].event_sequence if page else after_sequence
+        return FactPage(page, next_sequence, len(remaining) > limit)
 
     def read_context_history(self, *, after_sequence: int = 0, limit: int = 600) -> ContextHistory:
         start = 0
@@ -252,13 +264,13 @@ class FakeServices(PluginServices):
             tuple(
                 StoredEvent(
                     self.session_id,
-                    e.sequence,  # type: ignore[attr-defined]
-                    getattr(e, "run_id", "run-1"),
-                    e.event_type,  # type: ignore[attr-defined]
-                    getattr(e, "source", "test"),
-                    getattr(e, "actor", "user"),
-                    getattr(e, "revision_id", "rev-1"),
-                    e.payload,  # type: ignore[attr-defined]
+                    e.sequence,
+                    e.run_id,
+                    e.event_type,
+                    e.source,
+                    e.actor,
+                    e.revision_id,
+                    e.payload or {},
                 )
                 for e in prefix_events
             )
@@ -267,7 +279,7 @@ class FakeServices(PluginServices):
 
     def read_transcript(self, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
         _ = limit
-        return TranscriptPage(entries=(), next_sequence=after_sequence, has_more=False)
+        return TranscriptPage(entries=(), next_sequence=after_sequence, has_more=False, source_events=0)
 
     def read_events(
         self,
@@ -277,11 +289,11 @@ class FakeServices(PluginServices):
         include_payload: bool = True,
     ) -> tuple[EventView, ...]:
         _ = include_payload
-        return tuple(
-            e  # type: ignore[misc]
-            for e in self.events
-            if getattr(e, "sequence", 0) > after_sequence
-        )[:limit]
+        return tuple(e for e in self.events if e.sequence > after_sequence)[:limit]
+
+    def latest_event(self, event_type: str, run_id: str | None = None) -> TranscriptEntry | None:
+        _ = event_type, run_id
+        return None
 
     def session_info(self) -> SessionInfo:
         last_event_sequence = self.through_sequence
@@ -443,7 +455,8 @@ class FakeServices(PluginServices):
                 session_id=child_id,
                 parent_session_id=self.session_id,
                 depth=1,
-                status=outcome.status,
+                # Descendant statuses have no "cancelled": a cancelled child is interrupted.
+                status="interrupted" if outcome.status == "cancelled" else outcome.status,
                 run_id=outcome.run_id,
                 stop_cause=outcome.stop_cause,
             )
@@ -487,12 +500,13 @@ class FakeServices(PluginServices):
         after_sequence: int = 0,
         offset: int = 0,
         limit: int = 100,
+        page_bytes: int = PAGE_BYTES,
     ) -> HistoryPage:
         from voidcode.core.history_renderer import render_history_page
 
-        pool = self.events if session_id == self.session_id else self.child_events.get(session_id, ())
+        pool: Sequence[EventView] = self.events if session_id == self.session_id else self.child_events.get(session_id, ())
         events = [e for e in pool if e.sequence > after_sequence][:limit]
-        return render_history_page(events, after_sequence=after_sequence, offset=offset)
+        return render_history_page(events, after_sequence=after_sequence, offset=offset, page_bytes=page_bytes)
 
     # --- Window Projections ---
 
@@ -597,7 +611,7 @@ class FakeServices(PluginServices):
         idempotency_key: str | None = None,
         role: Literal["system", "user"] = "system",
     ) -> str:
-        record = {
+        record: dict[str, object] = {
             "payload": dict(payload),
             "due_at_ms": due_at_ms,
             "role": role,
@@ -622,10 +636,21 @@ class FakeServices(PluginServices):
                 return None if target is None else {"role": role, "model": target}
         return self.queries_dict.get(name)
 
+    def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
+        return ()
+
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
         if request.scheme in self.resources_dict:
             return self.resources_dict[request.scheme]
         raise ResourceUnavailable(f"no admitted plugin reads the resource scheme {request.scheme!r}")
+
+    def enumerate_resource(self, request: ResourceEnumRequest) -> ResourceEnumPage | None:
+        _ = request
+        return None
+
+    def search_resource(self, request: ResourceSearchRequest) -> ResourceSearchPage | None:
+        _ = request
+        return None
 
     ask_query = query
 
@@ -806,7 +831,7 @@ class FakeServices(PluginServices):
         stdin: bytes | str | None = None,
         timeout_seconds: float | None = None,
         max_output_bytes: int = 262144,
-        on_output: Callable[[str, bytes], None] | None = None,
+        on_output: Callable[[ProcessStream, bytes], None] | None = None,
         raw_capture: bool = False,
         raw_media_type: str = "application/octet-stream",
     ) -> ProcessResult:
@@ -822,7 +847,7 @@ class FakeServices(PluginServices):
         stdin: bytes | str | None = None,
         timeout_seconds: float | None = None,
         max_output_bytes: int = 262144,
-        on_output: Callable[[str, bytes], None] | None = None,
+        on_output: Callable[[ProcessStream, bytes], None] | None = None,
         raw_capture: bool = False,
         raw_media_type: str = "application/octet-stream",
     ) -> ProcessResult:
@@ -849,9 +874,20 @@ class FakeServices(PluginServices):
     ) -> ProcessHandle:
         _ = argv, cwd, env, live_stdio
         pid = process_id or f"proc-{uuid.uuid4().hex[:8]}"
-        handle = ProcessHandle(process_id=pid, pid=1234, start_time_ms=0, stdout_path="/dev/null", stderr_path="/dev/null")
+        handle = ProcessHandle(process_id=pid, pid=1234, start_time="0", stdout_path="/dev/null", stderr_path="/dev/null")
         self.processes[pid] = handle
         return handle
+
+    def spawn_query_service_process(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | str | None = None,
+        env: Mapping[str, str] | None = None,
+        process_id: str | None = None,
+        live_stdio: bool = False,
+    ) -> ProcessHandle:
+        return self.spawn_service_process(argv, cwd=cwd, env=env, process_id=process_id, live_stdio=live_stdio)
 
     def spawn_process(
         self,
@@ -869,14 +905,14 @@ class FakeServices(PluginServices):
         handle = ProcessHandle(
             process_id=pid,
             pid=1234,
-            start_time_ms=0,
-            stdout_path=stdout_path or "/dev/null",
-            stderr_path=stderr_path or "/dev/null",
+            start_time="0",
+            stdout_path=str(stdout_path or "/dev/null"),
+            stderr_path=str(stderr_path or "/dev/null"),
         )
         self.processes[pid] = handle
         return handle
 
-    def open_service_process_transport(self, process_id: str):
+    def open_service_process_transport(self, process_id: str) -> ServiceProcessTransport:
         raise ValueError(f"fake service process {process_id!r} has no live stdio transport")
 
     def write_process(self, process_id: str, data: bytes | str) -> int:
@@ -891,8 +927,8 @@ class FakeServices(PluginServices):
         offset: int = 0,
         limit: int = 65536,
     ) -> ProcessOutput:
-        _ = stream, offset, limit
-        return ProcessOutput(process_id=process_id, stream=stream, offset=offset, data=b"", eof=True, running=False)
+        _ = stream, limit
+        return ProcessOutput(process_id=process_id, stream=stream, offset=offset, total_bytes=offset, data=b"", eof=True, running=False)
 
     def cancel_process(self, process_id: str, reason: str = "owner cancellation") -> bool:
         _ = reason
@@ -901,6 +937,34 @@ class FakeServices(PluginServices):
 
     def list_processes(self) -> tuple[ProcessHandle, ...]:
         return tuple(self.processes.values())
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    # --- Background actions ---
+
+    def enqueue_background_action(self, payload: Mapping[str, object], *, idempotency_key: str | None = None) -> str:
+        if idempotency_key is not None:
+            existing = next((action_id for action_id, key in self.background_action_keys.items() if key == idempotency_key), None)
+            if existing is not None:
+                return existing
+        action_id = f"action-{len(self.background_actions) + 1}"
+        self.background_actions[action_id] = "pending"
+        self.background_action_payloads[action_id] = dict(payload)
+        if idempotency_key is not None:
+            self.background_action_keys[action_id] = idempotency_key
+        return action_id
+
+    def cancel_background_action(self, action_id: str, reason: str = "owner cancellation") -> bool:
+        _ = reason
+        if self.background_actions.get(action_id) not in ("pending", "running"):
+            return False
+        self.background_actions[action_id] = "cancelled"
+        return True
+
+    def background_action_status(self, action_id: str) -> BackgroundActionStatus | None:
+        status = self.background_actions.get(action_id)
+        return None if status is None else BackgroundActionStatus(action_id=action_id, status=status)
 
 
 @pytest.fixture

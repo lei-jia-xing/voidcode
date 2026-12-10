@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 from unittest.mock import MagicMock
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine.tool_execution import (
     AskParkDecision,
@@ -32,11 +34,13 @@ from voidcode.core.storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
+    StagedWakeup,
+    StagedWakeupCancel,
     StoredEvent,
 )
 from voidcode.sdk.codec import decode_tool_result, encode_provider_result
 from voidcode.sdk.provider import ProviderTurnResult
-from voidcode.sdk.services import PluginBudget
+from voidcode.sdk.services import ChildPublicationDraft, PluginBudget
 from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
     Change,
@@ -336,7 +340,17 @@ def test_tool_execution_manager_interrupt_batch() -> None:
 
 def _cancelled_invocation(
     result: ToolSuccess | ToolFailure,
-    **outcome_fields: object,
+    *,
+    staged_state: tuple[StagedStateUpdate, ...] = (),
+    staged_events: tuple[EventDraft, ...] = (),
+    staged_continuations: tuple[StagedContinuationDraft, ...] = (),
+    staged_cancellations: tuple[StagedCancellation, ...] = (),
+    staged_observer_receipts: tuple[ObserverReceiptRecord, ...] = (),
+    staged_budget: PluginBudget | None | Literal["clear"] = None,
+    staged_wakeups: tuple[StagedWakeup, ...] = (),
+    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
+    staged_observations: tuple[Change, ...] = (),
+    child_publication: ChildPublicationDraft | None = None,
 ) -> tuple[MagicMock, list[tuple[str, tuple[EventDraft, ...], dict[str, object]]], _Execution, ToolCall, EffectiveTool, object]:
     """Invoke one tool against a cancelled run and record every host commit and stop."""
     host = MagicMock(spec=ToolExecutionHost)
@@ -356,7 +370,19 @@ def _cancelled_invocation(
     snapshot.owner_of.return_value = "plugin-1"
     snapshot.definition_of.return_value = definition
     snapshot.revision_id = "rev-1"
-    outcome = ToolInvocationOutcome(result=result, **outcome_fields)
+    outcome = ToolInvocationOutcome(
+        result=result,
+        staged_state=staged_state,
+        staged_events=staged_events,
+        staged_continuations=staged_continuations,
+        staged_cancellations=staged_cancellations,
+        staged_observer_receipts=staged_observer_receipts,
+        staged_budget=staged_budget,
+        staged_wakeups=staged_wakeups,
+        staged_wakeup_cancels=staged_wakeup_cancels,
+        staged_observations=staged_observations,
+        child_publication=child_publication,
+    )
 
     def invoke_outcome(*args: object, **kwargs: object) -> ToolInvocationOutcome:
         # Cancellation lands while the tool is running, after its intent is durable.
@@ -423,7 +449,7 @@ def test_cancelled_tool_stop_observation_is_committed_before_stop(observation) -
     assert [entry[0] for entry in timeline] == ["commit", "commit", "stop"]
     report_events = timeline[1][1]
     assert [event.event_type for event in report_events] == [EventType.TOOL_INTERRUPTED, "plugin.stop_staged"]
-    decoded = decode_tool_result(report_events[0].payload["result"])
+    decoded = decode_tool_result(as_mapping(report_events[0].payload["result"], what="result"))
     assert isinstance(decoded, ToolFailure)
     assert decoded.execution == observation
     report_kwargs = timeline[1][2]

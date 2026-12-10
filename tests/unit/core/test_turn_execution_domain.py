@@ -26,7 +26,7 @@ def test_core_result_dataclass_and_payload() -> None:
         session_id="s1",
         run_id="r1",
         revision_id="rev1",
-        status="ok",
+        status=SessionStatus.COMPLETED,
         output="hello",
         pending_approval={"action": "test"},
         pending_ask={"question": "sure?"},
@@ -44,13 +44,13 @@ def test_core_result_dataclass_and_payload() -> None:
     assert res.session_id == "s1"
     assert res.run_id == "r1"
     assert res.output == "hello"
-    assert res.status == "ok"
+    assert res.status == SessionStatus.COMPLETED
     assert res.stop_cause == "user_stop"
 
     payload = res.as_payload()
     assert payload["session_id"] == "s1"
     assert payload["run_id"] == "r1"
-    assert payload["status"] == "ok"
+    assert payload["status"] == "completed"
     assert payload["output"] == "hello"
     assert payload["pending_approval"] == {"action": "test"}
     assert payload["pending_ask"] == {"question": "sure?"}

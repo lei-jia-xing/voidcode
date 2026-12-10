@@ -9,34 +9,42 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.hooks import create_plugin
 from voidcode.plugins.hooks.hook_config import MAX_TIMEOUT_SECONDS
 from voidcode.plugins.hooks.hooks_plugin import MAX_NOTE_CHARACTERS, ToolHooks, parse_hooks_config
 from voidcode.sdk.hooks import RunLifecycle, ToolIntent, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import PluginServices
+from voidcode.sdk.services import EventView
 
 _EMIT_ARGV = "import json, sys; print(json.dumps(json.loads(sys.argv[1])))"
 
 
-class _NoServices(PluginServices):
+class _NoServices(FakeServices):
     """Hook leases are read-only: any state or event call is a bug for this plugin."""
 
-    def get_state(self, scope: Literal["session", "workspace"] = "session"):  # type: ignore[no-untyped-def]
+    def get_state(self, scope: str = "session", owner: str | None = None) -> tuple[Mapping[str, object] | None, int]:
         raise AssertionError("hooks reads no state")
 
-    def replace_state(self, state, expected_version, scope: Literal["session", "workspace"] = "session"):  # type: ignore[no-untyped-def]
+    def replace_state(
+        self,
+        state: Mapping[str, object] | None,
+        expected_version: int,
+        scope: Literal["session", "workspace"] = "session",
+        owner: str | None = None,
+    ) -> int:
         raise AssertionError("hooks writes no state")
 
-    def stage_event(self, event_type: str, payload) -> None:  # type: ignore[no-untyped-def]
+    def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
         raise AssertionError("hooks stages no events")
 
-    def read_events(self, *, after_sequence: int = 0, limit: int = 200):  # type: ignore[no-untyped-def]
+    def read_events(self, *, after_sequence: int = 0, limit: int = 100, include_payload: bool = True) -> tuple[EventView, ...]:
         raise AssertionError("hooks reads no events")
 
 

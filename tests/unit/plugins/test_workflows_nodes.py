@@ -29,18 +29,30 @@ def _context(services: FakeServices) -> ToolContext:
     return ToolContext(workspace=Path("/workspace"), session_id="s1", run_id="r1", invocation_id="i1", revision_id="rev", actor="model")
 
 
-def _seed(services: FakeServices, **overrides: Any) -> str:
-    base = {
-        "run_id": "run-1",
-        "session_id": "s1",
-        "workflow": "review",
-        "source_path": "flows/review.py",
-        "source_sha256": "a" * 64,
-        "task": "review this",
-        "input_sha256": "c" * 64,
-    }
-    base.update(overrides)
-    run = WorkflowRun(**base)  # type: ignore[arg-type]
+def _seed(
+    services: FakeServices,
+    *,
+    run_id: str = "run-1",
+    session_id: str = "s1",
+    workflow: str = "review",
+    source_path: str = "flows/review.py",
+    source_sha256: str = "a" * 64,
+    task: object = "review this",
+    input_sha256: str = "c" * 64,
+    notify_on_completion: bool = False,
+    nodes: tuple[WorkflowNode, ...] = (),
+) -> str:
+    run = WorkflowRun(
+        run_id=run_id,
+        session_id=session_id,
+        workflow=workflow,
+        source_path=source_path,
+        source_sha256=source_sha256,
+        task=task,
+        input_sha256=input_sha256,
+        notify_on_completion=notify_on_completion,
+        nodes=nodes,
+    )
     _store = workflows_plugin._store(services)
     _state, _version = _store.load()
     _store.save(_state.with_run(run), _version)

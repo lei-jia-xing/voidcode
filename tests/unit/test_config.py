@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, at_path
 from voidcode.config import parse_config, resolve_providers
 from voidcode.sdk.json_values import json_wire_object
 
@@ -95,7 +96,7 @@ def test_provider_vendor_fields_are_an_opaque_verbatim_passthrough() -> None:
     assert entry.extra["headers"]["x-api-version"] == "2026-01-01"
     assert entry.extra["scopes"] == ("chat", "tools")
     with pytest.raises(TypeError):
-        entry.extra["region"] = "mutated"  # type: ignore[index]
+        entry.extra["region"] = "mutated"  # ty: ignore[invalid-assignment]
 
     assert "opaque-secret" not in repr(entry)
     assert "x-endpoint" not in repr(entry)
@@ -119,7 +120,7 @@ def test_plugins_path_and_config_mutation_isolation() -> None:
     assert "extra" not in cfg.plugins["tool"].config
 
     with pytest.raises(TypeError):
-        cfg.plugins["tool"].config["extra"] = "fail"  # type: ignore[index]
+        cfg.plugins["tool"].config["extra"] = "fail"  # ty: ignore[invalid-assignment]
 
 
 def test_legacy_and_unknown_fields_rejected() -> None:
@@ -236,8 +237,9 @@ def test_explicit_nested_auth_suppresses_discovered_flat_credentials(monkeypatch
             monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv(env_var, "ambient-credential")
     providers = resolve_providers(parse_config({"providers": {provider: {"auth": auth, "base_url": "https://example.invalid"}}}))
-    assert providers[provider]["api_key"] is None
-    assert providers[provider]["auth"] == auth
+    resolved = as_mapping(providers[provider], what="resolved provider")
+    assert resolved["api_key"] is None
+    assert resolved["auth"] == auth
 
 
 def test_explicit_nested_auth_admits_while_an_ambient_key_exists(tmp_path, monkeypatch) -> None:
@@ -254,7 +256,7 @@ def test_explicit_nested_auth_admits_while_an_ambient_key_exists(tmp_path, monke
         workspace=tmp_path,
         bundled_sources=bundled_sources(),
     )
-    snapshot = admission.private_snapshot["providers"]["google"]
+    snapshot = as_mapping(at_path(admission.private_snapshot, "providers", "google"), what="google provider snapshot")
     assert snapshot["api_key"] is None
     assert snapshot["auth"] == auth
 

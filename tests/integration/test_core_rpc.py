@@ -312,7 +312,9 @@ def test_command_input_returns_dynamic_values_without_invoking(remote) -> None:
         workflow = client.command_input("input", "workflow.run", catalog.revision_id)
         assert workflow.revision_id == catalog.revision_id
         form = FormViewData.from_payload(workflow.presentation.data)
-        assert [option.id for option in form.fields[0].options] == ["review"]
+        options = form.fields[0].options
+        assert options is not None
+        assert [option.id for option in options] == ["review"]
         assert client.get_session("input").last_event_sequence == before
         assert app._core is not None
         assert app._core.store.plugin_state("workflows", "session", "input")[0] is None

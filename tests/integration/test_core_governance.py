@@ -1,28 +1,4 @@
-"""Independent runtime acceptance and crash harness for P2 core governance.
-
-Proves real boundaries across the CLI entrypoint, actual subprocess crash paths,
-actual listening HTTP, loopback provider, in-process plugins, and SQLite storage.
-No fake services, no mocked forwards, no stubbed counts.
-
-Run only against a frozen tree; targeted postfix proofs:
-  uv run pytest tests/integration/test_core_governance.py -k provider_survives
-  uv run pytest tests/integration/test_core_governance.py -k budget_window
-  uv run pytest tests/integration/test_core_governance.py -k durable_claim
-  uv run pytest tests/integration/test_core_governance.py -k observer_receipt_survives
-  uv run pytest tests/integration/test_core_governance.py -k confirmed_effect_crash
-  uv run pytest tests/integration/test_core_governance.py -k new_user_turn_after
-  uv run pytest tests/integration/test_core_governance.py -k crash_after_turn_append
-  uv run pytest tests/integration/test_core_governance.py -k crash_after_approval_append
-  uv run pytest tests/integration/test_core_governance.py -k keyed_leases
-  uv run pytest tests/integration/test_core_governance.py -k cancelled_finite_root
-  uv run pytest tests/integration/test_core_governance.py -k terminal_interruption
-  uv run pytest tests/integration/test_core_governance.py -k two_owner_partial
-  uv run pytest tests/integration/test_core_governance.py -k owner_cancel
-  uv run pytest tests/integration/test_core_governance.py -k settled_before_the_next
-  uv run pytest tests/integration/test_core_governance.py -k unknown_elapsed
-  uv run pytest tests/integration/test_core_governance.py -k root_action_budget_shares
-  uv run pytest tests/integration/test_core_governance.py    # full harness
-"""
+"""Independent runtime acceptance and crash harness for core governance."""
 
 from __future__ import annotations
 
@@ -34,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -731,7 +707,7 @@ class _GatedLoopbackServer(OpenAILoopbackServer):
 
 
 @contextmanager
-def _gated_provider(replies: list[dict[str, object]]) -> Iterator[_GatedLoopbackServer]:
+def _gated_provider(replies: list[dict[str, object]]) -> Generator[_GatedLoopbackServer]:
     server = _GatedLoopbackServer(replies)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
@@ -788,7 +764,7 @@ def _free_port() -> int:
 
 
 @contextmanager
-def _listening_http(workspace: Path, state: Path, token: str) -> Iterator[str]:
+def _listening_http(workspace: Path, state: Path, token: str) -> Generator[str]:
     app = create_core_app(workspace=workspace, state_dir=state, bearer_token=token)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
@@ -2316,6 +2292,7 @@ def test_crash_after_approval_append_keeps_the_native_ask(tmp_path: Path) -> Non
             events = store.events("crash-ask")
             approval = next(event for event in events if event.event_type == "core.approval_requested")
             request_id = approval.payload["request_id"]
+            assert isinstance(request_id, str)
             checkpoint = store.checkpoint("crash-ask")
             assert checkpoint is not None
             assert checkpoint.kind == "approval_wait", checkpoint.payload
@@ -2471,7 +2448,9 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
 
         with SqliteStore(state / "voidcode.db") as store:
             assert store.session("root-cancel").status == "interrupted"
-            assert store.checkpoint("root-cancel").kind == "terminal"
+            checkpoint = store.checkpoint("root-cancel")
+            assert checkpoint is not None
+            assert checkpoint.kind == "terminal"
             # Settled to a terminal checkpoint: nothing is left to claim or resume.
             assert store.pending_continuations("root-cancel") == ()
             assert store.claimed_continuations("root-cancel") == ()
@@ -2485,7 +2464,9 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
 
     assert len(server.requests) == 3, server.requests
     with SqliteStore(state / "voidcode.db") as store:
-        new_root = str(store.checkpoint("root-cancel").payload["root_id"])
+        checkpoint = store.checkpoint("root-cancel")
+        assert checkpoint is not None
+        new_root = str(checkpoint.payload["root_id"])
         assert new_root and new_root != old_root, (new_root, old_root)
         assert store.root_budget_state(old_root) == (2, 2), store.root_budget_state(old_root)
         assert store.root_budget_state(new_root) == (4, 1), store.root_budget_state(new_root)
@@ -2905,10 +2886,12 @@ def test_replayed_run_finished_fact_keeps_its_measured_elapsed(tmp_path: Path) -
             events = store.events("timing-session")
             finished = next(event for event in events if event.event_type == "core.run_completed")
             original_ms = finished.payload["elapsed_ms"]
+            assert isinstance(original_ms, (int, float)) and not isinstance(original_ms, bool), original_ms
+            original_seconds = original_ms / 1000.0
             owner_state, _ = store.plugin_state(_GOV_PLUGIN_ID, "session", "timing-session")
             assert owner_state is not None
             assert owner_state["run_finished_seen"] == 1, owner_state
-            assert owner_state["last_run_elapsed_seconds"] == original_ms / 1000.0, owner_state
+            assert owner_state["last_run_elapsed_seconds"] == original_seconds, owner_state
             assert owner_state["last_run_stop_cause"] == "completed", owner_state
             assert store.has_observer_receipt("timing-session", finished.sequence, _GOV_PLUGIN_ID)
 
@@ -2929,7 +2912,7 @@ def test_replayed_run_finished_fact_keeps_its_measured_elapsed(tmp_path: Path) -
             assert replayed["last_run_status"] == "completed", replayed
             assert replayed["last_run_stop_cause"] == "completed", replayed
             # Identical to the persisted measurement, not the replay's wall clock.
-            assert replayed["last_run_elapsed_seconds"] == original_ms / 1000.0, (replayed, original_ms)
+            assert replayed["last_run_elapsed_seconds"] == original_seconds, (replayed, original_ms)
 
 
 def _die_with_unsettled_dispatch(workspace: Path, state: Path, session_id: str, server: _GatedLoopbackServer) -> None:

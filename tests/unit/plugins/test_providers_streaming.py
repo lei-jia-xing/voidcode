@@ -11,20 +11,24 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
 
 import pytest
 
+from tests.fixtures.narrowing import as_dict
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
 from voidcode.sdk.provider import (
+    ProviderAbortSignal,
+    ProviderCacheRetention,
     ProviderExecutionError,
     ProviderMessage,
+    ProviderReasoningEffort,
     ProviderStreamEvent,
     ProviderTurnRequest,
 )
+from voidcode.sdk.tools import ToolDefinition
 
 _DONE_FRAME = b"data: [DONE]\n\n"
 _TERMINAL_STOP_USAGE: dict[str, object] = {
@@ -34,7 +38,7 @@ _TERMINAL_STOP_USAGE: dict[str, object] = {
 }
 
 
-def _frame(payload: dict[str, object]) -> bytes:
+def _frame(payload: Mapping[str, object]) -> bytes:
     return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
 
 
@@ -66,9 +70,10 @@ class _SseLoopback(ThreadingHTTPServer):
 
 class _SseLoopbackHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        server = cast(_SseLoopback, self.server)
+        server = self.server
+        assert isinstance(server, _SseLoopback)
         length = int(self.headers.get("Content-Length") or 0)
-        server.requests.append(cast(dict[str, object], json.loads(self.rfile.read(length) or b"{}")))
+        server.requests.append(as_dict(json.loads(self.rfile.read(length) or b"{}"), what="request"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -152,16 +157,32 @@ def _streaming_provider(base_url: str, *, timeout_seconds: float | None = None) 
     return _provider({"zai": entry}, name="zai")
 
 
-def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
-    fields: dict[str, object] = {
-        "messages": messages or (ProviderMessage("user", "hi"),),
-        "raw_model": "zai/glm-4.5",
-        "provider_name": "zai",
-        "model_name": "glm-4.5",
-        "reasoning_effort": None,
-    }
-    fields.update(overrides)
-    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+def _request(
+    *messages: ProviderMessage,
+    available_tools: tuple[ToolDefinition, ...] = (),
+    raw_model: str | None = "zai/glm-4.5",
+    provider_name: str | None = "zai",
+    model_name: str | None = "glm-4.5",
+    reasoning_effort: ProviderReasoningEffort | None = None,
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
+) -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=messages or (ProviderMessage("user", "hi"),),
+        available_tools=available_tools,
+        raw_model=raw_model,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata={} if metadata is None else metadata,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def _lifecycle(events: list[ProviderStreamEvent]) -> list[tuple[str, str | None, str | None]]:
@@ -391,7 +412,7 @@ def test_a_stalled_chunk_is_cut_off_by_the_configured_timeout(start_sse_server: 
     else:
         assert excinfo.value.kind == "provider_error"
         assert excinfo.value.retryable is True
-        assert excinfo.value.details.get("network_failure") is True
+        assert (excinfo.value.details or {}).get("network_failure") is True
     assert len(server.requests) == 1
 
 
@@ -519,9 +540,11 @@ def test_google_real_sdk_stream_preserves_terminal_and_cancellation_semantics(st
             assert not any(event.kind == "delta" for event in remaining)
         else:
             assert remaining[0].text == "second"
-            assert remaining[-1].usage.input_tokens == 3
+            usage = remaining[-1].usage
+            assert usage is not None
+            assert usage.input_tokens == 3
             # Candidate count alone does not establish a total including thinking.
-            assert remaining[-1].usage.output_tokens is None
+            assert usage.output_tokens is None
         assert len(server.requests) == 1
     finally:
         provider.close()

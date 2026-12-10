@@ -2,11 +2,15 @@
 
 import asyncio
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import at_path
 from voidcode.plugins.workflows.workflows_plugin import (
+    RunStatus,
     WorkflowNode,
     WorkflowRun,
     WorkflowState,
@@ -20,6 +24,17 @@ from voidcode.plugins.workflows.workflows_plugin import (
     prepare_workflows_deactivation,
     snapshot_workflow_source,
 )
+from voidcode.sdk.commands import CommandPresentation, CommandResult
+
+
+def _data(result: CommandResult) -> Mapping[str, object]:
+    assert result.data is not None, result
+    return result.data
+
+
+def _presentation(result: CommandResult) -> CommandPresentation:
+    assert result.presentation is not None, result
+    return result.presentation
 
 
 def test_config_accepts_workflows_and_reserved_providers_only() -> None:
@@ -85,7 +100,7 @@ def test_run_round_trip_rejects_unknown_and_missing_fields() -> None:
 
 
 def test_deactivation_parks_live_runs_and_keeps_terminal_ones() -> None:
-    def _run(run_id: str, status: str) -> WorkflowRun:
+    def _run(run_id: str, status: RunStatus) -> WorkflowRun:
         return WorkflowRun(
             run_id=run_id,
             session_id="s",
@@ -94,7 +109,7 @@ def test_deactivation_parks_live_runs_and_keeps_terminal_ones() -> None:
             source_sha256="a" * 64,
             task="t",
             input_sha256="c" * 64,
-            status=status,  # type: ignore[arg-type]
+            status=status,
         )
 
     payload = {"schema_version": 1, "runs": {rid: _run(rid, status).to_payload() for rid, status in (("a", "running"), ("b", "completed"))}}
@@ -141,7 +156,8 @@ def test_prepare_workflows_fork_rebinds_session_clears_pruned_and_interrupts_liv
     assert run.session_id == "fork-sess"
     assert run.status == "parked"
     assert run.action_id is None
-    assert run.node("done") is not None and run.node("done").status == "completed" and run.node("done").child_session_id == "c-done"
+    done_node = run.node("done")
+    assert done_node is not None and done_node.status == "completed" and done_node.child_session_id == "c-done"
     live_node = run.node("live")
     assert live_node is not None and live_node.status == "interrupted" and live_node.child_session_id == "c-live"
     pruned_node = run.node("pruned")
@@ -174,11 +190,14 @@ def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
 
     context = ToolContext(tmp_path, "s", "r", "i", "v", "user")
     command = WorkflowRunCommand({"review": "flows/review.py", "test": "flows/test.py"})
+    services = FakeServices()
     assert command.definition.entry == SlashEntry(argument="workflow")
-    form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, "workflow.run"), None).data)
-    assert [option.id for option in form.fields[0].options] == ["review", "test"]
+    form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, "workflow.run"), services).data)
+    options = form.fields[0].options
+    assert options is not None
+    assert [option.id for option in options] == ["review", "test"]
     assert validate_form_submission(form, {"workflow": "test", "task": "Check changes"}) == {"workflow": "test", "task": "Check changes"}
-    assert WorkflowRunCommand().prepare_input(CommandInvocation(context, "workflow.run"), None).view_type == "notice"
+    assert WorkflowRunCommand().prepare_input(CommandInvocation(context, "workflow.run"), services).view_type == "notice"
 
 
 def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
@@ -210,14 +229,15 @@ def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
         for status in ("running", "paused", "completed")
     }
 
-    class Services:
-        def get_state(self, scope="session"):
-            return WorkflowState(runs=runs).to_payload(), 1
+    services = FakeServices(session_id="s")
+    services.seed_state(WorkflowState(runs=runs).to_payload(), version=1)
 
     context = ToolContext(tmp_path, "s", "r", "i", "v", "user")
     for command, expected in [(WorkflowStatusCommand(), set(runs)), (WorkflowPauseCommand(), {"running"}), (WorkflowResumeCommand(), {"paused"})]:
-        form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, command.definition.name), Services()).data)
-        assert {option.id for option in form.fields[0].options} == expected
+        form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, command.definition.name), services).data)
+        options = form.fields[0].options
+        assert options is not None
+        assert {option.id for option in options} == expected
 
 
 @pytest.mark.parametrize("status", ["running", "paused", "completed"])
@@ -242,29 +262,30 @@ def test_workflow_details_page_nodes_and_utf8_results_without_mutation(tmp_path,
     )
     state = WorkflowState(runs={"run": run}).to_payload()
 
-    class Services:
-        def get_state(self, scope="session"):
-            return state, 1
+    services = FakeServices(session_id="s")
+    services.seed_state(state, version=1)
 
     command = WorkflowStatusCommand()
     context = ToolContext(tmp_path, "s", "r", "i", "v", "user")
-    result = command.invoke(CommandInvocation(context, "workflow.status", {"run_id": "run"}), Services())
-    view = MarkdownViewData.from_payload(result.presentation.data)
+    result = command.invoke(CommandInvocation(context, "workflow.status", {"run_id": "run"}), services)
+    view = MarkdownViewData.from_payload(_presentation(result).data)
     actions = {action.action for action in view.actions}
     assert ("workflow.pause" in actions) == (status == "running")
     assert ("workflow.resume" in actions) == (status == "paused")
     assert ("workflow.cancel" in actions) == (status != "completed")
     next_nodes = next(action for action in view.actions if action.label == "Next nodes")
-    later = command.invoke(CommandInvocation(context, next_nodes.action, next_nodes.arguments), Services())
-    assert "Nodes 10–12 of 12" in MarkdownViewData.from_payload(later.presentation.data).content
+    later = command.invoke(CommandInvocation(context, next_nodes.action, next_nodes.arguments), services)
+    assert "Nodes 10–12 of 12" in MarkdownViewData.from_payload(_presentation(later).data).content
     node_action = next(action for action in view.actions if action.label == "Read: node-0")
     arguments = dict(node_action.arguments)
     recovered = ""
     while True:
-        detail = command.invoke(CommandInvocation(context, "workflow.status", arguments), Services())
-        page = MarkdownViewData.from_payload(detail.presentation.data)
-        recovered += detail.data["result"]["text"]
-        assert detail.data["result"]["text"] in page.content
+        detail = command.invoke(CommandInvocation(context, "workflow.status", arguments), services)
+        page = MarkdownViewData.from_payload(_presentation(detail).data)
+        page_text = at_path(_data(detail), "result", "text")
+        assert isinstance(page_text, str)
+        recovered += page_text
+        assert page_text in page.content
         next_page = next((action for action in page.actions if action.label == "Next result page"), None)
         if next_page is None:
             break

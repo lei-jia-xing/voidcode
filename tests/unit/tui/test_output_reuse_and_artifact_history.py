@@ -45,7 +45,9 @@ class _TranscriptStubClient(StubClient):
             workspace=self.workspace,
             status="idle",
             active_revision_id=self.revision_id,
+            run_id=None,
             turn=1,
+            last_event_sequence=0,
             created_at=1,
             updated_at=2,
         )

@@ -138,7 +138,9 @@ def test_windows_sandbox_paths_and_env_baseline_validation() -> None:
             },
         }
     )
-    assert cfg_win.sandbox.writable_roots == ("C:\\Users\\dev\\cache", "D:/tmp/work", "/var/tmp/posix")
+    sandbox = cfg_win.sandbox
+    assert sandbox is not None
+    assert sandbox.writable_roots == ("C:\\Users\\dev\\cache", "D:/tmp/work", "/var/tmp/posix")
 
     for bad_root in ("relative/path", "C:drive_relative", "\\\\server\\share", "//weird/unc", "", "/bad\0path"):
         with pytest.raises(ValueError, match="absolute paths"):

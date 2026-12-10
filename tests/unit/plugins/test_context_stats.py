@@ -12,7 +12,8 @@ import pytest
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
 from tests.fixtures.fake_services import FakeServices
-from tests.fixtures.tui_stubs import StubTerminal
+from tests.fixtures.narrowing import as_mapping
+from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.capabilities.context_queries import (
@@ -34,10 +35,10 @@ from voidcode.plugins.compaction.compaction_plugin import (
 from voidcode.plugins.compaction.context_commands import ContextCommand, create_context_query
 from voidcode.plugins.compaction.context_render import render_context_markdown, render_context_ui
 from voidcode.plugins.compaction.context_stats import ContextStatsCache, collect_context_stats
-from voidcode.sdk.client import ClientCapabilities, CommandCatalog, CommandInputSnapshot
+from voidcode.sdk.client import CommandCatalog, CommandInputSnapshot
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
 from voidcode.sdk.commands import CommandDescriptor, CommandInvocation, SlashEntry
-from voidcode.sdk.hooks import RequestWindow, UsageFact, WindowSegment
+from voidcode.sdk.hooks import PluginFact, RequestWindow, UsageFact, WindowSegment
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.plugin import PluginQueryCaller
@@ -169,7 +170,7 @@ def test_window_segment_cache_scope_validation_and_roundtrip() -> None:
     assert WindowSegment.from_payload(static_seg.as_payload()) == static_seg
     assert WindowSegment.from_payload(dynamic_seg.as_payload()) == dynamic_seg
     with pytest.raises(ValueError, match="cache_scope"):
-        WindowSegment(role="system", characters=10, sha256="c" * 64, cache_scope="volatile")  # type: ignore[arg-type]
+        WindowSegment(role="system", characters=10, sha256="c" * 64, cache_scope="volatile")  # ty: ignore[invalid-argument-type]  # deliberate invalid cache_scope for runtime refusal
     with pytest.raises(ValueError, match="cache_scope"):
         WindowSegment.from_payload({"role": "system", "characters": 10, "sha256": "c" * 64, "cache_scope": "bad"})
 
@@ -281,7 +282,7 @@ def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_rec
         ),
         _event(8, "core.user_message", {"content": "One more trailing message not dispatched yet " * 4}),
     )
-    facts = (
+    facts: list[PluginFact] = [
         UsageFact(
             session_id=SESSION_ID,
             run_id=RUN_ID,
@@ -301,8 +302,8 @@ def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_rec
             input_limit_tokens=136_000,
             context_window=200_000,
             stored_estimate_tokens=19_500,
-        ),
-    )
+        )
+    ]
     services = FakeServices(events, facts=facts, owner="compaction", session_id=SESSION_ID)
     report = collect_context_stats(services, CompactionConfig(keep_recent_tokens=10_000))
 
@@ -380,7 +381,7 @@ def test_compaction_persists_pre_prune_stats_and_survives_deactivation_reset() -
     )
     services = FakeServices(events, owner="compaction", session_id=SESSION_ID, model_answer="compact summary")
     records = context_records(
-        tuple(StoredEvent(SESSION_ID, e.sequence, RUN_ID, e.event_type, "core", "core", REVISION_ID, e.payload) for e in events)
+        tuple(StoredEvent(SESSION_ID, e.sequence, RUN_ID, e.event_type, "core", "core", REVISION_ID, e.payload or {}) for e in events)
     )
     outcome = apply_projection(
         services,
@@ -414,9 +415,7 @@ def test_compaction_persists_pre_prune_stats_and_survives_deactivation_reset() -
 
 
 def test_tui_context_command_opens_interactive_overlay_and_closes_on_esc() -> None:
-    class _ContextStubClient:
-        capabilities = ClientCapabilities()
-
+    class _ContextStubClient(StubClient):
         def command_catalog(self) -> CommandCatalog:
             return CommandCatalog(revision_id="rev-ctx", commands=())
 
@@ -437,7 +436,7 @@ def test_tui_context_command_opens_interactive_overlay_and_closes_on_esc() -> No
             return CommandInputSnapshot(revision_id="rev-ctx", presentation=presentation)
 
     terminal = StubTerminal(width=92, height=30)
-    app = CoreTuiApp(_ContextStubClient(), session_id="s-1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(_ContextStubClient(), session_id="s-1", terminal=terminal)
     descriptor = CommandDescriptor(
         owner="compaction",
         name="context",
@@ -511,7 +510,7 @@ def test_end_to_end_core_context_command_view_and_compaction_survival(tmp_path: 
         # 1. Core persists RequestWindow.cache_scope on segments (e.g. dynamic plugin tail vs user/tool messages).
         intents = [ev for ev in core.events_after(session_id) if ev.event_type == "core.provider_intent"]
         assert intents
-        win = RequestWindow.from_payload(intents[-1].payload["request_window"])  # type: ignore[arg-type]
+        win = RequestWindow.from_payload(as_mapping(intents[-1].payload["request_window"], what="request_window"))
         assert any(seg.role == "tool" and seg.tool_name == "read" for seg in win.segments)
 
         # 2. command_input (`/context`) reads live breakdown with zero new committed events.

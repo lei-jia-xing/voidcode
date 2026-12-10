@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.png import decode_rgb_png, rgb_png
@@ -39,6 +40,18 @@ def create_plugin(config):
 """
 
 
+def _nested_object(value: object, *keys: str) -> dict[str, object]:
+    """Follow object keys, failing the fixture loudly when the shape differs."""
+    current = value
+    for key in keys:
+        if not isinstance(current, Mapping):
+            raise AssertionError(f"artifact scene expected an object before {key!r}")
+        current = current[key]
+    if not isinstance(current, Mapping):
+        raise AssertionError("artifact scene expected an object at the end of the path")
+    return dict(current)
+
+
 def prepare(workspace: Path, state: Path) -> dict[str, object]:
     workspace.mkdir(parents=True, exist_ok=True)
     source = workspace.parent / "artifact-scene-plugin"
@@ -61,7 +74,12 @@ def prepare(workspace: Path, state: Path) -> dict[str, object]:
     def respond(request: dict[str, object], _index: int) -> dict[str, object]:
         if request.get("method") == "GET":
             return {"object": "list", "data": [{"id": "test-model"}]}
-        messages = request["messages"]
+        raw_messages = request["messages"]
+        if not isinstance(raw_messages, list):
+            raise AssertionError("loopback request messages must be a list")
+        messages = [message for message in raw_messages if isinstance(message, dict)]
+        if len(messages) != len(raw_messages):
+            raise AssertionError("every loopback request message must be an object")
         prompt = next(message["content"] for message in messages if message["role"] == "user")
         # Follow-up dispatch: tool feedback arrives either as a tool role or, for
         # image-carrying results, as an extra synthetic user message (which drops
@@ -109,10 +127,11 @@ def prepare(workspace: Path, state: Path) -> dict[str, object]:
             }
             for label, run in (("text", text), ("image", image)):
                 event = next(event for event in core.store.events(run.session_id) if event.event_type == "core.tool_completed")
-                reference = event.payload["result"]["output"]["bounds"]["reference"]
                 manifest[f"{label}_sequence"] = event.sequence
-                manifest[f"{label}_reference"] = dict(reference)
-            assert manifest["image_reference"]["sha256"] == manifest["png_sha256"]
+                manifest[f"{label}_reference"] = _nested_object(event.payload, "result", "output", "bounds", "reference")
+            image_reference = manifest["image_reference"]
+            assert isinstance(image_reference, Mapping)
+            assert image_reference["sha256"] == manifest["png_sha256"]
             return manifest
     finally:
         server.shutdown()

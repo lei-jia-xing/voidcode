@@ -69,7 +69,7 @@ def core(tmp_path: Path) -> Iterator[Core]:
     observer = tmp_path / "observer"
     observer.mkdir()
     (observer / "__init__.py").write_text(_OBSERVER, encoding="utf-8")
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
     plugins["probe"] = {"path": str(probe)}
     plugins["observer"] = {"path": str(observer)}
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}), encoding="utf-8")
@@ -87,7 +87,9 @@ def _pending(core: Core) -> CommandResult:
 
 def test_confirmation_allow_commits_decision_delivers_fact_and_drains(core: Core) -> None:
     pending = _pending(core)
-    request_id = pending.confirmation.request_id
+    confirmation = pending.confirmation
+    assert confirmation is not None
+    request_id = confirmation.request_id
 
     result = core.confirm_action("s", request_id, "allow", expected_revision=core.revision_id)
     assert result.status == "ok", result.as_payload()
@@ -117,7 +119,9 @@ def test_confirmation_allow_commits_decision_delivers_fact_and_drains(core: Core
 
 def test_confirmation_deny_commits_only_the_decision(core: Core) -> None:
     pending = _pending(core)
-    request_id = pending.confirmation.request_id
+    confirmation = pending.confirmation
+    assert confirmation is not None
+    request_id = confirmation.request_id
 
     result = core.confirm_action("s", request_id, "deny", expected_revision=core.revision_id)
     assert result.status == "ok"
@@ -135,7 +139,9 @@ def test_confirmation_deny_commits_only_the_decision(core: Core) -> None:
 
 def test_confirmation_read_only_refusal_marks_stale_without_invoking(core: Core) -> None:
     pending = _pending(core)
-    request_id = pending.confirmation.request_id
+    confirmation = pending.confirmation
+    assert confirmation is not None
+    request_id = confirmation.request_id
     core.store.set_session_overlay("s", "probe")
 
     result = core.confirm_action("s", request_id, "allow", expected_revision=core.revision_id)
@@ -154,7 +160,9 @@ def test_confirmation_read_only_refusal_marks_stale_without_invoking(core: Core)
 
 def test_confirmation_rejects_a_stale_displayed_revision_before_resolving(core: Core) -> None:
     pending = _pending(core)
-    request_id = pending.confirmation.request_id
+    confirmation = pending.confirmation
+    assert confirmation is not None
+    request_id = confirmation.request_id
 
     with pytest.raises(ValueError, match="stale"):
         core.confirm_action("s", request_id, "allow", expected_revision="revision-never-displayed")

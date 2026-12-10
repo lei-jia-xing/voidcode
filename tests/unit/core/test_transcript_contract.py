@@ -10,7 +10,7 @@ from voidcode.core.services import RuntimeServices
 from voidcode.core.storage.store import SessionStatus, StoredEvent, canonical_json
 from voidcode.core.transcript import transcript_entry
 from voidcode.sdk.provider import ProviderMessage
-from voidcode.sdk.transcript import TranscriptPage
+from voidcode.sdk.transcript import TranscriptPage, TranscriptTool
 
 
 def _event(sequence, event_type="core.user_message", payload=None):
@@ -57,14 +57,18 @@ def test_pages_preserve_oversized_unicode_records_and_resume_after_empty_pages()
 def test_owner_messages_retain_role_and_verbatim_text(event_type, role):
     event = _event(7, event_type, {"owner": "owner", "role": role, "payload": {"text": "do this"}})
     entry = transcript_entry(event)
+    assert entry is not None
     assert entry.sequence == 7 and entry.run_id == "run" and entry.revision_id == "revision"
-    assert isinstance(entry.content, ProviderMessage)
-    assert entry.content.role == role
+    content = entry.content
+    assert isinstance(content, ProviderMessage)
+    assert content.role == role
     if role == "user":
-        assert entry.content.content == "do this"
+        assert content.content == "do this"
     else:
-        assert '"text": "do this"' in entry.content.content
-        assert "owner" in entry.content.content
+        text = content.content
+        assert text is not None
+        assert '"text": "do this"' in text
+        assert "owner" in text
 
 
 def test_malformed_conversation_is_an_error_instead_of_a_missing_message():
@@ -136,9 +140,13 @@ def test_certified_context_prefix_requires_every_matching_native_result():
     batch = _batch()
     records = context_records(batch)
     assert [record.safe_boundary for record in records] == [True, False, False, True]
-    assert records[1].entry.dispatch_sequence == 1
-    assert records[2].content.batch_sequence == 2
-    assert records[2].content.call.tool_call_id == "one"
+    entry = records[1].entry
+    assert entry is not None
+    assert entry.dispatch_sequence == 1
+    content = records[2].content
+    assert isinstance(content, TranscriptTool)
+    assert content.batch_sequence == 2
+    assert content.call.tool_call_id == "one"
     short = PluginRuntime.context_history(_runtime(batch), "session", 3)
     assert len(short.records) == 3 and not short.reached_end
     assert not short.records[-1].safe_boundary
@@ -289,7 +297,9 @@ def test_tool_icon_absence_stays_generic_and_malformed_icon_fails_visibly():
     call = {"tool_name": "read", "arguments": {}, "tool_call_id": "c1"}
     result = {"status": "ok", "tool_name": "read", "output": {"type": "text", "text": "hi"}}
     old = transcript_entry(_event(10, "core.tool_completed", {"call": call, "result": result, "batch_sequence": 4}))
-    assert isinstance(old.content, TranscriptTool)
-    assert old.content.icon is None
+    assert old is not None
+    content = old.content
+    assert isinstance(content, TranscriptTool)
+    assert content.icon is None
     with pytest.raises(ValueError):
         transcript_entry(_event(11, "core.tool_completed", {"call": call, "result": result, "batch_sequence": 4, "icon": {"glyph": 1}}))

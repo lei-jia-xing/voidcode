@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.png import decode_rgb_png, rgb_png
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.unit.test_session_client_conformance import _EXAMPLE, _client, _configure
@@ -80,7 +81,7 @@ def test_actual_local_and_rpc_distinguish_bad_request_from_missing(artifact_clie
         (reference.sha256, {"limit": MAX_PAGE_BYTES + 1}),
     ]:
         with pytest.raises(CoreClientError) as refusal:
-            client.read_artifact(digest, **kwargs)  # type: ignore[arg-type]
+            client.read_artifact(digest, **kwargs)  # ty: ignore[invalid-argument-type]  # deliberate invalid offset/limit for runtime refusal
         assert (refusal.value.status_code, refusal.value.code) == (400, "invalid_params")
     with pytest.raises(CoreClientError) as missing:
         client.read_artifact("f" * 64)
@@ -192,9 +193,18 @@ def test_rpc_user_image_reaches_native_provider_with_original_valid_png(tmp_path
             assert result.status == "completed", result.error
             requests = [request for request in server.requests if "messages" in request]
             assert requests
-            user = next(message for message in requests[-1]["messages"] if message["role"] == "user")
-            image = next(block for block in user["content"] if block["type"] == "image_url")
-            url = image["image_url"]["url"]
+            messages = as_sequence(requests[-1]["messages"], what="messages")
+            user = as_mapping(
+                next(message for message in messages if as_mapping(message, what="message")["role"] == "user"),
+                what="user message",
+            )
+            content = as_sequence(user["content"], what="user content")
+            image = as_mapping(
+                next(block for block in content if as_mapping(block, what="content block")["type"] == "image_url"),
+                what="image block",
+            )
+            url = as_mapping(image["image_url"], what="image_url")["url"]
+            assert isinstance(url, str)
             header, encoded = url.split(",", 1)
             assert header == "data:image/png;base64"
             received = base64.b64decode(encoded, validate=True)

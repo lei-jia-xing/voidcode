@@ -1,9 +1,4 @@
-"""Consumer tests for the P2a generic CLI + HTTP transport.
-
-Every test drives a real boundary: the CLI entrypoint, an actual listening HTTP
-server, and a real loopback provider. No mocks, no TestClient shortcuts, no
-skipped core gaps.
-"""
+"""Consumer tests for the generic CLI + HTTP transport."""
 
 from __future__ import annotations
 
@@ -11,8 +6,9 @@ import json
 import socket
 import threading
 import time
+import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -21,6 +17,7 @@ import uvicorn
 
 from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import loopback_server as _provider
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.rpc_client import request as _request
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
@@ -215,7 +212,7 @@ def _free_port() -> int:
 
 
 @contextmanager
-def _listening_http(workspace: Path, state: Path, token: str) -> Iterator[str]:
+def _listening_http(workspace: Path, state: Path, token: str) -> Generator[str]:
     app = create_core_app(workspace=workspace, state_dir=state, bearer_token=token)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
@@ -257,8 +254,8 @@ def _http_request(
 
 
 class _QuietHandler(BaseHTTPRequestHandler):
-    def log_message(self, *args: object) -> None:
-        _ = args
+    def log_message(self, format: str, *args: object) -> None:
+        _ = format, args
 
 
 def test_cli_show_rescues_history_with_broken_config_and_broken_plugin(tmp_path: Path) -> None:
@@ -279,7 +276,7 @@ def test_cli_show_rescues_history_with_broken_config_and_broken_plugin(tmp_path:
     shown = _cli(workspace, state, "show", "rescue-1", "--events")
     assert shown["session_id"] == "rescue-1"
     assert shown["status"] == "completed"
-    assert any(event["type"] == "core.user_message" for event in shown["events"])
+    assert any(as_mapping(event)["type"] == "core.user_message" for event in as_sequence(shown["events"]))
 
 
 def test_cli_rejects_malformed_arguments_before_opening_core(tmp_path: Path) -> None:
@@ -293,14 +290,14 @@ def test_cli_rejects_malformed_arguments_before_opening_core(tmp_path: Path) -> 
         _configure(workspace, server, source)
         _cli(workspace, state, "create-session", "--session-id", "args-1")
         bad = _cli(workspace, state, "invoke", "args-1", "hello_set", "--arguments", "{oops", code=1)
-        assert "JSON object" in bad["error"]
+        assert "JSON object" in str(bad["error"])
         # owner/actor/policy as *business* argument keys reach the admitted
         # command schema — the client carries no coincidental-name blacklist.
         # The strict hello_get schema rejects the unknown key, and the command
         # reports status=error (exit 1) rather than a client-side block.
         schema_rejected = _cli(workspace, state, "invoke", "args-1", "hello_get", "--arguments", '{"owner": "x"}', code=1)
         assert schema_rejected["status"] == "error"
-        assert "owner" in schema_rejected["error"]
+        assert "owner" in str(schema_rejected["error"])
 
 
 def test_revision_bound_actions_refuse_missing_empty_and_stale_revisions(tmp_path: Path) -> None:
@@ -417,10 +414,10 @@ def test_cli_and_http_share_generic_command_route_with_restart(tmp_path: Path) -
         # Cross-restart within the same revision: fresh CLI process reads the
         # same durable state without touching voidcode.toml.
         again = _cli(workspace, state, "invoke", "shared-1", "hello_get")
-        assert again["data"]["greeting"] == "persist-me"
+        assert at_path(again, "data", "greeting") == "persist-me"
         # The same admitted command answers to its canonical ID and public path.
         canonical = _cli(workspace, state, "invoke", "shared-1", "hello.detail")
-        assert canonical["data"]["greeting"] == "persist-me"
+        assert at_path(canonical, "data", "greeting") == "persist-me"
         aliased = _cli(workspace, state, "invoke", "shared-1", "hello detail")
         assert aliased["data"] == canonical["data"]
 
@@ -432,7 +429,11 @@ def test_busy_gate_matrix_over_real_cli(tmp_path: Path) -> None:
     source = tmp_path / "external"
     _hello_plugin_source(source)
     state = tmp_path / "state"
-    call = {"id": "call-1", "type": "function", "function": {"name": "write", "arguments": json.dumps({"path": "out.txt", "content": "x"})}}
+    call: dict[str, object] = {
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "write", "arguments": json.dumps({"path": "out.txt", "content": "x"})},
+    }
     with _provider([_turn(call, output=None), _turn(output="resumed")]) as server:
         _configure(workspace, server, source, approval_mode="ask")
         started = _cli(workspace, state, "run", "write a file", "--session-id", "busy-1")
@@ -441,14 +442,14 @@ def test_busy_gate_matrix_over_real_cli(tmp_path: Path) -> None:
         ok = _cli(workspace, state, "invoke", "busy-1", "hello_set", "--arguments", '{"greeting": "during-wait"}')
         assert ok["status"] == "ok"
         gated = _cli(workspace, state, "invoke", "busy-1", "gated_action", code=1)
-        assert "busy" in gated["error"].lower() or "idle" in gated["error"].lower()
+        assert "busy" in str(gated["error"]).lower() or "idle" in str(gated["error"]).lower()
         resumed = _cli(
             workspace,
             state,
             "resume",
             "busy-1",
             "--approval-request-id",
-            started["pending_approval"]["request_id"],
+            str(at_path(started, "pending_approval", "request_id")),
             "--decision",
             "allow",
         )
@@ -474,13 +475,17 @@ def test_plugin_context_contribution_reaches_the_provider_turn(tmp_path: Path) -
 
         # The plugin's durable state is the consumer-visible truth for this flow.
         stored = _cli(workspace, state, "invoke", "ctx-1", "hello_get")
-        assert stored["data"]["greeting"] == "ctx-marker-42", stored
+        assert at_path(stored, "data", "greeting") == "ctx-marker-42", stored
 
         # A real provider turn happened and the contributed context travelled
         # with it as a system carrier (never as a role=user message).
         assert server.requests, "the run never reached the provider"
-        messages = server.requests[0]["messages"]
-        carriers = [message for message in messages if "HELLO_STATE=ctx-marker-42" in str(message.get("content", ""))]
+        messages = as_sequence(server.requests[0]["messages"], what="messages")
+        carriers = []
+        for message in messages:
+            mapped = as_mapping(message, what="message")
+            if "HELLO_STATE=ctx-marker-42" in str(mapped.get("content", "")):
+                carriers.append(mapped)
         assert len(carriers) == 1, messages
         assert carriers[0]["role"] == "system", carriers[0]
 
@@ -501,10 +506,10 @@ def test_observer_counts_real_provider_usage_facts(tmp_path: Path) -> None:
         assert second["status"] == "completed", second
         assert len(server.requests) == 2
         stored = _cli(workspace, state, "invoke", "obs-1", "hello_get")
-        assert stored["data"]["usage_facts_seen"] == 2, stored
+        assert at_path(stored, "data", "usage_facts_seen") == 2, stored
         # Loud-failure proof: no observer error was swallowed along the way.
         shown = _cli(workspace, state, "show", "obs-1", "--events")
-        assert not [event for event in shown["events"] if event["type"] == "core.observer_error"], shown["events"]
+        assert not [event for event in as_sequence(shown["events"]) if as_mapping(event)["type"] == "core.observer_error"], shown["events"]
 
 
 def test_continuation_runs_automatically_as_real_followup_work(tmp_path: Path) -> None:
@@ -524,7 +529,7 @@ def test_continuation_runs_automatically_as_real_followup_work(tmp_path: Path) -
         # provider turn ran without any explicit drain request.
         assert len(server.requests) == 1, server.requests
         shown = _cli(workspace, state, "show", "cont-1", "--events")
-        types = [event["type"] for event in shown["events"]]
+        types = [as_mapping(event)["type"] for event in as_sequence(shown["events"])]
         assert "core.continuation_started" in types, types
         assert "core.run_completed" in types, types
 
@@ -590,7 +595,9 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
         ran = _cli(workspace, state, "run", "hello", "--session-id", "malformed-1")
         assert ran["status"] == "completed"
         shown = _cli(workspace, state, "show", "malformed-1", "--events")
-        tip = shown["last_event_sequence"]
+        tip_value = shown["last_event_sequence"]
+        assert isinstance(tip_value, int), tip_value
+        tip = tip_value
         catalog = _cli(workspace, state, "catalog")
         sentinel = "SENTINEL-CREDENTIAL-malformed-probe"
         connection = sqlite3.connect(state / "voidcode.db")

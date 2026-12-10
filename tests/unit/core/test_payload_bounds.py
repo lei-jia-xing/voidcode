@@ -16,6 +16,7 @@ import pytest
 
 from voidcode.core.plugins import LeaseContext, PluginRuntime
 from voidcode.core.services import RuntimeServices
+from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import (
     BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
@@ -24,6 +25,13 @@ from voidcode.core.storage.store import (
     WakeupRecord,
     canonical_json,
 )
+
+
+def _message_role(value: object) -> MessageRole:
+    role = str(value)
+    if role in ("system", "user", "assistant", "tool"):
+        return role
+    raise AssertionError(f"unexpected wakeup role {role!r}")
 
 
 def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
@@ -42,7 +50,7 @@ def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
                 session_id=str(row[3]),
                 payload=json.loads(row[4]),
                 root_id=str(row[5]),
-                role=str(row[7]),
+                role=_message_role(row[7]),
                 due_at=int(row[8]),
                 status=str(row[9]),
                 claim_run_id=str(row[10]) if row[10] is not None else None,

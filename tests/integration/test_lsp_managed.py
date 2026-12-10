@@ -28,15 +28,24 @@ from types import ModuleType
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine import Core
+from voidcode.core.engine import Core, CoreResult
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.tools import TextOutput, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolFailure, ToolResult, ToolSuccess
 
 _FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "lsp_echo_server.py"
+
+
+class _ResourceReadCancelGate(ModuleType):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.read_entered = Event()
+        self.read_page_ready = Event()
+        self.release_read = Event()
 
 
 def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, object]:
@@ -107,8 +116,12 @@ def _core(
     return core, workspace
 
 
-def _completed(core: Core, session_id: str) -> list[object]:
-    return [decode_tool_result(event.payload["result"]) for event in core.store.events(session_id) if event.event_type == "core.tool_completed"]
+def _completed(core: Core, session_id: str) -> list[ToolResult]:
+    return [
+        decode_tool_result(as_mapping(event.payload["result"], what="result"))
+        for event in core.store.events(session_id)
+        if event.event_type == "core.tool_completed"
+    ]
 
 
 def _record_methods(record: Path) -> list[dict[str, object]]:
@@ -199,7 +212,7 @@ def test_yolo_lsp_spawns_fixture_and_opens_document(tmp_path: Path) -> None:
 def test_diagnostics_task_runs_through_core_without_modifying_file(tmp_path: Path) -> None:
     record = tmp_path / "record.jsonl"
     content = "total = missing\n"
-    diagnostic_result = {
+    diagnostic_result: dict[str, object] = {
         "kind": "full",
         "items": [
             {
@@ -334,7 +347,7 @@ def test_session_cancel_during_blocked_use_kills_server_and_term_ignoring_descen
         descendant = int(_wait_file(grandchild_pid))
         first_pids = [entry for entry in _record_methods(record) if entry.get("method") == "__grandchild__"]
         assert first_pids, "fixture never spawned the grandchild on first use"
-        server_pid = int(first_pids[0]["pid"])
+        server_pid = int(str(first_pids[0]["pid"]))
 
         # Second run blocks inside the hung server; cancelling the session must
         # cooperatively stop the invocation and kill the server + descendant.
@@ -387,7 +400,7 @@ def test_read_only_allows_lsp_query_service_and_inventory_stays_passive(tmp_path
 
         inventory = core.invoke_command(session_id, "lsp", {}, expected_revision=core.command_catalog().revision_id)
         assert inventory.status == "ok"
-        assert inventory.data is not None and inventory.data["servers"][0]["name"] == "echo"
+        assert inventory.data is not None and as_mapping(at_path(inventory.data, "servers", 0))["name"] == "echo"
         assert not record.exists(), "inventory must never spawn a server"
 
         result = core.run("try hover in read_only", session_id=session_id, max_steps=8)
@@ -418,7 +431,7 @@ def test_live_graceful_close_kills_server_and_term_ignoring_descendant(tmp_path:
         assert core.run("hover once", session_id=session_id, max_steps=8).status == "completed"
         descendant = int(_wait_file(grandchild_pid))
         markers = [entry for entry in _record_methods(record) if entry.get("method") == "__grandchild__"]
-        server_pid = int(markers[0]["pid"])
+        server_pid = int(str(markers[0]["pid"]))
         assert not _pid_gone(server_pid, timeout=0.1), "server must be alive before close"
         assert not _pid_gone(descendant, timeout=0.1), "descendant must be alive before close"
 
@@ -465,7 +478,7 @@ def test_reload_retires_old_runtime_and_its_service_tree(tmp_path: Path) -> None
         descendant = int(_wait_file(grandchild_pid))
         bg_pid = int(_wait_file(tmp_path / "bg.pid"))
         markers = [entry for entry in _record_methods(record) if entry.get("method") == "__grandchild__"]
-        server_pid = int(markers[0]["pid"])
+        server_pid = int(str(markers[0]["pid"]))
         old_runtime = core.plugin_runtime
         start = next(result for result in _completed(core, session_id) if result.tool_name == "background_process")
         assert isinstance(start, ToolSuccess) and start.body is not None
@@ -507,6 +520,7 @@ def test_reload_retires_old_runtime_and_its_service_tree(tmp_path: Path) -> None
         assert isinstance(ps, ToolSuccess) and ps.body is not None
         ps_body = dict(ps.body.structured_content)
         assert any(row["process_id"] == process_id and row["state"] == "running" for row in ps_body["processes"])
+        assert isinstance(ps.output, TextOutput), ps.output
         assert process_id in ps.output.text
         assert isinstance(logs_before, ToolSuccess) and logs_before.body is not None
         assert "bg-ready" in dict(logs_before.body.structured_content)["stdout"]
@@ -632,6 +646,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
 
         inventory_result = run_tool(core, session_id, "read", path="proc://")
         assert isinstance(inventory_result, ToolSuccess)
+        assert inventory_result.body is not None
         inventory = dict(inventory_result.body.structured_content)
         (row,) = inventory["processes"]
         assert row["process_id"] == process_id
@@ -647,6 +662,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=4,
         )
         assert isinstance(first_page_result, ToolSuccess)
+        assert first_page_result.body is not None
         first_page = dict(first_page_result.body.structured_content)
         assert first_page["running"] is True
         assert first_page["page_eof"] is False
@@ -663,6 +679,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=4,
         )
         assert isinstance(second_page_result, ToolSuccess)
+        assert second_page_result.body is not None
         second_page = dict(second_page_result.body.structured_content)
         assert second_page["raw_content"] == "éZ\n"
         assert second_page["offset"] == 3
@@ -676,6 +693,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=4,
         )
         assert isinstance(stderr_result, ToolSuccess)
+        assert stderr_result.body is not None
         stderr_page = dict(stderr_result.body.structured_content)
         assert stderr_page["running"] is True
         assert stderr_page["encoding"] == "hex"
@@ -692,6 +710,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=4,
         )
         assert isinstance(at_end_result, ToolSuccess)
+        assert at_end_result.body is not None
         at_end = dict(at_end_result.body.structured_content)
         assert at_end["running"] is True
         assert at_end["page_eof"] is True
@@ -733,6 +752,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=128,
         )
         assert isinstance(final_stdout_result, ToolSuccess)
+        assert final_stdout_result.body is not None
         final_stdout = dict(final_stdout_result.body.structured_content)
         assert final_stdout["running"] is False
         assert final_stdout["exit_code"] == 0
@@ -748,6 +768,7 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
             byte_limit=128,
         )
         assert isinstance(final_stderr_result, ToolSuccess)
+        assert final_stderr_result.body is not None
         final_stderr = dict(final_stderr_result.body.structured_content)
         assert final_stderr["running"] is False
         assert final_stderr["encoding"] == "hex"
@@ -766,11 +787,13 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
         register_core(core)
         stale_result = run_tool(core, session_id, "read", path=resource_uri)
         assert isinstance(stale_result, ToolSuccess)
+        assert stale_result.body is not None
         stale = dict(stale_result.body.structured_content)
         assert stale["status"] == "unknown_not_supervised"
         assert stale["running"] is None
         assert stale["logs_available"] is False
         assert "raw_content" not in stale
+        assert isinstance(stale_result.output, TextOutput), stale_result.output
         assert "logs are unavailable" in stale_result.output.text.lower()
 
         config_path = workspace / "voidcode.toml"
@@ -789,10 +812,7 @@ def test_cancelling_inflight_resource_log_read_preserves_its_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gate_name = "voidcode_test_resource_read_cancel_gate"
-    gate = ModuleType(gate_name)
-    gate.read_entered = Event()
-    gate.read_page_ready = Event()
-    gate.release_read = Event()
+    gate = _ResourceReadCancelGate(gate_name)
     monkeypatch.setitem(sys.modules, gate_name, gate)
 
     plugin_path = Path(__file__).resolve().parents[1] / "fixtures" / "resource_read_cancel_plugin"
@@ -851,7 +871,8 @@ def test_cancelling_inflight_resource_log_read_preserves_its_service(
 
         assert not worker.is_alive(), "cancelled resource read did not stop"
         result = outcome.get("result")
-        assert result is not None and result.status == "interrupted", result
+        assert isinstance(result, CoreResult), result
+        assert result.status == "interrupted"
         assert core.session(session_id).status == "interrupted"
 
         finished = core.invoke_command(

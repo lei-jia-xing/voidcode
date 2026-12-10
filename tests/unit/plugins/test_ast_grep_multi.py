@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.ast_grep.ast_grep_tool import AstGrepReplaceTool
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessResult
+from voidcode.sdk.services import ArtifactReference, ProcessResult
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
 
 
-class _MultiAstServices(PluginServices):
-    def __init__(self, target_updates: dict[Path, str], preview_matches: list[dict[str, object]]) -> None:
+class _MultiAstServices(FakeServices):
+    def __init__(self, target_updates: dict[Path, str], preview_matches: Sequence[Mapping[str, object]]) -> None:
         self.target_updates = target_updates
         self.preview_matches = preview_matches
         self.commands: list[Sequence[str]] = []

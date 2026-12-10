@@ -42,12 +42,14 @@ def test_sdk_cannot_depend_on_implementation_layers() -> None:
 
 def test_sdk_exports_match_static_re_exports() -> None:
     stub = Path(sdk.__file__).with_suffix(".pyi")
-    exports = {}
+    exports: dict[str, object] = {}
     for statement in ast.parse(stub.read_text(encoding="utf-8")).body:
         if isinstance(statement, ast.ImportFrom):
             for alias in statement.names:
+                export_name = alias.asname
+                assert export_name is not None, "stub re-exports must use redundant alias (Name as Name)"
                 module = import_module(f".{statement.module or alias.name}", sdk.__name__)
-                exports[alias.asname] = module if statement.module is None else getattr(module, alias.name)
+                exports[export_name] = module if statement.module is None else getattr(module, alias.name)
 
     assert set(sdk.__all__) == exports.keys()
     assert exports.keys() <= set(dir(sdk))

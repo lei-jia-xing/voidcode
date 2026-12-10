@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 
@@ -34,15 +35,13 @@ def test_historical_facts_cannot_be_rewritten_or_orphaned() -> None:
         assert connection.execute("SELECT payload_json FROM revisions").fetchall() == [("{}",)]
 
 
-def test_only_current_schema_identity_opens(tmp_path: pytest.TempPathFactory) -> None:
-    from pathlib import Path
-
+def test_only_current_schema_identity_opens(tmp_path: Path) -> None:
     from voidcode.core.storage.store import ForeignDatabaseError, SqliteStore
 
     schema_sql = files("voidcode.core.storage").joinpath("schema.sql").read_text(encoding="utf-8")
 
     # Wrong application_id: correct tables, but not a voidcode database.
-    foreign_id_path = Path(tmp_path) / "test_foreign_id.db"
+    foreign_id_path = tmp_path / "test_foreign_id.db"
     with sqlite3.connect(foreign_id_path) as conn:
         conn.executescript(schema_sql)
         conn.execute("PRAGMA application_id = 1234")
@@ -52,7 +51,7 @@ def test_only_current_schema_identity_opens(tmp_path: pytest.TempPathFactory) ->
         SqliteStore(foreign_id_path)
 
     # A previous user_version is refused.
-    legacy_path = Path(tmp_path) / "test_previous_version.db"
+    legacy_path = tmp_path / "test_previous_version.db"
     with sqlite3.connect(legacy_path) as conn:
         conn.executescript(schema_sql)
         conn.execute(f"PRAGMA application_id = {APPLICATION_ID}")
@@ -61,7 +60,7 @@ def test_only_current_schema_identity_opens(tmp_path: pytest.TempPathFactory) ->
     with pytest.raises(ForeignDatabaseError, match="unsupported identity"):
         SqliteStore(legacy_path)
 
-    current_path = Path(tmp_path) / "test_current_version.db"
+    current_path = tmp_path / "test_current_version.db"
     with SqliteStore(current_path):
         pass
     assert current_path.is_file()

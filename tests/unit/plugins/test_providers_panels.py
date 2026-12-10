@@ -11,6 +11,8 @@ from typing import Literal
 import pytest
 
 import voidcode.plugins.providers as providers_plugin
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
@@ -39,24 +41,31 @@ def model_server() -> Iterator[OpenAILoopbackServer]:
         server.server_close()
 
 
-class StubServices(PluginServices):
+class StubServices(FakeServices):
     """Read-only services: the fed event history, and a loud failure for every write path."""
 
     def __init__(self, events: Sequence[TranscriptEntry] = ()) -> None:
-        self.events = tuple(events)
+        super().__init__()
+        self.transcript_entries: tuple[TranscriptEntry, ...] = tuple(events)
         self.latest: list[tuple[str, str | None]] = []
 
-    def latest_event(self, event_type: str, run_id: str | None = None):
+    def latest_event(self, event_type: str, run_id: str | None = None) -> TranscriptEntry | None:
         self.latest.append((event_type, run_id))
         assert event_type == "core.provider_intent"
-        candidates = [entry for entry in self.events if isinstance(entry.content, TranscriptDispatch)]
+        candidates = [entry for entry in self.transcript_entries if isinstance(entry.content, TranscriptDispatch)]
         if run_id is not None:
             candidates = [entry for entry in candidates if entry.run_id == run_id]
         if not candidates:
             return None
         return max(candidates, key=lambda entry: entry.sequence)
 
-    def replace_state(self, state: Mapping[str, object], expected_version: int, scope: Literal["session", "workspace"] = "session") -> int:
+    def replace_state(
+        self,
+        state: Mapping[str, object] | None,
+        expected_version: int,
+        scope: Literal["session", "workspace"] = "session",
+        owner: str | None = None,
+    ) -> int:
         raise AssertionError("provider panels write no state")
 
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
@@ -117,7 +126,7 @@ def _dispatch(sequence: int, provider: str, model: str) -> tuple[TranscriptEntry
 
 def _configured_names(result: CommandResult) -> list[str]:
     assert result.data is not None
-    return [str(entry["name"]) for entry in result.data["configured"]]  # type: ignore[index,union-attr]
+    return [str(as_mapping(entry, what="configured entry")["name"]) for entry in as_sequence(result.data["configured"], what="configured")]
 
 
 # --- providers ---
@@ -130,11 +139,16 @@ def test_providers_joins_the_configured_entries_with_the_shipped_table() -> None
     assert result.output is not None and "deepseek" in result.output
     assert _configured_names(result) == ["deepseek", "endpoint", "google"]
     assert result.data is not None
-    rows = {str(entry["name"]): entry for entry in result.data["configured"]}  # type: ignore[index,union-attr]
+    rows = {
+        str(as_mapping(entry, what="configured entry")["name"]): as_mapping(entry, what="configured entry")
+        for entry in as_sequence(result.data["configured"], what="configured")
+    }
     assert rows["deepseek"]["label"] == "DeepSeek"
     assert rows["deepseek"]["wire"] == "openai-completions"
     assert rows["deepseek"]["models"] == len(static_catalog_model_ids("deepseek"))
-    unconfigured = {str(entry["name"]) for entry in result.data["unconfigured"]}  # type: ignore[index,union-attr]
+    unconfigured = {
+        str(as_mapping(entry, what="unconfigured entry")["name"]) for entry in as_sequence(result.data["unconfigured"], what="unconfigured")
+    }
     assert unconfigured == {row.id for row in PROVIDER_TABLE} - set(rows)
     assert "openai" in unconfigured and "`openai`" in result.output
 
@@ -155,7 +169,7 @@ def test_providers_without_any_configuration_lists_the_whole_shipped_table() -> 
     assert result.status == "ok"
     assert result.output is not None and "No provider is configured in this workspace." in result.output
     assert result.data is not None and not result.data["configured"]
-    assert result.data is not None and len(result.data["unconfigured"]) == len(PROVIDER_TABLE)
+    assert result.data is not None and len(as_sequence(result.data["unconfigured"], what="unconfigured")) == len(PROVIDER_TABLE)
 
 
 # --- model ---
@@ -200,7 +214,7 @@ def test_model_lists_the_shipped_catalog_of_one_provider() -> None:
     expected = static_catalog_model_ids("deepseek")
     assert expected
     assert result.data is not None and result.data["provider"] == "deepseek"
-    assert result.data is not None and tuple(result.data["models"]) == expected
+    assert result.data is not None and tuple(as_sequence(result.data["models"], what="models")) == expected
     assert result.output is not None and all(f"`{model}`" in result.output for model in expected)
 
 
@@ -223,7 +237,7 @@ def test_model_lists_a_shipped_catalog_without_configuration() -> None:
     result = _invoke(_plugin(), "model", _services(), {"provider": "openai"})
 
     assert result.status == "ok"
-    assert result.data is not None and tuple(result.data["models"]) == static_catalog_model_ids("openai")
+    assert result.data is not None and tuple(as_sequence(result.data["models"], what="models")) == static_catalog_model_ids("openai")
 
 
 def test_model_rejects_a_blank_provider() -> None:
@@ -301,5 +315,6 @@ def test_pending_dispatch_returns_newest_by_sequence_regardless_of_feed_order():
     events = (*_dispatch(201, "endpoint", "pending-model"), *_dispatch(3, "deepseek", "deepseek-chat"))
     services = _services(events)
     result = _invoke(_plugin(), "model", services)
+    assert result.data is not None
     assert result.data["last_dispatch"] == {"sequence": 201, "provider": "endpoint", "model": "pending-model"}
     assert services.latest == [("core.provider_intent", None)]

@@ -1,4 +1,4 @@
-"""S3 acceptance: typed messages, bounded event reads, governed queries, durable wakeups."""
+"""Services acceptance: typed messages, bounded event reads, governed queries, durable wakeups."""
 
 from __future__ import annotations
 
@@ -12,9 +12,17 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.core.engine import Core
+from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import SqliteStore, WakeupRecord
 
 PLUGIN_ID = "reload-fixture"
+
+
+def _message_role(value: object) -> MessageRole:
+    role = str(value)
+    if role in ("system", "user", "assistant", "tool"):
+        return role
+    raise AssertionError(f"unexpected wakeup role {role!r}")
 
 
 def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
@@ -33,7 +41,7 @@ def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
                 session_id=str(row[3]),
                 payload=json.loads(row[4]),
                 root_id=str(row[5]),
-                role=str(row[7]),
+                role=_message_role(row[7]),
                 due_at=int(row[8]),
                 status=str(row[9]),
                 claim_run_id=str(row[10]) if row[10] is not None else None,

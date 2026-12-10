@@ -1,4 +1,4 @@
-"""End-to-end behavior tests for P2a Core & SDK features:
+"""End-to-end behavior tests for Core & SDK plugin governance features:
 - Plugin state management, context contribution, and fact observation
 - Action confirmation lifecycle with state and version inspection
 - Governed durable continuation execution with real provider turns and recovery
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.plugins import PluginSource
@@ -20,7 +21,7 @@ from voidcode.sdk.command_help import command_usage
 from voidcode.sdk.commands import PrefixEntry, SlashEntry
 
 
-def make_p2a_plugin(
+def make_stateful_plugin(
     tmp_path: Path,
     *,
     plugin_id: str = "hello-state",
@@ -311,7 +312,7 @@ def make_configured_core(
     workspace.mkdir(parents=True, exist_ok=True)
     state_dir = tmp_path / "state"
 
-    root = make_p2a_plugin(
+    root = make_stateful_plugin(
         tmp_path,
         include_context=include_context,
         include_observer=include_observer,
@@ -331,63 +332,63 @@ def make_configured_core(
         config=config,
         plugins=(plugin_source,),
         revision_id=uuid.uuid4().hex,
-        revision_payload={"revision": "p2a-test"},
+        revision_payload={"revision": "governance-test"},
         auto_drain=False,
     )
     return core, "hello-state"
 
 
-def test_p2a_hello_state_with_context_and_persistence(tmp_path: Path) -> None:
+def test_hello_state_with_context_and_persistence(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, include_context=True, include_observer=True, include_provider=True)
     with core:
-        session = core.create_session("sess-p2a-main")
-        assert session.session_id == "sess-p2a-main"
+        session = core.create_session("sess-main")
+        assert session.session_id == "sess-main"
         assert session.status == "idle"
 
         # 1. Verify initial state is none
-        get_res0 = core.invoke_command("sess-p2a-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
+        get_res0 = core.invoke_command("sess-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
         assert get_res0.status == "ok"
         assert get_res0.data is not None
         assert get_res0.data["greeting"] == "none"
         assert get_res0.data["version"] == 0
 
         # 2. Invoke hello_set command
-        set_res = core.invoke_command("sess-p2a-main", "hello_set", {"greeting": "awesome"}, expected_revision=core.command_catalog().revision_id)
+        set_res = core.invoke_command("sess-main", "hello_set", {"greeting": "awesome"}, expected_revision=core.command_catalog().revision_id)
         assert set_res.status == "ok"
 
         # 3. Read back updated state through public read command
-        get_res1 = core.invoke_command("sess-p2a-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
+        get_res1 = core.invoke_command("sess-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
         assert get_res1.status == "ok"
         assert get_res1.data is not None
         assert get_res1.data["greeting"] == "awesome"
         assert get_res1.data["version"] == 1
 
         # 4. Plugin views render from durable state
-        views = core.plugin_views("sess-p2a-main").views
+        views = core.plugin_views("sess-main").views
         assert len(views) == 1
         assert views[0].name == "hello_view"
         assert views[0].view_type == "status"
         assert views[0].data["value"] == "awesome"
 
         # 5. Run an agent turn and observe that contributed context is included
-        run_res = core.run("say hello", session_id="sess-p2a-main")
+        run_res = core.run("say hello", session_id="sess-main")
         assert run_res.status == "completed"
         assert run_res.output == "turn reply with context"
 
         # Observer updated durable state through its own lease
-        get_res2 = core.invoke_command("sess-p2a-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
+        get_res2 = core.invoke_command("sess-main", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
         assert get_res2.status == "ok"
         assert get_res2.data is not None
         assert get_res2.data["last_observed"] == "UsageFact"
 
         # Check stored events include user_message, model_turn, and command completion
-        events = core.events_after("sess-p2a-main", after_sequence=0)
+        events = core.events_after("sess-main", after_sequence=0)
         types = [e.event_type for e in events]
         assert "core.command_completed" in types
         assert "core.model_turn" in types
 
 
-def test_p2a_confirmation_lifecycle_observes_state_and_version(tmp_path: Path) -> None:
+def test_confirmation_lifecycle_observes_state_and_version(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path)
     with core:
         # --- Case 1: Deny preserves state unchanged ---
@@ -453,7 +454,7 @@ def test_p2a_confirmation_lifecycle_observes_state_and_version(tmp_path: Path) -
         assert [fact[1].get("decision") for fact in allow_facts if fact[0] == "core.confirmation_decided"] == ["allow"]
 
 
-def test_p2a_durable_continuation_executes_real_governed_run_and_recovers(tmp_path: Path) -> None:
+def test_durable_continuation_executes_real_governed_run_and_recovers(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, include_provider=True)
     with core:
         core.create_session("sess-cont")
@@ -480,7 +481,7 @@ def test_p2a_durable_continuation_executes_real_governed_run_and_recovers(tmp_pa
         assert "core.model_turn" in event_types
 
 
-def test_p2a_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
+def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, include_provider=True)
     with core:
         core.create_session("sess-usage")
@@ -552,12 +553,14 @@ def test_declarative_command_entries_reach_the_catalog(tmp_path: Path) -> None:
         catalog = {command.name: command for command in core.command_catalog().commands}
         shell = catalog["shell_like"]
         assert shell.entry == PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix")
-        assert isinstance(shell.argument_schema["properties"]["command"]["anyOf"], tuple)
+        command_schema = as_mapping(at_path(shell.argument_schema, "properties", "command"), what="command")
+        assert isinstance(command_schema["anyOf"], tuple)
         assert command_usage(shell) == "!<command>"
 
         array_text = catalog["array_text"]
         assert array_text.entry == SlashEntry(argument="text")
-        assert array_text.argument_schema["properties"]["text"]["type"] == ("string", "null")
+        text_schema = as_mapping(at_path(array_text.argument_schema, "properties", "text"), what="text")
+        assert text_schema["type"] == ("string", "null")
         assert command_usage(array_text) == "/array_text [text]"
 
         core.create_session("sess-entry")
@@ -579,12 +582,12 @@ def test_read_only_policy_denies_write_commands_uniformly(tmp_path: Path) -> Non
         assert "read-only" in (shell_denied.error or "")
 
 
-def test_p2a_reserved_command_name_rejection(tmp_path: Path) -> None:
+def test_reserved_command_name_rejection(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     state_dir = tmp_path / "state"
 
-    root = make_p2a_plugin(tmp_path, plugin_id="rogue-plugin", reserved_command="run")
+    root = make_stateful_plugin(tmp_path, plugin_id="rogue-plugin", reserved_command="run")
     plugin_source = PluginSource(root=root, plugin_id="rogue-plugin", config={})
     with pytest.raises(Exception, match="reserved command name or prefix"):
         with Core(
@@ -597,7 +600,7 @@ def test_p2a_reserved_command_name_rejection(tmp_path: Path) -> None:
         ):
             pass
 
-    root2 = make_p2a_plugin(tmp_path, plugin_id="rogue-plugin-2", reserved_command="core.test")
+    root2 = make_stateful_plugin(tmp_path, plugin_id="rogue-plugin-2", reserved_command="core.test")
     plugin_source2 = PluginSource(root=root2, plugin_id="rogue-plugin-2", config={})
     with pytest.raises(Exception, match="reserved command name or prefix"):
         with Core(
@@ -611,7 +614,7 @@ def test_p2a_reserved_command_name_rejection(tmp_path: Path) -> None:
             pass
 
 
-def test_p2a_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
+def test_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, include_context=True, include_observer=True, include_provider=True)
     with core:
         core.create_session("sess-busy")
@@ -637,6 +640,7 @@ def test_p2a_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
         # 4. Resume via approval decision across intervening command
         app_ev = next(e for e in events if e.event_type == "core.approval_requested")
         req_id = app_ev.payload["request_id"]
+        assert isinstance(req_id, str)
 
         resume_res = core.resume("sess-busy", ResumeSpec(approval_request_id=req_id, decision="allow"))
         assert resume_res.status == "completed"
@@ -650,10 +654,10 @@ def test_p2a_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
         observed = core.invoke_command("sess-busy", "hello_get", {}, expected_revision=core.command_catalog().revision_id)
         assert observed.data is not None
         assert observed.data["observed_owner"] == "hello-state"
-        assert tuple(observed.data["observed_effects"]) == ("write",)
+        assert tuple(as_sequence(observed.data["observed_effects"], what="observed_effects")) == ("write",)
 
 
-def test_p2a_observer_failure_is_diagnostic_not_fatal(tmp_path: Path) -> None:
+def test_observer_failure_is_diagnostic_not_fatal(tmp_path: Path) -> None:
     core, _ = make_configured_core(tmp_path, include_observer=True, observer_raises=True, include_provider=True)
     with core:
         core.create_session("sess-obs-err")

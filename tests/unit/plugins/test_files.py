@@ -6,13 +6,18 @@ import hashlib
 import inspect
 import os
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Literal
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.png import rgb_png
+from voidcode.capabilities.files.edit_tool import EditResultBody
+from voidcode.capabilities.files.range_edit import RangeEditResultBody
 from voidcode.capabilities.files.read_tool import ReadHashBody, ReadResultBody
 from voidcode.capabilities.files.write_tool import WriteResultBody
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
@@ -20,20 +25,40 @@ from voidcode.plugins.files import create_plugin as _orig_create_plugin
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal
-from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, ReadObservation, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.services import (
+    PAGE_BYTES,
+    ArtifactPage,
+    ArtifactReference,
+    ChildSessionSnapshot,
+    EventView,
+    EvictedJob,
+    HistoryPageView,
+    ProcessOutput,
+)
+from voidcode.sdk.tools import (
+    TOOL_OUTPUT_BYTES,
+    ConfirmedStop,
+    ReadObservation,
+    TextOutput,
+    ToolCall,
+    ToolDefinition,
+    ToolFailure,
+    ToolResult,
+    ToolSuccess,
+)
 
 
-class _DummyServices:
-    def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8"):  # type: ignore[no-untyped-def]
+class _DummyServices(FakeServices):
+    def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         return ArtifactReference(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw), media_type=media_type)
 
-    def spill_artifact_stream(self, chunks, *, media_type="application/octet-stream"):
+    def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
         return self.spill_artifact(b"".join(chunks), media_type=media_type)
 
 
-_SERVICES = cast(Any, _DummyServices())
+_SERVICES = _DummyServices()
 
 
 def create_plugin(config):
@@ -96,6 +121,12 @@ def _context(
         actor="model",
         abort_signal=abort_signal,
     )
+
+
+def _text(result: ToolResult) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
 
 
 def test_files_tools_declare_their_effect_tiers() -> None:
@@ -337,9 +368,10 @@ def test_read_tool_whole_file_page_still_rejects_invalid_utf8(tmp_path: Path) ->
 def test_read_tool_skips_overlong_line_before_offset_without_artifact(tmp_path: Path) -> None:
     class CountingServices(_DummyServices):
         def __init__(self) -> None:
+            super().__init__()
             self.spills = 0
 
-        def spill_artifact_stream(self, chunks, *, media_type="application/octet-stream"):
+        def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
             self.spills += 1
             return super().spill_artifact_stream(chunks, media_type=media_type)
 
@@ -351,7 +383,7 @@ def test_read_tool_skips_overlong_line_before_offset_without_artifact(tmp_path: 
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "skipped-huge.txt", "offset": 2, "limit": 1}),
         context=_context(tmp_path),
-        services=cast(Any, services),
+        services=services,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -371,7 +403,7 @@ def test_read_tool_detects_file_change_between_page_and_artifact_pass(tmp_path: 
     original = b"x" * (200_000) + b"\n"
 
     class MutatingServices(_DummyServices):
-        def spill_artifact_stream(self, chunks, *, media_type="application/octet-stream"):
+        def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
             target.write_bytes(b"y" + b"x" * (len(original) - 2) + b"\n")
             return super().spill_artifact_stream(chunks, media_type=media_type)
 
@@ -381,7 +413,7 @@ def test_read_tool_detects_file_change_between_page_and_artifact_pass(tmp_path: 
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "changed.txt"}),
         context=_context(tmp_path),
-        services=cast(Any, MutatingServices()),
+        services=MutatingServices(),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -391,7 +423,7 @@ def test_read_tool_detects_file_change_between_page_and_artifact_pass(tmp_path: 
 
 def test_read_tool_rejects_recovery_artifact_that_does_not_match_the_read(tmp_path: Path) -> None:
     class CorruptServices(_DummyServices):
-        def spill_artifact_stream(self, chunks, *, media_type="application/octet-stream"):
+        def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
             reference = super().spill_artifact_stream(chunks, media_type=media_type)
             return ArtifactReference(sha256="0" * 64, bytes=reference.bytes, media_type=reference.media_type)
 
@@ -402,7 +434,7 @@ def test_read_tool_rejects_recovery_artifact_that_does_not_match_the_read(tmp_pa
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "huge.txt"}),
         context=_context(tmp_path),
-        services=cast(Any, CorruptServices()),
+        services=CorruptServices(),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -616,7 +648,7 @@ def test_read_tool_uri_read_grants_no_coverage(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "artifact://" + "a" * 64}),
         context=_context(tmp_path),
-        services=cast(Any, SimpleNamespace(read_resource=read_resource)),
+        services=SimpleNamespace(read_resource=read_resource),
     )
     assert isinstance(result, ToolSuccess)
     assert "uri line one" in result.output.text  # type: ignore[union-attr]
@@ -1021,7 +1053,9 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
         services=_SERVICES,
     )
     assert isinstance(edited, ToolSuccess)
-    assert edited.changes[0].content_hash == edited.body.content_hash == hashlib.sha256(b"gamma\n").hexdigest()
+    edited_body = edited.body
+    assert isinstance(edited_body, EditResultBody)
+    assert edited.changes[0].content_hash == edited_body.content_hash == hashlib.sha256(b"gamma\n").hexdigest()
 
     ranged = EditTool().invoke(
         ToolCall(
@@ -1036,13 +1070,13 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
                         "endLine": 1,
                         "endCharacter": 6,
                         "newText": "delta",
-                        "expectedHash": edited.body.content_hash,
+                        "expectedHash": edited_body.content_hash,
                     }
                 ],
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(ranged, ToolSuccess)
     assert ranged.changes[0].content_hash == hashlib.sha256(b"delta\n").hexdigest()
@@ -1095,14 +1129,20 @@ def test_mutation_content_cap_covers_edit_and_range(tmp_path: Path) -> None:
 
 
 class _UriServices:
-    """Scripted ``read_resource`` dispatcher backed by the real default readers."""
+    """Scripted ``read_resource`` dispatcher backed by the real default readers.
+
+    Also carries the narrow ``ResourceReaderServices`` surface those readers
+    may use while dispatching.
+    """
+
+    owner = "files"
 
     def __init__(
         self,
         *,
-        definitions: dict | None = None,
-        events: tuple = (),
-        child_events: tuple = (),
+        definitions: dict[str, ToolDefinition] | None = None,
+        events: tuple[EventView, ...] = (),
+        child_events: tuple[EventView, ...] = (),
         refuse_child: Exception | None = None,
     ) -> None:
         from voidcode.capabilities.files.resource_readers import create_resource_readers
@@ -1111,24 +1151,59 @@ class _UriServices:
         self._events = events
         self._child_events = child_events
         self._refuse_child = refuse_child
-        self.child_session_ids: list = []
+        self.child_session_ids: list[str] = []
         self._readers = {reader.scheme: reader.handler for reader in create_resource_readers()}
 
-    def tool_definition(self, name: str):  # type: ignore[no-untyped-def]
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        _ = scope
+        return None, 0
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        _ = (offset, limit)
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
         return self._definitions.get(name)
 
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100):  # type: ignore[no-untyped-def]
+    def read_session_history(
+        self,
+        session_id: str,
+        *,
+        after_sequence: int = 0,
+        offset: int = 0,
+        limit: int = 100,
+        page_bytes: int = PAGE_BYTES,
+    ) -> HistoryPageView:
+        _ = limit
         self.child_session_ids.append(session_id)
         if self._refuse_child is not None:
             raise self._refuse_child
         from voidcode.core.history_renderer import render_history_page
 
         events = self._events if session_id == "session-test" else self._child_events
-        return render_history_page(events, after_sequence=after_sequence, offset=offset)
+        return render_history_page(events, after_sequence=after_sequence, offset=offset, page_bytes=page_bytes)
 
-    def read_resource(self, request):  # type: ignore[no-untyped-def]
-        from voidcode.sdk.resources import ResourceReadCaller
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        _ = child_session_id
+        return None
 
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return ()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
+
+    def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
         handler = self._readers.get(request.scheme)
         assert handler is not None
         caller = ResourceReadCaller(session_id="session-test", workspace=Path("."), revision_id="rev-test", run_id="run-test")
@@ -1149,7 +1224,7 @@ def test_read_tool_documentation_renders_visible_definition_and_refuses_hidden(t
     visible = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tool://read"}),
         context=_context(tmp_path),
-        services=cast(Any, _UriServices(definitions={"read": definition})),
+        services=_UriServices(definitions={"read": definition}),
     )
     assert isinstance(visible, ToolSuccess)
     assert "Read a file." in visible.output.text  # type: ignore[union-attr]
@@ -1158,7 +1233,7 @@ def test_read_tool_documentation_renders_visible_definition_and_refuses_hidden(t
     hidden = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tool://write"}),
         context=_context(tmp_path),
-        services=cast(Any, _UriServices(definitions={"read": definition})),
+        services=_UriServices(definitions={"read": definition}),
     )
     assert isinstance(hidden, ToolFailure)
     assert "no such resource" in hidden.error
@@ -1194,7 +1269,7 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     own = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "transcript://session-test"}),
         context=_context(tmp_path),
-        services=cast(Any, _UriServices(events=views)),
+        services=_UriServices(events=views),
     )
     assert isinstance(own, ToolSuccess)
     first = own.body.as_payload()  # type: ignore[union-attr]
@@ -1208,7 +1283,7 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     rest = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": next_uri}),
         context=_context(tmp_path),
-        services=cast(Any, _UriServices(events=views)),
+        services=_UriServices(events=views),
     )
     assert isinstance(rest, ToolSuccess)
     assert "PROMPT-END" in rest.output.text  # type: ignore[union-attr]
@@ -1230,7 +1305,7 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     child = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "transcript://child-test"}),
         context=_context(tmp_path),
-        services=cast(Any, child_services),
+        services=child_services,
     )
     assert isinstance(child, ToolSuccess)
     assert "CHILD-PROMPT" in child.output.text  # type: ignore[union-attr]
@@ -1239,7 +1314,7 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     denied = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "transcript://sibling"}),
         context=_context(tmp_path),
-        services=cast(Any, _UriServices(refuse_child=PermissionError("child events are readable only for this session's own descendants"))),
+        services=_UriServices(refuse_child=PermissionError("child events are readable only for this session's own descendants")),
     )
     assert isinstance(denied, ToolFailure)
     assert denied.diagnostics is not None
@@ -1267,7 +1342,7 @@ def test_resource_readers_reject_cursors_they_do_not_honor(tmp_path: Path) -> No
     services = _UriServices(events=events)
 
     for arguments in ({"path": "tool://read", "limit": 5}, {"path": "tool://read", "offset": 2}):
-        result = read_tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=cast(Any, services))
+        result = read_tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=services)
         assert isinstance(result, ToolFailure)
         assert result.diagnostics is not None
         assert result.diagnostics.details["reason"] == "invalid_arguments"
@@ -1276,7 +1351,7 @@ def test_resource_readers_reject_cursors_they_do_not_honor(tmp_path: Path) -> No
     offset = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "transcript://session-test", "offset": 2}),
         context=_context(tmp_path),
-        services=cast(Any, services),
+        services=services,
     )
     assert isinstance(offset, ToolFailure)
     assert offset.diagnostics is not None and offset.diagnostics.details["reason"] == "invalid_arguments"
@@ -1285,23 +1360,24 @@ def test_resource_readers_reject_cursors_they_do_not_honor(tmp_path: Path) -> No
     page = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "transcript://session-test"}),
         context=_context(tmp_path),
-        services=cast(Any, services),
+        services=services,
     )
     assert isinstance(page, ToolSuccess)
     assert page.body.as_payload()["offset_unit"] == "bytes"  # type: ignore[union-attr]
 
 
-class _VersionServices:
+class _VersionServices(FakeServices):
     """Scripted `workspace.document_version` answers for range edits."""
 
-    def __init__(self, answer: dict | None = None, *, unanswered: bool = False) -> None:
+    def __init__(self, answer: Mapping[str, object] | None = None, *, unanswered: bool = False) -> None:
+        super().__init__()
         from voidcode.sdk.services import QueryUnavailable
 
         self._answer = answer
         self._unanswered = unanswered
         self._missing = QueryUnavailable
 
-    def query(self, name: str, arguments: dict | None = None):  # type: ignore[no-untyped-def]
+    def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
         assert name == "workspace.document_version"
         if self._unanswered:
             raise self._missing(f"no admitted plugin answers the query {name!r}")
@@ -1355,7 +1431,7 @@ def test_range_explicit_utf8_coordinates_win_over_negotiated_utf16(tmp_path: Pat
             },
         ),
         context=_apply_context(tmp_path, target, content_hash),
-        services=cast(Any, _VersionServices(document)),
+        services=_VersionServices(document),
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_text(encoding="utf-8") == "𝄞aB\ncd\n"
@@ -1394,7 +1470,7 @@ def test_range_omitted_encoding_uses_negotiated_default(tmp_path: Path) -> None:
             },
         ),
         context=_apply_context(tmp_path, target, content_hash),
-        services=cast(Any, _VersionServices(document)),
+        services=_VersionServices(document),
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_text(encoding="utf-8") == "𝄞aB\ncd\n"
@@ -1431,7 +1507,7 @@ def test_range_matched_version_and_hash_only_succeed_with_correct_bytes(tmp_path
             },
         ),
         context=_apply_context(tmp_path, target, first_hash),
-        services=cast(Any, _VersionServices(document)),
+        services=_VersionServices(document),
     )
     assert isinstance(matched, ToolSuccess), matched
     assert target.read_text(encoding="utf-8") == "omega\nbeta\n"
@@ -1456,7 +1532,7 @@ def test_range_matched_version_and_hash_only_succeed_with_correct_bytes(tmp_path
             },
         ),
         context=_apply_context(tmp_path, target, second_hash),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(hash_only, ToolSuccess), hash_only
     assert target.read_text(encoding="utf-8") == "omega\nBETA\n"
@@ -1487,7 +1563,7 @@ def test_range_accepts_successive_content_hashes_without_read_history(tmp_path: 
             },
         ),
         context=_apply_context(tmp_path, target, first_hash),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(first, ToolSuccess), first
 
@@ -1513,7 +1589,7 @@ def test_range_accepts_successive_content_hashes_without_read_history(tmp_path: 
             },
         ),
         context=both_versions,
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(second, ToolSuccess), second
     assert target.read_text(encoding="utf-8") == "VALUE = 3\n\n\n"
@@ -1556,7 +1632,7 @@ def test_range_edits_multiple_files_and_reports_each_new_hash(tmp_path: Path) ->
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolSuccess), result
     assert first.read_text(encoding="utf-8") == "ALPHA\n"
@@ -1599,7 +1675,7 @@ def test_range_applies_multiple_non_overlapping_edits_to_one_file(tmp_path: Path
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_text(encoding="utf-8") == "ALPHA beta GAMMA\n"
@@ -1639,7 +1715,7 @@ def test_range_rejects_overlapping_edits_before_writing(tmp_path: Path) -> None:
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "overlapping_edits"
@@ -1682,7 +1758,7 @@ def test_range_preflight_refuses_external_path_before_any_commit(tmp_path: Path)
             },
         ),
         context=_context(workspace),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "outside_workspace"
@@ -1806,7 +1882,7 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
     result = EditTool().invoke(
         ToolCall(tool_name="edit", arguments={"mode": "range", "edits": [edit, {**edit, **invalid_fields}]}),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
@@ -1856,7 +1932,8 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
         return original_replace(path, content, expected_content=expected_content)
 
     class Services(_VersionServices):
-        def query(self, name, arguments=None):
+        def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
+            _ = name, arguments
             return None
 
     monkeypatch.setattr(range_edit, "replace_file", fail_replace)
@@ -1879,11 +1956,13 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, Services()),
+        services=Services(),
     )
     assert isinstance(result, ToolFailure)
     assert "uncommitted remaining" in result.error
-    assert result.body.paths == ()
+    body = result.body
+    assert isinstance(body, RangeEditResultBody)
+    assert body.paths == ()
     assert result.changes == ()
     assert target.read_bytes() == (original if failure == "replace" else b"concurrent writer\r\n")
     assert target.stat().st_mode & 0o777 == 0o750
@@ -1934,10 +2013,12 @@ def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, mo
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolFailure)
-    assert result.body.paths == ("first.txt",)
+    body = result.body
+    assert isinstance(body, RangeEditResultBody)
+    assert body.paths == ("first.txt",)
     assert [change.path for change in result.changes] == ["first.txt"]
     assert first.read_text(encoding="utf-8") == "ALPHA\n"
     assert second.read_text(encoding="utf-8") == "beta\n"
@@ -1970,13 +2051,13 @@ def test_range_preserves_executable_mode_and_crlf(tmp_path: Path) -> None:
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolSuccess)
     assert target.read_bytes() == b"X\r\nriginal\r\n"
     assert target.stat().st_mode & 0o777 == 0o750
     assert sorted(p.name for p in tmp_path.iterdir()) == ["target.txt"]
-    assert f"SHA-256 content hash (target.txt): {hashlib.sha256(b'X\r\nriginal\r\n').hexdigest()}" in result.output.text  # type: ignore[union-attr]
+    assert f"SHA-256 content hash (target.txt): {hashlib.sha256(b'X\r\nriginal\r\n').hexdigest()}" in _text(result)
 
 
 def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
@@ -2004,7 +2085,7 @@ def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_bytes() == b"one\rTWO\rX\rthree\r"
@@ -2035,7 +2116,7 @@ def test_range_preserves_missing_final_newline(tmp_path: Path) -> None:
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_bytes() == b"one\nTWO"
@@ -2066,7 +2147,7 @@ def test_range_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> Non
             },
         ),
         context=_context(tmp_path),
-        services=cast(Any, _VersionServices(unanswered=True)),
+        services=_VersionServices(unanswered=True),
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "mixed_line_endings"
@@ -2102,8 +2183,10 @@ def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path
     if failure is None:
         result = tool.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
         assert isinstance(result, ToolSuccess)
-        assert result.body.content_hash == changed_hash
-        assert f"SHA-256 content hash: {changed_hash}" in result.output.text  # type: ignore[union-attr]
+        body = result.body
+        assert isinstance(body, EditResultBody)
+        assert body.content_hash == changed_hash
+        assert f"SHA-256 content hash: {changed_hash}" in _text(result)
     else:
         with pytest.raises(OSError):
             tool.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
@@ -2126,7 +2209,9 @@ def test_edit_replace_all_preserves_single_and_batch_result_counts(tmp_path: Pat
     result = EditTool().invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
     assert isinstance(result, ToolSuccess)
     assert target.read_text(encoding="utf-8") == "new new new\n"
-    assert result.body.match_count == 3
+    body = result.body
+    assert isinstance(body, EditResultBody)
+    assert body.match_count == 3
 
 
 def test_edit_matches_lf_old_string_in_crlf_file_and_preserves_crlf(tmp_path: Path) -> None:
@@ -2145,7 +2230,7 @@ def test_edit_matches_lf_old_string_in_crlf_file_and_preserves_crlf(tmp_path: Pa
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_bytes() == b"one\r\nTWO\r\n"
-    assert hashlib.sha256(target.read_bytes()).hexdigest() in result.output.text  # type: ignore[union-attr]
+    assert hashlib.sha256(target.read_bytes()).hexdigest() in _text(result)
 
 
 def test_edit_new_text_uses_the_files_crlf_ending(tmp_path: Path) -> None:
@@ -2282,9 +2367,9 @@ def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_pat
 
     tool = EditTool()
     schema = tool.definition.input_schema
-    variants = schema.get("$defs", {})
+    variants = as_mapping(schema.get("$defs"), what="$defs")
     assert variants
-    assert all(variant.get("additionalProperties") is False for variant in variants.values())
+    assert all(as_mapping(variant, what="variant").get("additionalProperties") is False for variant in variants.values())
 
     result = tool.invoke(
         ToolCall(

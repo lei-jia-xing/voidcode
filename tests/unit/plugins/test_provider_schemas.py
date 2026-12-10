@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from voidcode.capabilities.providers.native._schema import (
     adapt_schema_for_strict,
     normalize_schema_for_google,
@@ -14,6 +17,11 @@ from voidcode.capabilities.providers.native.openai_payload import build_tools
 from voidcode.capabilities.providers.native.openai_responses import build_responses_payload
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnRequest
 from voidcode.sdk.tools import ToolDefinition
+
+
+def _node(value: object, *keys: str) -> Mapping[str, object]:
+    """Follow schema keys with an explicit shape assertion at every level."""
+    return as_mapping(at_path(value, *keys))
 
 
 def test_normalize_schema_for_google_inlines_refs_splits_types_and_spills_constraints() -> None:
@@ -56,27 +64,29 @@ def test_normalize_schema_for_google_inlines_refs_splits_types_and_spills_constr
     assert "additionalProperties" not in normalized
     assert normalized["propertyOrdering"] == ["item", "nullable_count", "target", "status_code", "node", "empty_obj", "x"]
 
-    item = normalized["properties"]["item"]
+    item = _node(normalized, "properties", "item")
     assert item["type"] == "object"
     assert item["propertyOrdering"] == ["code", "tag"]
-    assert "pattern" not in item["properties"]["code"]
-    assert 'pattern: "^[a-z]+$"' in item["properties"]["code"]["description"]
-    assert item["properties"]["tag"] == {"enum": ["a", "b"], "type": "string"}
+    code = _node(item, "properties", "code")
+    assert "pattern" not in code
+    assert 'pattern: "^[a-z]+$"' in str(code["description"])
+    assert _node(item, "properties", "tag") == {"enum": ["a", "b"], "type": "string"}
 
-    nullable_count = normalized["properties"]["nullable_count"]
+    nullable_count = _node(normalized, "properties", "nullable_count")
     assert nullable_count["type"] == "integer"
     assert nullable_count["nullable"] is True
-    assert "minimum: 1" in nullable_count["description"]
+    assert "minimum: 1" in str(nullable_count["description"])
 
-    target = normalized["properties"]["target"]
-    assert [branch["type"] for branch in target["anyOf"]] == ["string", "array"]
-    assert "items" in target["anyOf"][1]
-    assert "items" not in target["anyOf"][0]
+    target = _node(normalized, "properties", "target")
+    branches = [as_mapping(branch) for branch in as_sequence(target["anyOf"])]
+    assert [branch["type"] for branch in branches] == ["string", "array"]
+    assert "items" in branches[1]
+    assert "items" not in branches[0]
 
     # Google rejects non-string enums, so enum is omitted while type remains inferred/absent cleanly.
-    assert "enum" not in normalized["properties"]["status_code"]
-    assert normalized["properties"]["empty_obj"] == {"type": "object", "properties": {}}
-    assert normalized["properties"]["x"] == {"type": "string"}
+    assert "enum" not in _node(normalized, "properties", "status_code")
+    assert _node(normalized, "properties", "empty_obj") == {"type": "object", "properties": {}}
+    assert _node(normalized, "properties", "x") == {"type": "string"}
 
 
 def test_normalize_schema_for_moonshot_mfjs_semantics() -> None:
@@ -98,16 +108,18 @@ def test_normalize_schema_for_moonshot_mfjs_semantics() -> None:
     mfjs = normalize_schema_for_moonshot(raw)
 
     assert mfjs["additionalProperties"] is False
-    props = mfjs["properties"]
+    props = _node(mfjs, "properties")
     assert props["mode"] == {"enum": ["fast"], "type": "string"}
     assert props["choice"] == {"anyOf": [{"type": "string"}, {"type": "integer"}]}
-    assert props["optional_name"]["type"] == "string"
-    assert "nullable" not in props["optional_name"]
-    assert props["optional_name"]["default"] == "anon"
-    assert "minLength: 1" in props["optional_name"]["description"]
-    assert "prefixItems" not in props["tuple_vals"]
-    assert "enum" not in props["bool_enum"]
-    assert props["bool_enum"]["type"] == "boolean"
+    optional_name = _node(props, "optional_name")
+    assert optional_name["type"] == "string"
+    assert "nullable" not in optional_name
+    assert optional_name["default"] == "anon"
+    assert "minLength: 1" in str(optional_name["description"])
+    assert "prefixItems" not in _node(props, "tuple_vals")
+    bool_enum = _node(props, "bool_enum")
+    assert "enum" not in bool_enum
+    assert bool_enum["type"] == "boolean"
     assert props["any_schema"] == {}
 
 
@@ -126,8 +138,8 @@ def test_try_enforce_strict_schema_closes_objects_and_degrades_open_maps() -> No
     assert ok is True
     assert strict_schema["additionalProperties"] is False
     assert strict_schema["required"] == ["path", "encoding"]
-    assert "minLength" not in strict_schema["properties"]["path"]
-    encoding = strict_schema["properties"]["encoding"]
+    assert "minLength" not in _node(strict_schema, "properties", "path")
+    encoding = _node(strict_schema, "properties", "encoding")
     assert encoding["description"] == "Text encoding (default: utf-8)"
     assert encoding["anyOf"] == [{"type": "string"}, {"type": "null"}]
 
@@ -137,7 +149,7 @@ def test_try_enforce_strict_schema_closes_objects_and_degrades_open_maps() -> No
     }
     degraded, degraded_ok = try_enforce_strict_schema(open_map)
     assert degraded_ok is False
-    assert degraded["properties"]["env"]["additionalProperties"] == {"type": "string"}
+    assert _node(degraded, "properties", "env")["additionalProperties"] == {"type": "string"}
 
     passthrough, non_strict = adapt_schema_for_strict(schema, strict=False)
     assert non_strict is False
@@ -164,12 +176,14 @@ def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> No
     )
 
     openai_tools = build_tools(req, provider_name="openai", model_name="gpt-4o")
-    assert openai_tools[0]["function"]["strict"] is True
-    assert "minLength" not in openai_tools[0]["function"]["parameters"]["properties"]["path"]
+    openai_function = _node(openai_tools[0], "function")
+    assert openai_function["strict"] is True
+    assert "minLength" not in _node(openai_function, "parameters", "properties", "path")
 
     moonshot_tools = build_tools(req, provider_name="moonshot", model_name="kimi-k2.5")
-    assert "strict" not in moonshot_tools[0]["function"]
-    assert "minLength: 1" in moonshot_tools[0]["function"]["parameters"]["properties"]["path"]["description"]
+    moonshot_function = _node(moonshot_tools[0], "function")
+    assert "strict" not in moonshot_function
+    assert "minLength: 1" in str(_node(moonshot_function, "parameters", "properties", "path")["description"])
 
     responses_payload = build_responses_payload(
         req,
@@ -178,7 +192,7 @@ def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> No
         extra_request_headers={},
         stream=False,
     )
-    assert responses_payload["tools"][0]["strict"] is True
+    assert as_mapping(as_sequence(responses_payload["tools"])[0])["strict"] is True
 
     anthropic_payload = AnthropicMessagesProvider()._payload(
         ProviderTurnRequest(
@@ -189,7 +203,8 @@ def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> No
         ),
         stream=False,
     )
-    assert "$schema" not in anthropic_payload["tools"][0]["input_schema"]
+    anthropic_tool = as_mapping(as_sequence(anthropic_payload["tools"])[0])
+    assert "$schema" not in as_mapping(anthropic_tool["input_schema"])
 
     google_config = GoogleGenAIProvider()._config(
         ProviderTurnRequest(
@@ -200,6 +215,15 @@ def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> No
         ),
         system=None,
     )
-    decl_schema = google_config.tools[0].function_declarations[0].parameters_json_schema
+    from google.genai import types as genai_types
+
+    tools = google_config.tools
+    assert tools
+    google_tool = tools[0]
+    assert isinstance(google_tool, genai_types.Tool), google_tool
+    declarations = google_tool.function_declarations
+    assert declarations
+    decl_schema = declarations[0].parameters_json_schema
+    assert decl_schema is not None
     assert "additionalProperties" not in decl_schema
-    assert "minLength: 1" in decl_schema["properties"]["path"]["description"]
+    assert "minLength: 1" in str(_node(decl_schema, "properties", "path")["description"])

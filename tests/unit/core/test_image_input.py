@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.providers.native._google_messages import google_contents
 from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
 from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
@@ -52,10 +53,10 @@ def test_run_spec_and_provider_message_validation() -> None:
     assert msg.images == (img,)
 
     with pytest.raises(ValueError, match="ImageAttachment"):
-        RunSpec(prompt="test", images=("not-an-image",))  # type: ignore[arg-type]
+        RunSpec(prompt="test", images=("not-an-image",))  # ty: ignore[invalid-argument-type]  # deliberate invalid image for runtime refusal
 
     with pytest.raises(ValueError, match="ImageAttachment"):
-        ProviderMessage(role="user", content="test", images=("not-an-image",))  # type: ignore[arg-type]
+        ProviderMessage(role="user", content="test", images=("not-an-image",))  # ty: ignore[invalid-argument-type]  # deliberate invalid image for runtime refusal
 
 
 def test_transcript_wire_round_trip() -> None:
@@ -103,7 +104,10 @@ def test_event_persistence_and_session_recovery_preserves_images(tmp_path: Path)
         assert len(events) == 1
         user_event = events[0]
         assert user_event.event_type == EventType.USER_MESSAGE
-        assert [dict(img) for img in user_event.payload["images"]] == [img1.as_payload(), img2.as_payload()]
+        assert [dict(as_mapping(img, what="image")) for img in as_sequence(user_event.payload["images"], what="images")] == [
+            img1.as_payload(),
+            img2.as_payload(),
+        ]
 
         # Transcript projection preserves images
         entry = transcript_entry(user_event)

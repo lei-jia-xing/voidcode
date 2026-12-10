@@ -20,7 +20,7 @@ import hashlib
 import json
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
 from functools import partial
@@ -30,16 +30,16 @@ import pytest
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
 from tests.fixtures.polling import wait_for
-from tests.fixtures.s5_plugin import PLUGIN_ID as S5_PLUGIN_ID
-from tests.fixtures.s5_plugin import PROBE_TOOL as S5_PROBE_TOOL
-from tests.fixtures.s5_plugin import write_s5_plugin
+from tests.fixtures.seam_plugin import PLUGIN_ID as SEAM_PLUGIN_ID
+from tests.fixtures.seam_plugin import PROBE_TOOL as SEAM_PROBE_TOOL
+from tests.fixtures.seam_plugin import write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.delegation import DelegationManager
 from voidcode.core.engine import Core
 from voidcode.core.events import CHILD_OUTCOME_RECEIPT_OWNER, EventType, child_completion_notice_id
-from voidcode.core.storage.store import EventDraft, SessionStatus, StoreConflict
+from voidcode.core.storage.store import EventDraft, SessionStatus, StoreConflict, StoredEvent
 from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.services import ChildOutcome, ChildSendReceipt, ChildSpawnIncomplete
@@ -1178,7 +1178,7 @@ def test_approval_parked_child_stays_pending_until_authorized_resume(tmp_path: P
                 if isinstance(request.get("messages"), list)
                 and any(
                     isinstance(message, Mapping) and message.get("role") == "tool" and message.get("tool_call_id") == "wait-approval"
-                    for message in request["messages"]
+                    for message in _sequence(request.get("messages"))
                 )
             )
             body = _tool_result_body(core, wait_request, "wait-approval")
@@ -1339,7 +1339,7 @@ def test_startup_recovers_an_accepted_spawn_whose_driver_was_cancelled(
         def skip_spawn_fact(session_id: str, event: EventDraft, **kwargs: object):
             if event.event_type == EventType.CHILD_SPAWNED:
                 return core.session(session_id)
-            return original_commit(session_id, event, **kwargs)
+            return original_commit(session_id, event, **kwargs)  # ty: ignore[invalid-argument-type]
 
         with monkeypatch.context() as patch:
             patch.setattr(core._delegation, "_start_child_run", lambda *args, **kwargs: True)
@@ -1362,7 +1362,7 @@ def test_startup_recovers_an_accepted_spawn_whose_driver_was_cancelled(
         discard_core(core)
 
         reopened = _open(tmp_path, server)
-        _wait_for(lambda: _child_facts(reopened, parent), what="the recovered child publication")
+        _wait_for(lambda: bool(_child_facts(reopened, parent)), what="the recovered child publication")
         facts = _child_facts(reopened, parent)
         assert len(facts) == 1
         fact = facts[0]
@@ -1404,10 +1404,11 @@ def test_close_cancels_a_queued_child_driver_and_restart_continues_it(tmp_path: 
         blockers = [executor.submit(occupy, started) for started in occupied]
         try:
             assert all(started.wait(timeout=15) for started in occupied), "the driver pool was not saturated"
-            submitted: list[Future[None]] = []
+            submitted: list[Future[object]] = []
             original_submit = executor.submit
 
             def capture(fn: object, *args: object, **kwargs: object):
+                assert callable(fn), "executor submit target must be callable"
                 future = original_submit(fn, *args, **kwargs)
                 if getattr(fn, "__name__", "") == "_run_child":
                     submitted.append(future)
@@ -1425,7 +1426,7 @@ def test_close_cancels_a_queued_child_driver_and_restart_continues_it(tmp_path: 
                 blocker.result(timeout=30)
 
         reopened = _open(tmp_path, server)
-        _wait_for(lambda: _child_facts(reopened, parent), what="the queued driver's recovered publication")
+        _wait_for(lambda: bool(_child_facts(reopened, parent)), what="the queued driver's recovered publication")
         facts = _child_facts(reopened, parent)
         assert len(facts) == 1
         assert facts[0]["child_session_id"] == child
@@ -1529,7 +1530,7 @@ def test_startup_recovery_publishes_a_visible_outcome_for_an_unstartable_reserva
 
         monkeypatch.setattr(DelegationManager, "_birth_record", damaged_birth)
         reopened = _open(tmp_path, server)
-        _wait_for(lambda: _child_facts(reopened, parent), what="the unstartable reservation's visible outcome")
+        _wait_for(lambda: bool(_child_facts(reopened, parent)), what="the unstartable reservation's visible outcome")
         outcome = reopened.join_child(parent, child, timeout_seconds=0)
         assert outcome.status == "failed" and outcome.output is None
         assert outcome.error is not None and "no recoverable spawn prompt" in outcome.error
@@ -1616,10 +1617,9 @@ def test_child_spawn_fact_commit_failure_is_visible(tmp_path: Path, monkeypatch:
         original = core.store.commit_staged
 
         def fail_spawn(session_id: str, **kwargs: object):
-            events = kwargs.get("events", ())
-            if any(event.event_type == EventType.CHILD_SPAWNED for event in events):
+            if any(getattr(event, "event_type", None) == EventType.CHILD_SPAWNED for event in _sequence(kwargs.get("events"))):
                 raise StoreConflict("forced spawn fact conflict")
-            return original(session_id, **kwargs)
+            return original(session_id, **kwargs)  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(core.store, "commit_staged", fail_spawn)
         with pytest.raises(ChildSpawnIncomplete) as raised:
@@ -1690,13 +1690,29 @@ def _open_bundled(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
 
 
 def _completions(core: Core, session_id: str, tool: str) -> list[dict[str, object]]:
-    return [
-        dict(event.payload)
-        for event in core.events_after(session_id)
-        if event.event_type == "core.tool_completed"
-        and isinstance(event.payload.get("call"), Mapping)
-        and event.payload["call"].get("tool_name") == tool
-    ]
+    completed: list[dict[str, object]] = []
+    for event in core.events_after(session_id):
+        payload = event.payload
+        if event.event_type != "core.tool_completed" or payload is None:
+            continue
+        call = payload.get("call")
+        if isinstance(call, Mapping) and call.get("tool_name") == tool:
+            completed.append(dict(payload))
+    return completed
+
+
+def _sequence(value: object) -> Sequence[object]:
+    """The iterable value, or an empty sequence when a dynamic hook kwarg is absent."""
+    return value if isinstance(value, Sequence) else ()
+
+
+def _nested(value: object, *keys: str) -> object:
+    """Follow object keys, failing the test loudly when the shape differs."""
+    current = value
+    for key in keys:
+        assert isinstance(current, Mapping), f"expected an object before {key!r}"
+        current = current[key]
+    return current
 
 
 def _assert_contiguous_prefix(core: Core, session_id: str) -> list[str]:
@@ -1707,7 +1723,7 @@ def _assert_contiguous_prefix(core: Core, session_id: str) -> list[str]:
 
 
 @contextmanager
-def _gated_publication(core: Core, release: threading.Event) -> Iterator[threading.Event]:
+def _gated_publication(core: Core, release: threading.Event) -> Generator[threading.Event]:
     """Hold the next real child publication at entry; release it when the test's event fires."""
     ready = threading.Event()
     original = core._delegation._publish_child_terminal
@@ -1716,44 +1732,44 @@ def _gated_publication(core: Core, release: threading.Event) -> Iterator[threadi
     def gated_publish(*args: object, **kwargs: object) -> None:
         nonlocal used
         if used:
-            original(*args, **kwargs)
+            original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
             return
         used = True
         ready.set()
         assert release.wait(timeout=30), "publication release never arrived"
-        original(*args, **kwargs)
+        original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-    core._delegation._publish_child_terminal = gated_publish  # type: ignore[method-assign]
+    core._delegation._publish_child_terminal = gated_publish
     try:
         yield ready
     finally:
-        core._delegation._publish_child_terminal = original  # type: ignore[method-assign]
+        core._delegation._publish_child_terminal = original
 
 
 @contextmanager
-def _commit_signals(core: Core, session_id: str, *kinds: str) -> Iterator[dict[str, threading.Event]]:
+def _commit_signals(core: Core, session_id: str, *kinds: str) -> Generator[dict[str, threading.Event]]:
     """Fire one event per committed kind on this session; the real commit always runs first."""
     signals = {kind: threading.Event() for kind in kinds}
     original = core.store.commit_staged
 
     def gated_commit_staged(candidate: str, **kwargs: object) -> object:
-        record = original(candidate, **kwargs)  # type: ignore[arg-type]
+        record = original(candidate, **kwargs)  # ty: ignore[invalid-argument-type]
         if candidate == session_id:
-            for draft in kwargs.get("events") or ():
+            for draft in _sequence(kwargs.get("events")):
                 signal = signals.get(getattr(draft, "event_type", ""))
                 if signal is not None:
                     signal.set()
         return record
 
-    core.store.commit_staged = gated_commit_staged  # type: ignore[method-assign]
+    core.store.commit_staged = gated_commit_staged  # ty: ignore[invalid-assignment]
     try:
         yield signals
     finally:
-        core.store.commit_staged = original  # type: ignore[method-assign]
+        core.store.commit_staged = original
 
 
 @contextmanager
-def _gated_first_two_calls(store: object, method: str, barrier: threading.Barrier) -> Iterator[None]:
+def _gated_first_two_calls(store: object, method: str, barrier: threading.Barrier) -> Generator[None]:
     """Rendezvous the next two real store calls at a barrier, then run them unwrapped."""
     original = getattr(store, method)
     calls = 0
@@ -1776,7 +1792,7 @@ def _gated_first_two_calls(store: object, method: str, barrier: threading.Barrie
 
 
 @contextmanager
-def _gated_first_payload(core: Core, release: threading.Event) -> Iterator[threading.Event]:
+def _gated_first_payload(core: Core, release: threading.Event) -> Generator[threading.Event]:
     """Hold the first real fact-payload build (before its history snapshot read) at entry."""
     ready = threading.Event()
     original = core._delegation._child_fact_payload
@@ -1785,17 +1801,17 @@ def _gated_first_payload(core: Core, release: threading.Event) -> Iterator[threa
     def gated_payload(*args: object, **kwargs: object) -> dict[str, object]:
         nonlocal used
         if used:
-            return original(*args, **kwargs)  # type: ignore[arg-type]
+            return original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
         used = True
         ready.set()
         assert release.wait(timeout=30), "payload release never arrived"
-        return original(*args, **kwargs)  # type: ignore[arg-type]
+        return original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-    core._delegation._child_fact_payload = gated_payload  # type: ignore[method-assign]
+    core._delegation._child_fact_payload = gated_payload
     try:
         yield ready
     finally:
-        core._delegation._child_fact_payload = original  # type: ignore[method-assign]
+        core._delegation._child_fact_payload = original
 
 
 def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_path: Path) -> None:
@@ -1821,9 +1837,8 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
 
             def gated_commit_staged(session_id: str, **kwargs: object) -> object:
                 nonlocal gated_once
-                record = original_commit_staged(session_id, **kwargs)  # type: ignore[arg-type]
-                events = kwargs.get("events") or ()
-                kinds = {getattr(event, "event_type", "") for event in events}  # type: ignore[union-attr]
+                record = original_commit_staged(session_id, **kwargs)  # ty: ignore[invalid-argument-type]
+                kinds = {getattr(event, "event_type", "") for event in _sequence(kwargs.get("events"))}
                 if session_id == parent and "core.child_finished" in kinds:
                     fact_committed.set()
                 if not gated_once and session_id == parent and "core.model_turn" in kinds:
@@ -1834,11 +1849,11 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
                     assert fact_committed.wait(timeout=30), "child fact never committed inside the rebase window"
                 return record
 
-            core.store.commit_staged = gated_commit_staged  # type: ignore[method-assign]
+            core.store.commit_staged = gated_commit_staged  # ty: ignore[invalid-assignment]
             try:
                 result = core.run("PARENT TASK", session_id=parent)
             finally:
-                core.store.commit_staged = original_commit_staged  # type: ignore[method-assign]
+                core.store.commit_staged = original_commit_staged
             assert fact_committed.is_set(), "the fact raced the parent's rebase as scheduled"
 
         assert result.status == "completed", result.error
@@ -1847,8 +1862,13 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
         # The tool result committed exactly once and reached the model as a tool message.
         reports = _completions(core, parent, "cron_list")
         assert len(reports) == 2
-        assert reports[0]["result"]["output"]["text"]
-        tool_messages = [message for request in server.requests for message in request["messages"] if message.get("role") == "tool"]
+        assert _nested(reports[0], "result", "output", "text")
+        tool_messages = [
+            message
+            for request in server.requests
+            for message in _sequence(request.get("messages"))
+            if isinstance(message, Mapping) and message.get("role") == "tool"
+        ]
         assert {message["tool_call_id"] for message in tool_messages} == {"cron-0", "cron-1"}
 
         kinds = _assert_contiguous_prefix(core, parent)
@@ -1884,17 +1904,17 @@ def test_child_fact_between_batches_does_not_leave_a_merge_hole(tmp_path: Path) 
                 original_claim = core.store.claim_child_messages
                 merge_gate_used = False
 
-                def gated_claim(*args: object, **kwargs: object) -> tuple[object, ...]:
+                def gated_claim(*args: object, **kwargs: object) -> tuple[StoredEvent, ...]:
                     nonlocal merge_gate_used
                     if not first_batch_reported.is_set() or merge_gate_used:
-                        return original_claim(*args, **kwargs)  # type: ignore[return-value,arg-type]
+                        return original_claim(*args, **kwargs)  # ty: ignore[invalid-argument-type]
                     merge_gate_used = True
                     release.set()
                     assert signals["core.child_finished"].wait(timeout=30), "child fact never committed at merge entry"
                     fact_committed.set()
-                    return original_claim(*args, **kwargs)  # type: ignore[return-value,arg-type]
+                    return original_claim(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-                core.store.claim_child_messages = gated_claim  # type: ignore[method-assign]
+                core.store.claim_child_messages = gated_claim
                 try:
 
                     def mark_first_batch() -> None:
@@ -1906,7 +1926,7 @@ def test_child_fact_between_batches_does_not_leave_a_merge_hole(tmp_path: Path) 
                     result = core.run("PARENT TASK", session_id=parent)
                     marker.join(timeout=30)
                 finally:
-                    core.store.claim_child_messages = original_claim  # type: ignore[method-assign]
+                    core.store.claim_child_messages = original_claim
                 assert fact_committed.is_set(), "the fact raced the merge as scheduled"
 
         assert result.status == "completed", result.error
@@ -1942,21 +1962,20 @@ def test_provider_intent_survives_a_concurrent_child_fact_commit(tmp_path: Path)
 
             def gated_commit_staged(session_id: str, **kwargs: object) -> object:
                 nonlocal gated
-                events = kwargs.get("events") or ()
-                kinds = {getattr(event, "event_type", "") for event in events}  # type: ignore[union-attr]
+                kinds = {getattr(event, "event_type", "") for event in _sequence(kwargs.get("events"))}
                 if session_id == parent and "core.child_finished" in kinds:
                     fact_committed.set()
                 if not gated and session_id == parent and "core.provider_intent" in kinds:
                     gated = True
                     release.set()
                     assert fact_committed.wait(timeout=30), "child fact never committed inside the CAS window"
-                return original_commit_staged(session_id, **kwargs)  # type: ignore[arg-type]
+                return original_commit_staged(session_id, **kwargs)  # ty: ignore[invalid-argument-type]
 
-            core.store.commit_staged = gated_commit_staged  # type: ignore[method-assign]
+            core.store.commit_staged = gated_commit_staged  # ty: ignore[invalid-assignment]
             try:
                 result = core.run("PARENT TASK", session_id=parent)
             finally:
-                core.store.commit_staged = original_commit_staged  # type: ignore[method-assign]
+                core.store.commit_staged = original_commit_staged
             assert fact_committed.is_set(), "the fact raced the intent commit as scheduled"
 
         assert result.status == "completed", result.error
@@ -1973,8 +1992,8 @@ def test_provider_intent_survives_a_concurrent_child_fact_commit(tmp_path: Path)
 
 def test_genuine_root_budget_exhaustion_still_reports_limit_reached(tmp_path: Path) -> None:
     """The recursive fixture spends the whole root chain: the stop is limit_reached, not a race."""
-    source = write_s5_plugin(tmp_path / "source")
-    with loopback_server([_turn(_call("recurse", S5_PROBE_TOOL, action="recurse"))]) as server:
+    source = write_seam_plugin(tmp_path / "source")
+    with loopback_server([_turn(_call("recurse", SEAM_PROBE_TOOL, action="recurse"))]) as server:
         workspace = tmp_path / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / "voidcode.toml").write_text(
@@ -1989,7 +2008,7 @@ def test_genuine_root_budget_exhaustion_still_reports_limit_reached(tmp_path: Pa
                             "base_url": f"http://127.0.0.1:{server.server_port}/v1",
                         }
                     },
-                    "plugins": {"files": {"enabled": False}, S5_PLUGIN_ID: {"path": str(source)}},
+                    "plugins": {"files": {"enabled": False}, SEAM_PLUGIN_ID: {"path": str(source)}},
                 }
             ),
             encoding="utf-8",
@@ -2451,9 +2470,9 @@ def test_concurrent_spawns_at_budget_accept_exactly_one_child(tmp_path: Path) ->
             if threading.get_ident() != mainstream and count == 3:
                 captured[threading.current_thread().name] = count
                 contender_barrier.wait()
-            return original_create(session_id, *args, **kwargs)  # type: ignore[arg-type]
+            return original_create(session_id, *args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-        core.store.create_child_session = gated_create  # type: ignore[method-assign]
+        core.store.create_child_session = gated_create  # ty: ignore[invalid-assignment]
         outcomes: dict[str, str] = {}
         start = threading.Barrier(3, timeout=30)
 
@@ -2472,7 +2491,7 @@ def test_concurrent_spawns_at_budget_accept_exactly_one_child(tmp_path: Path) ->
             for thread in threads:
                 thread.join(timeout=30)
         finally:
-            core.store.create_child_session = original_create  # type: ignore[method-assign]
+            core.store.create_child_session = original_create
         assert not [thread for thread in threads if thread.is_alive()], "a contender hung"
         assert set(captured.values()) == {3} and len(captured) == 2, "both contenders raced on the real count 3"
 
@@ -2742,13 +2761,13 @@ def test_send_overlapping_cancel_linearizes_with_observed_run_attribution(tmp_pa
         original_cancel_pending = core.store.cancel_pending_continuations
 
         def gated_cancel_pending(session_id: str, owner: str, **kwargs: object) -> object:
-            result = original_cancel_pending(session_id, owner, **kwargs)  # type: ignore[arg-type]
+            result = original_cancel_pending(session_id, owner, **kwargs)  # ty: ignore[invalid-argument-type]
             if session_id == child:
                 swept.set()
                 assert send_done.wait(timeout=30), "overlapping send never ran inside the cancel window"
             return result
 
-        core.store.cancel_pending_continuations = gated_cancel_pending  # type: ignore[method-assign]
+        core.store.cancel_pending_continuations = gated_cancel_pending  # ty: ignore[invalid-assignment]
         cancelled: list[bool] = []
         try:
             cancel_thread = threading.Thread(target=lambda: cancelled.append(core.cancel_child(parent, child)))
@@ -2759,7 +2778,7 @@ def test_send_overlapping_cancel_linearizes_with_observed_run_attribution(tmp_pa
             send_done.set()
             cancel_thread.join(timeout=30)
         finally:
-            core.store.cancel_pending_continuations = original_cancel_pending  # type: ignore[method-assign]
+            core.store.cancel_pending_continuations = original_cancel_pending
         assert not cancel_thread.is_alive(), "cancel hung"
 
         second = _join(core, parent, child)

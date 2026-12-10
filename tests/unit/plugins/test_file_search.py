@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.files.glob_tool import GlobTool
 from voidcode.capabilities.files.grep_tool import GrepTool
 from voidcode.sdk.invocation import ToolContext
@@ -87,7 +88,9 @@ def test_grep_default_path_and_immutable_filters_work(tmp_path: Path):
     payload = result.body.as_payload()
     assert [match["file"] for match in payload["matches"]] == ["root.txt"]
     assert payload["path"] == "."
-    assert "path" not in GrepTool.definition.input_schema["required"]
+    input_schema = as_mapping(GrepTool.definition.input_schema, what="grep input_schema")
+    required = as_sequence(input_schema["required"], what="required")
+    assert "path" not in required
 
 
 def test_grep_offset_pages_matching_lines(tmp_path: Path) -> None:

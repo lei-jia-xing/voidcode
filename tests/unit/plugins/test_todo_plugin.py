@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from jsonschema import Draft202012Validator
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_dict, as_mapping, as_sequence, at_path
 from voidcode.plugins.todo import create_plugin, todo_plugin
 from voidcode.plugins.todo import limits as todo_limits
+from voidcode.plugins.todo.models import TodoPhase, TodoStatus
 from voidcode.plugins.todo.todo_plugin import (
     DEFAULT_TODO_REMINDER_MAX_PER_CYCLE,
     SCHEMA_VERSION,
@@ -35,8 +38,8 @@ from voidcode.plugins.todo.todo_plugin import (
     todo_context,
     todo_observer,
 )
-from voidcode.sdk.commands import CommandInvocation
-from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunTrigger
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import StateConflict
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
@@ -91,12 +94,13 @@ def _policy(**overrides: object) -> dict[str, object]:
     return base
 
 
-def _raw_state(phases: object, *, revision: int) -> dict[str, object]:
+def _raw_state(phases: Sequence[Mapping[str, object]], *, revision: int) -> dict[str, object]:
     """Build one stored v3 state document exactly as the plugin writes it."""
     raw_phases: list[dict[str, object]] = []
-    for index, phase in enumerate(phases):  # type: ignore[union-attr]
+    for index, phase in enumerate(phases):
         tasks: list[dict[str, object]] = []
-        for task_index, task in enumerate(phase["tasks"]):
+        for task_index, task in enumerate(as_sequence(phase["tasks"])):
+            assert isinstance(task, Mapping), task
             owned = dict(task)
             owned.setdefault("id", hashlib.sha256(f"{index}\0{task_index}\0{owned.get('content')!r}".encode()).hexdigest()[:32])
             tasks.append(owned)
@@ -115,6 +119,10 @@ def _raw_state(phases: object, *, revision: int) -> dict[str, object]:
     }
 
 
+def _reminders(payload: dict[str, object], *keys: str) -> dict[str, object]:
+    return as_dict(at_path(payload, "reminders", *keys))
+
+
 def _loaded(payload: Mapping[str, object] | None) -> TodoState:
     services = FakeServices()
     if payload is not None:
@@ -124,6 +132,17 @@ def _loaded(payload: Mapping[str, object] | None) -> TodoState:
 
 def _stored(services: FakeServices) -> TodoState:
     return todo_plugin._store(services).load()[0]
+
+
+def _presentation(result: CommandResult) -> CommandPresentation:
+    assert result.presentation is not None, result
+    return result.presentation
+
+
+def _payload_tasks(data: Mapping[str, object] | None) -> list[Mapping[str, object]]:
+    """Flatten the paged phase payload into its task objects."""
+    assert data is not None
+    return [as_mapping(task) for phase in as_sequence(data["phases"]) for task in as_sequence(as_mapping(phase)["tasks"])]
 
 
 def _phases(services: FakeServices) -> list[dict[str, object]]:
@@ -161,7 +180,7 @@ def test_state_round_trip_and_summary_projection() -> None:
         "active": 1,
     }
     assert TodoState.from_payload(payload) == state
-    Draft202012Validator(create_plugin({}).state.schema).validate(payload)
+    Draft202012Validator(as_mapping(create_plugin({}).state.schema)).validate(payload)
     assert _loaded(None) == TodoState()
 
 
@@ -300,7 +319,7 @@ def test_start_blocked_and_terminal_rules(tmp_path: Path) -> None:
     _invoke(services, tmp_path, {"op": "unblock", "task": "two"})
     started = _invoke(services, tmp_path, {"op": "start", "task": "two"})
     assert isinstance(started, ToolSuccess)
-    tasks = {task["content"]: task["status"] for phase in _phases(services) for task in phase["tasks"]}  # type: ignore[union-attr]
+    tasks = {str(task["content"]): task["status"] for phase in _phases(services) for task in as_sequence(phase["tasks"]) if isinstance(task, Mapping)}
     assert tasks == {"one": "pending", "two": "in_progress"}
 
     _invoke(services, tmp_path, {"op": "done", "task": "two"})
@@ -318,7 +337,9 @@ def test_done_drop_terminal_transitions_and_phase_targeting(tmp_path: Path) -> N
 
     phase_drop = _invoke(services, tmp_path, {"op": "drop", "phase": "A"})
     assert isinstance(phase_drop, ToolSuccess)
-    statuses = {task["content"]: task["status"] for phase in _phases(services) for task in phase["tasks"]}  # type: ignore[union-attr]
+    statuses = {
+        str(task["content"]): task["status"] for phase in _phases(services) for task in as_sequence(phase["tasks"]) if isinstance(task, Mapping)
+    }
     # Dropping every task in A leaves B's pending task as the promoted active one.
     assert statuses == {"x": "abandoned", "y": "abandoned", "z": "in_progress"}
 
@@ -422,7 +443,8 @@ def test_task_ids_are_stored_stable_and_repeated_wording_does_not_collide(tmp_pa
     assert ids_after == ids, "status changes must not change task identity"
     from voidcode.sdk.views import MarkdownViewData
 
-    detail = MarkdownViewData.from_payload(TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", {}), services).presentation.data)
+    status = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", {}), services)
+    detail = MarkdownViewData.from_payload(_presentation(status).data)
     labels = [action.label for action in detail.actions if action.action == "todo.edit"]
     assert len(labels) == len(set(labels)) == 2
 
@@ -574,8 +596,8 @@ def test_status_command_renders_table_and_data(tmp_path: Path) -> None:
     assert res.status == "ok"
     assert res.output == "Tasks:\n- [in_progress] one\n- [blocked] two — waiting"
     assert res.data is not None
-    assert res.data["summary"]["total"] == 2
-    assert res.data["revision"] == 2
+    assert as_mapping(at_path(res.data, "summary"))["total"] == 2
+    assert as_mapping(res.data)["revision"] == 2
 
     empty = TodoStatusCommand().invoke(invocation, FakeServices())
     assert empty.output == "Todo list is empty."
@@ -808,15 +830,17 @@ def test_completion_reminder_escapes_and_bounds_task_text(monkeypatch: pytest.Mo
     assert len(text.encode("utf-8")) <= 1200
 
 
+def _phase(name: str, *tasks: tuple[str, TodoStatus]) -> TodoPhase:
+    return {
+        "name": name,
+        "tasks": [{"id": f"{name}-{index}", "content": content, "status": status} for index, (content, status) in enumerate(tasks)],
+    }
+
+
 def test_completion_reminder_incomplete_projection() -> None:
-    phases = (("A", ("x",)), ("B", ("y", "z")))
-    assert incomplete_todo_phases(({"name": "A", "tasks": [{"content": "done", "status": "completed"}]},)) == ()
-    assert (
-        incomplete_todo_phases(
-            tuple({"name": name, "tasks": [{"content": content, "status": "pending"} for content in contents]} for name, contents in phases)
-        )
-        == phases
-    )
+    assert incomplete_todo_phases((_phase("A", ("done", "completed")),)) == ()
+    phases = (_phase("A", ("x", "pending")), _phase("B", ("y", "pending"), ("z", "pending")))
+    assert incomplete_todo_phases(phases) == (("A", ("x",)), ("B", ("y", "z")))
 
     assert reminder_text("todo", incomplete_phases=(("A", ("x",)),), attempt=1, max_attempts=3).startswith(
         "<system-reminder>\nYou stopped with 1 incomplete todo item(s):"
@@ -841,7 +865,14 @@ def test_create_plugin_registers_tool_commands_and_context() -> None:
 # --- Reminder wiring ---
 
 
-def _invocation_fact(tool: str, *, status: str = "ok", effects: tuple[str, ...] = ("write",), owner: str = "") -> InvocationFinishedFact:
+def _invocation_fact(
+    tool: str,
+    *,
+    status: Literal["ok", "error", "cancelled"] = "ok",
+    # Deliberately permissive: one observer test feeds an unknown effect string.
+    effects: tuple[str, ...] = ("write",),
+    owner: str = "",
+) -> InvocationFinishedFact:
     return InvocationFinishedFact(
         session_id="session-1",
         run_id="run-1",
@@ -850,21 +881,21 @@ def _invocation_fact(tool: str, *, status: str = "ok", effects: tuple[str, ...] 
         event_sequence=1,
         tool_name=tool,
         tool_call_id="call-1",
-        status=status,  # type: ignore[arg-type]
+        status=status,
         owner=owner,
-        effects=effects,
+        effects=effects,  # ty: ignore[invalid-argument-type]
     )
 
 
-def _run_fact(*, status: str = "completed", stop_cause: str | None = "completed") -> RunFinishedFact:
+def _run_fact(*, status: RunStatus = "completed", stop_cause: StopCause | None = "completed") -> RunFinishedFact:
     return RunFinishedFact(
         session_id="session-1",
         run_id="run-1",
         revision_id="rev-1",
         logical_turn="turn-1",
         event_sequence=2,
-        status=status,  # type: ignore[arg-type]
-        stop_cause=stop_cause,  # type: ignore[arg-type]
+        status=status,
+        stop_cause=stop_cause,
     )
 
 
@@ -891,29 +922,29 @@ def test_state_v3_round_trip() -> None:
 
 def test_reminder_state_parse_rejects_unknown_and_missing_fields() -> None:
     payload = _raw_state((), revision=0)
-    payload["reminders"]["todo"]["extra"] = 1
+    _reminders(payload, "todo")["extra"] = 1
     with pytest.raises(ValueError, match="reminders.todo field 'extra' is not supported"):
         TodoState.from_payload(payload)
 
     payload = _raw_state((), revision=0)
-    del payload["reminders"]["invocations"]
+    del _reminders(payload)["invocations"]
     with pytest.raises(ValueError, match="reminders is missing field"):
         TodoState.from_payload(payload)
 
     payload = _raw_state((), revision=0)
-    payload["reminders"]["todo"]["awaiting_progress"] = "yes"
+    _reminders(payload, "todo")["awaiting_progress"] = "yes"
     with pytest.raises(ValueError, match="'awaiting_progress' must be a boolean"):
         TodoState.from_payload(payload)
 
 
 def test_reminder_policy_rejects_fields_from_the_other_state_machine() -> None:
     payload = _raw_state((), revision=0)
-    payload["reminders"]["todo"]["mutations"] = 1
+    _reminders(payload, "todo")["mutations"] = 1
     with pytest.raises(ValueError, match="cannot carry mid-run mutation counters"):
         TodoState.from_payload(payload)
 
     payload = _raw_state((), revision=0)
-    payload["reminders"]["todo_mid_run"]["awaiting_progress"] = True
+    _reminders(payload, "todo_mid_run")["awaiting_progress"] = True
     with pytest.raises(ValueError, match="cannot carry completion progress state"):
         TodoState.from_payload(payload)
 
@@ -1070,7 +1101,7 @@ def test_cycle_scan_advances_through_empty_source_pages_without_resetting_on_res
     pages = iter((FactPage((), 201, True), FactPage((_request(202, "run-1", trigger="resume"),), 401, True), FactPage((), 405, False)))
     cursors = []
 
-    def read_facts(*, after_sequence, limit):
+    def read_facts(*, after_sequence: int = 0, limit: int = 100) -> FactPage:
         cursors.append(after_sequence)
         return next(pages)
 
@@ -1086,8 +1117,8 @@ def test_cycle_scan_advances_through_empty_source_pages_without_resetting_on_res
 @pytest.mark.parametrize("value", ["", 42, False])
 def test_reminder_cycle_ids_reject_empty_or_non_string_state(section: str | None, value: object) -> None:
     payload = _raw_state((), revision=0)
-    reminders = payload["reminders"]
-    target = reminders if section is None else reminders[section]
+    reminders = as_dict(payload["reminders"])
+    target = reminders if section is None else as_dict(reminders[section])
     target["cycle_run_id"] = value
     with pytest.raises(ValueError, match="non-empty string or null"):
         TodoState.from_payload(payload)
@@ -1116,7 +1147,7 @@ def test_todo_mutation_preserves_cycle_budget_and_cursor(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("status,stop_cause", [("failed", "error"), ("interrupted", "user_stop"), ("completed", "user_stop")])
-def test_unsent_reminder_does_not_consume_cycle_allowance(tmp_path: Path, status: str, stop_cause: str) -> None:
+def test_unsent_reminder_does_not_consume_cycle_allowance(tmp_path: Path, status: RunStatus, stop_cause: StopCause) -> None:
     services = FakeServices()
     services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
@@ -1161,12 +1192,12 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     stale_add = add.invoke(CommandInvocation(context, "todo.add", args), services)
     assert stale_add.status == "error"
     assert stale_add.error == "Todo list changed while this editor was open; reopen /todo before updating"
-    list_view = MarkdownViewData.from_payload(created.presentation.data)
+    list_view = MarkdownViewData.from_payload(_presentation(created).data)
     edit_action = next(action for action in list_view.actions if action.label == "Edit: one")
-    assert len(edit_action.arguments["task_id"]) == 32
+    assert len(str(edit_action.arguments["task_id"])) == 32
     editor = TodoEditCommand().invoke(CommandInvocation(context, edit_action.action, edit_action.arguments), services)
     assert editor.status == "ok"
-    edit_form = FormViewData.from_payload(editor.presentation.data)
+    edit_form = FormViewData.from_payload(_presentation(editor).data)
     update_args = validate_form_submission(edit_form, {"op": "done"})
     updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
     assert updated.status == "ok"
@@ -1188,7 +1219,7 @@ def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: 
     context = _context(tmp_path)
     editor = TodoEditCommand().invoke(CommandInvocation(context, "todo.edit", {"task_id": ids[1]}), services)
     assert editor.status == "ok"
-    form = FormViewData.from_payload(editor.presentation.data)
+    form = FormViewData.from_payload(_presentation(editor).data)
     update_args = validate_form_submission(form, {"op": "done"})
 
     updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
@@ -1240,22 +1271,22 @@ def test_todo_presentation_is_paged_and_keeps_large_task_ids_bounded(tmp_path: P
     _invoke(services, tmp_path, {"op": "init", "items": [f"{index}: " + "任务" * 300 for index in range(25)]})
     context = _context(tmp_path)
     result = TodoStatusCommand().invoke(CommandInvocation(context, "todo"), services)
-    detail = MarkdownViewData.from_payload(result.presentation.data)
+    detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert len([action for action in detail.actions if action.action == "todo.edit"]) == 10
     assert "of 25" in detail.content
     next_page = next(action for action in detail.actions if action.label == "Next tasks")
     assert next_page.arguments == {"offset": 10, "limit": 10}
     assert result.data is not None
-    page = result.data["phases"]
-    assert sum(len(phase["tasks"]) for phase in page) == 10
-    assert page[0]["tasks"][0]["content"].startswith("0:")
+    page = _payload_tasks(result.data)
+    assert len(page) == 10
+    assert str(page[0]["content"]).startswith("0:")
     second = TodoStatusCommand().invoke(CommandInvocation(context, "todo", {"offset": 10, "limit": 10}), services)
     assert second.data is not None
-    second_page = second.data["phases"]
-    assert sum(len(phase["tasks"]) for phase in second_page) == 10
-    assert second_page[0]["tasks"][0]["content"].startswith("10:")
-    assert len(json.dumps(result.presentation.as_payload(), ensure_ascii=False).encode()) < 64 * 1024
-    assert len(result.output.encode("utf-8")) <= todo_plugin.MAX_TODO_COMMAND_OUTPUT_BYTES
+    second_page = _payload_tasks(second.data)
+    assert len(second_page) == 10
+    assert str(second_page[0]["content"]).startswith("10:")
+    assert len(json.dumps(_presentation(result).as_payload(), ensure_ascii=False).encode()) < 64 * 1024
+    assert len((result.output or "").encode("utf-8")) <= todo_plugin.MAX_TODO_COMMAND_OUTPUT_BYTES
 
 
 def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
@@ -1267,7 +1298,7 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
     seen = []
     while True:
         result = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", arguments), services)
-        detail = MarkdownViewData.from_payload(result.presentation.data)
+        detail = MarkdownViewData.from_payload(_presentation(result).data)
         seen.extend(action.arguments["task_id"] for action in detail.actions if action.action == "todo.edit")
         next_page = next((action for action in detail.actions if action.label == "Next tasks"), None)
         if next_page is None:
@@ -1275,5 +1306,7 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
         arguments = dict(next_page.arguments)
     assert len(seen) == len(set(seen)) == 25
     end = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", {"offset": 25}), services)
-    previous = next(action for action in MarkdownViewData.from_payload(end.presentation.data).actions if action.label == "Previous tasks")
-    assert previous.arguments["offset"] < 25
+    previous = next(action for action in MarkdownViewData.from_payload(_presentation(end).data).actions if action.label == "Previous tasks")
+    previous_offset = previous.arguments["offset"]
+    assert isinstance(previous_offset, int)
+    assert previous_offset < 25

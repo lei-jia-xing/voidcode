@@ -27,7 +27,7 @@ from voidcode.sdk.resources import (
     ResourceUnavailable,
     ResourceUnsupported,
 )
-from voidcode.sdk.tools import ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 FILES_ROOT = Path("src/voidcode/plugins/files").resolve()
 
@@ -237,7 +237,9 @@ def _open_reader_services(runtime: PluginRuntime, context: ToolContext, invocati
 def test_third_party_scheme_reads_through_unmodified_read_with_owner_state(harness) -> None:
     result = _read(harness, "memo://hello")
     assert isinstance(result, ToolSuccess)
-    assert "memo hello v0 state=None" in result.output.text  # type: ignore[union-attr]
+    output = result.output
+    assert isinstance(output, TextOutput)
+    assert "memo hello v0 state=None" in output.text
     assert result.coverage == ()
 
 

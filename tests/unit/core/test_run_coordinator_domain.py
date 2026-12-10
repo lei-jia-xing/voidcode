@@ -113,12 +113,12 @@ def test_run_coordinator_run_success() -> None:
         session_id="s1",
         run_id="r1",
         revision_id="rev-1",
-        status="ok",
+        status=SessionStatus.COMPLETED,
         output="done",
     )
 
     result = coordinator.run("hello", session_id="s1")
-    assert result.status == "ok"
+    assert result.status == SessionStatus.COMPLETED
     assert result.output == "done"
     host.register_run.assert_called_once()
     host.unregister_run.assert_called_once()

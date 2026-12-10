@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 
@@ -27,7 +28,7 @@ from voidcode.plugins.find.find_tool import (
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQueryCaller
-from voidcode.sdk.provider import ProviderExecutionError
+from voidcode.sdk.provider import ProviderAbortSignal, ProviderErrorKind, ProviderExecutionError
 from voidcode.sdk.services import QueryUnavailable, StructuredModelResult
 from voidcode.sdk.tools import (
     ConfirmedStop,
@@ -89,7 +90,7 @@ def _tree(root: Path) -> Path:
     return root
 
 
-def _context(root: Path, *, abort_signal: object | None = None) -> ToolContext:
+def _context(root: Path, *, abort_signal: ProviderAbortSignal | None = None) -> ToolContext:
     return ToolContext(
         workspace=root,
         session_id="session",
@@ -97,14 +98,18 @@ def _context(root: Path, *, abort_signal: object | None = None) -> ToolContext:
         invocation_id="invocation",
         revision_id="revision",
         actor="model",
-        abort_signal=abort_signal,  # type: ignore[arg-type]
+        abort_signal=abort_signal,
     )
 
 
 _FILES_QUERY_HANDLERS = {query.name: query.handler for query in create_files_plugin(None).queries}
 
 
-def _files_query(root: Path, services: FakeServices) -> Callable[[str, Mapping[str, object] | None], Mapping[str, object] | None]:
+class _QueryCallable(Protocol):
+    def __call__(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None: ...
+
+
+def _files_query(root: Path, services: FakeServices) -> _QueryCallable:
     def query(name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
         handler = _FILES_QUERY_HANDLERS.get(name)
         if handler is None:
@@ -119,7 +124,7 @@ def _invoke_raw(
     services: FakeServices,
     arguments: Mapping[str, object],
     *,
-    query: Callable[[str, Mapping[str, object] | None], Mapping[str, object] | None] | None = None,
+    query: _QueryCallable | None = None,
 ) -> ToolResult:
     services.workspace_root = root
     services.query = query or _files_query(root, services)
@@ -163,14 +168,18 @@ def _read_text(root: Path, path: str, *, offset: int, limit: int) -> str:
     return "\n".join(f"{record.line}: {record.text}" for record in result.body.lines)
 
 
-def _provider_error(kind: str, message: str = "judge failed") -> ProviderExecutionError:
-    return ProviderExecutionError(kind=kind, provider_name="endpoint", model_name="model", message=message)  # type: ignore[arg-type]
+def _provider_error(kind: ProviderErrorKind, message: str = "judge failed") -> ProviderExecutionError:
+    return ProviderExecutionError(kind=kind, provider_name="endpoint", model_name="model", message=message)
 
 
 class _AbortSignal:
     def __init__(self) -> None:
         self.cancelled = False
         self.reason: str | None = None
+
+    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+        self.cancelled = value
+        self.reason = reason if value else None
 
 
 class _CancellingServices(FakeServices):
@@ -384,7 +393,7 @@ def test_genuine_no_hit_when_judge_declines(tmp_path: Path) -> None:
 
 def test_provider_failures_are_typed_and_distinguish_kind(tmp_path: Path) -> None:
     root = _tree(tmp_path / "workspace")
-    expectations = {
+    expectations: dict[ProviderErrorKind, str] = {
         "transient_failure": "failed transiently",
         "not_configured": "Configure the selected model",
         "missing_auth": "Provide credentials",

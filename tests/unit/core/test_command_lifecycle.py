@@ -5,12 +5,13 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import at_path
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
@@ -72,7 +73,7 @@ def core(tmp_path: Path) -> Iterator[Core]:
     plugin = tmp_path / "probe"
     plugin.mkdir()
     (plugin / "__init__.py").write_text(_SOURCE, encoding="utf-8")
-    plugins = {name: {"enabled": False} for name in bundled_sources()}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
     plugins["probe"] = {"path": str(plugin)}
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}), encoding="utf-8")
     with open_core(workspace, state_dir=tmp_path / "state") as instance:
@@ -80,7 +81,7 @@ def core(tmp_path: Path) -> Iterator[Core]:
         yield instance
 
 
-def _invoke(core: Core, arguments: dict[str, object]) -> CommandResult:
+def _invoke(core: Core, arguments: Mapping[str, object]) -> CommandResult:
     return core.invoke_command("s", "probe", arguments, expected_revision=core.revision_id)
 
 
@@ -153,7 +154,7 @@ def test_cancel_stops_command_and_discards_staged_work(core: Core, monkeypatch: 
         completed = [e for e in events if e.event_type == "core.command_completed"]
         assert len(completed) == 1
         assert completed[0].payload["cancelled"] is True
-        assert completed[0].payload["result"]["status"] == "error"
+        assert at_path(completed[0].payload, "result", "status") == "error"
         assert json_wire_object(completed[0].payload)["observed_changes"] == [{"path": str(marker), "operation": "create"}]
         assert core.cancel_session("s") is False
         # A cancelled command must leave no stale cancellation for the next invocation.

@@ -11,12 +11,12 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from voidcode.bootstrap import state_directory
 from voidcode.cli import _resolve_command_name, main
+from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
 from voidcode.sdk.client import ResumeRequest
@@ -265,10 +265,20 @@ def test_tui_prefs_fail_visibly_on_a_malformed_file(tmp_path: Path) -> None:
         _tui_prefs(Namespace(server=None, no_border=False, footer=None, show_session=False), workspace=workspace)
 
 
-def _catalog(*names: str) -> SimpleNamespace:
+class _CatalogCore(Core):
+    """Minimal typed Core double: `_resolve_command_name` only reads `command_catalog()`."""
+
+    def __init__(self, catalog: CommandCatalog) -> None:
+        self._catalog = catalog
+
+    def command_catalog(self) -> CommandCatalog:
+        return self._catalog
+
+
+def _catalog(*names: str) -> _CatalogCore:
     commands = tuple(CommandDescriptor(name=name, owner="p", description=name) for name in names)
     catalog = CommandCatalog(revision_id="rev-1", commands=commands)
-    return SimpleNamespace(command_catalog=lambda: catalog)
+    return _CatalogCore(catalog)
 
 
 def test_invoke_resolves_public_path_to_the_canonical_id() -> None:
@@ -285,7 +295,7 @@ def test_invoke_refuses_an_ambiguous_declared_public_path() -> None:
         CommandDescriptor(name=name, owner="plugin", description=name, entry=SlashEntry(path=("goal", "set"))) for name in ("goal.set", "goal_set")
     )
     catalog = CommandCatalog(revision_id="rev-1", commands=commands)
-    core = SimpleNamespace(command_catalog=lambda: catalog)
+    core = _CatalogCore(catalog)
     with pytest.raises(ValueError, match="Ambiguous command path: goal set"):
         _resolve_command_name(core, "goal set")
 
@@ -296,7 +306,7 @@ def test_exact_command_id_wins_over_a_public_alias() -> None:
         CommandDescriptor(name="help_alias", owner="plugin", description="Alias", entry=SlashEntry(path=("help",))),
     )
     catalog = CommandCatalog(revision_id="rev-1", commands=commands)
-    core = SimpleNamespace(command_catalog=lambda: catalog)
+    core = _CatalogCore(catalog)
     assert _resolve_command_name(core, "help") == "help"
 
 

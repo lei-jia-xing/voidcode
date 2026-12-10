@@ -88,7 +88,7 @@ def test_composite_rejects_empty_and_unknown_part() -> None:
     with pytest.raises(ValueError, match="at least one part"):
         CompositeOutput(parts=())
     with pytest.raises(ValueError, match="invalid type"):
-        CompositeOutput(parts=("nope",))  # type: ignore[arg-type]
+        CompositeOutput(parts=("nope",))  # ty: ignore[invalid-argument-type]
 
 
 def test_table_truncation_requires_reference() -> None:
@@ -108,7 +108,7 @@ def test_media_and_json_require_readable_fallback() -> None:
     with pytest.raises(ValueError, match="preview must be a non-empty string"):
         JsonPart(reference=_ref("application/json"), preview="")
     with pytest.raises(ValueError, match="requires an artifact reference"):
-        MediaPart(reference="artifact://abc", mime="image/png", presentation="x")  # type: ignore[arg-type]
+        MediaPart(reference="artifact://abc", mime="image/png", presentation="x")  # ty: ignore[invalid-argument-type]
 
 
 def test_resource_page_accepts_composite() -> None:

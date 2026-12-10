@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping
 from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
 from voidcode.capabilities.providers.native.model_catalog import ProviderModelMetadata
 from voidcode.capabilities.providers.native.thinking_rules import thinking_rule_for
@@ -27,7 +28,8 @@ def test_anthropic_effort_uses_adaptive_sdk_controls(monkeypatch):
     payload = provider._payload(request, stream=False)
     assert payload["thinking"] == {"type": "adaptive"}
     assert payload["output_config"] == {"effort": "high"}
-    assert "budget_tokens" not in payload["thinking"]
+    thinking = as_mapping(payload["thinking"], what="thinking")
+    assert "budget_tokens" not in thinking
 
 
 def test_explicit_off_disables_anthropic_thinking(monkeypatch):

@@ -17,13 +17,14 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server as _server
+from tests.fixtures.narrowing import at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine import Core
+from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import EventType
-from voidcode.core.storage.store import EventDraft
+from voidcode.core.storage.store import EventDraft, SessionRecord
 from voidcode.sdk.services import ChildSpawnIncomplete
 
 PLUGIN_ID = "background-fixture"
@@ -359,10 +360,12 @@ def test_delayed_background_spawn_keeps_its_original_root_authorization(tmp_path
         assert birth["root_id"] == original_root_id
         assert birth["root_action_budget"] == 1
         assert core.store.root_budget_state(original_root_id) == (1, 1)
-        wait_for(
-            lambda: core.store.background_action(action_id) is not None and core.store.background_action(action_id).status == "completed",
-            what="background spawn completion",
-        )
+
+        def _background_completed() -> bool:
+            record = core.store.background_action(action_id)
+            return record is not None and record.status == "completed"
+
+        wait_for(_background_completed, what="background spawn completion")
         assert core.store.root_budget_state(new_root_id) is None
         assert len(server.requests) == 2
 
@@ -480,7 +483,7 @@ def test_business_error_field_is_never_misread_as_execution_error(tmp_path: Path
         assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "completed", "error": None}
         record = core.store.background_action(action_id)
         assert record is not None
-        assert record.payload["action"]["error"] == "business-noise-not-an-execution-error"
+        assert at_path(record.payload, "action", "error") == "business-noise-not-an-execution-error"
 
 
 def test_wait_names_one_receipt_even_after_it_settled(tmp_path: Path) -> None:
@@ -518,11 +521,18 @@ def test_crash_between_child_row_and_parent_fact_stays_recoverable(tmp_path: Pat
         original_commit = core.commit_public_fact
         gate = {"armed": True}
 
-        def _crash_once(session_id: str, event: EventDraft, **kwargs: object) -> object:
+        def _crash_once(
+            session_id: str,
+            event: EventDraft,
+            *,
+            run_id: str | None = None,
+            root_action_id: str | None = None,
+            initial_root_budget: int | None = None,
+        ) -> SessionRecord:
             if gate["armed"] and event.event_type == EventType.CHILD_SPAWNED:
                 gate["armed"] = False
                 raise RuntimeError("injected crash before the parent spawn fact")
-            return original_commit(session_id, event, **kwargs)
+            return original_commit(session_id, event, run_id=run_id, root_action_id=root_action_id, initial_root_budget=initial_root_budget)
 
         monkeypatch.setattr(core, "commit_public_fact", _crash_once)
         with pytest.raises(ChildSpawnIncomplete) as raised:
@@ -588,11 +598,11 @@ def test_concurrent_same_key_spawns_start_exactly_one_initial_run(tmp_path: Path
         original_run_child = core._delegation._run_child
         entered: list[str] = []
 
-        def _gated_run_child(parent_id: str, child_id: str, *args: object) -> None:
+        def _gated_run_child(parent_id: str, child_id: str, prompt: str, max_steps: int | None, label: str, notify_on_completion: bool) -> None:
             entered.append(child_id)
-            return original_run_child(parent_id, child_id, *args)  # type: ignore[arg-type]
+            return original_run_child(parent_id, child_id, prompt, max_steps, label, notify_on_completion)
 
-        core._delegation._run_child = _gated_run_child  # type: ignore[method-assign]
+        core._delegation._run_child = _gated_run_child  # ty: ignore[invalid-assignment]
         results: dict[str, str] = {}
         start = threading.Barrier(3, timeout=30)
 
@@ -670,7 +680,7 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
         server.before_reply = reply
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        plugins = {name: {"enabled": name == "providers"} for name in BUNDLED_PLUGIN_IDS}
+        plugins: dict[str, Mapping[str, object]] = {name: {"enabled": name == "providers"} for name in BUNDLED_PLUGIN_IDS}
         plugins["parallel_fixture"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(
             dumps_toml(
@@ -685,7 +695,7 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
             encoding="utf-8",
         )
         core = _open(tmp_path, server)
-        outcomes: list[object] = []
+        outcomes: list[CoreResult] = []
         runner = threading.Thread(
             target=lambda: outcomes.append(core.run("start parallel children", session_id="parent", root_action_budget=3)),
             daemon=True,
@@ -699,21 +709,29 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
             checkpoint = core.store.checkpoint("parent")
             assert checkpoint is not None
             root_id = checkpoint.payload["root_id"]
+            assert isinstance(root_id, str)
             assert core.store.root_budget_state(root_id) == (3, 3)
             for node in nodes:
                 birth = core._delegation._birth_record(node.session_id)
+                assert birth is not None
                 assert birth["root_id"] == root_id and birth["root_action_budget"] == 3
         finally:
             release.set()
             runner.join(timeout=30)
-        assert not runner.is_alive() and outcomes[0].status == "interrupted"
-        assert outcomes[0].budget_exhaustion.dimension == "root_actions"
+        outcome = outcomes[0]
+        assert not runner.is_alive() and outcome.status == "interrupted"
+        outcome_exhaustion = outcome.budget_exhaustion
+        assert outcome_exhaustion is not None
+        assert outcome_exhaustion.dimension == "root_actions"
         assert len(server.requests) == 3
         assert all(core.session(node.session_id).status == "completed" for node in nodes)
         core.close()
         reopened = _open(tmp_path, server)
         resumed = reopened.resume("parent")
-        assert resumed.status == "interrupted" and resumed.budget_exhaustion.consumed == 3
+        assert resumed.status == "interrupted"
+        resumed_exhaustion = resumed.budget_exhaustion
+        assert resumed_exhaustion is not None
+        assert resumed_exhaustion.consumed == 3
         late = reopened.spawn_child(
             "parent",
             "child under exhausted original authorization",

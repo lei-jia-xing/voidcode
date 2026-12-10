@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_dict, as_sequence, at_path
 from tests.provider_loopback import (
     AnthropicLoopbackServer,
     GoogleGenAILoopbackServer,
@@ -113,12 +114,12 @@ def test_context_contribution_and_provider_message_cache_scope_validation() -> N
     with pytest.raises(ValueError, match="static cache_scope is only valid for system"):
         ContextContribution(content="bad", role="user", cache_scope="static")
     with pytest.raises(ValueError, match="cache_scope"):
-        ContextContribution(content="bad", cache_scope="bogus")  # type: ignore[arg-type]
+        ContextContribution(content="bad", cache_scope="bogus")  # ty: ignore[invalid-argument-type]
 
     msg = ProviderMessage(role="system", content="hello", cache_scope="dynamic")
     assert msg.cache_scope == "dynamic"
     with pytest.raises(ValueError, match="cache_scope"):
-        ProviderMessage(role="system", content="bad", cache_scope="invalid")  # type: ignore[arg-type]
+        ProviderMessage(role="system", content="bad", cache_scope="invalid")  # ty: ignore[invalid-argument-type]
 
 
 def _setup_cache_workspace(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -218,7 +219,7 @@ def test_multiprotocol_prefix_stability_across_dynamic_plugin_and_steering_turns
             active_url = f"http://127.0.0.1:{active_srv.server_port}/v1"
         else:
             active_url = active_srv.base_url
-        provider_cfg[provider_name]["base_url"] = active_url  # type: ignore[index]
+        as_dict(provider_cfg[provider_name], what=provider_name)["base_url"] = active_url
 
         cfg: dict[str, object] = {
             "schema_version": 1,
@@ -274,7 +275,7 @@ def test_multiprotocol_prefix_stability_across_dynamic_plugin_and_steering_turns
                 assert "Follow local subfolder rules cleanly" not in str(r3["instructions"])
                 assert "Check after step 1" not in str(r3["instructions"])
                 # Responses API dynamic tail uses developer items rather than mutating instructions.
-                assert any(isinstance(item, Mapping) and item.get("role") == "developer" for item in r3["input"])  # type: ignore[union-attr]
+                assert any(isinstance(item, Mapping) and item.get("role") == "developer" for item in as_sequence(r3["input"], what="input"))
             elif protocol == "anthropic":
                 assert r1["tools"] == r2["tools"] == r3["tools"]
                 assert r1["system"] == r2["system"] == r3["system"]
@@ -294,8 +295,8 @@ def test_multiprotocol_prefix_stability_across_dynamic_plugin_and_steering_turns
                         "content": [{k: v for k, v in b.items() if k != "cache_control"} for b in blocks if isinstance(b, Mapping)],
                     }
 
-                assert _strip_cache_control(r2["messages"][0]) == _strip_cache_control(r3["messages"][0])  # type: ignore[index]
-                assert _strip_cache_control(r2["messages"][1]) == _strip_cache_control(r3["messages"][1])  # type: ignore[index]
+                assert _strip_cache_control(at_path(r2, "messages", 0)) == _strip_cache_control(at_path(r3, "messages", 0))
+                assert _strip_cache_control(at_path(r2, "messages", 1)) == _strip_cache_control(at_path(r3, "messages", 1))
             else:
                 # Google GenAI keeps systemInstruction static across all 3 turns.
                 assert r1["systemInstruction"] == r2["systemInstruction"] == r3["systemInstruction"]
@@ -304,7 +305,7 @@ def test_multiprotocol_prefix_stability_across_dynamic_plugin_and_steering_turns
                 assert "VOLATILE_PLUGIN_STEP" not in sys_text
                 assert "Follow local subfolder rules cleanly" not in sys_text
                 assert "Check after step 1" not in sys_text
-                assert r2["contents"][:2] == r3["contents"][:2]  # type: ignore[index]
+                assert as_sequence(r2["contents"], what="contents")[:2] == as_sequence(r3["contents"], what="contents")[:2]
         finally:
             core.close()
             discard_core(core)

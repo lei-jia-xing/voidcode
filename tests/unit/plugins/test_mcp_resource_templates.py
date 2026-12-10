@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from mcp.types import ListResourceTemplatesResult, ResourceTemplate
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import _mcp_config
-from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
+from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
 from voidcode.plugins.mcp.resource_tools import McpListResourceTemplatesTool
-from voidcode.plugins.mcp.types import McpCallError, McpResourceTemplateDescriptor
+from voidcode.plugins.mcp.types import McpCallError, McpResourceReadResult, McpResourceTemplateDescriptor
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import ToolCall, composite_ordered_text
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.services import ArtifactReference, ProcessServices
+from voidcode.sdk.tools import CompositeOutput, ToolCall, composite_ordered_text
 
 _KEY = ("template-session", "demo")
 
@@ -40,7 +41,7 @@ def _manager(monkeypatch: pytest.MonkeyPatch, session: object) -> ManagedMcpMana
     )
 
     async def install() -> None:
-        manager._running_servers[_KEY] = running
+        manager._running_servers[_KEY] = running  # ty: ignore[invalid-assignment]
         manager._set_server_state_owned(key=_KEY, status="running")
 
     async def ensure(**_kwargs: object) -> object:
@@ -107,25 +108,38 @@ def test_template_discovery_rejects_duplicates_and_repeated_cursors(monkeypatch:
         manager.shutdown()
 
 
-class Services:
-    def __init__(self) -> None:
-        self.artifacts: dict[str, bytes] = {}
-
-    def spill_artifact(self, content: str | bytes, *, media_type: str) -> ArtifactReference:
-        data = content.encode() if isinstance(content, str) else content
-        digest = sha256(data).hexdigest()
-        self.artifacts[digest] = data
-        return ArtifactReference(sha256=digest, bytes=len(data), media_type=media_type)
+class Services(FakeServices):
+    """In-memory plugin services retaining spilled artifacts for assertions."""
 
 
-class TemplateManager:
+class TemplateManager(DisabledMcpManager):
     def __init__(self, templates: tuple[McpResourceTemplateDescriptor, ...] = ()) -> None:
+        super().__init__()
         self.templates = templates
 
-    def list_resource_templates(self, **_kwargs: object) -> tuple[McpResourceTemplateDescriptor, ...]:
+    def list_resource_templates(
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[McpResourceTemplateDescriptor, ...]:
+        _ = server_name, workspace, session_id, process_services, abort_signal
         return self.templates
 
-    def read_resource(self, **_kwargs: object) -> object:
+    def read_resource(
+        self,
+        *,
+        server_name: str,
+        uri: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> McpResourceReadResult:
+        _ = server_name, uri, workspace, session_id, process_services, abort_signal
         raise AssertionError("template listing must not read a concrete resource")
 
 
@@ -143,13 +157,14 @@ def test_template_tool_list_is_bounded_and_complete_artifact_is_retained(tmp_pat
     result = McpListResourceTemplatesTool(manager=TemplateManager(templates)).invoke(
         ToolCall("mcp_list_resource_templates", {"server": "demo"}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
-        services=services,  # type: ignore[arg-type]
+        services=services,
     )
     assert result.status == "ok"
+    assert isinstance(result.output, CompositeOutput)
     text = composite_ordered_text(result.output)
     assert "showing 100/150" in text
     assert "private detail" not in text
     reference = result.output.bounds.reference
-    assert reference is not None
+    assert isinstance(reference, ArtifactReference)
     assert len(json.loads(services.artifacts[reference.sha256])["resource_templates"]) == 150
     assert result.output.bounds.truncated is True

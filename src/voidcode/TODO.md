@@ -141,7 +141,10 @@
   - `[x]` `voidcode state-gc` 可预览并清理无引用 Artifact 与到期进程输出；RPC/TUI 提供只读计划，进程 spool 会跳过仍被运行进程持有的文件。
 - [x] **方向 4：清零生产代码非第三方适配边界 `cast` / `# type: ignore` 并统一工具副作用细分类（详情见 [Core](core/TODO.md)、[插件](plugins/TODO.md) TODO）。**
   - `[x]` 消除 `src/voidcode/` 非第三方 SDK/untyped 基类边界（仅保留 `openai_native.py` / `_anthropic_wire.py` SDK 调用与 `web_fetch.py` `MarkdownConverter` 覆盖）的剩余 `cast` / `# type: ignore`（引入 `ArtifactStreamSink` / `_Resource*Services` 逆变协议、泛型化 `OpenAIHttpTransport[OpenAI]`、`log_config.py` 返回 `TextIOWrapper`），放宽 `is_read_only_network_query` / `classify_external_tool_effects` 为 `Collection`，并将 `/btw` 调整为 `{ToolEffect.READ, ToolEffect.NETWORK}`。
-  - `[ ]` 其余 `tests/` 目录存量测试文件的渐进 `ty` 类型收敛按需在后续迭代分批推进。
+  - `[x]` 其余 `tests/` 目录存量测试文件的渐进 `ty` 类型收敛已分批推进至全量归零。
+    - 第一批：`tests/fixtures/fake_services.py`（21 → 0，字段按 SDK 契约收敛、补齐缺失抽象方法与进程/后台 action 原语）与 `tests/fixtures/artifact_scene.py`（5 → 0）；全量 `ty check tests` 2667 → 2248。
+    - 后续批次：逐文件收敛至零（含 warning 清零），主要手法为 bind-once + `isinstance` 收窄、`tests/fixtures/narrowing.py` 解码动态载荷、本地 stub 子类化真实契约（`FakeServices`/`Disabled*Manager`/`StubClient`）、转发包装器显式参数化，故意非法入参保留单行定向 `# ty: ignore[<rule>]`；全量 `ty check tests` 2248 → 0（`All checks passed!`，含 warning 清零）。
+    - 同步移除阶段化命名：`s5_plugin.py` → `seam_plugin.py`、`test_p1_convergence.py` → `test_core_decision_boundaries.py`、`test_p2a_features.py` → `test_core_plugin_governance.py`、`test_services_s3.py` → `test_services_contracts.py`，并清理相关文档字符串中的 P/S 阶段编号。
 - [x] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
   - `[x]` 拆分 `sdk/tools.py` 的输出、效应和诊断契约，以及 `sdk/ui.py` 的节点和主题契约，保留现有 SDK 导入入口。
   - `[x]` 拆分次大模块并保留外观入口导出：`anthropic_native.py`（794 → 589 + `_anthropic_wire.py` 226）、`google_native.py`（770 → 564 + `_google_messages.py` 117 + `_google_wire.py` 112）、`compaction/context_stats.py`（784 → 461 + `context_commands.py` 95 + `context_render.py` 242）与 `tui/terminal_app.py`（777 → 389 + `entrypoint.py` 96）。

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -62,13 +63,27 @@ def _tool_result_body(core: Core, session_id: str, tool_name: str) -> tuple[obje
     for ev in reversed(list(core.store.events(session_id))):
         if ev.event_type not in ("core.tool_completed", "core.tool_interrupted"):
             continue
-        decoded = decode_tool_result(ev.payload["result"])
+        decoded = decode_tool_result(as_mapping(ev.payload["result"], what="result"))
         if decoded.tool_name != tool_name:
             continue
         if decoded.body is None:
             return decoded, {}
         return decoded, dict(json_wire_object(decoded.body.structured_content))
     raise AssertionError(f"no completed tool result for {tool_name}")
+
+
+def _process_rows(body: Mapping[str, object]) -> list[Mapping[str, object]]:
+    return [as_mapping(entry, what="process") for entry in as_sequence(body["processes"], what="processes")]
+
+
+def _child_rows(body: Mapping[str, object]) -> list[Mapping[str, object]]:
+    return [as_mapping(entry, what="child") for entry in as_sequence(body["children"], what="children")]
+
+
+def _pid(row: Mapping[str, object]) -> int:
+    pid = row["pid"]
+    assert isinstance(pid, int)
+    return pid
 
 
 def test_shell_exec_smooth_auto_background_and_core_close_cleanup(tmp_path: Path) -> None:
@@ -104,9 +119,9 @@ def test_shell_exec_smooth_auto_background_and_core_close_cleanup(tmp_path: Path
 
         ps_res, ps_body = _tool_result_body(core, "s-autobg", "background_process")
         assert isinstance(ps_res, ToolSuccess)
-        rows = {row["process_id"]: row for row in ps_body["processes"]}  # type: ignore[index]
+        rows = {row["process_id"]: row for row in _process_rows(ps_body)}
         assert rows[process_id]["state"] == "running"
-        pid = int(rows[process_id]["pid"])
+        pid = _pid(rows[process_id])
         assert _pid_alive(pid)
 
         core.close()
@@ -162,12 +177,14 @@ def test_unified_wait_converges_child_subagent_and_background_process(tmp_path: 
         assert res.status == "completed", res.error
         wait_res, wait_body = _tool_result_body(core, "s-wait-unified", "wait")
         assert isinstance(wait_res, ToolSuccess)
-        assert len(wait_body["children"]) == 1  # type: ignore[arg-type]
-        assert wait_body["children"][0]["output"] == "subagent-finished"  # type: ignore[index]
-        assert len(wait_body["processes"]) == 1  # type: ignore[arg-type]
-        assert wait_body["processes"][0]["status"] == "exited"  # type: ignore[index]
-        assert wait_body["processes"][0]["exit_code"] == 0  # type: ignore[index]
-        assert "bg-finished" in str(wait_body["processes"][0]["output_preview"])  # type: ignore[index]
+        children = _child_rows(wait_body)
+        processes = _process_rows(wait_body)
+        assert len(children) == 1
+        assert children[0]["output"] == "subagent-finished"
+        assert len(processes) == 1
+        assert processes[0]["status"] == "exited"
+        assert processes[0]["exit_code"] == 0
+        assert "bg-finished" in str(processes[0]["output_preview"])
         core.close()
         discard_core(core)
 
@@ -223,9 +240,9 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
             ps_run = core.run("check alive", session_id="s-steer")
             assert ps_run.status == "completed", ps_run.error
             _, ps_body = _tool_result_body(core, "s-steer", "background_process")
-            row = next(r for r in ps_body["processes"] if r["process_id"] == proc_id)  # type: ignore[attr-defined]
+            row = next(r for r in _process_rows(ps_body) if r["process_id"] == proc_id)
             assert row["state"] == "running"
-            orphan_pid = int(row["pid"])
+            orphan_pid = _pid(row)
 
             # Clear ProcessHost._jobs before closing so core.close() does NOT reap the live child,
             # simulating a crash/unclean restart where VOIDCODE_SESSION_EXEC process survived on disk.
@@ -244,7 +261,7 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
             restart_run = restarted.run("inspect after restart", session_id="s-steer")
             assert restart_run.status == "completed", restart_run.error
             _, ps_after_body = _tool_result_body(restarted, "s-steer", "background_process")
-            after_row = next(r for r in ps_after_body["processes"] if r["process_id"] == proc_id)  # type: ignore[attr-defined]
+            after_row = next(r for r in _process_rows(ps_after_body) if r["process_id"] == proc_id)
             assert after_row["state"] == "orphan (post-restart)"
 
             read_res, read_body = _tool_result_body(restarted, "s-steer", "read")

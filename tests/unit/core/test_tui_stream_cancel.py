@@ -6,7 +6,7 @@ import asyncio
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,7 @@ from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft
-from voidcode.sdk.client import StreamCancellation
+from voidcode.sdk.client import SessionFrame, StreamCancellation
 from voidcode.transport.http import CoreTransportApp
 from voidcode.transport.rpc import RpcConnection
 from voidcode.tui.client import CoreRpcClient
@@ -100,11 +100,19 @@ def test_session_switch_survives_a_late_old_stream_attach(remote) -> None:
     release = threading.Event()
 
     class DelayedClient(CoreRpcClient):
-        async def events_stream(self, session_id: str, after_sequence: int = 0, *, follow: bool = True, cancel: StreamCancellation | None = None):
+        async def events_stream(
+            self,
+            session_id: str,
+            after_sequence: int = 0,
+            *,
+            follow: bool = True,
+            cancel: StreamCancellation | None = None,
+            tail_limit: int | None = None,
+        ) -> AsyncGenerator[SessionFrame]:
             if session_id == "s1":
                 requested.set()
                 await asyncio.to_thread(release.wait, 10)
-            async for frame in super().events_stream(session_id, after_sequence, follow=follow, cancel=cancel):
+            async for frame in super().events_stream(session_id, after_sequence, follow=follow, cancel=cancel, tail_limit=tail_limit):
                 yield frame
 
     client = DelayedClient(base)

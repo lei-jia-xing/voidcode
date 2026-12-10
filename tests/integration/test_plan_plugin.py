@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import at_path
+from tests.fixtures.tui_stubs import StubClient
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -173,7 +175,7 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         req0 = server.requests[0]
         assert req0["model"] == "gpt-4o"
         assert "notes_write" in _tool_names(req0)
-        assert req0["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert at_path(req0, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
         assert PLAN_MODE_INSTRUCTION not in _text(req0)
 
         # Enter /plan with focus: routes to [model.roles].plan & sets PLAN statusline view.
@@ -189,14 +191,14 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         assert status_view.data["label"] == "PLAN" and status_view.data["value"] == "openai/gpt-5.4"
 
         # Statusline renders "PLAN: openai/gpt-5.4" even on classic style without hardcoding plan plugin.
-        class _StubClient:
+        class _StubClient(StubClient):
             capabilities = ClientCapabilities(frozenset({ClientCapability.EMBEDDED}))
 
         row = render_statusline_row(
             StatuslineSnapshot(
                 chrome=resolve_chrome(),
                 upgrade=None,
-                client=_StubClient(),  # type: ignore[arg-type]
+                client=_StubClient(),
                 session_id=session_id,
                 show_session=False,
                 catalog_revision="rev-1",
@@ -219,7 +221,7 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         assert req1["model"] == "gpt-5.4"
         assert "notes_write" not in _tool_names(req1)
         assert "plan_draft" in _tool_names(req1)
-        assert req1["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert at_path(req1, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
         assert PLAN_MODE_INSTRUCTION in _text(req1)
         assert "Clean plan UX" in _text(req1)
 
@@ -247,7 +249,7 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         req_exec = server.requests[-1]
         assert req_exec["model"] == "gpt-4o"
         assert "notes_write" in _tool_names(req_exec)
-        assert req_exec["messages"][0] == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}  # type: ignore[index]
+        assert at_path(req_exec, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
         assert "[Approved Implementation Plan" in _text(req_exec)
         assert "Wire role model overlay" in _text(req_exec)
         assert "Ship it" in _text(req_exec)
@@ -355,7 +357,7 @@ def test_disabling_plan_revokes_only_its_overlay_and_runs_prepare_deactivate(tmp
         assert core.overlay_active(session_id, "other-owner") is True
         assert core.session_read_only(session_id) is True
         assert "plan" not in {command.name.split(".")[0] for command in core.command_catalog().commands}
-        state_row = core.store.plugin_state("session", session_id, "plan")
+        state_row = core.store.plugin_state("plan", "session", session_id)
         assert state_row is None or state_row[0] in (None, {})
         core.store.clear_session_overlay(session_id, "other-owner")
         assert core.session_read_only(session_id) is False

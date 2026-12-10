@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any, Literal
 
 import pytest
 
+from tests.fixtures.tui_stubs import StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from voidcode.sdk.client import (
     CancelReceipt,
-    ClientCapabilities,
     CommandCatalog,
     CommandResult,
     CoreClientError,
@@ -137,7 +137,7 @@ def _user_event(sequence: int, text: str) -> StreamEvent:
 def test_unsupported_view_raises_error() -> None:
     """A view kind outside the declared finite kinds fails visibly, never silently."""
     with pytest.raises(ValueError, match="bogus"):
-        PluginViewDescriptor(owner="o", name="n", title="t", view_type="bogus", data={})  # type: ignore[arg-type]
+        PluginViewDescriptor(owner="o", name="n", title="t", view_type="bogus", data={})  # ty: ignore[invalid-argument-type]
 
 
 def test_fields_view_folds_long_cjk_value_without_clipping() -> None:
@@ -517,7 +517,7 @@ def test_form_preserves_typed_text_verbatim() -> None:
     assert outcome == OverlayActionSelected(action="submit_form", arguments={"summary": "  keep my spacing  \n"})
 
 
-class _StubClient:
+class _StubClient(StubClient):
     """A collaborator that behaves like the server surface the app consumes.
 
     Connections are phased: the first exposes only the pre-restart prefix,
@@ -527,9 +527,8 @@ class _StubClient:
     they never reach the commit sink — the loss is consumer-visible.
     """
 
-    capabilities = ClientCapabilities()
-
     def __init__(self) -> None:
+        super().__init__()
         self.health_calls = 0
         self.prefix_events: list[StreamEvent] = []
         self.full_events: list[StreamEvent] = []
@@ -572,7 +571,9 @@ class _StubClient:
         *,
         follow: bool = True,
         cancel: StreamCancellation | None = None,
-    ) -> AsyncIterator[SessionFrame]:
+        tail_limit: int | None = None,
+    ) -> AsyncGenerator[SessionFrame]:
+        del follow, cancel, tail_limit
         self._connections += 1
         if self._connections == 1:
             # Pre-restart connection: only the settled prefix exists yet.
@@ -1421,7 +1422,9 @@ def test_head_transcript_arrives_canonical_and_terminal_error_stops_the_worker()
             *,
             follow: bool = True,
             cancel: StreamCancellation | None = None,
-        ) -> AsyncIterator[SessionFrame]:
+            tail_limit: int | None = None,
+        ) -> AsyncGenerator[SessionFrame]:
+            del follow, cancel, tail_limit
             self._connections += 1
             yield head
             yield ErrorFrame(session_id=session_id, error="projection failed: sequence=3 type=core.tool_completed error=ValidationError")

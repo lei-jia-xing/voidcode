@@ -12,7 +12,8 @@ from pathlib import Path
 import uvicorn
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL
+from tests.fixtures.narrowing import as_mapping
+from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL
 from tests.unit.core.test_nested_tools import _call, _configure, _turn
 from voidcode.sdk.client import EventFrame, HeadFrame, RunResult, RunSpec, StreamEvent
 from voidcode.transport.http import create_core_app
@@ -87,7 +88,7 @@ def test_live_tool_progress_uses_existing_session_sse_stream(tmp_path: Path) -> 
             assert event.session_id == "progress-session"
             assert event.source == f"plugin.{PLUGIN_ID}"
             assert event.payload["owner"] == PLUGIN_ID
-            assert dict(event.payload["progress"]) == {"stream": "stdout", "text": "ready"}  # type: ignore[arg-type]
+            assert dict(as_mapping(event.payload["progress"], what="progress")) == {"stream": "stdout", "text": "ready"}
             assert event.payload["invocation_id"]
             assert event.run_id == event.payload["run_id"]
             (workspace / "release").touch()

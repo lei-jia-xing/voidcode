@@ -13,10 +13,12 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import jsonschema
 import pytest
 
+from tests.fixtures.narrowing import as_mapping
 from voidcode.capabilities.exec.background_process import (
     MAX_PROCESS_ROWS,
     MAX_SEND_BYTES,
@@ -33,9 +35,29 @@ from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.plugins.exec import create_plugin
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.services import ProcessAlreadyRunningError, ProcessHandle, ProcessOutput
-from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, ToolCall, ToolEffect, ToolFailure, ToolSuccess, UnconfirmedStop
+from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.resources import ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ChildSessionSnapshot,
+    EvictedJob,
+    HistoryPageView,
+    ProcessAlreadyRunningError,
+    ProcessHandle,
+    ProcessOutput,
+    ProcessStream,
+)
+from voidcode.sdk.tools import (
+    TOOL_OUTPUT_BYTES,
+    ConfirmedStop,
+    TextOutput,
+    ToolCall,
+    ToolDefinition,
+    ToolEffect,
+    ToolFailure,
+    ToolSuccess,
+    UnconfirmedStop,
+)
 
 _SHELL_WRAPPER = ["cmd.exe", "/c"] if os.name == "nt" else ["/bin/sh", "-c"]
 _LOG_PAGE_BYTES = 64 * 1024
@@ -103,11 +125,11 @@ class _FakeServices:
         self,
         argv: Sequence[str],
         *,
-        cwd: object = None,
-        env: object = None,
+        cwd: Path | str | None = None,
+        env: Mapping[str, str] | None = None,
         stdin: bool = False,
-        stdout_path: object = None,
-        stderr_path: object = None,
+        stdout_path: Path | str | None = None,
+        stderr_path: Path | str | None = None,
         process_id: str | None = None,
     ) -> ProcessHandle:
         self.calls.append(
@@ -149,7 +171,7 @@ class _FakeServices:
         self,
         process_id: str,
         *,
-        stream: str = "stdout",
+        stream: ProcessStream = "stdout",
         offset: int = 0,
         limit: int = 65536,
     ) -> ProcessOutput:
@@ -181,6 +203,51 @@ class _FakeServices:
     def list_processes(self) -> tuple[ProcessHandle, ...]:
         self.calls.append(("list_processes", {}))
         return tuple(self.handles)
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface a ``proc://`` reader may use, over the scripted fake."""
+
+    owner = "exec"
+
+    def __init__(self, inner: _FakeServices) -> None:
+        self._inner = inner
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        return self._inner.get_state(scope)
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        _ = offset, limit
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return tuple(
+            ResourceProcessStatus(process_id=handle.process_id, running=handle.running, exit_code=handle.exit_code)
+            for handle in self._inner.list_processes()
+        )
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        return self._inner.read_process_output(process_id, stream=stream, offset=offset, limit=limit)
 
 
 def _handle(process_id: str, *, pid: int, running: bool = True, exit_code: int | None = None) -> ProcessHandle:
@@ -225,6 +292,14 @@ def _state(*records: Mapping[str, object]) -> dict[str, object]:
     return {"schema_version": 1, "processes": {str(record["process_id"]): dict(record) for record in records}}
 
 
+def _processes(services: _FakeServices) -> Mapping[str, object]:
+    return as_mapping(services.state["processes"], what="processes")
+
+
+def _record(services: _FakeServices, process_id: str) -> Mapping[str, object]:
+    return as_mapping(_processes(services)[process_id], what=process_id)
+
+
 def _tool():
     return next(tool for tool in create_plugin({}).tools if tool.definition.name == "background_process")
 
@@ -236,12 +311,16 @@ class _AbortSignal:
         self.cancelled = cancelled
         self.reason: str | None = "cancelled by test" if cancelled else None
 
+    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+        self.cancelled = value
+        self.reason = reason if value else None
+
     def cancel(self) -> None:
         self.cancelled = True
         self.reason = "cancelled by test"
 
 
-def _context(workspace: Path, abort_signal: object | None = None) -> ToolContext:
+def _context(workspace: Path, abort_signal: ProviderAbortSignal | None = None) -> ToolContext:
     return ToolContext(
         workspace=workspace,
         session_id="session-test",
@@ -249,11 +328,11 @@ def _context(workspace: Path, abort_signal: object | None = None) -> ToolContext
         invocation_id="invocation-test",
         revision_id="rev-test",
         actor="model",
-        abort_signal=abort_signal,  # type: ignore[arg-type]
+        abort_signal=abort_signal,
     )
 
 
-def _invoke(arguments: Mapping[str, object], tmp_path: Path, services: _FakeServices, *, abort_signal: object | None = None):
+def _invoke(arguments: Mapping[str, object], tmp_path: Path, services: _FakeServices, *, abort_signal: ProviderAbortSignal | None = None):
     return _tool().invoke(
         ToolCall("background_process", arguments),
         context=_context(tmp_path, abort_signal),
@@ -363,7 +442,7 @@ def test_start_launches_the_workspace_shell_and_persists_the_identity(tmp_path: 
     replace_call = services.call("replace_state")
     assert replace_call["scope"] == "workspace"
     assert replace_call["expected_version"] == 0
-    record = services.state["processes"][handle.process_id]
+    record = _record(services, handle.process_id)
     assert record == {
         **_persisted(handle, description="dev server", command="python -m http.server"),
         "origin_session_id": "session-test",
@@ -382,11 +461,12 @@ def test_a_later_start_keeps_the_identities_already_persisted(tmp_path: Path) ->
     result = _invoke({"op": "start", "command": "serve"}, tmp_path, services)
 
     assert isinstance(result, ToolSuccess)
-    records = services.state["processes"]
+    records = _processes(services)
     assert set(records) == {"proc-first", services.spawn_handle.process_id}
-    assert records["proc-first"]["description"] == "first"
-    assert "origin_session_id" not in records["proc-first"]
-    assert records[services.spawn_handle.process_id]["origin_session_id"] == "session-test"
+    first_record = as_mapping(records["proc-first"], what="proc-first")
+    assert first_record["description"] == "first"
+    assert "origin_session_id" not in first_record
+    assert as_mapping(records[services.spawn_handle.process_id], what="spawned")["origin_session_id"] == "session-test"
     assert services.call("replace_state")["expected_version"] == 4
 
 
@@ -419,7 +499,7 @@ def test_start_reports_a_ready_timeout_without_failing(tmp_path: Path) -> None:
     assert body.state == "running"
     assert "Readiness pattern 'listening' was not observed within 1s; process is still running." in result.output.text
     # A timeout is not a failure: the identity is still the caller's handle on the process.
-    assert services.spawn_handle.process_id in services.state["processes"]
+    assert services.spawn_handle.process_id in _processes(services)
 
 
 def test_start_reports_a_process_that_exited_before_readiness(tmp_path: Path) -> None:
@@ -434,7 +514,7 @@ def test_start_reports_a_process_that_exited_before_readiness(tmp_path: Path) ->
     assert body.running is False
     assert body.exit_code == 3
     assert "Process exited with code 3 before readiness pattern 'listening' appeared." in result.output.text
-    record = services.state["processes"][services.spawn_handle.process_id]
+    record = _record(services, services.spawn_handle.process_id)
     assert record["state"] == "exited"
     assert record["exit_code"] == 3
     # The identity was written before the wait, and the confirmed exit written after it.
@@ -463,8 +543,9 @@ def test_wait_returns_the_final_exit_code(tmp_path: Path, monkeypatch) -> None:
     assert body.status == "completed"
     assert body.exit_code == 7
     assert result.output.text == f"Background process {handle.process_id} exited with code 7."
-    assert services.state["processes"][handle.process_id]["state"] == "exited"
-    assert services.state["processes"][handle.process_id]["exit_code"] == 7
+    record = _record(services, handle.process_id)
+    assert record["state"] == "exited"
+    assert record["exit_code"] == 7
     assert "cancel_process" not in services.names()
 
 
@@ -599,8 +680,26 @@ def test_start_cancelled_right_after_spawn_stops_the_process(tmp_path: Path) -> 
     signal = _AbortSignal()
 
     class CancelOnSpawn(_FakeServices):
-        def spawn_process(self, *args: object, **kwargs: object) -> ProcessHandle:
-            handle = super().spawn_process(*args, **kwargs)  # type: ignore[arg-type]
+        def spawn_process(
+            self,
+            argv: Sequence[str],
+            *,
+            cwd: Path | str | None = None,
+            env: Mapping[str, str] | None = None,
+            stdin: bool = False,
+            stdout_path: Path | str | None = None,
+            stderr_path: Path | str | None = None,
+            process_id: str | None = None,
+        ) -> ProcessHandle:
+            handle = super().spawn_process(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=stdin,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                process_id=process_id,
+            )
             signal.cancel()
             return handle
 
@@ -645,8 +744,9 @@ def test_start_cancelled_after_persisting_the_identity_marks_it_exited(tmp_path:
     assert result.execution is not None and result.execution.side_effect_state == "settled"
     assert services.names().count("cancel_process") == 1
     process_id = services.spawn_handle.process_id
-    assert services.state["processes"][process_id]["state"] == "exited"
-    assert services.state["processes"][process_id]["exit_code"] == -15
+    record = _record(services, process_id)
+    assert record["state"] == "exited"
+    assert record["exit_code"] == -15
     assert [call["expected_version"] for call in services.spawns_of("replace_state")] == [0, 1]
     assert isinstance(result.body, BackgroundProcessStartBody)
     assert result.body.state == "exited"
@@ -657,7 +757,9 @@ def test_start_cancelled_during_the_readiness_wait_cleans_up_instead_of_succeedi
     signal = _AbortSignal()
 
     class CancelOnPoll(_FakeServices):
-        def read_process_output(self, process_id: str, *, stream: str = "stdout", offset: int = 0, limit: int = _HOST_PAGE_LIMIT) -> ProcessOutput:
+        def read_process_output(
+            self, process_id: str, *, stream: ProcessStream = "stdout", offset: int = 0, limit: int = _HOST_PAGE_LIMIT
+        ) -> ProcessOutput:
             page = super().read_process_output(process_id, stream=stream, offset=offset, limit=limit)
             signal.cancel()
             return page
@@ -676,7 +778,7 @@ def test_start_cancelled_during_the_readiness_wait_cleans_up_instead_of_succeedi
     assert "the process and its group were stopped" in result.error
     assert services.names().count("cancel_process") == 1
     process_id = services.spawn_handle.process_id
-    assert services.state["processes"][process_id]["state"] == "exited"
+    assert _record(services, process_id)["state"] == "exited"
 
 
 def test_start_cancelled_with_an_unconfirmed_stop_reports_that_honestly(tmp_path: Path) -> None:
@@ -705,7 +807,7 @@ def test_start_cancelled_with_an_unconfirmed_stop_reports_that_honestly(tmp_path
     assert result.execution.side_effect_state == "unknown"
     process_id = services.spawn_handle.process_id
     # An unconfirmed stop must not fabricate an exited record.
-    assert services.state["processes"][process_id]["state"] == "running"
+    assert _record(services, process_id)["state"] == "running"
 
 
 def test_start_cancelled_with_an_already_exited_leader_is_still_unconfirmed(tmp_path: Path) -> None:
@@ -736,8 +838,9 @@ def test_start_cancelled_with_an_already_exited_leader_is_still_unconfirmed(tmp_
     assert result.execution.cancellation_signalled is True
     process_id = services.spawn_handle.process_id
     # A dead leader does not prove the recorded group is gone; keep the identity running.
-    assert services.state["processes"][process_id]["state"] == "running"
-    assert "exit_code" not in services.state["processes"][process_id]
+    record = _record(services, process_id)
+    assert record["state"] == "running"
+    assert "exit_code" not in record
     assert [call["expected_version"] for call in services.spawns_of("replace_state")] == [0]
     assert isinstance(result.body, BackgroundProcessStartBody)
     assert result.body.state == "exited"
@@ -933,7 +1036,9 @@ def test_logs_pages_lines_by_offset_and_reports_the_next_offset(tmp_path: Path) 
     assert "Next offset:" not in second.output.text
     # The tool reads the host's bounded byte windows, never a whole log in one call.
     reads = services.spawns_of("read_process_output")
-    assert reads and all(read["limit"] == _LOG_PAGE_BYTES and read["offset"] % _LOG_PAGE_BYTES == 0 for read in reads)
+    assert reads and all(
+        read["limit"] == _LOG_PAGE_BYTES and isinstance(read["offset"], int) and read["offset"] % _LOG_PAGE_BYTES == 0 for read in reads
+    )
 
 
 def test_logs_reads_both_streams_and_keeps_their_offsets_apart(tmp_path: Path) -> None:
@@ -1193,7 +1298,7 @@ def test_stop_cancels_the_process_group_and_records_the_exit(tmp_path: Path) -> 
     assert body.running is False
     assert body.exit_code == -15
     assert result.output.text == "Stopped background process proc-stop."
-    record = services.state["processes"]["proc-stop"]
+    record = _record(services, "proc-stop")
     assert record["state"] == "exited"
     assert record["exit_code"] == -15
     assert record["description"] == "dev server"
@@ -1400,7 +1505,7 @@ def test_proc_output_default_page_is_not_projection_clipped(tmp_path: Path) -> N
     )
     caller = ResourceReadCaller(session_id="session-test", workspace=tmp_path, revision_id="rev-test", run_id="run-test")
 
-    page = read_process_resource(ResourceReadRequest(uri="proc://proc-page"), caller, services)  # type: ignore[arg-type]
+    page = read_process_resource(ResourceReadRequest(uri="proc://proc-page"), caller, _ReaderServices(services))
 
     assert page is not None
     reads = services.spawns_of("read_process_output")
@@ -1408,4 +1513,5 @@ def test_proc_output_default_page_is_not_projection_clipped(tmp_path: Path) -> N
     assert page.body["byte_count"] == MAX_RESOURCE_PAGE_BYTES
     raw_content = page.body["raw_content"]
     assert isinstance(raw_content, str) and len(raw_content) == MAX_RESOURCE_PAGE_BYTES
+    assert isinstance(page.output, TextOutput)
     assert len(page.output.text.encode("utf-8")) <= TOOL_OUTPUT_BYTES

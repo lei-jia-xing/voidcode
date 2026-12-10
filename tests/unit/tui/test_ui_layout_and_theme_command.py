@@ -218,8 +218,8 @@ def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
             return CommandCatalog(
                 revision_id=self.revision_id,
                 commands=(
-                    CommandDescriptor(name="status", owner="core", description="Status", effects=frozenset({ToolEffect.READ})),
-                    CommandDescriptor(name="goal.set", owner="goal", description="Set goal", effects=frozenset({ToolEffect.SESSION})),
+                    CommandDescriptor(name="status", owner="core", description="Status", effects=tuple({ToolEffect.READ})),
+                    CommandDescriptor(name="goal.set", owner="goal", description="Set goal", effects=tuple({ToolEffect.SESSION})),
                 ),
             )
 

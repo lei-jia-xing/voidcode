@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.lsp.lsp_manager import LspRequestResult
 from voidcode.plugins.lsp.lsp_tool import LspTool
 from voidcode.sdk.invocation import ToolContext
@@ -12,9 +13,10 @@ from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import ToolCall, ToolFailure
 
 
-class Services:
-    def spill_artifact(self, content, *, media_type):
-        return ArtifactReference(sha256=sha256(content.encode()).hexdigest(), bytes=len(content.encode()), media_type=media_type)
+class Services(FakeServices):
+    def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
+        raw = data.encode("utf-8") if isinstance(data, str) else data
+        return ArtifactReference(sha256=sha256(raw).hexdigest(), bytes=len(raw), media_type=media_type)
 
 
 class Manager:

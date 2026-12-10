@@ -26,6 +26,7 @@ def test_integral_counts_and_known_zero_are_preserved(value):
 
 def test_google_missing_cache_count_does_not_invent_uncached_usage():
     usage = GoogleWireCodec.usage(SimpleNamespace(usage_metadata=SimpleNamespace(prompt_token_count=20, candidates_token_count=3)))
+    assert usage is not None
     assert usage.input_tokens == 20
     assert usage.cache_read_tokens is None
     assert usage.uncached_input_tokens is None

@@ -10,7 +10,8 @@ from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.tools import PydanticTool, TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
+from voidcode.sdk.services import PluginServices
+from voidcode.sdk.tools import PydanticTool, TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolResult, ToolSuccess
 
 
 class _CountArgs(Arguments):
@@ -32,7 +33,7 @@ class _CountTool(PydanticTool[_CountArgs]):
     args_model = _CountArgs
     definition = ToolDefinition(name="count", description="Count.", input_schema=_CountArgs.model_json_schema())
 
-    def invoke_args(self, args: _CountArgs, *, context: ToolContext, services: FakeServices) -> ToolSuccess:
+    def invoke_args(self, args: _CountArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         return ToolSuccess(tool_name=self.definition.name, output=TextOutput(str(args.count)))
 
 
@@ -40,7 +41,7 @@ class _CountCommand(PydanticCommand[_CountArgs]):
     args_model = _CountArgs
     definition = CommandDefinition(name="count", description="Count.")
 
-    def invoke_args(self, args: _CountArgs, invocation: CommandInvocation, services: FakeServices) -> CommandResult:
+    def invoke_args(self, args: _CountArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         return CommandResult(status="ok", output=str(args.count))
 
 
@@ -62,7 +63,7 @@ class _UnionTool(PydanticTool[_EvenArgs | _OddArgs]):
     args_adapter = _UNION_ADAPTER
     definition = ToolDefinition(name="union", description="Union.", input_schema={"type": "object", **_UNION_ADAPTER.json_schema()})
 
-    def invoke_args(self, args: _EvenArgs | _OddArgs, *, context: ToolContext, services: FakeServices) -> ToolSuccess:
+    def invoke_args(self, args: _EvenArgs | _OddArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         return ToolSuccess(tool_name=self.definition.name, output=TextOutput(f"{args.kind}:{args.value}"))
 
 
@@ -70,7 +71,9 @@ def test_tool_model_drives_schema_parsing_and_typed_rejection() -> None:
     tool = _CountTool()
     success = tool.invoke(ToolCall("count", {"count": 2}), context=_context(), services=FakeServices())
     assert isinstance(success, ToolSuccess)
-    assert success.output.text == "2"
+    output = success.output
+    assert isinstance(output, TextOutput)
+    assert output.text == "2"
     assert json_wire_object(tool.definition.input_schema) == _CountArgs.model_json_schema()
 
     failure = tool.invoke(ToolCall("count", {"count": True}), context=_context(), services=FakeServices())
@@ -99,7 +102,9 @@ def test_tool_type_adapter_supports_discriminated_unions() -> None:
     tool = _UnionTool()
     success = tool.invoke(ToolCall("union", {"kind": "even", "value": 2}), context=_context(), services=FakeServices())
     assert isinstance(success, ToolSuccess)
-    assert success.output.text == "even:2"
+    output = success.output
+    assert isinstance(output, TextOutput)
+    assert output.text == "even:2"
     assert json_wire_object(tool.definition.input_schema) == tool.argument_schema()
 
     failure = tool.invoke(ToolCall("union", {"kind": "other", "value": 2}), context=_context(), services=FakeServices())

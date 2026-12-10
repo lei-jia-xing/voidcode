@@ -44,7 +44,7 @@ def test_public_transcript_survives_restart_without_clipping_messages(tmp_path):
     prompt = "完整用户正文" * 2_000
     answer = "完整答复" * 20_000 + "\n```python\nprint('complete')\n```"
     with loopback_server([_turn(_call("lookup-1", "arbitrary_lookup")), _turn(output=answer)]) as server:
-        plugins = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+        plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
         plugins["providers"] = {"enabled": True}
         plugins["probe"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(
@@ -81,7 +81,7 @@ def test_transcript_preserves_run_failure_and_interruption_details(tmp_path):
     source = tmp_path / "probe"
     source.mkdir()
     (source / "__init__.py").write_text(PLUGIN)
-    plugins = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+    plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
     plugins["providers"] = {"enabled": True}
     plugins["probe"] = {"path": str(source)}
 

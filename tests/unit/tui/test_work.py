@@ -53,7 +53,11 @@ def test_start_returns_none_after_shutdown() -> None:
 def test_wait_idle_timeout_does_not_lie_about_pending_work() -> None:
     work = WorkGroup(max_workers=1)
     release = threading.Event()
-    work.submit("Blocked", lambda: release.wait(5))
+
+    def blocked() -> None:
+        release.wait(5)
+
+    work.submit("Blocked", blocked)
     assert work.wait_idle(0.05) is False
     release.set()
     assert work.wait_idle(5.0) is True

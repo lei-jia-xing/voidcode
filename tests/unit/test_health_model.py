@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_sequence
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.sdk.client import HealthStatus
@@ -43,7 +44,8 @@ def test_supported_level_selection_and_hiding(
 ) -> None:
     section = model_payload(raw=raw, configured_effort=effort)
     assert section["reasoning_effort"] == expected_effort
-    assert tuple(section["reasoning_levels"]) == expected_levels
+    levels = as_sequence(section["reasoning_levels"], what="reasoning_levels")
+    assert tuple(levels) == expected_levels
     assert "budget" not in json.dumps(section)
     assert section["provider"] == (raw.split("/")[0] if raw is not None and "/" in raw else None)
 

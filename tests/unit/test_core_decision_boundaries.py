@@ -1,4 +1,4 @@
-"""Tests for P1 Core decision extraction, typed boundary decoders, and exception convergence."""
+"""Tests for Core decision extraction, typed boundary decoders, and exception convergence."""
 
 from __future__ import annotations
 

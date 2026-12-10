@@ -151,7 +151,9 @@ def test_todo_tool_call_writes_plan_context_and_survives_restart(tmp_path: Path)
         after_restart = _invoke(reopened, session_id, "todo", {})
         assert after_restart.status == "ok"
         assert after_restart.output == status.output
-        assert after_restart.data["revision"] == 1
+        after_restart_data = after_restart.data
+        assert after_restart_data is not None
+        assert after_restart_data["revision"] == 1
 
 
 def test_todo_clear_cancels_only_todo_owner_queue(tmp_path: Path) -> None:

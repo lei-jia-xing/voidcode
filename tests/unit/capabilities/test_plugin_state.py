@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 
 
@@ -26,28 +28,37 @@ class _Note:
         return {"text": self.text, "revision": self.revision}
 
 
-class _StubServices:
+class _StubServices(FakeServices):
     def __init__(self, payload: Mapping[str, object] | None = None, version: int = 0) -> None:
+        super().__init__()
         self.payload = payload
         self.version = version
         self.saved: list[tuple[dict[str, object], int]] = []
 
-    def get_state(self, scope: str = "session"):
+    def get_state(self, scope: str = "session", owner: str | None = None) -> tuple[Mapping[str, object] | None, int]:
+        _ = owner
         assert scope == "session"
         return self.payload, self.version
 
-    def replace_state(self, state: Mapping[str, object], expected_version: int) -> int:
+    def replace_state(
+        self,
+        state: Mapping[str, object] | None,
+        expected_version: int,
+        scope: Literal["session", "workspace"] = "session",
+        owner: str | None = None,
+    ) -> int:
+        _ = scope, owner
         if expected_version != self.version:
             raise ValueError(f"state conflict: expected {expected_version}, have {self.version}")
         self.version += 1
-        self.payload = dict(state)
-        self.saved.append((dict(state), expected_version))
+        self.payload = dict(state) if state is not None else {}
+        self.saved.append((dict(state) if state is not None else {}, expected_version))
         return self.version
 
 
 def _store(services: _StubServices) -> PluginStateStore[_Note]:
     return PluginStateStore(
-        services,  # type: ignore[arg-type]
+        services,
         keys=frozenset({"text", "revision"}),
         parse=_Note.parse,
         serialize=_Note.serialize,

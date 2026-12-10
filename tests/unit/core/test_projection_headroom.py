@@ -14,6 +14,7 @@ import base64
 import json
 from pathlib import Path
 
+from tests.fixtures.narrowing import as_mapping
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.capabilities.providers.dispatch import build_registered_providers
 from voidcode.capabilities.providers.native.anthropic_native import AnthropicMessagesProvider
@@ -269,7 +270,12 @@ def test_allocate_tool_text_budget_unknown_matrix() -> None:
         == "unknown_limits"
     )
     for bad_rate in (None, 0, 0.0, -1.0, float("nan"), float("inf"), True, "0.25"):
-        allocation = allocate_tool_text_budget(**base, images_present=False, limits=limits, rate_tokens_per_char=bad_rate)
+        allocation = allocate_tool_text_budget(
+            **base,
+            images_present=False,
+            limits=limits,
+            rate_tokens_per_char=bad_rate,  # ty: ignore[invalid-argument-type]  # deliberate invalid rates: bool/str must fall back to fixed
+        )
         assert allocation.policy == "fixed" and allocation.reason == "unknown_usage", bad_rate
         assert allocation.per_tool_max_bytes is None
 
@@ -475,7 +481,7 @@ def test_catalog_and_adapter_limits_probes() -> None:
     assert OpenAIChatCompletionsProvider().model_limits("missing-model") is None
     routed = RoutedTurnProvider(
         name="gateway",
-        routing=WireRouting("anthropic", {}, "chat"),
+        routing=WireRouting("anthropic", {}, "anthropic-messages"),
         build=lambda route: (_ for _ in ()).throw(AssertionError("limits never build a wire")),
         model_map={"alias": "claude-sonnet-4-5"},
     )
@@ -542,7 +548,7 @@ def test_tight_window_dispatch_shrinks_tool_text_with_intact_identities(tmp_path
         assert document["result_uri"].startswith("artifact://") and document.get("projection_note") is not None
 
         completed = next(event for event in core.store.events(result.session_id) if event.event_type == "core.tool_completed")
-        stored = decode_tool_result(completed.payload["result"])
+        stored = decode_tool_result(as_mapping(completed.payload["result"], what="result"))
         assert stored.result_reference is not None
         ceiling, _, _ = project_tool_result(stored, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=core.artifact_page)
         assert len(sent.encode("utf-8")) < len(ceiling.encode("utf-8")) <= TOOL_OUTPUT_BYTES
@@ -571,7 +577,7 @@ def test_unknown_usage_keeps_ceiling_bytes_exactly(tmp_path: Path) -> None:
         tool_messages = [message for message in turns[1]["messages"] if message["role"] == "tool"]
         assert len(tool_messages) == 1
         completed = next(event for event in core.store.events(result.session_id) if event.event_type == "core.tool_completed")
-        stored = decode_tool_result(completed.payload["result"])
+        stored = decode_tool_result(as_mapping(completed.payload["result"], what="result"))
         ceiling, _, _ = project_tool_result(stored, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=core.artifact_page)
         assert tool_messages[0]["content"] == ceiling
 
@@ -597,7 +603,7 @@ def test_unknown_limits_keeps_ceiling_bytes_exactly(tmp_path: Path) -> None:
         tool_messages = [message for message in turns[1]["messages"] if message["role"] == "tool"]
         assert len(tool_messages) == 1
         completed = next(event for event in core.store.events(result.session_id) if event.event_type == "core.tool_completed")
-        stored = decode_tool_result(completed.payload["result"])
+        stored = decode_tool_result(as_mapping(completed.payload["result"], what="result"))
         ceiling, _, _ = project_tool_result(stored, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=core.artifact_page)
         assert tool_messages[0]["content"] == ceiling
 
@@ -663,6 +669,6 @@ def test_budget_below_identity_minimum_keeps_ceiling_without_refusing_dispatch(t
         tool_messages = [message for message in turns[2]["messages"] if message["role"] == "tool"]
         assert len(tool_messages) == 1
         completed = next(event for event in core.store.events(session_id) if event.event_type == "core.tool_completed")
-        stored = decode_tool_result(completed.payload["result"])
+        stored = decode_tool_result(as_mapping(completed.payload["result"], what="result"))
         ceiling, _, _ = project_tool_result(stored, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=core.artifact_page)
         assert tool_messages[0]["content"] == ceiling

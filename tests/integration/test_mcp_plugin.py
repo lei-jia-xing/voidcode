@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from threading import Thread
 
@@ -17,6 +18,7 @@ from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import build_mcp_manager
+from voidcode.plugins.mcp.types import McpBlobResourceContents, McpTextResourceContents
 
 
 def _server_source(tmp_path: Path, *, expose_tool: bool = True) -> tuple[Path, Path]:
@@ -115,8 +117,12 @@ def test_stdio_resources_only_server_lists_and_reads_without_tools(tmp_path: Pat
         blob = manager.read_resource(
             server_name="demo", uri="test://blob", workspace=tmp_path, session_id=processes.session_id, process_services=processes
         )
-        assert text.contents[0].text == "resource text"
-        assert blob.contents[0].blob == b"\x00\xff"
+        text_content = text.contents[0]
+        assert isinstance(text_content, McpTextResourceContents)
+        assert text_content.text == "resource text"
+        blob_content = blob.contents[0]
+        assert isinstance(blob_content, McpBlobResourceContents)
+        assert blob_content.blob == b"\x00\xff"
     finally:
         manager.shutdown()
         processes.close()
@@ -136,7 +142,9 @@ def test_stdio_prompts_templates_and_list_change_refresh(tmp_path: Path) -> None
         item = manager.read_resource(
             server_name="demo", uri="test://item/42", workspace=tmp_path, session_id=processes.session_id, process_services=processes
         )
-        assert item.contents[0].text == "item:42"
+        item_content = item.contents[0]
+        assert isinstance(item_content, McpTextResourceContents)
+        assert item_content.text == "item:42"
 
         prompts = manager.list_prompts(server_name="demo", workspace=tmp_path, session_id=processes.session_id, process_services=processes)
         assert [prompt.name for prompt in prompts] == ["review"]
@@ -207,7 +215,11 @@ def test_stdio_resource_reads_are_session_scoped(tmp_path: Path) -> None:
         second_result = manager.read_resource(
             server_name="demo", uri="test://pid", workspace=tmp_path, session_id=second.session_id, process_services=second
         )
-        assert first_result.contents[0].text != second_result.contents[0].text
+        first_content = first_result.contents[0]
+        second_content = second_result.contents[0]
+        assert isinstance(first_content, McpTextResourceContents)
+        assert isinstance(second_content, McpTextResourceContents)
+        assert first_content.text != second_content.text
         assert (
             first.registry.list_background(owner=first.owner, session_id=first.session_id)[0].pid
             != second.registry.list_background(owner=second.owner, session_id=second.session_id)[0].pid
@@ -389,7 +401,14 @@ def test_mcp_order_lookup_completes_customer_task_through_core(tmp_path: Path) -
             result = core.run("Check order VC-204's status and tell me whether I need to do anything.", session_id=session_id)
             assert result.status == "completed"
             assert result.output == "Order VC-204 is packed and waiting for carrier pickup. No customer action is needed."
-            assert any(tool["function"]["name"] == "mcp__demo__lookup_order" for tool in server.requests[1]["tools"])
+            tools = server.requests[1]["tools"]
+            assert isinstance(tools, list)
+            assert any(
+                isinstance(tool, Mapping)
+                and isinstance(function := tool.get("function"), Mapping)
+                and function.get("name") == "mcp__demo__lookup_order"
+                for tool in tools
+            )
             assert "VC-204 is packed and waiting for carrier pickup; customer action: none." in json.dumps(server.requests[2]["messages"])
             inventory = core.invoke_command(session_id, "mcp", {}, expected_revision=core.revision_id)
             assert inventory.status == "ok"

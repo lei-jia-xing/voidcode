@@ -6,14 +6,14 @@ import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.activation import plan_state_copies, validate_state_payload
 from voidcode.core.cancellation import Cancellation
-from voidcode.core.storage.store import PluginStateRow
+from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
 from voidcode.plugins.subagents import create_plugin, subagents_plugin
 from voidcode.plugins.subagents import output as subagents_output
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
@@ -29,8 +29,9 @@ from voidcode.plugins.subagents.subagents_plugin import (
     _merge_batch_prompt,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
 from voidcode.sdk.services import (
+    ArtifactPage,
     BudgetExhaustion,
     ChildOutcome,
     ChildSendReceipt,
@@ -38,9 +39,51 @@ from voidcode.sdk.services import (
     ChildSpawnIncomplete,
     DescendantNode,
     EventView,
+    EvictedJob,
+    HistoryPageView,
+    ProcessOutput,
     TerminalRunCapture,
 )
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface an ``agent://`` reader may use."""
+
+    owner = "subagents"
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        _ = scope
+        return None, 0
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return ()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
 
 
 def _context(
@@ -75,6 +118,25 @@ def _batch(services: FakeServices, tmp_path: Path, arguments: Mapping[str, objec
 def _payload(result: ToolResult) -> dict[str, object]:
     assert result.body is not None
     return dict(result.body.as_payload())
+
+
+def _text(result: ToolResult | ResourcePage) -> str:
+    output = result.output
+    assert isinstance(output, TextOutput), output
+    return output.text
+
+
+def _objects(value: object) -> list[Mapping[str, object]]:
+    assert isinstance(value, list), value
+    return [item for item in value if isinstance(item, Mapping)]
+
+
+def _at(value: object, *keys: str) -> Mapping[str, object]:
+    for key in keys:
+        assert isinstance(value, Mapping), f"expected an object at {key!r}"
+        value = value[key]
+    assert isinstance(value, Mapping), value
+    return value
 
 
 def _loaded(payload: Mapping[str, object] | None) -> DelegationState:
@@ -246,9 +308,16 @@ def test_activation_plan_refuses_a_pre_result_schema_row() -> None:
         def plugin_state_rows(self, scope: str, scope_key: str) -> tuple[PluginStateRow, ...]:
             return (row,) if (scope, scope_key) == ("session", "session-1") else ()
 
-        def session(self, session_id: str) -> SimpleNamespace:
-            _ = session_id
-            return SimpleNamespace(last_event_sequence=10)
+        def session(self, session_id: str) -> SessionRecord:
+            return SessionRecord(
+                session_id=session_id,
+                workspace="/workspace",
+                status=SessionStatus.IDLE,
+                active_revision_id="rev-1",
+                run_id=None,
+                turn=0,
+                last_event_sequence=10,
+            )
 
     with pytest.raises(ValueError, match="declared state schema"):
         plan_state_copies(
@@ -292,9 +361,9 @@ def test_spawn_passes_arguments_through_and_records_roster_event(tmp_path: Path)
         "agent_uri": "agent://child-1",
         "history_uri": "transcript://child-1",
     }
-    assert "child-1" in res.output.text
-    assert "background" in res.output.text
-    assert "Current status/latest published output: agent://child-1" in res.output.text
+    assert "child-1" in _text(res)
+    assert "background" in _text(res)
+    assert "Current status/latest published output: agent://child-1" in _text(res)
 
     state = _stored(services)
     assert state.children == {"child-1": ChildRecord(label="explore", group_id=None)}
@@ -310,8 +379,8 @@ def test_synchronous_spawn_joins_and_returns_the_child_outcome(tmp_path: Path) -
     payload = _payload(res)
     assert payload["status"] == "completed"
     assert payload["output"] == "result of do the work"
-    assert "result of do the work" in res.output.text
-    assert "status=completed" in res.output.text
+    assert "result of do the work" in _text(res)
+    assert "status=completed" in _text(res)
     assert _stored(services).children == {"child-1": ChildRecord()}
 
 
@@ -370,7 +439,7 @@ def test_profile_spawn_materializes_the_prompt_and_applies_its_scope(tmp_path: P
         "agent_uri": "agent://child-1",
         "history_uri": "transcript://child-1",
     }
-    assert "profile=explore" in res.output.text
+    assert "profile=explore" in _text(res)
     assert _stored(services).children == {"child-1": ChildRecord(label="explore", subagent_type="explore")}
 
 
@@ -381,11 +450,11 @@ def test_profile_child_scope_is_reported_by_the_control_path(tmp_path: Path) -> 
     res = _task(services, tmp_path, {"operation": "output", "task_id": "child-1"})
 
     assert _payload(res)["subagent_type"] == "plan"
-    assert "profile=plan" in res.output.text
+    assert "profile=plan" in _text(res)
 
     cancelled = _task(services, tmp_path, {"operation": "cancel", "task_id": "child-1"})
     assert _payload(cancelled)["subagent_type"] == "plan"
-    assert "profile=plan" in cancelled.output.text
+    assert "profile=plan" in _text(cancelled)
 
 
 def test_unknown_subagent_type_fails_without_spawning(tmp_path: Path) -> None:
@@ -529,7 +598,7 @@ def test_spawn_cancelled_after_creation_records_the_mapping(tmp_path: Path, monk
     spawn = services.spawn_child
 
     def spawn_then_stop(*args: object, **kwargs: object) -> str:
-        child_id = spawn(*args, **kwargs)  # type: ignore[arg-type]
+        child_id = spawn(*args, **kwargs)  # ty: ignore[invalid-argument-type]
         abort.set_cancelled(True, reason="test stop")
         return child_id
 
@@ -612,8 +681,8 @@ def test_output_joins_with_the_requested_timeout_and_surfaces_running(tmp_path: 
         "agent_uri": "agent://child-1",
         "history_uri": "transcript://child-1",
     }
-    assert "status=running" in res.output.text
-    assert 'task(operation="output"' in res.output.text
+    assert "status=running" in _text(res)
+    assert 'task(operation="output"' in _text(res)
 
     zero = _task(services, tmp_path, {"operation": "output", "task_id": "child-1", "timeout": 0})
     assert services.join_calls[-1] == ("child-1", 0.0)
@@ -654,7 +723,7 @@ def test_output_reports_the_terminal_child_outcome(tmp_path: Path) -> None:
     assert payload["status"] == "failed"
     assert payload["error"] == "child blew up"
     assert payload["stop_cause"] == "error"
-    assert "child blew up" in res.output.text
+    assert "child blew up" in _text(res)
     assert "budget_exhaustion" not in payload
 
 
@@ -683,7 +752,7 @@ def test_output_preserves_typed_budget_exhaustion(tmp_path: Path) -> None:
     assert payload["status"] == "interrupted"
     assert payload["stop_cause"] == "limit_reached"
     assert payload["budget_exhaustion"] == outcome.as_payload()["budget_exhaustion"]
-    assert "budget_exhaustion: dimension=provider_turns" in result.output.text
+    assert "budget_exhaustion: dimension=provider_turns" in _text(result)
     assert services.acks == [], "recoverable budget stops are not completion notices"
 
 
@@ -714,9 +783,9 @@ def test_output_preserves_typed_capture_errors_without_relabeling(tmp_path: Path
     assert payload["history_error"] == history_cause
     assert "output_uri" not in payload
     assert isinstance(res.output, TextOutput)
-    assert output_cause in res.output.text
-    assert history_cause in res.output.text
-    assert "partial result…" in res.output.text
+    assert output_cause in _text(res)
+    assert history_cause in _text(res)
+    assert "partial result…" in _text(res)
 
 
 def test_foreground_spawn_validates_a_declared_result_schema(tmp_path: Path) -> None:
@@ -732,7 +801,7 @@ def test_foreground_spawn_validates_a_declared_result_schema(tmp_path: Path) -> 
     payload = _payload(result)
     assert payload["data"] == {"ok": True}
     assert "parse_error" not in payload
-    assert "structured: ok" in result.output.text
+    assert "structured: ok" in _text(result)
 
 
 def test_foreground_spawn_reports_a_structured_parse_error(tmp_path: Path) -> None:
@@ -749,7 +818,7 @@ def test_foreground_spawn_reports_a_structured_parse_error(tmp_path: Path) -> No
     assert "data" not in payload
     assert isinstance(payload["parse_error"], Mapping)
     assert payload["parse_error"]["kind"] == "schema_violation"
-    assert "structured: schema_violation" in result.output.text
+    assert "structured: schema_violation" in _text(result)
 
 
 def test_output_surfaces_the_unavailable_structured_cause_in_the_body(tmp_path: Path) -> None:
@@ -770,7 +839,7 @@ def test_output_surfaces_the_unavailable_structured_cause_in_the_body(tmp_path: 
     assert payload["structured_unavailable"] == cause
     assert "data" not in payload
     assert "parse_error" not in payload
-    assert f"structured: unavailable ({cause})" in result.output.text
+    assert f"structured: unavailable ({cause})" in _text(result)
 
 
 def test_structured_validation_refuses_full_output_above_the_byte_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -794,7 +863,7 @@ def test_structured_validation_refuses_full_output_above_the_byte_cap(tmp_path: 
     assert "above the 4-byte cap" in cause
     assert "data" not in payload
     assert "parse_error" not in payload
-    assert "structured: unavailable" in result.output.text
+    assert "structured: unavailable" in _text(result)
 
 
 def test_agent_reader_shows_only_the_publication_run_own_errors(tmp_path: Path) -> None:
@@ -820,25 +889,25 @@ def test_agent_reader_shows_only_the_publication_run_own_errors(tmp_path: Path) 
         ),
     )
 
-    class _AgentServices:
+    class _AgentServices(_ReaderServices):
         def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
             assert child_session_id == "child-1"
             return snapshot
 
-        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536):  # type: ignore[no-untyped-def]
+        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
             return services.read_artifact(sha256, offset=offset, limit=limit)
 
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),  # type: ignore[arg-type]
+        _AgentServices(),
     )
 
     assert page is not None
     assert isinstance(page.output, TextOutput)
-    assert "run-A" in page.output.text
-    assert "run-B" in page.output.text
-    assert history_cause in page.output.text
+    assert "run-A" in _text(page)
+    assert "run-B" in _text(page)
+    assert history_cause in _text(page)
     latest = page.body["latest_output"]
     assert isinstance(latest, Mapping)
     assert latest["run_id"] == "run-A"
@@ -880,26 +949,26 @@ def test_agent_reader_surfaces_exact_terminal_capture_without_conflating_output(
         ),
     )
 
-    class _AgentServices:
+    class _AgentServices(_ReaderServices):
         def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
             assert child_session_id == "child-1"
             return snapshot
 
-        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536):  # type: ignore[no-untyped-def]
+        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
             return services.read_artifact(sha256, offset=offset, limit=limit)
 
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),  # type: ignore[arg-type]
+        _AgentServices(),
     )
 
     assert page is not None
     assert isinstance(page.output, TextOutput)
-    assert "Latest terminal run: run_id=run-B status=completed capture=preview_only eligible=no terminal_sequence=12." in page.output.text
-    assert "Latest terminal output preview (untrusted):\npartial B" in page.output.text
-    assert f"Latest terminal output capture error: {cause}" in page.output.text
-    assert "belong to a different run, never to this eligible output" in page.output.text
+    assert "Latest terminal run: run_id=run-B status=completed capture=preview_only eligible=no terminal_sequence=12." in _text(page)
+    assert "Latest terminal output preview (untrusted):\npartial B" in _text(page)
+    assert f"Latest terminal output capture error: {cause}" in _text(page)
+    assert "belong to a different run, never to this eligible output" in _text(page)
     terminal = page.body["terminal_run"]
     assert isinstance(terminal, Mapping)
     assert terminal["run_id"] == "run-B" and terminal["eligible"] is False
@@ -926,7 +995,7 @@ def test_agent_reader_reports_a_non_completed_terminal_run_without_eligible_outp
         ),
     )
 
-    class _AgentServices:
+    class _AgentServices(_ReaderServices):
         def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
             assert child_session_id == "child-1"
             return snapshot
@@ -934,13 +1003,13 @@ def test_agent_reader_reports_a_non_completed_terminal_run_without_eligible_outp
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),  # type: ignore[arg-type]
+        _AgentServices(),
     )
 
     assert page is not None
     assert isinstance(page.output, TextOutput)
-    assert "Latest terminal run: run_id=run-B status=failed capture=not_completed eligible=no terminal_sequence=5." in page.output.text
-    assert "No nonempty completed output has been published for this descendant." in page.output.text
+    assert "Latest terminal run: run_id=run-B status=failed capture=not_completed eligible=no terminal_sequence=5." in _text(page)
+    assert "No nonempty completed output has been published for this descendant." in _text(page)
     assert page.body["latest_output"] is None
     terminal = page.body["terminal_run"]
     assert isinstance(terminal, Mapping)
@@ -971,14 +1040,14 @@ def test_send_maps_the_receipt_without_claiming_consumption(tmp_path: Path) -> N
     assert payload["agent_uri"] == "agent://child-1"
     assert payload["history_uri"] == "transcript://child-1"
     assert isinstance(res.output, TextOutput)
-    assert "started in the same session" in res.output.text
+    assert "started in the same session" in _text(res)
 
     services.send_result = ChildSendReceipt(child_session_id="child-1", delivery="queued", child_status="running")
     queued = _task(services, tmp_path, {"operation": "send", "task_id": "child-1", "prompt": "later"})
     assert _payload(queued)["delivery"] == "queued"
     assert isinstance(queued.output, TextOutput)
-    assert "queued behind the child's current work" in queued.output.text
-    assert "does not mean the child read or finished it" in queued.output.text
+    assert "queued behind the child's current work" in _text(queued)
+    assert "does not mean the child read or finished it" in _text(queued)
 
 
 def test_parked_send_receipt_requires_resume_and_never_promises_consumption(tmp_path: Path) -> None:
@@ -991,10 +1060,10 @@ def test_parked_send_receipt_requires_resume_and_never_promises_consumption(tmp_
     assert isinstance(result, ToolSuccess)
     assert _payload(result)["delivery"] == "parked"
     assert isinstance(result.output, TextOutput)
-    assert "durably accepted but not claimable now" in result.output.text
-    assert "explicit resume" in result.output.text
-    assert "does not mean the child read or finished it" in result.output.text
-    assert "next safe boundary" not in result.output.text
+    assert "durably accepted but not claimable now" in _text(result)
+    assert "explicit resume" in _text(result)
+    assert "does not mean the child read or finished it" in _text(result)
+    assert "next safe boundary" not in _text(result)
 
 
 def test_history_pages_through_the_cursor_without_loss(tmp_path: Path) -> None:
@@ -1038,7 +1107,7 @@ def test_history_pages_through_the_cursor_without_loss(tmp_path: Path) -> None:
         payload = _payload(res)
         cursors.append((after, offset))
         assert isinstance(res.output, TextOutput)
-        pages.append(res.output.text)
+        pages.append(_text(res))
         if not payload["truncated"]:
             break
         next_after = payload["next_after_sequence"]
@@ -1083,12 +1152,12 @@ def test_cancel_reports_acceptance(tmp_path: Path) -> None:
         "cancelled": True,
         "agent_uri": "agent://child-1",
     }
-    assert "cancellation accepted" in res.output.text
+    assert "cancellation accepted" in _text(res)
 
     services.cancel_result = False
     rejected = _task(services, tmp_path, {"operation": "cancel", "task_id": "child-1"})
     assert _payload(rejected)["cancelled"] is False
-    assert "not accepted" in rejected.output.text
+    assert "not accepted" in _text(rejected)
 
 
 @pytest.mark.parametrize(
@@ -1114,7 +1183,7 @@ def test_task_argument_conflicts_fail_without_spawning(tmp_path: Path, arguments
     res = _task(services, tmp_path, arguments)
     assert isinstance(res, ToolFailure)
     assert message in res.error
-    assert res.output.text == res.error
+    assert _text(res) == res.error
     assert services.spawn_calls == []
     assert services.staged_events == []
     assert services.get_state("session") == (None, 0)
@@ -1252,7 +1321,7 @@ def test_batch_spawns_the_whole_group_and_records_it(tmp_path: Path) -> None:
         "child-1": ChildRecord(label="a", group_id=group_id),
         "child-2": ChildRecord(label="", group_id=group_id),
     }
-    assert "Started 2 child task(s)" in res.output.text
+    assert "Started 2 child task(s)" in _text(res)
 
 
 def test_batch_partial_spawn_keeps_created_children(tmp_path: Path) -> None:
@@ -1274,8 +1343,8 @@ def test_batch_partial_spawn_keeps_created_children(tmp_path: Path) -> None:
         {"index": 3, "task_id": "child-3", "agent_uri": "agent://child-3"},
     ]
     assert payload["failed"] == [{"index": 2, "error": "delegation spawn budget exhausted for this chain"}]
-    assert "Started 3 of 4 child task(s)" in res.output.text
-    assert "[2] failed: delegation spawn budget exhausted for this chain" in res.output.text
+    assert "Started 3 of 4 child task(s)" in _text(res)
+    assert "[2] failed: delegation spawn budget exhausted for this chain" in _text(res)
 
     state = _stored(services)
     assert set(state.children) == {"child-1", "child-2", "child-3"}
@@ -1329,7 +1398,7 @@ def test_batch_parent_stop_preserves_created_group(tmp_path: Path, monkeypatch: 
     spawn = services.spawn_child
 
     def spawn_then_stop(*args: object, **kwargs: object) -> str:
-        child_id = spawn(*args, **kwargs)  # type: ignore[arg-type]
+        child_id = spawn(*args, **kwargs)  # ty: ignore[invalid-argument-type]
         abort.set_cancelled(True, reason="test stop")
         return child_id
 
@@ -1412,10 +1481,10 @@ def test_batch_group_read_separates_ready_results_and_pending_runs(tmp_path: Pat
             },
         ],
     }
-    rendered = f"{res.output.text}\n{json.dumps(payload)}"
+    rendered = f"{_text(res)}\n{json.dumps(payload)}"
     assert "secret prompt" not in rendered
     assert "result of secret prompt" not in rendered
-    assert "child-1 status=running" in res.output.text
+    assert "child-1 status=running" in _text(res)
 
 
 def test_batch_group_read_keeps_profile_on_pending_run(tmp_path: Path) -> None:
@@ -1503,7 +1572,7 @@ def test_batch_items_select_their_own_profiles(tmp_path: Path) -> None:
         "child-1": ChildRecord(group_id=group_id, subagent_type="research"),
         "child-2": ChildRecord(group_id=group_id),
     }
-    assert "profile=research" in res.output.text
+    assert "profile=research" in _text(res)
 
 
 def test_batch_combines_profile_and_caller_scope_and_preserves_spawn_failures(tmp_path: Path) -> None:
@@ -1541,8 +1610,8 @@ def test_batch_group_read_preserves_typed_budget_exhaustion(tmp_path: Path) -> N
     result = _batch(services, tmp_path, {"operation": "output", "parallel_group_id": group_id})
 
     payload = _payload(result)
-    children = payload["children"]
-    pending = payload["pending"]
+    children = _objects(payload["children"])
+    pending = _objects(payload["pending"])
     assert children[0]["status"] == "interrupted"
     assert children[0]["run_id"] == "run-budget"
     assert children[0]["budget_exhaustion"] == outcome.as_payload()["budget_exhaustion"]
@@ -1573,14 +1642,14 @@ def test_batch_group_read_preserves_typed_capture_errors(tmp_path: Path) -> None
     result = _batch(services, tmp_path, {"operation": "output", "parallel_group_id": group_id})
 
     payload = _payload(result)
-    children = payload["children"]
+    children = _objects(payload["children"])
     assert children[0]["status"] == "completed"
     assert children[0]["run_id"] == "run-capped"
     assert children[0]["output_preview"] == "partial result…"
     assert children[0]["output_error"] == output_cause
     assert "output_uri" not in children[0]
     assert isinstance(result.output, TextOutput)
-    assert output_cause in result.output.text
+    assert output_cause in _text(result)
 
 
 def test_batch_item_with_unknown_profile_rejects_the_whole_batch(tmp_path: Path) -> None:
@@ -1598,18 +1667,18 @@ def test_batch_item_with_unknown_profile_rejects_the_whole_batch(tmp_path: Path)
 
 def test_task_schemas_accept_workspace_dynamic_profile_ids() -> None:
     """Custom ids cannot be a static enum: workspace profiles resolve at ingress instead."""
-    task_properties = TaskTool.definition.input_schema["properties"]
-    assert "enum" not in task_properties["subagent_type"]
-    assert task_properties["subagent_type"]["minLength"] == 1
-    item_properties = TaskBatchTool.definition.input_schema["properties"]["tasks"]["items"]["properties"]
-    assert "enum" not in item_properties["subagent_type"]
-    assert item_properties["subagent_type"]["minLength"] == 1
+    task_subagent_type = _at(TaskTool.definition.input_schema, "properties", "subagent_type")
+    assert "enum" not in task_subagent_type
+    assert task_subagent_type["minLength"] == 1
+    item_subagent_type = _at(TaskBatchTool.definition.input_schema, "properties", "tasks", "items", "properties", "subagent_type")
+    assert "enum" not in item_subagent_type
+    assert item_subagent_type["minLength"] == 1
 
 
 def test_task_surfaces_max_steps_as_a_per_run_cap() -> None:
     """The surface never claims a child-session lifetime cap, and send does not inherit it."""
-    task_steps = str(TaskTool.definition.input_schema["properties"]["max_steps"]["description"]).lower()
-    item_steps = str(TaskBatchTool.definition.input_schema["properties"]["tasks"]["items"]["properties"]["max_steps"]["description"]).lower()
+    task_steps = str(_at(TaskTool.definition.input_schema, "properties", "max_steps")["description"]).lower()
+    item_steps = str(_at(TaskBatchTool.definition.input_schema, "properties", "tasks", "items", "properties", "max_steps")["description"]).lower()
     assert "initial run" in task_steps and "send" in task_steps
     assert "initial run" in item_steps
     task_description = subagents_plugin.TASK_DESCRIPTION.lower()
@@ -1663,7 +1732,7 @@ def test_batch_shared_context_merges_into_every_child_prompt(tmp_path: Path) -> 
         "child-2": ChildRecord(label="", group_id=group_id),
     }
     assert services.staged_events == [("task_batch_spawned", {"parallel_group_id": group_id, "task_ids": ["child-1", "child-2"]})]
-    assert "Started 2 child task(s)" in res.output.text
+    assert "Started 2 child task(s)" in _text(res)
 
 
 @pytest.mark.parametrize("extra", [{}, {"context": ""}, {"context": "   "}])

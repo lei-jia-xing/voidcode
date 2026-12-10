@@ -7,15 +7,18 @@ server so the asserted facts are wire facts, not internal calls.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import pytest
 
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
 from voidcode.sdk.provider import (
+    ProviderAbortSignal,
+    ProviderCacheRetention,
     ProviderExecutionError,
     ProviderMessage,
+    ProviderReasoningEffort,
     ProviderTurnRequest,
 )
 from voidcode.sdk.tools import ToolCall, ToolDefinition
@@ -48,16 +51,32 @@ def _tool() -> ToolDefinition:
     return ToolDefinition(name="read", description="Read a file", input_schema={"type": "object", "properties": {"path": {"type": "string"}}})
 
 
-def _request(*messages: ProviderMessage, **overrides: object) -> ProviderTurnRequest:
-    fields: dict[str, object] = {
-        "messages": messages,
-        "raw_model": "deepseek/deepseek-chat",
-        "provider_name": "deepseek",
-        "model_name": "deepseek-chat",
-        "reasoning_effort": None,
-    }
-    fields.update(overrides)
-    return ProviderTurnRequest(**fields)  # type: ignore[arg-type]
+def _request(
+    *messages: ProviderMessage,
+    available_tools: tuple[ToolDefinition, ...] = (),
+    raw_model: str | None = "deepseek/deepseek-chat",
+    provider_name: str | None = "deepseek",
+    model_name: str | None = "deepseek-chat",
+    reasoning_effort: ProviderReasoningEffort | None = None,
+    cache_retention: ProviderCacheRetention | None = None,
+    attempt: int = 0,
+    abort_signal: ProviderAbortSignal | None = None,
+    metadata: Mapping[str, object] | None = None,
+    max_output_tokens: int | None = None,
+) -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=messages,
+        available_tools=available_tools,
+        raw_model=raw_model,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        cache_retention=cache_retention,
+        attempt=attempt,
+        abort_signal=abort_signal,
+        metadata={} if metadata is None else metadata,
+        max_output_tokens=max_output_tokens,
+    )
 
 
 def test_unconfigured_provider_is_refused_without_a_request(loopback_server: OpenAILoopbackServer) -> None:

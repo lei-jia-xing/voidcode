@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, config_from_snapshot
 from voidcode.config import dumps_toml
@@ -225,7 +226,8 @@ def test_vendor_fields_reach_only_the_declaring_plugin(tmp_path: Path) -> None:
     assert stat.S_IMODE(location.stat().st_mode) == 0o600
     assert stat.S_IMODE(location.parent.stat().st_mode) == 0o700
     snapshot = load_private_snapshot(state, revision_id)
-    assert snapshot["providers"][PROVIDER_NAME] == {"api_key": API_KEY, "base_url": base_url, **VENDOR_FIELDS}
+    snapshot_providers = as_mapping(snapshot["providers"], what="snapshot providers")
+    assert snapshot_providers[PROVIDER_NAME] == {"api_key": API_KEY, "base_url": base_url, **VENDOR_FIELDS}
 
     # A configuration restored from that snapshot keeps every opaque field, not just the two
     # the core knows by name.
@@ -235,7 +237,8 @@ def test_vendor_fields_reach_only_the_declaring_plugin(tmp_path: Path) -> None:
     assert json_wire_object(restored.providers[PROVIDER_NAME].extra) == VENDOR_FIELDS
 
     # Public records carry only the generation's plugin composition, never a credential field.
-    assert PROVIDER_PLUGIN in _revision_payload(state, revision_id)["plugins"]
+    revision_plugins = as_sequence(_revision_payload(state, revision_id)["plugins"], what="revision plugins")
+    assert PROVIDER_PLUGIN in revision_plugins
     database = b"".join(path.read_bytes() for path in sorted(state.glob("voidcode.db*")))
     for marker in MARKERS:
         assert marker.encode("utf-8") not in database

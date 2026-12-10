@@ -13,9 +13,9 @@ from voidcode.plugins.cron.schedule_expr import ScheduleExpr, human_schedule, ne
 UTC = datetime.UTC
 
 
-def _local_epoch(*parts: int) -> int:
+def _local_epoch(year: int, month: int, day: int, hour: int, minute: int, second: int) -> int:
     """Epoch seconds for a wall-clock time in the machine's local timezone."""
-    return int(datetime.datetime(*parts).astimezone().timestamp())
+    return int(datetime.datetime(year, month, day, hour, minute, second).astimezone().timestamp())
 
 
 def _local_iso(epoch: int) -> str:
@@ -195,7 +195,7 @@ def test_next_fire_after_cron_gives_up_after_five_year_bound() -> None:
         (ScheduleExpr(kind="every", interval_seconds=0), "Invalid interval_seconds for 'every' schedule"),
         (ScheduleExpr(kind="at"), "Missing at_epoch for 'at' schedule"),
         (ScheduleExpr(kind="cron"), "Missing cron_fields for 'cron' schedule"),
-        (ScheduleExpr(kind="bogus"), "Unknown schedule kind: 'bogus'"),  # type: ignore[arg-type]
+        (ScheduleExpr(kind="bogus"), "Unknown schedule kind: 'bogus'"),  # ty: ignore[invalid-argument-type]
     ],
 )
 def test_next_fire_after_invalid_expr(expr: ScheduleExpr, message: str) -> None:

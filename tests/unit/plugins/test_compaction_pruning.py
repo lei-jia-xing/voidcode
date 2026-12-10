@@ -85,7 +85,7 @@ def _tool(
 
 def _records(events: tuple[EventView, ...]):
     return context_records(
-        tuple(StoredEvent(SESSION_ID, e.sequence, e.run_id, e.event_type, e.source, e.actor, e.revision_id, e.payload) for e in events)
+        tuple(StoredEvent(SESSION_ID, e.sequence, e.run_id, e.event_type, e.source, e.actor, e.revision_id, e.payload or {}) for e in events)
     )
 
 

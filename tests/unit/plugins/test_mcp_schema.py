@@ -6,7 +6,7 @@ import pytest
 
 from voidcode.plugins.mcp.mcp_manager import _validate_call_arguments_against_schema, _validate_input_schema
 
-_SCHEMA = {
+_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {"request": {"$ref": "#/$defs/request"}},
     "required": ["request"],

@@ -18,7 +18,7 @@ def test_park_identity_rejects_blank_ids(field: str, bad: object) -> None:
     kwargs: dict[str, object] = {"park_id": "p", "session_id": "s", "revision_id": "rev-1", "owner": "eval"}
     kwargs[field] = bad
     with pytest.raises(ValueError):
-        ParkIdentity(**kwargs)  # type: ignore[arg-type]
+        ParkIdentity(**kwargs)
 
 
 def test_park_identity_from_payload_rejects_unknown_missing_and_non_object() -> None:
@@ -28,7 +28,7 @@ def test_park_identity_from_payload_rejects_unknown_missing_and_non_object() -> 
     with pytest.raises(ValueError, match="missing"):
         ParkIdentity.from_payload({"park_id": "p"})
     with pytest.raises(ValueError, match="object"):
-        ParkIdentity.from_payload([])  # type: ignore[arg-type]
+        ParkIdentity.from_payload([])  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="non-empty"):
         ParkIdentity.from_payload({**good, "owner": ""})
 
@@ -43,9 +43,9 @@ def test_suspend_park_carries_owned_json() -> None:
     with pytest.raises(ValueError):
         SuspendPark("ask", {"bad": object()})
     with pytest.raises(ValueError, match="unknown park kind"):
-        SuspendPark("other", {})  # type: ignore[arg-type]
+        SuspendPark("other", {})  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="JSON object"):
-        SuspendPark("ask", [])  # type: ignore[arg-type]
+        SuspendPark("ask", [])  # ty: ignore[invalid-argument-type]
 
 
 def test_suspend_park_is_base_exception_not_exception() -> None:

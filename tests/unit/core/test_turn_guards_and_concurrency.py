@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import TracebackType
+from typing import Literal
+
+from jsonschema.protocols import Validator
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.s5_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_s5_plugin
+from tests.fixtures.narrowing import as_mapping, at_path
+from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.capabilities.providers.native._anthropic_wire import AnthropicWireCodec
@@ -16,18 +23,43 @@ from voidcode.capabilities.providers.native.anthropic_native import AnthropicMes
 from voidcode.capabilities.providers.native.openai_payload import build_payload as build_openai_payload
 from voidcode.capabilities.providers.native.openai_responses import build_responses_payload
 from voidcode.config import dumps_toml
-from voidcode.core.context_projection import ContextProjector, scrub_replayed_assistant_turn
+from voidcode.core.activation import Admission, ExecutionConfig
+from voidcode.core.cancellation import Cancellation
+from voidcode.core.context_projection import ContextProjector, ProjectionSnapshot, scrub_replayed_assistant_turn
 from voidcode.core.coverage import (
     MIN_FITTED_OUTPUT_TOKENS,
     OUTPUT_FIT_HEADWAY_TOKENS,
     fit_output_tokens_to_context_window,
 )
+from voidcode.core.engine._capability import _Snapshot
 from voidcode.core.engine._loop_guard import ToolCallLoopGuard
-from voidcode.core.engine.turn_execution import TurnDriver
+from voidcode.core.engine._turn_contracts import TurnExecutionSnapshot
+from voidcode.core.engine.commit_pipeline import CheckpointBinding, RootBudgetGrant
+from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
-from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent
+from voidcode.core.plugins import EffectiveTool, PluginRuntime
+from voidcode.core.storage.store import (
+    CheckpointKind,
+    ContinuationStatus,
+    EventDraft,
+    ObserverReceiptRecord,
+    SessionOverlayRecord,
+    SessionRecord,
+    SessionStatus,
+    SqliteStore,
+    StagedBudgetUpdate,
+    StagedCancellation,
+    StagedContinuationDraft,
+    StagedStateUpdate,
+    StagedWakeup,
+    StagedWakeupCancel,
+    StoredEvent,
+    WindowProjectionRecord,
+)
+from voidcode.sdk.client import BudgetExhaustion
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
+from voidcode.sdk.observed_effects import Change
 from voidcode.sdk.provider import (
     ModelContextLimits,
     ProviderMessage,
@@ -35,7 +67,8 @@ from voidcode.sdk.provider import (
     ProviderTurnRequest,
     ProviderTurnResult,
 )
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.services import ArtifactPage, ArtifactReference, PluginBudget, SessionUsageReport
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 
 def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, object]:
@@ -44,6 +77,382 @@ def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, objec
 
 def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": output, "tool_calls": list(calls)}, finish="tool_calls" if calls else "stop")
+
+
+def _parsed_call(call: dict[str, object]) -> ToolCall:
+    function = as_mapping(call["function"], what="function")
+    name = function["name"]
+    arguments = function["arguments"]
+    call_id = call["id"]
+    assert isinstance(name, str), "tool call name must be text"
+    assert isinstance(arguments, str), "tool call arguments must be JSON text"
+    assert isinstance(call_id, str), "tool call id must be text"
+    return ToolCall(name, as_mapping(json.loads(arguments), what="arguments"), call_id)
+
+
+class _NullWindowStore(SqliteStore):
+    """No-DB store stub: projection tests only consult ``window_projection``."""
+
+    def __init__(self) -> None:
+        pass  # Deliberately no connection: SqliteStore.__init__ is never called.
+
+    def window_projection(self, session_id: str) -> WindowProjectionRecord | None:
+        return None
+
+
+class _ProjectionHost:
+    """ContextProjectionHost stub for the allow_pending path, which never dispatches."""
+
+    def __init__(self, store: SqliteStore) -> None:
+        self._store = store
+
+    @property
+    def store(self) -> SqliteStore:
+        return self._store
+
+    def dispatch(self, description: str) -> AbstractContextManager[ProjectionSnapshot]:
+        raise AssertionError(f"allow_pending projection must not dispatch ({description!r})")
+
+    def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
+        return ArtifactPage(artifact=ArtifactReference(sha256=digest, bytes=0), offset=offset, data=b"", eof=True)
+
+
+class _TurnRuntime(PluginRuntime):
+    """PluginRuntime stub whose ``propose_turn`` serves a queued iterator of turns."""
+
+    def __init__(self, turns: Iterator[ProviderTurnResult]) -> None:
+        self.turns = turns
+
+    @property
+    def providers(self) -> tuple[str, ...]:
+        return ("endpoint",)
+
+    @property
+    def tool_definitions(self) -> Mapping[str, ToolDefinition]:
+        return {}
+
+    @property
+    def tool_validators(self) -> Mapping[str, Validator]:
+        return {}
+
+    def owner(self, tool_name: str) -> str:
+        raise KeyError(f"Tool {tool_name} not found in catalog")
+
+    def provider_supports_streaming(self, provider: str) -> bool:
+        return False
+
+    def provider_model_limits(self, provider: str, model_name: str) -> ModelContextLimits | None:
+        return ModelContextLimits(context_window=10_000, max_output_tokens=4_000)
+
+    def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
+        return next(self.turns)
+
+    def pre_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
+        return ()
+
+
+class _SnapshotDispatch:
+    """Dispatch context yielding the synthetic snapshot unchanged."""
+
+    def __init__(self, snapshot_: _Snapshot) -> None:
+        self._snapshot = snapshot_
+
+    def __enter__(self) -> _Snapshot:
+        return self._snapshot
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None) -> bool:
+        return False
+
+
+class _TurnHost:
+    """TurnExecutionHost stub for driver paths that never touch a real store or activation."""
+
+    def __init__(self, snapshot_: _Snapshot) -> None:
+        self._snapshot_value = snapshot_
+        self._default_abort = Cancellation()
+        self.project_text = "go"
+        self.steering_seen: list[list[str]] | None = None
+        self.catalog_enabled = False
+        self.invoke_impl: Callable[[_Execution, ToolCall, EffectiveTool], CoreResult | None] | None = None
+
+    @property
+    def revision_id(self) -> str:
+        return self._snapshot_value.revision_id
+
+    @property
+    def default_abort(self) -> Cancellation:
+        return self._default_abort
+
+    def active_abort(self, session_id: str) -> Cancellation | None:
+        _ = session_id
+        return None
+
+    @property
+    def snapshot(self) -> _Snapshot:
+        return self._snapshot_value
+
+    @property
+    def store(self) -> SqliteStore:
+        raise AssertionError("synthetic host has no store; a pending activation must not consult it")
+
+    def dispatch(self, description: str) -> AbstractContextManager[_Snapshot]:
+        _ = description
+        return _SnapshotDispatch(self._snapshot_value)
+
+    def validate_model_target(self, model: str, *, snapshot: TurnExecutionSnapshot | None = None) -> tuple[str, str]:
+        _ = snapshot
+        provider_name, _, model_name = model.partition("/")
+        return provider_name, model_name
+
+    def session_overlay_records(self, session_id: str) -> tuple[SessionOverlayRecord, ...]:
+        _ = session_id
+        return ()
+
+    def session_read_only(self, session_id: str) -> bool:
+        _ = session_id
+        return False
+
+    def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None:
+        _ = execution, snapshot
+        if not self.catalog_enabled:
+            raise AssertionError("catalog_tool must not be called before the loop-guard phase")
+        return EffectiveTool(
+            definition=ToolDefinition(name=name, description="bad", effects=frozenset({ToolEffect.WRITE})),
+            tool=None,
+            owner="o",
+            target_id="t",
+            digest="d",
+        )
+
+    def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None:
+        _ = execution, snapshot, name
+        raise AssertionError("effective_tool must not be called by the synthetic host")
+
+    def visible_tools(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        *,
+        refresh: bool = False,
+    ) -> tuple[ToolDefinition, ...]:
+        _ = execution, snapshot, refresh
+        return (ToolDefinition(name="bad_tool", description="bad", effects=frozenset({ToolEffect.WRITE})),)
+
+    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
+        _ = call, definition, read_only
+        return None
+
+    def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
+        _ = execution, snapshot, call, readonly
+        return None
+
+    def needs_approval(self, definition: ToolDefinition) -> bool:
+        _ = definition
+        return False
+
+    def has_approval_policy(
+        self,
+        session_id: str,
+        tool_name: str,
+        arguments: Mapping[str, object],
+        *,
+        definition_digest: str = "",
+        target_id: str = "",
+    ) -> bool:
+        _ = session_id, tool_name, arguments, definition_digest, target_id
+        raise AssertionError("needs_approval is False, so an approval policy must not be consulted")
+
+    def prepare_activation_target(self) -> tuple[str, Admission]:
+        raise AssertionError("activation must not be prepared by the synthetic host")
+
+    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
+        _ = execution
+        return None
+
+    def activate(self, *, session_id: str, source: str, request_id: str, target_revision_id: str) -> Mapping[str, object]:
+        _ = session_id, source, request_id, target_revision_id
+        raise AssertionError("pending_activation_request is None, so activate must not be called")
+
+    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]:
+        _ = session_id
+        return ()
+
+    def get_session_usage(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int | None = None,
+        session: SessionRecord | None = None,
+    ) -> SessionUsageReport:
+        _ = session_id, since_sequence, session
+        raise AssertionError("no budgets are registered, so usage must not be consulted")
+
+    def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
+        _ = session_id, reason
+        raise AssertionError("stop must not be called on the synthetic host paths")
+
+    def merge_child_messages(self, execution: _Execution) -> None:
+        _ = execution
+
+    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
+        _ = parent_session_id
+        return ()
+
+    def lifecycle_events(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        kind: Literal["session_start", "session_end"],
+        *,
+        status: Literal["completed", "failed", "interrupted", ""] = "",
+        error: str | None = None,
+    ) -> tuple[EventDraft, ...]:
+        _ = execution, snapshot, kind, status, error
+        return ()
+
+    def project_messages(
+        self,
+        execution: _Execution,
+        *,
+        model: str,
+        tool_schema_characters: int,
+        allow_pending: bool = False,
+    ) -> tuple[ProviderMessage, ...]:
+        _ = model, tool_schema_characters, allow_pending
+        if self.steering_seen is not None and execution.ephemeral_steering:
+            self.steering_seen.append(list(execution.ephemeral_steering))
+            execution.ephemeral_steering.clear()
+        return (ProviderMessage("user", self.project_text),)
+
+    def settle_unsettled_dispatches(self, execution: _Execution) -> None:
+        _ = execution
+
+    def report_provider_progress(
+        self,
+        session_id: str,
+        *,
+        run_id: str,
+        dispatch_id: str,
+        dispatch_sequence: int,
+        channel: str,
+        text_delta: str | None,
+    ) -> None:
+        _ = session_id, run_id, dispatch_id, dispatch_sequence, channel, text_delta
+        raise AssertionError("streaming is unsupported, so provider progress must not be reported")
+
+    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
+        if self.invoke_impl is None:
+            raise AssertionError("invoke must not be called before the loop-guard phase")
+        return self.invoke_impl(execution, call, effective)
+
+    def invoke_readonly_batch(
+        self,
+        execution: _Execution,
+        calls: tuple[ToolCall, ...],
+        bindings: tuple[EffectiveTool, ...],
+    ) -> CoreResult | None:
+        _ = execution, calls, bindings
+        raise AssertionError("the loop-guard tool writes, so readonly batches must not run")
+
+    def report(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        result: ToolResult,
+        *,
+        interrupted: bool = False,
+        staged_state: tuple[StagedStateUpdate, ...] = (),
+        staged_events: tuple[EventDraft, ...] = (),
+        staged_conts: tuple[StagedContinuationDraft, ...] = (),
+        staged_cancels: tuple[StagedCancellation, ...] = (),
+        staged_budget: PluginBudget | None | Literal["clear"] = None,
+        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
+        staged_wakeups: tuple[StagedWakeup, ...] = (),
+        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
+        budget_exhaustion: BudgetExhaustion | None = None,
+        staged_observations: tuple[Change, ...] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        prefix_events: tuple[EventDraft, ...] = (),
+        ask_answer_guard: str | None = None,
+    ) -> None:
+        _ = (
+            execution,
+            call,
+            result,
+            interrupted,
+            staged_state,
+            staged_events,
+            staged_conts,
+            staged_cancels,
+            staged_budget,
+            staged_receipts,
+            staged_wakeups,
+            staged_wakeup_cancels,
+            budget_exhaustion,
+            staged_observations,
+            pinned_run_id,
+            enforce_pin,
+            prefix_events,
+            ask_answer_guard,
+        )
+        raise AssertionError("report must not be called on the synthetic host paths")
+
+    def interrupt_batch(
+        self,
+        execution: _Execution,
+        *,
+        budget_exhaustion: BudgetExhaustion | None = None,
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+    ) -> None:
+        _ = execution, budget_exhaustion, pinned_run_id, enforce_pin
+        raise AssertionError("interrupt_batch must not be called on the synthetic host paths")
+
+    def commit(
+        self,
+        execution: _Execution,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        *events: EventDraft,
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        completed_continuation_id: str | None = None,
+        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
+        reserve_root: bool = False,
+        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
+        start_turn: bool = False,
+        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        ask_answer_guard: str | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        _ = kind, staged_state, staged_continuations, staged_cancellations, staged_wakeups, staged_wakeup_cancels
+        _ = staged_budgets, observer_receipts, completed_continuation_id, completed_continuation_status, reserve_root
+        _ = root_budget_grant, start_turn, pinned_run_id, enforce_pin, ask_answer_guard
+        committed: list[StoredEvent] = []
+        for draft in events:
+            seq = len(execution.events) + 1
+            ev = StoredEvent(
+                execution.session.session_id, seq, execution.run_id, draft.event_type, draft.source, draft.actor, "rev", dict(draft.payload)
+            )
+            execution.events.append(ev)
+            committed.append(ev)
+            for binding in checkpoint_bindings:
+                attr, ev_type = (binding.field_name, binding.event_type) if isinstance(binding, CheckpointBinding) else binding
+                if draft.event_type == ev_type:
+                    setattr(execution.cursor, attr, seq)
+        execution.session = replace(execution.session, status=status, last_event_sequence=len(execution.events))
+        return tuple(committed)
+
+    def measured_run_elapsed_fields(self, execution: _Execution) -> dict[str, int]:
+        _ = execution
+        return {}
 
 
 def test_tool_call_loop_guard_detects_repeated_failures_preserves_pagination_and_resets_on_success() -> None:
@@ -163,8 +572,7 @@ def test_refusal_boilerplate_scrubbed_on_replay_projection_without_touching_hist
             },
         ),
     ]
-    fake_store = SimpleNamespace(window_projection=lambda _sid: None)
-    projector = ContextProjector(SimpleNamespace(store=fake_store, dispatch=None, artifact_page=lambda *_: None))  # type: ignore[arg-type]
+    projector = ContextProjector(_ProjectionHost(_NullWindowStore()))
     execution = _Execution(
         session=SessionRecord(
             session_id="s1",
@@ -186,7 +594,7 @@ def test_refusal_boilerplate_scrubbed_on_replay_projection_without_touching_hist
 
 
 def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barrier(tmp_path: Path) -> None:
-    plugin_src = write_s5_plugin(tmp_path / "src")
+    plugin_src = write_seam_plugin(tmp_path / "src")
     probe = PROBE_TOOL
     write = WRITE_TOOL
     calls = [
@@ -217,7 +625,7 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
             snap = core._snapshot
             sess = core.create_session("sess-mixed")
             ex = _Execution(session=sess, cursor=_Cursor(), events=[], run_id="r0")
-            parsed_calls = tuple(ToolCall(c["function"]["name"], json.loads(c["function"]["arguments"]), c["id"]) for c in calls)  # type: ignore[index]
+            parsed_calls = tuple(_parsed_call(c) for c in calls)
             prefix_before_write = driver._concurrent_readonly_prefix(ex, snap, parsed_calls)
             assert [c.tool_call_id for c in prefix_before_write] == ["c0", "c1"]
 
@@ -225,18 +633,18 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
             timeline: list[tuple[str, float]] = []
             orig_batch = driver._host.invoke_readonly_batch
 
-            def _traced_batch(exec_obj, batch_calls, bindings):
-                timeline.append((f"batch:{','.join(c.tool_call_id for c in batch_calls)}", time.monotonic()))
+            def _traced_batch(exec_obj: _Execution, batch_calls: tuple[ToolCall, ...], bindings: tuple[EffectiveTool, ...]) -> CoreResult | None:
+                timeline.append((f"batch:{','.join(c.tool_call_id or '' for c in batch_calls)}", time.monotonic()))
                 return orig_batch(exec_obj, batch_calls, bindings)
 
             orig_invoke = driver._host.invoke
 
-            def _traced_single(exec_obj, call, effective):
+            def _traced_single(exec_obj: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
                 timeline.append((f"single:{call.tool_call_id}", time.monotonic()))
                 return orig_invoke(exec_obj, call, effective)
 
-            driver._host.invoke_readonly_batch = _traced_batch  # type: ignore[method-assign]
-            driver._host.invoke = _traced_single  # type: ignore[method-assign]
+            driver._host.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
+            driver._host.invoke = _traced_single  # ty: ignore[invalid-assignment]
             result = core.run("run mixed", session_id=sess.session_id)
             assert result.status == SessionStatus.COMPLETED
             assert result.output == "mixed done"
@@ -244,7 +652,7 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
             assert (ws / "barrier.txt").read_text(encoding="utf-8") == "barrier"
 
             completed_ids = [
-                ev.payload["call"]["tool_call_id"] for ev in core.store.events(sess.session_id) if ev.event_type == EventType.TOOL_COMPLETED
+                at_path(ev.payload, "call", "tool_call_id") for ev in core.store.events(sess.session_id) if ev.event_type == EventType.TOOL_COMPLETED
             ]
             assert completed_ids == ["c0", "c1", "c2", "c3", "c4"]
 
@@ -264,65 +672,20 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     sess = SessionRecord("s1", "/tmp/ws", SessionStatus.RUNNING, "rev", "r1", 1, 1)
     exec_obj = _Execution(session=sess, cursor=_Cursor(logical_turn="lt"), events=events, run_id="r1")
 
-    def _commit(ex, status, checkpoint_kind, *drafts, checkpoint_bindings=(), **_kwargs):
-        from dataclasses import replace
-
-        committed = []
-        for draft in drafts:
-            seq = len(ex.events) + 1
-            ev = StoredEvent(ex.session.session_id, seq, ex.run_id, draft.event_type, draft.source, draft.actor, "rev", dict(draft.payload))
-            ex.events.append(ev)
-            committed.append(ev)
-            for attr, ev_type in checkpoint_bindings:
-                if draft.event_type == ev_type:
-                    setattr(ex.cursor, attr, seq)
-        ex.session = replace(ex.session, status=status, last_event_sequence=len(ex.events))
-        return tuple(committed)
-
-    snapshot = SimpleNamespace(
+    runtime = _TurnRuntime(responses)
+    snapshot = _Snapshot(
         revision_id="rev",
-        config=SimpleNamespace(model="endpoint/m", reasoning_effort=None),
+        config=ExecutionConfig(model="endpoint/m", reasoning_effort=None),
         admission=None,
+        plugin_runtime=runtime,
         native_tools={},
-        plugin_runtime=SimpleNamespace(
-            providers={"endpoint": object()},
-            provider_supports_streaming=lambda _p: False,
-            provider_model_limits=lambda _p, _m: ModelContextLimits(context_window=10_000, max_output_tokens=4_000),
-            propose_turn=lambda req, provider: next(responses),
-        ),
+        native_validators={},
+        native_commands={},
+        tools=(),
+        commands=(),
     )
-
-    class _DispatchCtx:
-        def __enter__(self):
-            return snapshot
-
-        def __exit__(self, *_args):
-            return False
-
-    host = SimpleNamespace(
-        revision_id="rev",
-        default_abort=SimpleNamespace(cancelled=False),
-        active_abort=lambda _sid: None,
-        snapshot=snapshot,
-        dispatch=lambda _desc: _DispatchCtx(),
-        validate_model_target=lambda m, **_k: (m.partition("/")[0], m.partition("/")[2]),
-        session_overlay_records=lambda _sid: (),
-        budget_admission=None,
-        session_budgets=lambda _sid: (),
-        get_session_usage=lambda *a, **k: None,
-        merge_child_messages=lambda _ex: None,
-        unresolved_parent_awaits=lambda _sid: (),
-        lifecycle_events=lambda *a, **k: (),
-        settle_unsettled_dispatches=lambda _ex: None,
-        visible_tools=lambda *_a, **_k: (ToolDefinition(name="bad_tool", description="bad", effects=frozenset({ToolEffect.WRITE})),),
-        project_messages=lambda _ex, **_k: (ProviderMessage("user", "go"),),
-        pending_activation_request=lambda _ex: None,
-        commit=_commit,
-        measured_run_elapsed_fields=lambda _ex: {},
-        session_read_only=lambda _sid: False,
-    )
-    driver = TurnDriver(host)  # type: ignore[arg-type]
-    # Note: host.result/stop/fail live on TurnTerminalMixin via driver itself; attach fake result store if needed
+    host = _TurnHost(snapshot)
+    driver = TurnDriver(host)
     result = driver.drive(exec_obj)
     assert result.status == SessionStatus.COMPLETED
     assert result.output == "final answer"
@@ -331,7 +694,7 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
 
     # Also prove exceeding MAX_PAUSED_TURN_CONTINUATIONS fails visibly
     infinite_pause = iter([ProviderTurnResult(output="still pausing", done_reason="pause_turn") for _ in range(10)])
-    snapshot.plugin_runtime.propose_turn = lambda req, provider: next(infinite_pause)  # type: ignore[attr-defined]
+    runtime.turns = infinite_pause
     exec_overflow = _Execution(
         session=SessionRecord("s2", "/tmp/ws", SessionStatus.RUNNING, "rev", "r2", 1, 1),
         cursor=_Cursor(logical_turn="lt"),
@@ -346,15 +709,9 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     steering_seen: list[list[str]] = []
     loop_call = ToolCall("bad_tool", {"x": 1}, "call-loop")
     loop_turns = iter([ProviderTurnResult(tool_calls=(loop_call,), done_reason="tool_calls") for _ in range(6)])
-    snapshot.plugin_runtime.propose_turn = lambda req, provider: next(loop_turns)  # type: ignore[attr-defined]
+    runtime.turns = loop_turns
 
-    def _project_recording(ex, **_k):
-        if ex.ephemeral_steering:
-            steering_seen.append(list(ex.ephemeral_steering))
-            ex.ephemeral_steering.clear()
-        return (ProviderMessage("user", "loop"),)
-
-    def _invoke_fail(ex, call, _eff):
+    def _invoke_fail(ex: _Execution, call: ToolCall, _eff: EffectiveTool) -> CoreResult | None:
         ex.cursor.batch_sequence = None
         ex.cursor.next_call = 0
         seq = len(ex.events) + 1
@@ -376,17 +733,10 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
         )
         return None
 
-    host.project_messages = _project_recording  # type: ignore[assignment]
-    host.catalog_tool = lambda _ex, _sn, name: SimpleNamespace(
-        definition=ToolDefinition(name=name, description="bad", effects=frozenset({ToolEffect.WRITE})),
-        digest="d",
-        owner="o",
-        target_id="t",
-    )
-    host.denial = lambda *_a, **_k: None
-    host.gate_denial = lambda *_a, **_k: None
-    host.needs_approval = lambda _d: False
-    host.invoke = _invoke_fail
+    host.steering_seen = steering_seen
+    host.project_text = "loop"
+    host.catalog_enabled = True
+    host.invoke_impl = _invoke_fail
 
     exec_loop = _Execution(
         session=SessionRecord("s3", "/tmp/ws", SessionStatus.RUNNING, "rev", "r3", 1, 1),

@@ -26,10 +26,12 @@ from pathlib import Path
 import jsonschema
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
+from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.core.storage.store import WindowProjectionRecord
 from voidcode.plugins.compaction import SCHEMA_VERSION
 from voidcode.sdk.json_values import json_wire_object
 
@@ -218,6 +220,12 @@ def _command(core: Core, session_id: str, name: str, arguments: dict[str, object
     return core.invoke_command(session_id, name, arguments, expected_revision=core.command_catalog().revision_id)
 
 
+def _row(core: Core, session_id: str) -> WindowProjectionRecord:
+    row = core.store.window_projection(session_id)
+    assert row is not None
+    return row
+
+
 def test_a_crossed_threshold_projects_the_window_and_keeps_history(tmp_path: Path) -> None:
     def _summary(text: str) -> dict[str, object]:
         return openai_response(message={"role": "assistant", "content": text}, finish="stop")
@@ -308,13 +316,14 @@ def test_a_crossed_threshold_projects_the_window_and_keeps_history(tmp_path: Pat
         assert second.status == "ok"
         assert second.data is not None
         assert second.data["noop"] is True
-        assert second.data["covered_bytes"] == core.store.window_projection(session_id).covered_bytes
-        assert second.data["dropped_bytes"] == core.store.window_projection(session_id).dropped_bytes
+        current = _row(core, session_id)
+        assert second.data["covered_bytes"] == current.covered_bytes
+        assert second.data["dropped_bytes"] == current.dropped_bytes
         assert "Nothing new to compact" in (second.output or "")
-        assert core.store.window_projection(session_id).covered_to_sequence == projection.covered_to_sequence
+        assert current.covered_to_sequence == projection.covered_to_sequence
 
         # The substitution is exact: the next dispatch renders the projection row verbatim.
-        in_force = core.store.window_projection(session_id)
+        in_force = _row(core, session_id)
         seen_requests = len(server.requests)
         assert core.run("third prompt: keep going", session_id=session_id).status == "completed"
         sent = next(request for request in server.requests[seen_requests:] if _summary_messages(request))
@@ -372,10 +381,13 @@ def test_manual_compact_projects_on_demand_then_noops(tmp_path: Path) -> None:
         assert state_schema is not None
         jsonschema.Draft202012Validator(json_wire_object(state_schema)).validate(json_wire_object(stored))
         assert stored["schema_version"] == SCHEMA_VERSION
-        assert stored["cursor_sequence"] >= row.covered_to_sequence
-        assert stored["last_projection"]["covered_bytes"] == row.covered_bytes
-        assert stored["last_projection"]["dropped_bytes"] == row.dropped_bytes
-        assert stored["last_projection"]["summary_kind"] == "model"
+        cursor_sequence = stored["cursor_sequence"]
+        assert isinstance(cursor_sequence, int)
+        assert cursor_sequence >= row.covered_to_sequence
+        last_projection = as_mapping(stored["last_projection"], what="last_projection")
+        assert last_projection["covered_bytes"] == row.covered_bytes
+        assert last_projection["dropped_bytes"] == row.dropped_bytes
+        assert last_projection["summary_kind"] == "model"
 
         # The declared projection is what the next dispatch actually sees.
         assert core.run("second prompt: ask again", session_id=session_id).status == "completed"
@@ -468,7 +480,9 @@ def test_disable_and_reenable_clears_the_parked_coverage_and_reprojects(tmp_path
         parked, _ = core.store.plugin_state("compaction", "session", session_id)
         assert isinstance(parked, Mapping)
         assert parked["last_projection"] is None
-        assert parked["cursor_sequence"] >= 1
+        parked_cursor = parked["cursor_sequence"]
+        assert isinstance(parked_cursor, int)
+        assert parked_cursor >= 1
 
         config["plugins"]["compaction"]["enabled"] = True
         config_path.write_text(dumps_toml(config), encoding="utf-8")

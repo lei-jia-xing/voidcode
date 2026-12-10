@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import uvicorn
 
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.tui_stubs import StubTerminal, plain_rows
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
@@ -154,7 +155,11 @@ def test_head_hydration_round_trip_and_strict_validation() -> None:
     ]
     for bad in bad_payloads:
         with pytest.raises((CoreClientError, ValueError)):
-            HeadHydration.from_payload(bad)
+            if isinstance(bad, Mapping):
+                HeadHydration.from_payload(as_mapping(bad, what="head hydration payload"))
+            else:
+                # Deliberate non-mapping wire value: the runtime guard must refuse it.
+                HeadHydration.from_payload(bad)  # ty: ignore[invalid-argument-type]  # deliberate non-mapping for runtime refusal
 
 
 def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> None:
@@ -198,10 +203,14 @@ def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> N
         assert isinstance(turn_usage, Mapping)
         expected_in = int(turn_usage["input_tokens"])
         expected_out = int(turn_usage["output_tokens"])
+        elapsed_ms = last_prefix_turn.payload.get("elapsed_ms")
+        assert isinstance(elapsed_ms, int), f"expected int elapsed_ms, got {type(elapsed_ms).__name__}"
+        ttft_ms = last_prefix_turn.payload.get("ttft_ms")
+        assert ttft_ms is None or isinstance(ttft_ms, int), f"expected int|None ttft_ms, got {type(ttft_ms).__name__}"
         expected_tps = compute_output_tps(
             expected_out,
-            elapsed_ms=last_prefix_turn.payload.get("elapsed_ms"),
-            ttft_ms=last_prefix_turn.payload.get("ttft_ms"),
+            elapsed_ms=elapsed_ms,
+            ttft_ms=ttft_ms,
         )
         got_in, got_tps = core.latest_model_turn_metrics(session_id, until_sequence=cursor)
         assert got_in == expected_in
@@ -279,9 +288,12 @@ def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path
                 assert resume_head.hydration.prefix_usage == core.prefix_usage(session_id, through_sequence=intent_seq)
                 assert resume_head.hydration.prefix_usage is not None
                 assert resume_head.hydration.prefix_usage.has_unknown_usage is False
-                tail_in = sum(
-                    int(ev.payload["result"]["usage"]["input_tokens"]) for ev in resume_head.events if ev.type == EventType.MODEL_TURN.value
-                )
+                tail_in = 0
+                for ev in resume_head.events:
+                    if ev.type == EventType.MODEL_TURN.value:
+                        raw_input_tokens = at_path(ev.payload, "result", "usage", "input_tokens")
+                        assert isinstance(raw_input_tokens, int), f"expected int input_tokens, got {type(raw_input_tokens).__name__}"
+                        tail_in += raw_input_tokens
                 assert (resume_head.hydration.prefix_usage.input_tokens or 0) + tail_in == core.usage(session_id).input_tokens
 
             # 2) Live RPC follow after skipped head-tail subscription delivers new events without window stall.

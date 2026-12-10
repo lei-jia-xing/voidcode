@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_sequence
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import (
     CheckpointKind,
@@ -35,7 +37,7 @@ def _session(store: SqliteStore, session_id: str) -> str:
     return revision
 
 
-def _checkpoint(store: SqliteStore, session_id: str, *, status: SessionStatus, kind: CheckpointKind, payload: dict[str, object]) -> None:
+def _checkpoint(store: SqliteStore, session_id: str, *, status: SessionStatus, kind: CheckpointKind, payload: Mapping[str, object]) -> None:
     revision = store.workspace_current(WS)
     assert revision is not None
     session = store.session(session_id)
@@ -246,7 +248,8 @@ def test_recovery_settles_a_dead_claimed_run_exactly_once(tmp_path: Path) -> Non
         interrupted = events[-1]
         assert interrupted.event_type == EventType.RUN_INTERRUPTED
         assert interrupted.payload["stop_cause"] == "shutdown"
-        assert tuple(interrupted.payload["eligible_owners"]) == ("owner",)
+        eligible_owners = as_sequence(interrupted.payload["eligible_owners"], what="eligible_owners")
+        assert tuple(eligible_owners) == ("owner",)
         assert interrupted.run_id == claims[0][0].claim_run_id
 
         assert store.recover_claimed_wakeup_runs(WS, revision_id=revision, fact_observers={"run_finished": ("owner",)}) == ()
@@ -280,7 +283,8 @@ def test_abandon_claimed_wakeup_interrupts_and_settles_exactly_once(tmp_path: Pa
         assert interrupted.event_type == EventType.RUN_INTERRUPTED
         assert interrupted.run_id == wakeup.claim_run_id
         assert interrupted.payload["stop_cause"] == "error"
-        assert tuple(interrupted.payload["eligible_owners"]) == ("owner",)
+        eligible_owners = as_sequence(interrupted.payload["eligible_owners"], what="eligible_owners")
+        assert tuple(eligible_owners) == ("owner",)
 
         assert store.abandon_claimed_wakeup("wake", reason="driver failed", eligible_owners=("owner",)) is None
         assert len(store.events("sess")) == events_before + 1

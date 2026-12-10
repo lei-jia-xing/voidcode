@@ -9,13 +9,15 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, open_core_for_test
-from tests.fixtures.s5_plugin import PLUGIN_ID as S5_PLUGIN_ID
-from tests.fixtures.s5_plugin import WRITE_TOOL, write_s5_plugin
+from tests.fixtures.narrowing import as_mapping, as_sequence
+from tests.fixtures.seam_plugin import PLUGIN_ID as SEAM_PLUGIN_ID
+from tests.fixtures.seam_plugin import WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.storage.store import SessionStatus, StoredEvent, WakeupRecord
+from voidcode.core.storage._values import MessageRole
+from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent, WakeupRecord
 from voidcode.sdk.client import ResumeSpec
 
 OBSERVER_PLUGIN_ID = "wakeup-probe"
@@ -137,6 +139,13 @@ def _events(core: Core, session_id: str, event_type: str) -> list[StoredEvent]:
     return [event for event in core.store.events(session_id) if event.event_type == event_type]
 
 
+def _message_role(value: object) -> MessageRole:
+    role = str(value)
+    if role in ("system", "user", "assistant", "tool"):
+        return role
+    raise AssertionError(f"unexpected wakeup role {role!r}")
+
+
 def _wakeup(core: Core, wakeup_id: str) -> WakeupRecord:
     with core.store._lock:
         row = core.store._connection.execute(
@@ -153,7 +162,7 @@ def _wakeup(core: Core, wakeup_id: str) -> WakeupRecord:
         payload=json.loads(row[4]),
         root_id=str(row[5]),
         root_action_budget=None if row[6] is None else int(row[6]),
-        role=str(row[7]),
+        role=_message_role(row[7]),
         due_at=int(row[8]),
         status=str(row[9]),
         claim_run_id=None if row[10] is None else str(row[10]),
@@ -171,7 +180,7 @@ def _pin_ticker(core: Core):
 
 
 def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_path: Path) -> None:
-    source = write_s5_plugin(tmp_path / "s5")
+    source = write_seam_plugin(tmp_path / "seam")
     observer = _write_source(tmp_path / "observer", _OBSERVER_CODE)
     replies = [
         _turn(_call("write", WRITE_TOOL, action="write", path="target.txt", text="governed")),
@@ -182,7 +191,7 @@ def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_p
             tmp_path,
             server,
             approval="ask",
-            plugins={S5_PLUGIN_ID: {"path": str(source)}, OBSERVER_PLUGIN_ID: {"path": str(observer)}},
+            plugins={SEAM_PLUGIN_ID: {"path": str(source)}, OBSERVER_PLUGIN_ID: {"path": str(observer)}},
         )
         core = open_core_for_test(tmp_path)
         real_tick = _pin_ticker(core)
@@ -355,7 +364,8 @@ def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path:
         assert result.status == "ok", result.error
         old_record = _wakeup(core, "old")
         assert old_record.status == "cancelled", f"unexpected record: {old_record}"
-        staged_id = str(result.data["wakeup_id"])
+        result_data = as_mapping(result.data, what="result.data")
+        staged_id = str(result_data["wakeup_id"])
         assert _wakeup(core, staged_id).status == "pending"
         assert _events(core, session_id, f"plugin.{STAGE_PLUGIN_ID}.staged")
 
@@ -373,7 +383,9 @@ def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path:
         assert len(_events(core, session_id, f"plugin.{STAGE_PLUGIN_ID}.staged")) == staged_events_before
 
         retry = core.invoke_command(session_id, "probe.stage", {"due": future_due, "key": "first"}, expected_revision=revision)
-        assert retry.status == "ok" and retry.data["wakeup_id"] == staged_id
+        assert retry.status == "ok", retry.error
+        retry_data = as_mapping(retry.data, what="retry.data")
+        assert retry_data["wakeup_id"] == staged_id
         with core.store._lock:
             count = core.store._connection.execute("SELECT COUNT(*) FROM wakeups WHERE wakeup_id = ?", (staged_id,)).fetchone()
         assert count is not None and count[0] == 1
@@ -385,7 +397,9 @@ def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path:
         assert _wakeup(core, staged_id).status == "cancelled"
         terminal_retry = core.invoke_command(session_id, "probe.stage", {"due": future_due, "key": "first"}, expected_revision=revision)
         assert terminal_retry.status == "error"
-        assert "terminal status" in terminal_retry.error
+        terminal_error = terminal_retry.error
+        assert terminal_error is not None
+        assert "terminal status" in terminal_error
 
 
 def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path: Path, monkeypatch) -> None:
@@ -474,7 +488,7 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, 
         started: list[str] = []
         release = threading.Event()
 
-        def _fake_launch(wakeup, _session) -> None:
+        def _fake_launch(wakeup: WakeupRecord, session: SessionRecord) -> None:
             started.append(wakeup.wakeup_id)
             worker = threading.Thread(target=lambda: release.wait(10.0), daemon=True)
             worker.start()
@@ -485,7 +499,7 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, 
         core._wakeup_tick_mode.async_dispatch = True
         try:
             first = real_tick()
-            assert len(first["fired_ids"]) == MAX_ACTIVE_WAKEUP_RUNS  # type: ignore[arg-type]
+            assert len(as_sequence(first["fired_ids"], what="fired_ids")) == MAX_ACTIVE_WAKEUP_RUNS
             assert len(started) == MAX_ACTIVE_WAKEUP_RUNS
 
             second = real_tick()

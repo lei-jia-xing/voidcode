@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -188,22 +189,22 @@ def test_symlinks_outside_the_workspace_are_not_candidates(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    "make_request",
     [
-        {"query": "x" * (path_queries.MAX_PATH_COMPLETION_QUERY_CHARS + 1)},
-        {"query": "a\x00b"},
-        {"limit": 0},
-        {"limit": MAX_PATH_COMPLETION_LIMIT + 1},
-        {"depth": 0},
-        {"depth": path_queries.MAX_PATH_COMPLETION_DEPTH + 1},
-        {"mode": "other"},
-        {"include_hidden": 1},
-        {"respect_gitignore": "yes"},
+        lambda: PathCompletionRequest(query="x" * (path_queries.MAX_PATH_COMPLETION_QUERY_CHARS + 1)),
+        lambda: PathCompletionRequest(query="a\x00b"),
+        lambda: PathCompletionRequest(limit=0),
+        lambda: PathCompletionRequest(limit=MAX_PATH_COMPLETION_LIMIT + 1),
+        lambda: PathCompletionRequest(depth=0),
+        lambda: PathCompletionRequest(depth=path_queries.MAX_PATH_COMPLETION_DEPTH + 1),
+        lambda: PathCompletionRequest(mode="other"),  # ty: ignore[invalid-argument-type]  # deliberate invalid mode for runtime refusal
+        lambda: PathCompletionRequest(include_hidden=1),  # ty: ignore[invalid-argument-type]  # deliberate invalid bool for runtime refusal
+        lambda: PathCompletionRequest(respect_gitignore="yes"),  # ty: ignore[invalid-argument-type]  # deliberate invalid bool for runtime refusal
     ],
 )
-def test_request_bounds_reject_invalid_values(kwargs: dict[str, object]) -> None:
+def test_request_bounds_reject_invalid_values(make_request: Callable[[], PathCompletionRequest]) -> None:
     with pytest.raises(ValueError):
-        PathCompletionRequest(**kwargs)  # type: ignore[arg-type]
+        make_request()
 
 
 def test_request_payload_is_strict() -> None:

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import settle_app as _settle
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, complete_workspace_paths
@@ -21,9 +22,10 @@ from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import OverlayActionSelected
 
 
-class _StubClient:
+class _StubClient(_BaseStubClient):
     def __init__(self, workspace: Path | None = None) -> None:
-        self.workspace = workspace or Path.cwd()
+        self.workspace_path = workspace or Path.cwd()
+        super().__init__(workspace=str(self.workspace_path))
 
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(
@@ -35,15 +37,15 @@ class _StubClient:
             ),
         )
 
-    def complete_paths(self, session_id: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
-        request = PathCompletionRequest.from_payload(dict(arguments))
-        return complete_workspace_paths(request, PluginQueryCaller(session_id=session_id, workspace=self.workspace)).as_payload()
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, object] | None:
+        payload = PathCompletionRequest.from_payload(dict(request))
+        return complete_workspace_paths(payload, PluginQueryCaller(session_id=session_id, workspace=self.workspace_path)).as_payload()
 
 
 def _app(workspace: Path | None = None) -> tuple[CoreTuiApp, _StubTerminal]:
     terminal = _StubTerminal()
     client = _StubClient(workspace)
-    app = CoreTuiApp(client, session_id="s1", terminal=terminal)  # type: ignore[arg-type]
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
     shown = client.command_catalog()
     cache_catalog(app, shown.commands, shown.revision_id)
     return app, terminal
@@ -111,7 +113,7 @@ def test_arrows_move_tab_accepts_and_esc_keeps_draft() -> None:
 def test_partial_enter_fills_without_running_exact_enter_submits() -> None:
     app, _ = _app()
     calls: list[str] = []
-    app._dispatch_slash_command = lambda line: calls.append(line)  # type: ignore[method-assign]
+    app._dispatch_slash_command = lambda line: calls.append(line) or True
     _type(app, "/sh")
     app._handle_composer_key(Key("down"))
     app._handle_composer_key(Key("enter"))
@@ -132,7 +134,7 @@ def test_partial_enter_fills_without_running_exact_enter_submits() -> None:
 def test_moved_highlight_enter_fills_instead_of_running_typed_exact() -> None:
     app, _ = _app()
     calls: list[str] = []
-    app._dispatch_slash_command = lambda line: calls.append(line)  # type: ignore[method-assign]
+    app._dispatch_slash_command = lambda line: calls.append(line) or True
     _type(app, "/show ")
     assert app.composer.completion == ("/show more",)
     app._handle_composer_key(Key("enter"))
@@ -167,8 +169,8 @@ def test_args_multiline_plain_and_outside_token_never_open() -> None:
 def test_midline_slash_completion_replaces_token_without_submitting() -> None:
     app, _ = _app()
     calls: list[str] = []
-    app._dispatch_user_prompt = lambda p: calls.append(p)  # type: ignore[method-assign]
-    app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
+    app._dispatch_user_prompt = lambda prompt, *, images=(): calls.append(prompt)
+    app._dispatch_slash_command = lambda line: calls.append(line) or True
 
     # Mid-line typing gives candidates. Tab replaces token without dispatching.
     _type(app, "hello /ef")
@@ -196,8 +198,8 @@ def test_midline_slash_completion_replaces_token_without_submitting() -> None:
 def test_midline_trailing_arguments_preserved() -> None:
     app, _ = _app()
     calls: list[str] = []
-    app._dispatch_slash_command = lambda p: calls.append(p)  # type: ignore[method-assign]
-    app._dispatch_user_prompt = lambda p: calls.append(p)  # type: ignore[method-assign]
+    app._dispatch_slash_command = lambda line: calls.append(line) or True
+    app._dispatch_user_prompt = lambda prompt, *, images=(): calls.append(prompt)
 
     # /ef now with cursor at /ef completes to /effort now preserving " now"
     _type(app, "/ef now")
@@ -277,7 +279,7 @@ def test_live_catalog_refresh_updates_open_menu_and_submit_history_intact() -> N
     assert app.composer.completion == ("/show",)
     app.composer.clear()
     prompts: list[str] = []
-    app._dispatch_user_prompt = lambda prompt: prompts.append(prompt)  # type: ignore[method-assign]
+    app._dispatch_user_prompt = lambda prompt, *, images=(): prompts.append(prompt)
     _type(app, "hello")
     app._handle_composer_key(Key("enter"))
     assert prompts == ["hello"]
@@ -458,10 +460,18 @@ def test_prepared_input_uses_dynamic_options_without_invoking_until_submit() -> 
     called = Event()
 
     class Client(_StubClient):
-        def __init__(self):
-            self.invoked = []
+        def __init__(self) -> None:
+            super().__init__()
+            self.invoked: list[tuple[str, Mapping[str, object], str]] = []
 
-        def command_input(self, session_id, name, expected_revision, *, arguments=None):
+        def command_input(
+            self,
+            session_id: str,
+            name: str,
+            expected_revision: str,
+            *,
+            arguments: Mapping[str, object] | None = None,
+        ) -> CommandInputSnapshot:
             assert (session_id, name, expected_revision) == ("s1", "test.input", "rev-1")
             return CommandInputSnapshot(
                 revision_id="rev-1",
@@ -481,8 +491,14 @@ def test_prepared_input_uses_dynamic_options_without_invoking_until_submit() -> 
                 ),
             )
 
-        def invoke_command(self, session_id, name, arguments, expected_revision):
-            self.invoked.append((name, arguments, expected_revision))
+        def invoke_command(
+            self,
+            session_id: str,
+            name: str,
+            arguments: Mapping[str, object] | None = None,
+            expected_revision: str = "",
+        ) -> CommandResult:
+            self.invoked.append((name, arguments or {}, expected_revision))
             called.set()
             return CommandResult(status="ok")
 
@@ -565,7 +581,7 @@ def test_typing_at_opens_workspace_path_suggestions() -> None:
 def test_tab_file_completes_with_trailing_space_no_dispatch() -> None:
     app, _ = _app()
     dispatched: list[str] = []
-    app._dispatch_user_prompt = lambda line: dispatched.append(line)  # type: ignore[method-assign]
+    app._dispatch_user_prompt = lambda prompt, *, images=(): dispatched.append(prompt)
     _type_path(app, "@README.md")
     assert app.composer.completion == ("README.md",)
     app._handle_composer_key(Key("tab"))
@@ -587,7 +603,7 @@ def test_midsentence_at_path_replacement_preserves_surrounding_text() -> None:
 def test_accepting_path_with_enter_or_tab_does_not_submit_prompt() -> None:
     app, _ = _app()
     dispatched: list[str] = []
-    app._dispatch_user_prompt = lambda line: dispatched.append(line)  # type: ignore[method-assign]
+    app._dispatch_user_prompt = lambda prompt, *, images=(): dispatched.append(prompt)
     _type_path(app, "@sr")
     app._handle_composer_key(Key("enter"))
     _settle(app)
@@ -632,7 +648,7 @@ def test_recursive_glob_acceptance_replaces_the_whole_token(tmp_path: Path) -> N
     (tmp_path / "src" / "deep" / "main.py").write_text("x", encoding="utf-8")
     app, _ = _app(tmp_path)
     dispatched: list[str] = []
-    app._dispatch_user_prompt = lambda line: dispatched.append(line)  # type: ignore[method-assign]
+    app._dispatch_user_prompt = lambda prompt, *, images=(): dispatched.append(prompt)
     _type(app, "check @src/**/ma now")
     for _ in range(len(" now")):
         app._handle_composer_key(Key("left"))

@@ -10,23 +10,49 @@ import pytest
 
 import voidcode.plugins.mcp.mcp_manager as mcp_manager_module
 from voidcode.plugins.mcp import _mcp_config
-from voidcode.plugins.mcp._runtime import _CallAttempt
+from voidcode.plugins.mcp._runtime import _CallAttempt, _RunningMcpServer, _ServerKey
 from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
 from voidcode.plugins.mcp.types import McpCallError, McpCallStage
 
-_KEY = ("test-session", "demo")
+_KEY: _ServerKey = ("test-session", "demo")
+
+
+class _Running(_RunningMcpServer):
+    """Stand-in for `_RunningMcpServer` on the paths exercised here.
+
+    The manager duck-types `session`/`session_context`/`transport_context`
+    (fake sessions and exitable contexts), so the real `ClientSession` and
+    `_OwnedAsyncContext` construction is bypassed; every other field the
+    manager reads is populated exactly as the real class populates it.
+    """
+
+    def __init__(
+        self,
+        *,
+        key: _ServerKey,
+        session: object = None,
+        session_context: object | None = None,
+        transport_context: object | None = None,
+        notification_token: str = "concurrency-token",
+    ) -> None:
+        self.key = key
+        self.server_name = key[1]
+        self.io_lock = asyncio.Lock()
+        self.session = session
+        self.process_id = None
+        self.transport = None
+        self.notification_token = notification_token
+        self.surface_epochs = {"tools": 0, "prompts": 0}
+        self.session_context = session_context
+        self.transport_context = transport_context
+        self.active_elicitation_bridge = None
 
 
 def _fake_running(server_name="demo"):
-    return SimpleNamespace(
+    return _Running(
         key=("test-session", server_name),
-        server_name=server_name,
-        io_lock=asyncio.Lock(),
         session=SimpleNamespace(),
-        process_id=None,
-        transport=None,
         notification_token="concurrency-token",
-        surface_epochs={"tools": 0, "prompts": 0},
     )
 
 
@@ -38,15 +64,10 @@ def _tool(name, schema):
 
 def _paged_manager(monkeypatch, session):
     manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
-    running = SimpleNamespace(
+    running = _Running(
         key=_KEY,
-        server_name="demo",
-        io_lock=asyncio.Lock(),
         session=session,
-        process_id=None,
-        transport=None,
         notification_token="paged-token",
-        surface_epochs={"tools": 0, "prompts": 0},
     )
 
     async def _install():
@@ -418,25 +439,17 @@ def test_shutdown_stops_other_servers_when_one_teardown_hangs(monkeypatch):
             finished.append(self.label)
 
     manager = ManagedMcpManager(_mcp_config({"servers": {"hang": {"command": ["unused"]}, "ok": {"command": ["unused"]}}}))
-    manager._running_servers[("test-session", "hang")] = SimpleNamespace(
+    manager._running_servers[("test-session", "hang")] = _Running(
         key=("test-session", "hang"),
-        server_name="hang",
         session_context=Context("hang-session", True),
         transport_context=Context("hang-transport", False),
-        process_id=None,
-        transport=None,
         notification_token="concurrency-token",
-        surface_epochs={"tools": 0, "prompts": 0},
     )
-    manager._running_servers[("test-session", "ok")] = SimpleNamespace(
+    manager._running_servers[("test-session", "ok")] = _Running(
         key=("test-session", "ok"),
-        server_name="ok",
         session_context=Context("ok-session", False),
         transport_context=Context("ok-transport", False),
-        process_id=None,
-        transport=None,
         notification_token="concurrency-token",
-        surface_epochs={"tools": 0, "prompts": 0},
     )
     manager._set_server_state_owned(key=("test-session", "hang"), status="running")
     manager._set_server_state_owned(key=("test-session", "ok"), status="running")

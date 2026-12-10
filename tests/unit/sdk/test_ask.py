@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping
 from voidcode.sdk.ask import (
     AskAlreadyParked,
     AskAnswer,
@@ -57,29 +58,44 @@ def test_multi_select_round_trip() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("name", "label", "options", "required", "min_selections", "max_selections", "context"),
     [
-        {"name": "", "label": "L", "options": (ChoiceOption(id="a", label="A"),)},
-        {"name": "n", "label": "", "options": (ChoiceOption(id="a", label="A"),)},
-        {"name": "n", "label": "L", "options": ()},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="", label="A"),)},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="a", label="A"), ChoiceOption(id="a", label="B"))},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="a", label="A"),), "required": 1},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="a", label="A"),), "min_selections": -1},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="a", label="A"),), "min_selections": 2, "max_selections": 1},
-        {"name": "n", "label": "L", "options": (ChoiceOption(id="a", label="A"),), "context": 5},
+        ("", "L", (ChoiceOption(id="a", label="A"),), True, 0, None, None),
+        ("n", "", (ChoiceOption(id="a", label="A"),), True, 0, None, None),
+        ("n", "L", (), True, 0, None, None),
+        ("n", "L", (ChoiceOption(id="", label="A"),), True, 0, None, None),
+        ("n", "L", (ChoiceOption(id="a", label="A"), ChoiceOption(id="a", label="B")), True, 0, None, None),
+        ("n", "L", (ChoiceOption(id="a", label="A"),), True, -1, None, None),
+        ("n", "L", (ChoiceOption(id="a", label="A"),), True, 2, 1, None),
     ],
 )
-def test_multi_select_rejects_bad_shape(kwargs: dict[str, object]) -> None:
+def test_multi_select_rejects_bad_shape(
+    name: str,
+    label: str,
+    options: tuple[ChoiceOption, ...],
+    required: bool,
+    min_selections: int,
+    max_selections: int | None,
+    context: str | None,
+) -> None:
     with pytest.raises(ValueError):
-        AskMultiSelect(**kwargs)  # type: ignore[arg-type]
+        AskMultiSelect(
+            name=name, label=label, options=options, required=required, min_selections=min_selections, max_selections=max_selections, context=context
+        )
+
+
+def test_multi_select_rejects_bad_field_types() -> None:
+    with pytest.raises(ValueError):
+        AskMultiSelect(name="n", label="L", options=(ChoiceOption(id="a", label="A"),), required=1)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError):
+        AskMultiSelect(name="n", label="L", options=(ChoiceOption(id="a", label="A"),), context=5)  # ty: ignore[invalid-argument-type]
 
 
 def test_context_block_reuses_view_validation() -> None:
     block = AskContextBlock(view_type="notice", data={"message": "hi"})
     assert block.as_payload() == {"view_type": "notice", "data": {"message": "hi", "level": "info", "style": None}}
     with pytest.raises(ValueError):
-        AskContextBlock(view_type="choices", data={})  # type: ignore[arg-type]
+        AskContextBlock(view_type="choices", data={})  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         AskContextBlock(view_type="notice", data={"wrong": 1})
 
@@ -107,10 +123,16 @@ def test_draft_and_request_round_trip() -> None:
     assert AskRequest.from_payload(request.as_payload()) == request
 
 
-@pytest.mark.parametrize("timeout", [0, -1, 1.5, "5000", 9_223_372_036_854_775_808, True])
-def test_draft_rejects_bad_timeout(timeout: object) -> None:
+@pytest.mark.parametrize("timeout", [0, -1, 9_223_372_036_854_775_808])
+def test_draft_rejects_bad_timeout(timeout: int) -> None:
     with pytest.raises(ValueError, match="timeout_ms"):
-        AskRequestDraft(title="T", questions=(FormField(name="a", label="A"),), timeout_ms=timeout)  # type: ignore[arg-type]
+        AskRequestDraft(title="T", questions=(FormField(name="a", label="A"),), timeout_ms=timeout)
+
+
+def test_draft_rejects_bad_timeout_type() -> None:
+    for timeout in (1.5, "5000", True):
+        with pytest.raises(ValueError, match="timeout_ms"):
+            AskRequestDraft(title="T", questions=(FormField(name="a", label="A"),), timeout_ms=timeout)  # ty: ignore[invalid-argument-type]
 
 
 def test_draft_rejects_blank_title_no_questions_and_dup_names() -> None:
@@ -152,22 +174,19 @@ def test_draft_from_payload_is_strict() -> None:
 
 
 def test_request_rejects_blank_ids() -> None:
-    kwargs: dict[str, object] = {
-        "request_id": "ask-1",
-        "session_id": "s-1",
-        "revision_id": "rev-1",
-        "owner": "ask",
-        "title": "T",
-        "questions": (FormField(name="a", label="A"),),
-        "context": (),
-        "media": (),
-        "timeout_ms": None,
-    }
     for field in ("request_id", "session_id", "revision_id", "owner"):
-        bad = dict(kwargs)
-        bad[field] = ""
         with pytest.raises(ValueError, match="non-empty"):
-            AskRequest(**bad)  # type: ignore[arg-type]
+            AskRequest(
+                request_id="" if field == "request_id" else "ask-1",
+                session_id="" if field == "session_id" else "s-1",
+                revision_id="" if field == "revision_id" else "rev-1",
+                owner="" if field == "owner" else "ask",
+                title="T",
+                questions=(FormField(name="a", label="A"),),
+                context=(),
+                media=(),
+                timeout_ms=None,
+            )
 
 
 @pytest.mark.parametrize(
@@ -314,9 +333,9 @@ def test_validate_rejects_unknown_extras_and_bad_inputs() -> None:
         validate_ask_answer(request, {"a": "x", "zzz": 1})
     assert excinfo.value.field == "zzz"
     with pytest.raises(ValueError, match="AskRequest"):
-        validate_ask_answer("nope", {})  # type: ignore[arg-type]
+        validate_ask_answer("nope", {})  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="object"):
-        validate_ask_answer(request, [])  # type: ignore[arg-type]
+        validate_ask_answer(request, [])  # ty: ignore[invalid-argument-type]
 
 
 def test_answer_and_result_body_shapes() -> None:
@@ -325,13 +344,13 @@ def test_answer_and_result_body_shapes() -> None:
     with pytest.raises(ValueError):
         AskAnswer(request_id="", values={}, status="answered", terminal_sequence=1)
     with pytest.raises(ValueError):
-        AskAnswer(request_id="a", values={}, status="bogus", terminal_sequence=1)  # type: ignore[arg-type]
+        AskAnswer(request_id="a", values={}, status="bogus", terminal_sequence=1)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         AskAnswer(request_id="a", values={}, status="answered", terminal_sequence=0)
     body = AskResultBody(answers={"a": "x"})
     assert body.as_payload() == {"answers": {"a": "x"}, "status": "answered"}
     with pytest.raises(ValueError):
-        AskResultBody(answers={}, status="cancelled")  # type: ignore[arg-type]
+        AskResultBody(answers={}, status="cancelled")  # ty: ignore[invalid-argument-type]
 
 
 def test_suspend_ask_carries_draft_intent() -> None:
@@ -339,11 +358,11 @@ def test_suspend_ask_carries_draft_intent() -> None:
     raised = SuspendAsk(draft, idempotency_key="idem-1")
     assert raised.park_kind == "ask"
     assert raised.draft == draft
-    assert AskRequestDraft.from_payload(raised.intent["draft"]) == draft  # type: ignore[arg-type]
+    assert AskRequestDraft.from_payload(as_mapping(raised.intent["draft"], what="draft")) == draft
     bare = SuspendAsk(draft)
     assert "idempotency_key" not in bare.intent
     with pytest.raises(ValueError):
-        SuspendAsk("nope")  # type: ignore[arg-type]
+        SuspendAsk("nope")  # ty: ignore[invalid-argument-type]
 
 
 def test_ask_errors_are_plain_values() -> None:
@@ -434,7 +453,7 @@ def test_ask_gate_validates_request() -> None:
     from voidcode.tui.gates import AskGate
 
     with pytest.raises(ValueError):
-        AskGate(request="nope", revision_id="rev-1")  # type: ignore[arg-type]
+        AskGate(request="nope", revision_id="rev-1")  # ty: ignore[invalid-argument-type]
 
 
 def test_interaction_fields_and_pending_ask() -> None:
@@ -445,9 +464,9 @@ def test_interaction_fields_and_pending_ask() -> None:
     assert ResumeSpec().interaction is None
     assert ResumeSpec(interaction="interactive").interaction == "interactive"
     with pytest.raises(ValueError, match="interaction"):
-        RunSpec(prompt="hi", interaction="bogus")  # type: ignore[arg-type]
+        RunSpec(prompt="hi", interaction="bogus")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="interaction"):
-        ResumeSpec(interaction="bogus")  # type: ignore[arg-type]
+        ResumeSpec(interaction="bogus")  # ty: ignore[invalid-argument-type]
     result = RunResult(session_id="s", run_id="r", revision_id="v", status="waiting")
     assert "pending_ask" not in result.as_payload()
     assert "pending_composition" not in result.as_payload()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pytest
 
 from voidcode.sdk.command_help import (
@@ -14,9 +16,25 @@ from voidcode.sdk.command_help import (
 )
 from voidcode.sdk.commands import CommandCatalog, CommandDefinition, CommandDescriptor, PrefixEntry, SlashEntry
 
+_DEFAULT_ARGUMENT_SCHEMA: Mapping[str, object] = {}
+_DEFAULT_ENTRY: SlashEntry | PrefixEntry | None = SlashEntry()
 
-def _descriptor(name: str, owner: str, description: str = "Description", **kwargs: object) -> CommandDescriptor:
-    return CommandDescriptor(name=name, owner=owner, description=description, **kwargs)  # type: ignore[arg-type]
+
+def _descriptor(
+    name: str,
+    owner: str,
+    description: str = "Description",
+    *,
+    argument_schema: Mapping[str, object] = _DEFAULT_ARGUMENT_SCHEMA,
+    entry: SlashEntry | PrefixEntry | None = _DEFAULT_ENTRY,
+) -> CommandDescriptor:
+    return CommandDescriptor(
+        name=name,
+        owner=owner,
+        description=description,
+        argument_schema=argument_schema,
+        entry=entry,
+    )
 
 
 def test_public_path_and_usage_derive_from_entry_fields() -> None:
@@ -162,7 +180,7 @@ def test_entry_dto_round_trip_rejects_obsolete_and_malformed_wire_fields() -> No
         lambda: PrefixEntry(prefix="/", argument="command", label="Shell command"),
         lambda: PrefixEntry(prefix="@", argument="command", label="Shell command"),
         lambda: PrefixEntry(prefix="a", argument="command", label="Shell command"),
-        lambda: PrefixEntry(prefix="!", argument=None, label="Shell command"),  # type: ignore[arg-type]
+        lambda: PrefixEntry(prefix="!", argument=None, label="Shell command"),  # ty: ignore[invalid-argument-type]
         lambda: PrefixEntry(prefix="!", argument="command", label="Shell\ncommand"),
         lambda: SlashEntry(path=("bad\npath",)),
         lambda: SlashEntry(path=("bad path",)),

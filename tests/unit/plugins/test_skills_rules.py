@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import IO, Any
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.skills import create_plugin
 from voidcode.plugins.skills.rules import (
     DEFAULT_RULE_LIMITS,
@@ -31,37 +31,11 @@ from voidcode.plugins.skills.skills_plugin import (
     SkillsContextProvider,
     skills_observer,
 )
-from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, UsageFact
+from voidcode.sdk.hooks import InvocationFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 
 TRUNCATION_MARKER = "\n[Rule file truncated by runtime context policy]"
 FILE_RULE_PREFIX = "Runtime file rules are active for touched workspace paths."
-
-
-@dataclass
-class FakeServices:
-    """Session state plus a committed event log, standing in for the scoped services."""
-
-    state: Mapping[str, object] | None = None
-    version: int = 0
-    events: tuple[InvocationFinishedFact, ...] = ()
-    writes: list[tuple[Mapping[str, object], int]] = field(default_factory=list)
-
-    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
-        assert scope == "session"
-        return self.state, self.version
-
-    def read_facts(self, *, after_sequence: int = 0, limit: int = 100) -> FactPage:
-        remaining = tuple(event for event in self.events if event.event_sequence > after_sequence)
-        page = remaining[:limit]
-        return FactPage(page, page[-1].event_sequence if page else after_sequence, len(remaining) > limit)
-
-    def replace_state(self, state: Mapping[str, object], expected_version: int, scope: Literal["session", "workspace"] = "session") -> int:
-        assert scope == "session"
-        self.writes.append((state, expected_version))
-        self.state = state
-        self.version = expected_version + 1
-        return self.version
 
 
 def _context(workspace: Path) -> ToolContext:
@@ -240,10 +214,17 @@ def test_unreadable_rule_file_is_skipped(tmp_path: Path, monkeypatch: pytest.Mon
     sub_rule = _write(tmp_path / "sub" / RULE_FILE_NAME, "sub rules")
     original = Path.open
 
-    def flaky(self: Path, *args: object, **kwargs: object):
+    def flaky(
+        self: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> IO[Any]:
         if self == sub_rule.resolve():
             raise OSError("unreadable")
-        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+        return original(self, mode, buffering, encoding, errors, newline)
 
     monkeypatch.setattr(Path, "open", flaky)
     result = runtime_file_rule_result(workspace=tmp_path, touched_paths=("sub/file.txt",))
@@ -399,32 +380,32 @@ def _resource_fact(sequence: int, arguments: Mapping[str, object]) -> Invocation
 
 def test_observer_records_workspace_relative_paths_once_per_event(tmp_path: Path) -> None:
     services = FakeServices(
-        events=(
+        facts=[
             _resource_fact(1, {}),
             _resource_fact(2, {"path": "sub/file.txt"}),
             _resource_fact(3, {"path": str(tmp_path / "absolute.txt")}),
             _resource_fact(4, {"path": "../outside.txt"}),
             _resource_fact(5, {}),
-        )
+        ]
     )
-    skills_observer(_invocation_fact(event_sequence=5), _context(tmp_path), services)  # type: ignore[arg-type]
+    skills_observer(_invocation_fact(event_sequence=5), _context(tmp_path), services)
 
     assert services.state == {"schema_version": 1, "cursor_sequence": 5, "touched_paths": ["sub/file.txt", "absolute.txt"]}
-    assert services.writes[0][1] == 0
+    assert services.read_state("session")[1] == 1
 
     # A later notification consumes only what is new, and keeps recency order without duplicates.
-    services.events = services.events + (_resource_fact(6, {"path": "sub/file.txt"}),)
-    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)  # type: ignore[arg-type]
+    services.facts.append(_resource_fact(6, {"path": "sub/file.txt"}))
+    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)
     assert services.state == {"schema_version": 1, "cursor_sequence": 6, "touched_paths": ["absolute.txt", "sub/file.txt"]}
-    assert len(services.writes) == 2
+    assert services.row_counts["state"] == 2
 
     # Nothing new: no write at all.
-    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)  # type: ignore[arg-type]
-    assert len(services.writes) == 2
+    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)
+    assert services.row_counts["state"] == 2
 
 
 def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: Path) -> None:
-    services = FakeServices(events=tuple(_resource_fact(index + 1, {"path": f"touched/{index}.txt"}) for index in range(TOUCHED_PATHS_LIMIT + 5)))
+    services = FakeServices(facts=[_resource_fact(index + 1, {"path": f"touched/{index}.txt"}) for index in range(TOUCHED_PATHS_LIMIT + 5)])
     skills_observer(
         UsageFact(
             session_id="session-1",
@@ -437,15 +418,14 @@ def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: 
             model_name="test-model",
             usage=None,
         ),
-        _context(tmp_path),  # type: ignore[arg-type]
+        _context(tmp_path),
         services,
     )
-    assert services.writes == []
+    assert services.row_counts.get("state", 0) == 0
 
     # Existing paths share the same bounded recency list.
-    services.state = {"schema_version": 1, "cursor_sequence": 0, "touched_paths": ["stale.txt"]}
-    services.version = 4
-    skills_observer(_invocation_fact(event_sequence=TOUCHED_PATHS_LIMIT + 5), _context(tmp_path), services)  # type: ignore[arg-type]
+    services.seed_state({"schema_version": 1, "cursor_sequence": 0, "touched_paths": ["stale.txt"]}, version=4)
+    skills_observer(_invocation_fact(event_sequence=TOUCHED_PATHS_LIMIT + 5), _context(tmp_path), services)
 
     payload = services.state
     assert payload is not None
@@ -454,7 +434,7 @@ def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: 
     assert len(touched) == TOUCHED_PATHS_LIMIT
     assert touched[-1] == f"touched/{TOUCHED_PATHS_LIMIT + 4}.txt"
     assert "stale.txt" not in touched
-    assert services.writes[0][1] == 4
+    assert services.read_state("session")[1] == 5
 
 
 # --- Context assembly ---
@@ -467,7 +447,7 @@ def test_context_contribution_orders_skills_then_file_rules_then_rulebook(tmp_pa
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: alpha\ndescription: a\n---\n\nA\n", encoding="utf-8")
 
-    contribution = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())  # type: ignore[arg-type]
+    contribution = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())
     assert contribution is not None
     assert contribution.role == "system"
     assert (
@@ -482,14 +462,16 @@ def test_context_contribution_orders_skills_then_file_rules_then_rulebook(tmp_pa
 def test_context_contribution_keeps_rules_when_skills_are_disabled(tmp_path: Path) -> None:
     plugin = create_plugin(None)
     assert plugin.context is not None
-    assert plugin.context(_context(tmp_path), FakeServices()) is None  # type: ignore[arg-type]
+    assert plugin.context(_context(tmp_path), FakeServices()) is None
 
     _write(tmp_path / RULE_FILE_NAME, "root rules")
     _write(tmp_path / "sub" / RULE_FILE_NAME, "sub rules")
     _write(tmp_path / ".voidcode" / "rules" / "style.md", _rule_document(name="style", body="Use tabs."))
     state = RulesState(touched_paths=("sub/file.txt",)).to_payload()
 
-    contribution = plugin.context(_context(tmp_path), FakeServices(state=state))  # type: ignore[arg-type]
+    services = FakeServices()
+    services.seed_state(state)
+    contribution = plugin.context(_context(tmp_path), services)
     assert contribution is not None
     assert "<available_skills>" not in contribution.content
     assert contribution.content == (
@@ -642,10 +624,17 @@ def test_rulebook_unreadable_file_is_reported(tmp_path: Path, monkeypatch: pytes
     )
     original = Path.open
 
-    def flaky(self: Path, *args: object, **kwargs: object):
+    def flaky(
+        self: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> IO[Any]:
         if self == path.resolve():
             raise OSError("unreadable")
-        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+        return original(self, mode, buffering, encoding, errors, newline)
 
     monkeypatch.setattr(Path, "open", flaky)
     catalog = build_rule_catalog(tmp_path)

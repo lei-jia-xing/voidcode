@@ -5,11 +5,13 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.core_factory import loopback_server as _server
+from tests.fixtures.narrowing import as_dict, as_mapping, as_sequence, at_path
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
@@ -60,6 +62,16 @@ def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict:
     result = subprocess.run(_command(workspace, state, *arguments), capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == code, result.stdout + result.stderr
     return json.loads(result.stdout)
+
+
+def _messages(request: Mapping[str, object]) -> list[Mapping[str, object]]:
+    return [as_mapping(message, what="message") for message in as_sequence(request["messages"], what="messages")]
+
+
+def _message_text(message: Mapping[str, object], field: str) -> str:
+    value = message[field]
+    assert isinstance(value, str), f"expected text for {field}, got {type(value).__name__}"
+    return value
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])
@@ -113,22 +125,26 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
             assert (workspace / "derived.txt").read_text(encoding="utf-8") == "derived output\n"
         else:
             assert not (workspace / "derived.txt").exists()
-        messages = server.requests[1]["messages"]
+        messages = _messages(server.requests[1])
         assistant = next(message for message in messages if message["role"] == "assistant")
         assert assistant["reasoning_content"] == "authentic loopback reasoning"
         reports = [message for message in messages if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in reports] == ["read-id", "write-id"]
-        assert "original observation" in reports[0]["content"]
-        assert "new observation" not in reports[0]["content"]
+        assert "original observation" in _message_text(reports[0], "content")
+        assert "new observation" not in _message_text(reports[0], "content")
         if decision == "deny":
-            assert "denied" in reports[1]["content"]
+            assert "denied" in _message_text(reports[1], "content")
         assert all(request["model"] == "exact-model" and "tool_choice" not in request for request in server.requests)
     with SqliteStore(state / "voidcode.db") as store:
         events = store.events(first["session_id"])
         intents = [event for event in events if event.event_type == "core.tool_intent"]
-        assert [event.payload["call"]["tool_name"] for event in intents] == (["read", "write", "read"] if decision == "allow" else ["read", "read"])
+        assert [at_path(event.payload, "call", "tool_name") for event in intents] == (
+            ["read", "write", "read"] if decision == "allow" else ["read", "read"]
+        )
         assert "loopback-secret-not-for-storage" not in json.dumps(dict(store.revision(first["revision_id"])), default=dict)
-        assert store.checkpoint(first["session_id"]).kind == "terminal"
+        checkpoint = store.checkpoint(first["session_id"])
+        assert checkpoint is not None
+        assert checkpoint.kind == "terminal"
 
 
 def test_read_only_overrides_yolo_without_dispatch(tmp_path: Path) -> None:
@@ -140,7 +156,7 @@ def test_read_only_overrides_yolo_without_dispatch(tmp_path: Path) -> None:
         result = _cli(workspace, state, "run", "attempt a write")
         assert result["status"] == "completed"
         assert not (workspace / "forbidden.txt").exists()
-        assert "read-only" in server.requests[1]["messages"][-1]["content"]
+        assert "read-only" in _message_text(_messages(server.requests[1])[-1], "content")
     with SqliteStore(state / "voidcode.db") as store:
         assert not any(event.event_type == "core.tool_intent" for event in store.events(result["session_id"]))
 
@@ -159,7 +175,7 @@ def test_unknown_tool_argument_typo_is_rejected_without_side_effect(tmp_path: Pa
         result = _cli(workspace, state, "run", "attempt a typo write")
         assert result["status"] == "completed"
         assert not (workspace / "typo.txt").exists()
-        assert "admitted JSON schema" in server.requests[1]["messages"][-1]["content"]
+        assert "admitted JSON schema" in _message_text(_messages(server.requests[1])[-1], "content")
     with SqliteStore(state / "voidcode.db") as store:
         assert not any(event.event_type == "core.tool_intent" for event in store.events(result["session_id"]))
 
@@ -257,7 +273,7 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
         ]
     ) as server:
         config = _configure(workspace, server, approval_mode="yolo")
-        config["plugins"]["counter"] = {"path": str(source)}  # type: ignore[index]
+        as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
             _command(workspace, state, "run", "exercise real effects", "--session-id", "crash-session"),
@@ -281,11 +297,15 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
                 with SqliteStore(state / "voidcode.db") as store:
                     events = store.events("crash-session")
                     interrupted = [event for event in events if event.event_type == "core.tool_interrupted"]
-                    assert [event.payload["call"]["tool_call_id"] for event in interrupted] == ["effect", "tail"]
-                    assert "external effects are unknown" in interrupted[0].payload["result"]["error"]
-                    assert "not executed" in interrupted[1].payload["result"]["error"]
-                    assert all(not event.payload["fact_metadata"]["changes"] for event in interrupted)
-                    assert store.checkpoint("crash-session").payload["batch_sequence"] is None
+                    assert [at_path(event.payload, "call", "tool_call_id") for event in interrupted] == ["effect", "tail"]
+                    first_error = at_path(interrupted[0].payload, "result", "error")
+                    assert isinstance(first_error, str) and "external effects are unknown" in first_error
+                    second_error = at_path(interrupted[1].payload, "result", "error")
+                    assert isinstance(second_error, str) and "not executed" in second_error
+                    assert all(not at_path(event.payload, "fact_metadata", "changes") for event in interrupted)
+                    checkpoint = store.checkpoint("crash-session")
+                    assert checkpoint is not None
+                    assert checkpoint.payload["batch_sequence"] is None
             (workspace / "input.txt").write_text("changed after crash\n", encoding="utf-8")
             if stop == "signal":
                 # A deliberate user stop is terminal for that run: the session admits a NEW
@@ -296,10 +316,10 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
             assert recovered["status"] == "completed"
             assert (workspace / "counter.txt").read_text(encoding="utf-8") == "effect\n"
             assert not (workspace / "tail.txt").exists()
-            reports = [message for message in server.requests[1]["messages"] if message["role"] == "tool"]
+            reports = [message for message in _messages(server.requests[1]) if message["role"] == "tool"]
             assert [report["tool_call_id"] for report in reports] == ["prefix", "effect", "tail"]
-            assert "completed prefix" in reports[0]["content"]
-            assert "not executed" in reports[2]["content"]
+            assert "completed prefix" in _message_text(reports[0], "content")
+            assert "not executed" in _message_text(reports[2], "content")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -315,7 +335,7 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
     (workspace / "input.txt").write_text("before crash\n", encoding="utf-8")
     with _server([_turn(_call("read", "counter", path="input.txt")), _turn(output="safe recovery complete")]) as server:
         config = _configure(workspace, server, approval_mode="ask")
-        config["plugins"]["counter"] = {"path": str(source)}  # type: ignore[index]
+        as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
             _command(workspace, state, "run", "read input", "--session-id", "safe-session"),
@@ -334,7 +354,7 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
             assert recovered["status"] == "completed"
             identities = (workspace / "read.invocations").read_text().splitlines()
             assert len(identities) == 2 and identities[0] == identities[1]
-            assert json.loads(server.requests[1]["messages"][-1]["content"])["text"] == "fresh recovery observation\n"
+            assert json.loads(_message_text(_messages(server.requests[1])[-1], "content"))["text"] == "fresh recovery observation\n"
         finally:
             if process.poll() is None:
                 process.kill()

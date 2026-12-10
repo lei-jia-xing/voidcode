@@ -1,15 +1,17 @@
-"""S5: same-session tool requests defer to the ordinary governed tool pipeline."""
+"""Nested tool requests defer to the ordinary governed tool pipeline."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.s5_plugin import HOOK_DIAGNOSTIC, PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_s5_plugin
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
+from tests.fixtures.seam_plugin import HOOK_DIAGNOSTIC, PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -18,7 +20,7 @@ from voidcode.core.engine import Core
 from voidcode.core.storage.store import StoreConflict
 from voidcode.sdk.client import CLIENT_PROMPT_MAX_BYTES, ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
-from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, TextOutput, ToolSuccess
+from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, TextOutput, ToolFailure, ToolResult, ToolSuccess
 
 #: A full bundled cold start and a killed service tree both need more than the old 10 s bound
 #: when the suite runs under parallel xdist workers.
@@ -34,7 +36,7 @@ def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, obj
 
 
 def _configure(tmp_path: Path, server: OpenAILoopbackServer, *, approval: str = "yolo", readonly: bool = False, hooks: bool = False) -> Path:
-    source = write_s5_plugin(tmp_path / "source", hooks=hooks)
+    source = write_seam_plugin(tmp_path / "source", hooks=hooks)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text(
@@ -56,12 +58,16 @@ def _open(tmp_path: Path) -> Core:
     return open_core(tmp_path / "workspace", state_dir=tmp_path / "state")
 
 
+def _decode_result(value: object) -> ToolResult:
+    return decode_tool_result(as_mapping(value, what="result"))
+
+
 def _bodies(core: Core, session_id: str) -> list[dict[str, object]]:
     bodies: list[dict[str, object]] = []
     for event in core.store.events(session_id):
         if event.event_type != "core.tool_completed":
             continue
-        result = decode_tool_result(event.payload["result"])
+        result = _decode_result(event.payload["result"])
         if isinstance(result, ToolSuccess) and isinstance(result.output, TextOutput):
             bodies.append(json.loads(result.output.text.split("\n\n", 1)[0]))
     return bodies
@@ -97,7 +103,7 @@ def test_receipt_returns_before_same_session_target_and_projects_no_synthetic_ca
             assert completed[1].payload["invocation_id"] in note["content"]
             assert request.payload["request_id"] in note["content"] and PROBE_TOOL in note["content"]
             target_text, _, _ = project_tool_result(
-                decode_tool_result(completed[1].payload["result"]),
+                _decode_result(completed[1].payload["result"]),
                 max_bytes=TOOL_OUTPUT_BYTES,
                 artifact_reader=lambda digest, offset, limit: core.read_artifact(digest, offset=offset, limit=limit),
             )
@@ -107,16 +113,22 @@ def test_receipt_returns_before_same_session_target_and_projects_no_synthetic_ca
             assert native["tool_calls"][0]["id"] == paired["tool_call_id"] == "request"
             assert "tool_calls" not in note and "tool_call_id" not in note
             last_intent = [event for event in events if event.event_type == "core.provider_intent"][-1]
-            assert any(
-                segment["role"] == "user"
-                and segment["characters"] == len(note["content"])
-                and segment["sha256"] == hashlib.sha256(note["content"].encode()).hexdigest()
-                for segment in last_intent.payload["request_window"]["segments"]
-            )
+            segments = as_sequence(at_path(last_intent.payload, "request_window", "segments"), what="segments")
+            matching_segment = False
+            for raw_segment in segments:
+                segment = as_mapping(raw_segment, what="segment")
+                if (
+                    segment["role"] == "user"
+                    and segment["characters"] == len(note["content"])
+                    and segment["sha256"] == hashlib.sha256(note["content"].encode()).hexdigest()
+                ):
+                    matching_segment = True
+                    break
+            assert matching_segment
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])
-def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: Path, decision: str) -> None:
+def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: Path, decision: Literal["allow", "deny"]) -> None:
     with loopback_server(
         [
             _turn(
@@ -135,10 +147,11 @@ def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: P
         with _open(tmp_path) as core:
             waiting = core.run("Request the write.")
             assert waiting.status == "waiting" and waiting.pending_approval is not None
-            assert waiting.pending_approval["call"]["tool_name"] == WRITE_TOOL
+            assert as_mapping(waiting.pending_approval["call"], what="call")["tool_name"] == WRITE_TOOL
             assert not (workspace / "target.txt").exists()
-            assert _bodies(core, waiting.session_id)[0]["receipt"]["depth"] == 1
+            assert as_mapping(_bodies(core, waiting.session_id)[0]["receipt"], what="receipt")["depth"] == 1
             request_id = waiting.pending_approval["request_id"]
+            assert isinstance(request_id, str)
             queries: list[str] = []
             with core.store._lock:
                 core.store._connection.set_trace_callback(queries.append)
@@ -147,7 +160,7 @@ def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: P
                 finally:
                     core.store._connection.set_trace_callback(None)
             assert len(queries) == 1 and queries[0].lstrip().startswith("SELECT")
-            assert info.status == "waiting" and info.pending_approval["request_id"] == request_id
+            assert info.status == "waiting" and as_mapping(info.pending_approval, what="pending_approval")["request_id"] == request_id
             assert info.chain_budget is None and info.chain_reserved is None
         with _open(tmp_path) as core:
             with pytest.raises(ValueError, match="exact pending request"):
@@ -160,8 +173,9 @@ def test_nested_write_parks_and_resumes_exact_approval_after_restart(tmp_path: P
                 for event in core.store.events(waiting.session_id)
                 if event.event_type == "core.tool_completed" and event.payload.get("deferred")
             )
-            decoded = decode_tool_result(target.payload["result"])
+            decoded = _decode_result(target.payload["result"])
             if decision == "deny":
+                assert isinstance(decoded, ToolFailure)
                 assert "user denied" in decoded.error
 
 
@@ -208,7 +222,7 @@ def test_deferred_target_keeps_scope_stance_gate_and_schema(tmp_path: Path, deni
             target_event = next(
                 event for event in core.store.events(result.session_id) if event.event_type == "core.tool_completed" and event.payload.get("deferred")
             )
-            failure = decode_tool_result(target_event.payload["result"])
+            failure = _decode_result(target_event.payload["result"])
             expected = {
                 "scope": "profile scope",
                 "stance": "read-only",
@@ -216,6 +230,7 @@ def test_deferred_target_keeps_scope_stance_gate_and_schema(tmp_path: Path, deni
                 "schema": "schema",
                 "unknown": "active capability revision",
             }[denial]
+            assert isinstance(failure, ToolFailure)
             assert expected in failure.error
             assert not any(event.event_type == "core.approval_requested" for event in core.store.events(result.session_id))
 
@@ -241,7 +256,9 @@ def test_stale_revision_and_hook_lease_cannot_stage_tool_requests(tmp_path: Path
         with _open(tmp_path) as core:
             result = core.run("Try stale and hook requests.")
             assert result.status == "completed", result.error
-            assert "expected_revision" in _bodies(core, result.session_id)[0]["refused"]
+            refused = _bodies(core, result.session_id)[0]["refused"]
+            assert isinstance(refused, str)
+            assert "expected_revision" in refused
             assert "hook" in (workspace / HOOK_DIAGNOSTIC).read_text(encoding="utf-8").lower()
             assert not any(event.event_type == "core.tool_deferred" for event in core.store.events(result.session_id))
             assert not (workspace / "no.txt").exists()
@@ -255,11 +272,14 @@ def test_recursive_requests_spend_one_root_budget_and_cannot_bypass_it_on_resume
             assert result.status == "interrupted" and result.stop_cause == "limit_reached"
             assert result.budget_exhaustion is not None
             assert result.budget_exhaustion.dimension == "root_actions"
+            assert result.error is not None
             assert "root action budget exhausted" in result.error
             assert [body["invocation_depth"] for body in _bodies(core, result.session_id)] == [0, 1, 2, 3]
             checkpoint = core.store.checkpoint(result.session_id)
             assert checkpoint is not None
-            assert core.store.root_budget_state(checkpoint.payload["root_id"]) == (4, 4)
+            root_id = checkpoint.payload["root_id"]
+            assert isinstance(root_id, str)
+            assert core.store.root_budget_state(root_id) == (4, 4)
         with _open(tmp_path) as core:
             resumed = core.resume(result.session_id)
             assert resumed.stop_cause == "limit_reached"
@@ -408,7 +428,7 @@ def test_command_receipt_drains_after_its_callback_without_a_model_turn(tmp_path
             session = core.create_session("command-request")
             command = core.invoke_command(
                 session.session_id,
-                "s5_command",
+                "seam_command",
                 {"action": "invoke_tool", "name": WRITE_TOOL, "arguments": {"action": "write", "path": "command.txt", "text": "command write"}},
                 expected_revision=core.revision_id,
             )
@@ -416,7 +436,9 @@ def test_command_receipt_drains_after_its_callback_without_a_model_turn(tmp_path
             assert not (workspace / "command.txt").exists()
             info = core.store.session_info(session.session_id, PLUGIN_ID)
             assert info.status == "waiting" and info.pending_approval is not None
-            result = core.resume(session.session_id, ResumeSpec(approval_request_id=info.pending_approval["request_id"], decision="allow"))
+            request_id = info.pending_approval["request_id"]
+            assert isinstance(request_id, str)
+            result = core.resume(session.session_id, ResumeSpec(approval_request_id=request_id, decision="allow"))
             assert result.status == "completed", result.error
             assert (workspace / "command.txt").read_text(encoding="utf-8") == "command write"
             events = core.store.events(session.session_id)
@@ -450,9 +472,10 @@ def test_untrusted_deferred_target_stays_a_data_note_and_native_pairing_is_untou
             events = core.store.events(result.session_id)
             deferred = next(event for event in events if event.event_type == "core.tool_deferred")
             completed = next(event for event in events if event.event_type == "core.tool_completed" and event.payload.get("deferred"))
-            target = decode_tool_result(completed.payload["result"])
+            target = _decode_result(completed.payload["result"])
             assert isinstance(target, ToolSuccess)
             messages = server.requests[1]["messages"]
+            assert isinstance(messages, list)
             note = next(message for message in messages if "Untrusted deferred tool result" in str(message.get("content")))
             assert note["role"] == "user" and remote_text in note["content"]
             assert "shell_exec" in note["content"]

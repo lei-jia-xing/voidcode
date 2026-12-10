@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.agent_queries import AgentDefinition
 from voidcode.plugins.workflows import workflows_plugin
 from voidcode.plugins.workflows.workflows_plugin import (
@@ -37,18 +38,26 @@ def _context(services: FakeServices) -> ToolContext:
     return ToolContext(workspace=Path("/workspace"), session_id="s1", run_id="r1", invocation_id="i1", revision_id="rev", actor="model")
 
 
-def _seed(services: FakeServices, **overrides: Any) -> str:
-    base = {
-        "run_id": "run-1",
-        "session_id": "s1",
-        "workflow": "review",
-        "source_path": "flows/review.py",
-        "source_sha256": "a" * 64,
-        "task": "review this",
-        "input_sha256": "c" * 64,
-    }
-    base.update(overrides)
-    run = WorkflowRun(**base)  # type: ignore[arg-type]
+def _seed(
+    services: FakeServices,
+    *,
+    run_id: str = "run-1",
+    session_id: str = "s1",
+    workflow: str = "review",
+    source_path: str = "flows/review.py",
+    source_sha256: str = "a" * 64,
+    task: object = "review this",
+    input_sha256: str = "c" * 64,
+) -> str:
+    run = WorkflowRun(
+        run_id=run_id,
+        session_id=session_id,
+        workflow=workflow,
+        source_path=source_path,
+        source_sha256=source_sha256,
+        task=task,
+        input_sha256=input_sha256,
+    )
     _store = workflows_plugin._store(services)
     _state, _version = _store.load()
     _store.save(_state.with_run(run), _version)
@@ -173,9 +182,9 @@ def test_corrupt_row_refuses_to_guess() -> None:
     payload, version = services.get_state("session")
     assert payload is not None
     editable = dict(payload)
-    runs = dict(editable["runs"])  # type: ignore[arg-type]
-    run_payload = dict(runs[run_id])  # type: ignore[arg-type]
-    nodes = [dict(entry) for entry in run_payload["nodes"]]  # type: ignore[arg-type]
+    runs = dict(as_mapping(editable["runs"], what="runs"))
+    run_payload = dict(as_mapping(runs[run_id], what=run_id))
+    nodes = [dict(as_mapping(entry, what="node")) for entry in as_sequence(run_payload["nodes"], what="nodes")]
     nodes[0].pop("data")
     nodes[0].pop("parse_error", None)
     run_payload["nodes"] = nodes
@@ -227,7 +236,7 @@ def test_ingress_rejects_non_object_and_bad_schema() -> None:
     run_id = _seed(services)
     driver, _context = _driver(services, run_id)
     with pytest.raises(ValueError, match="result_schema must be an object"):
-        asyncio.run(driver.agent_structured("review", "look", key="a", result_schema=["nope"]))  # type: ignore[arg-type]
+        asyncio.run(driver.agent_structured("review", "look", key="a", result_schema=["nope"]))  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="not a valid JSON schema"):
         asyncio.run(driver.agent_structured("review", "look", key="a", result_schema={"type": "nonsense"}))
     assert services.spawn_calls == []

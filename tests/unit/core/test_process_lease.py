@@ -1,10 +1,4 @@
-"""S5/7.6 acceptance: the lease-scoped process service owns flags, bounds, groups, and stance.
-
-The runtime runs the child, so no output crosses a wire protocol; what the core contributes is
-policy, and the tests below drive real processes through the real runtime: a positive run with
-stdin, a bounded capture, a timeout, a session cancel that kills the whole group, the read-only and
-hook refusals, and shutdown reaping.
-"""
+"""Process lease acceptance: the lease-scoped process service owns flags, bounds, groups, and stance."""
 
 from __future__ import annotations
 
@@ -22,6 +16,7 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.reload_plugin import PROBE_TOOL, PROCESS_READ_TOOL, PROCESS_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.activation import SandboxPolicy
+from voidcode.core.engine import Core
 from voidcode.core.plugins import LeaseContext, LeaseIdentity
 from voidcode.core.processes import ProcessRegistry
 from voidcode.core.sandbox import SandboxBackend
@@ -58,6 +53,12 @@ def _tool_payloads(server: OpenAILoopbackServer, index: int = 1) -> list[dict[st
             envelope = json.loads(str(message.get("content", "")))
             payloads.append(json.loads(envelope["text"]))
     return payloads
+
+
+def _revision_id(core: Core) -> str:
+    admission = core._snapshot.admission
+    assert admission is not None
+    return admission.revision_id
 
 
 def _pid_alive(pid: int, *, marker: str | None = None) -> bool:
@@ -421,8 +422,10 @@ def test_read_only_lease_refuses_to_run_a_process(tmp_path: Path) -> None:
         assert core.run("try it", session_id="sess-process-readonly").status == "completed"
 
         payload = _tool_payloads(server)[0]
-        assert payload["refused"].startswith("PermissionError:")
-        assert "read-only" in payload["refused"]
+        refused = payload["refused"]
+        assert isinstance(refused, str)
+        assert refused.startswith("PermissionError:")
+        assert "read-only" in refused
 
 
 def test_hook_lease_refuses_to_run_a_process(tmp_path: Path) -> None:
@@ -491,7 +494,7 @@ def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tm
             session_id="sess-ro",
             workspace=core.workspace,
             run_id="run-ro",
-            revision_id=core._snapshot.admission.revision_id,
+            revision_id=_revision_id(core),
             invocation_id="inv-ro",
             readonly=True,
         )
@@ -514,7 +517,7 @@ def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tm
                 session_id=f"sess-hook-{ro}",
                 workspace=core.workspace,
                 run_id=f"run-hook-{ro}",
-                revision_id=core._snapshot.admission.revision_id,
+                revision_id=_revision_id(core),
                 invocation_id=f"inv-hook-{ro}",
                 readonly=ro,
                 hook=True,
@@ -537,7 +540,7 @@ def test_run_query_process_enforces_read_only_sandbox_profile(tmp_path: Path, mo
             session_id="sess-ro-sb",
             workspace=core.workspace,
             run_id="run-ro-sb",
-            revision_id=core._snapshot.admission.revision_id,
+            revision_id=_revision_id(core),
             invocation_id="inv-ro-sb",
             readonly=True,
         )
@@ -552,7 +555,9 @@ def test_run_query_process_enforces_read_only_sandbox_profile(tmp_path: Path, mo
     recorded_sandbox: list[SandboxBackend | None] = []
 
     def _intercept_run(*args: object, **kwargs: object) -> ProcessResult:
-        recorded_sandbox.append(kwargs.get("sandbox"))  # type: ignore[arg-type]
+        sandbox = kwargs.get("sandbox")
+        assert sandbox is None or isinstance(sandbox, SandboxBackend)
+        recorded_sandbox.append(sandbox)
         return ProcessResult(exit_code=0, stdout="intercepted", stderr="", duration_ms=1)
 
     monkeypatch.setattr(runtime.processes, "run", _intercept_run)
@@ -577,7 +582,7 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
             session_id="sess-ro-svc",
             workspace=core.workspace,
             run_id="run-rw",
-            revision_id=core._snapshot.admission.revision_id,
+            revision_id=_revision_id(core),
             invocation_id="inv-rw",
             readonly=False,
         )
@@ -593,7 +598,7 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
             session_id="sess-ro-svc",
             workspace=core.workspace,
             run_id="run-ro-svc",
-            revision_id=core._snapshot.admission.revision_id,
+            revision_id=_revision_id(core),
             invocation_id="inv-ro-svc",
             readonly=True,
         )
@@ -640,7 +645,7 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
                 session_id="sess-ro-svc",
                 workspace=core.workspace,
                 run_id="run-hook-svc",
-                revision_id=core._snapshot.admission.revision_id,
+                revision_id=_revision_id(core),
                 invocation_id="inv-hook-svc",
                 readonly=False,
                 hook=True,
@@ -673,7 +678,7 @@ def test_spawn_query_service_process_enforces_read_only_sandbox_profile(tmp_path
             session_id="sess-ro-sb",
             workspace=core.workspace,
             run_id="run-ro-sb",
-            revision_id=core._snapshot.admission.revision_id,
+            revision_id=_revision_id(core),
             invocation_id="inv-ro-sb",
             readonly=True,
         )
@@ -687,7 +692,9 @@ def test_spawn_query_service_process_enforces_read_only_sandbox_profile(tmp_path
     recorded_flags: list[tuple[bool, bool]] = []
 
     def _intercept_spawn(*_args: object, **kwargs: object) -> ProcessHandle:
-        recorded_sandbox.append(kwargs.get("sandbox"))  # type: ignore[arg-type]
+        sandbox = kwargs.get("sandbox")
+        assert sandbox is None or isinstance(sandbox, SandboxBackend)
+        recorded_sandbox.append(sandbox)
         recorded_flags.append((bool(kwargs.get("service")), bool(kwargs.get("query_service"))))
         return ProcessHandle(process_id="svc-sb", pid=1, start_time="t", stdout_path="out", stderr_path="err")
 

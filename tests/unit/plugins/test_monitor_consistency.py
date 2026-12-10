@@ -10,16 +10,17 @@ from pathlib import Path
 import pytest
 from jsonschema import validate
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.core.history_renderer import HistoryPage
 from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, MonitorCommand
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.services import DescendantNode, PluginServices
+from voidcode.sdk.services import DescendantNode
 from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, MarkdownViewData
 
 
-class MutableMonitorServices(PluginServices):
+class MutableMonitorServices(FakeServices):
     def __init__(self, nodes: tuple[DescendantNode, ...], pages: Mapping[tuple[int, int], HistoryPage]) -> None:
         self.nodes = list(nodes)
         self.pages = dict(pages)
@@ -50,7 +51,7 @@ class MutableMonitorServices(PluginServices):
 def _open(tmp_path: Path, services: MutableMonitorServices, arguments: Mapping[str, object], *, invoke: bool) -> CommandPresentation:
     command = MonitorCommand()
     validate(json_wire_object(arguments), json_wire_object(command.args_model.model_json_schema()))
-    context = ToolContext(workspace=tmp_path, session_id="root", run_id=None, invocation_id="monitor", revision_id="revision", actor="user")
+    context = ToolContext(workspace=tmp_path, session_id="root", run_id="run", invocation_id="monitor", revision_id="revision", actor="user")
     call = CommandInvocation(context=context, name=MONITOR_COMMAND, arguments=arguments)
     if invoke:
         result = command.invoke(call, services)
@@ -92,7 +93,9 @@ def test_detail_page_turn_after_state_change_returns_stale_notice(tmp_path: Path
     services = MutableMonitorServices((node,), {(0, 0): HistoryPage(history, 1, 0, False)})
     first = _detail(tmp_path, services, {"target_session_id": node.session_id}, invoke=invoke)
     cursor = dict(_next(first))
-    assert cursor["detail_offset"] > 0
+    cursor_detail_offset = cursor["detail_offset"]
+    assert isinstance(cursor_detail_offset, int)
+    assert cursor_detail_offset > 0
 
     services.replace(dataclasses.replace(node, status="waiting", activity="working step two"))
     stale = _detail(tmp_path, services, cursor, invoke=invoke)
@@ -108,7 +111,9 @@ def test_detail_page_turn_after_state_change_returns_stale_notice(tmp_path: Path
     fresh = _detail(tmp_path, services, reopen, invoke=invoke)
     assert "waiting" in fresh.content
     assert "working step two" in fresh.content
-    assert _next(fresh)["detail_offset"] > 0
+    fresh_detail_offset = _next(fresh)["detail_offset"]
+    assert isinstance(fresh_detail_offset, int)
+    assert fresh_detail_offset > 0
 
 
 @pytest.mark.parametrize("invoke", [False, True])

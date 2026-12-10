@@ -21,18 +21,22 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
+from types import FunctionType
+from typing import Protocol
 
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
-from tests.fixtures.s5_plugin import PLUGIN_ID as S5_PLUGIN_ID
-from tests.fixtures.s5_plugin import WRITE_TOOL, write_s5_plugin
+from tests.fixtures.narrowing import as_mapping
+from tests.fixtures.seam_plugin import PLUGIN_ID as SEAM_PLUGIN_ID
+from tests.fixtures.seam_plugin import WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import StoredEvent, WakeupRecord
 from voidcode.plugins.cron.loop_command import USAGE_MESSAGE
 from voidcode.sdk.client import ResumeSpec
@@ -54,6 +58,7 @@ def _plugin_clock(core: Core, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]
     )
     if observer is None:
         raise AssertionError("the admitted cron observer is not registered")
+    assert isinstance(observer, FunctionType)
     clock = {"now": int(time.time() * 1000)}
     monkeypatch.setitem(observer.__globals__, "_clock_ms", lambda: clock["now"])
     return clock
@@ -87,7 +92,13 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, extra_plugins: Mappin
     return core
 
 
-def _explicit_ticker(core: Core) -> Callable[[int | None], dict[str, object]]:
+class _Tick(Protocol):
+    """The bound ``Core.tick`` surface driven explicitly by these tests."""
+
+    def __call__(self, now_ms: int | None = None) -> dict[str, object]: ...
+
+
+def _explicit_ticker(core: Core) -> _Tick:
     """Pin the core's wall-clock ticker so fire instants are driven by the test."""
     real_tick = core.tick
 
@@ -156,6 +167,13 @@ def _schedules(core: Core, session_id: str) -> dict[str, object]:
     return dict(schedules)
 
 
+def _message_role(value: object) -> MessageRole:
+    role = str(value)
+    if role in ("system", "user", "assistant", "tool"):
+        return role
+    raise AssertionError(f"unexpected wakeup role {role!r}")
+
+
 def _pending(core: Core) -> list[WakeupRecord]:
     with core.store._lock:
         cursor = core.store._connection.execute(
@@ -173,7 +191,7 @@ def _pending(core: Core) -> list[WakeupRecord]:
                 session_id=str(row[3]),
                 payload=json.loads(row[4]),
                 root_id=str(row[5]),
-                role=str(row[7]),
+                role=_message_role(row[7]),
                 due_at=int(row[8]),
                 status=str(row[9]),
                 claim_run_id=str(row[10]) if row[10] is not None else None,
@@ -260,8 +278,9 @@ def test_a_fired_schedule_reaches_the_provider_and_rearms_once(tmp_path: Path, m
         assert rearmed[0].payload == {"kind": "cron", "text": "tick tock", "schedule_id": schedule_id}
         assert rearmed[0].due_at > first.due_at
         assert rearmed[0].due_at == first.due_at + 60_000
-        assert _schedules(core, session_id)[schedule_id]["wakeup_id"] == rearmed[0].wakeup_id
-        assert _schedules(core, session_id)[schedule_id]["pending"] is None
+        rearmed_schedule = as_mapping(_schedules(core, session_id)[schedule_id], what="schedule")
+        assert rearmed_schedule["wakeup_id"] == rearmed[0].wakeup_id
+        assert rearmed_schedule["pending"] is None
         settled = _plugin_events(core, session_id, "schedule_fired")
         assert [event.payload for event in settled] == [
             {
@@ -276,7 +295,9 @@ def test_a_fired_schedule_reaches_the_provider_and_rearms_once(tmp_path: Path, m
         state_payload, _version = core.store.plugin_state("cron", "session", session_id)
         assert isinstance(state_payload, Mapping)
         finished_sequence = max(event.sequence for event in core.events_after(session_id) if event.event_type == "core.run_completed")
-        assert int(state_payload["facts_cursor"]) >= finished_sequence
+        facts_cursor = state_payload["facts_cursor"]
+        assert isinstance(facts_cursor, int)
+        assert int(facts_cursor) >= finished_sequence
 
         # A later tick fires the successor exactly once and arms exactly one successor of its own.
         second = rearmed[0]
@@ -311,7 +332,7 @@ def test_loop_command_creates_a_schedule_and_fires_it_immediately(tmp_path: Path
         )
 
         assert result.status == "ok"
-        schedule_id = str(result.data["schedule_id"])  # type: ignore[index]
+        schedule_id = str(as_mapping(result.data, what="loop result data")["schedule_id"])
         assert result.output == (
             f"Scheduled 'check the deploy' on cadence 'every 1m' (job ID: {schedule_id}). "
             "Recurring tasks auto-expire after 7 days. "
@@ -345,7 +366,7 @@ def test_loop_command_creates_a_schedule_and_fires_it_immediately(tmp_path: Path
 
 
 def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source = write_s5_plugin(tmp_path / "s5")
+    source = write_seam_plugin(tmp_path / "seam")
     replies = [
         openai_response(
             message={
@@ -364,7 +385,7 @@ def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Pa
         openai_response(message={"role": "assistant", "content": "approved write"}, finish="stop"),
     ]
     with loopback_server(replies) as server:
-        core = _core(tmp_path, server, extra_plugins={S5_PLUGIN_ID: {"path": str(source)}})
+        core = _core(tmp_path, server, extra_plugins={SEAM_PLUGIN_ID: {"path": str(source)}})
         clock = _plugin_clock(core, monkeypatch)
         tick = _explicit_ticker(core)
         session_id = core.create_session().session_id
@@ -375,7 +396,7 @@ def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Pa
             expected_revision=core.command_catalog().revision_id,
         )
         assert result.status == "ok", result.error
-        schedule_id = str(result.data["schedule_id"])  # type: ignore[index]
+        schedule_id = str(as_mapping(result.data, what="loop result data")["schedule_id"])
         armed = _pending(core)
         assert len(armed) == 1
 
@@ -418,7 +439,9 @@ def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Pa
         state_payload, _version = core.store.plugin_state("cron", "session", session_id)
         assert isinstance(state_payload, Mapping)
         finished_sequence = max(event.sequence for event in core.events_after(session_id) if event.event_type == "core.run_completed")
-        assert int(state_payload["facts_cursor"]) >= finished_sequence
+        facts_cursor = state_payload["facts_cursor"]
+        assert isinstance(facts_cursor, int)
+        assert int(facts_cursor) >= finished_sequence
 
 
 def test_loop_command_returns_usage_without_side_effects(tmp_path: Path) -> None:

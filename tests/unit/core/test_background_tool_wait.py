@@ -9,11 +9,12 @@ import threading
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
 from tests.fixtures.core_factory import loopback_server as _server
+from tests.fixtures.narrowing import at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -22,6 +23,7 @@ from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.tools import ConfirmedStop, ToolFailure
 
 PLUGIN_ID = "background-tool-wait-fixture"
@@ -453,12 +455,28 @@ def _plugin_state(core: Core, session_id: str) -> dict[str, object]:
     return {} if state is None else dict(state)
 
 
+def _last_await(core: Core, session_id: str) -> Mapping[str, object]:
+    value = _plugin_state(core, session_id)["last_await"]
+    assert isinstance(value, Mapping), value
+    return value
+
+
+def _data(result: CommandResult) -> Mapping[str, object]:
+    assert result.data is not None, result
+    return result.data
+
+
 def _events(core: Core, session_id: str):
     return core.store.events(session_id)
 
 
 def _pending_approval(core: Core, session_id: str):
     return next(event for event in _events(core, session_id) if event.event_type == EventType.APPROVAL_REQUESTED)
+
+
+def _child_stderr(process: subprocess.Popen[bytes]) -> bytes:
+    assert process.stderr is not None, "the child was started with a stderr pipe"
+    return process.stderr.read()
 
 
 def test_external_sdk_wait_hydrates_large_read_and_edits_selected_page(tmp_path: Path) -> None:
@@ -471,8 +489,8 @@ def test_external_sdk_wait_hydrates_large_read_and_edits_selected_page(tmp_path:
             action_id = _enqueue(core, "parent", mode="read-edit", path="large.txt")
             _wait_for(
                 lambda: (
-                    (core.store.background_action(action_id) is not None)
-                    and core.store.background_action(action_id).status in ("completed", "failed", "cancelled", "interrupted")
+                    (record := core.store.background_action(action_id)) is not None
+                    and record.status in ("completed", "failed", "cancelled", "interrupted")
                 ),
                 what="ordinary SDK read/branch/edit completion",
             )
@@ -487,11 +505,13 @@ def test_external_sdk_wait_hydrates_large_read_and_edits_selected_page(tmp_path:
                     if event.event_type in (EventType.TOOL_DEFERRED_CANCELLED, EventType.TOOL_INTERRUPTED)
                 ],
             )
-            result = _plugin_state(core, "parent")["last_await"]
+            result = _last_await(core, "parent")
             assert result["status"] == "completed"
             assert result["result_status"] == "ok"
             assert result["selected_marker"] == "branch-token=ALPHA"
-            assert result["canonical_bytes"] > 65_536
+            canonical_bytes = result["canonical_bytes"]
+            assert isinstance(canonical_bytes, int)
+            assert canonical_bytes > 65_536
             assert (workspace / "large.txt").read_text(encoding="utf-8").startswith("branch-token=BRANCHED\n")
             requests = [event for event in _events(core, "parent") if event.event_type == EventType.TOOL_DEFERRED]
             assert len(requests) == 2
@@ -503,7 +523,7 @@ def test_external_sdk_wait_hydrates_large_read_and_edits_selected_page(tmp_path:
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])
-def test_background_tool_approval_is_responsive_and_reports_actual_result(tmp_path: Path, decision: str) -> None:
+def test_background_tool_approval_is_responsive_and_reports_actual_result(tmp_path: Path, decision: Literal["allow", "deny"]) -> None:
     with _server() as server:
         workspace = _configure(tmp_path, server, approval="ask")
         target = workspace / "target.txt"
@@ -513,27 +533,24 @@ def test_background_tool_approval_is_responsive_and_reports_actual_result(tmp_pa
             action_id = _enqueue(core, "parent", mode="approval-edit", path="target.txt")
             _wait_for(lambda: any(event.event_type == EventType.APPROVAL_REQUESTED for event in _events(core, "parent")), what="edit approval")
             approval = _pending_approval(core, "parent")
-            assert approval.payload["call"]["tool_name"] == "edit"
+            assert at_path(approval.payload, "call", "tool_name") == "edit"
             # A normal Core command remains available while the action driver waits without a lease.
             ping = core.invoke_command("parent", "wait_status", {"action_id": action_id}, expected_revision=core.revision_id)
             assert ping.status == "ok"
             resumed = core.resume("parent", ResumeSpec(approval_request_id=str(approval.payload["request_id"]), decision=decision))
             assert resumed.status == "completed", resumed.error
             _wait_for(
-                lambda: (
-                    (core.store.background_action(action_id) is not None)
-                    and core.store.background_action(action_id).status in ("completed", "cancelled")
-                ),
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status in ("completed", "cancelled"),
                 what="approval result delivery",
             )
-            outcome = _plugin_state(core, "parent")["last_await"]
+            outcome = _last_await(core, "parent")
             if decision == "allow":
                 assert target.read_text(encoding="utf-8") == "branch-token=BRANCHED\n"
                 assert outcome["status"] == "completed" and outcome["result_status"] == "ok"
             else:
                 assert target.read_text(encoding="utf-8") == "branch-token=ALPHA\n"
                 assert outcome["status"] == "completed" and outcome["result_status"] == "error"
-                assert "user denied" in outcome["error"]
+                assert "user denied" in str(outcome["error"])
 
 
 def test_queued_background_request_progresses_after_earlier_approval(tmp_path: Path) -> None:
@@ -562,7 +579,7 @@ def test_queued_background_request_progresses_after_earlier_approval(tmp_path: P
             second_resume = core.resume("parent", ResumeSpec(approval_request_id=str(approvals[1].payload["request_id"]), decision="allow"))
             assert second_resume.status == "completed", second_resume.error
             _wait_for(
-                lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "completed",
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status == "completed",
                 what="both queued tool results",
             )
             assert first_file.read_text(encoding="utf-8") == "branch-token=ONE\n"
@@ -587,9 +604,9 @@ def test_cancel_disarms_pending_background_approval_and_rejects_late_allow(tmp_p
             approval = _pending_approval(core, "parent")
             cancelled = core.invoke_command("parent", "wait_cancel", {"action_id": action_id}, expected_revision=core.revision_id)
             assert cancelled.status == "ok", cancelled
-            assert cancelled.data["cancelled"] is True
+            assert _data(cancelled)["cancelled"] is True
             _wait_for(
-                lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "cancelled",
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status == "cancelled",
                 what="action cancellation",
             )
             with pytest.raises(ValueError, match="no resumable checkpoint"):
@@ -717,12 +734,12 @@ def test_active_tool_callback_cannot_reenter_background_wait(tmp_path: Path) -> 
             core.create_session("parent")
             action_id = _enqueue(core, "parent", mode="reentrant", path="small.txt")
             _wait_for(
-                lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "completed",
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status == "completed",
                 what="reentrant guard outcome",
             )
-            outcome = _plugin_state(core, "parent")["last_await"]
+            outcome = _last_await(core, "parent")
             assert outcome["result_status"] == "error"
-            assert "inside an active plugin callback" in outcome["error"]
+            assert "inside an active plugin callback" in str(outcome["error"])
 
 
 def test_delayed_tool_request_keeps_original_root_budget(tmp_path: Path) -> None:
@@ -762,7 +779,7 @@ def test_delayed_tool_request_keeps_original_root_budget(tmp_path: Path) -> None
             assert new_root != original_root
             release.touch()
             _wait_for(
-                lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "completed",
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status == "completed",
                 what="old-root tool wait completion",
             )
             request = next(
@@ -771,7 +788,7 @@ def test_delayed_tool_request_keeps_original_root_budget(tmp_path: Path) -> None
                 if event.event_type == EventType.TOOL_DEFERRED and event.payload.get("background_action_id") == action_id
             )
             assert request.payload["root_id"] == original_root
-            outcome = _plugin_state(core, "parent")["last_await"]
+            outcome = _last_await(core, "parent")
             assert outcome["status"] == "budget_exhausted"
             assert outcome["budget"] == {
                 "dimension": "root_actions",
@@ -813,11 +830,11 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
             )
             core._background.notify()
             _wait_for(
-                lambda: core.store.background_action("hidden-tool-wait").status == "completed",
+                lambda: (record := core.store.background_action("hidden-tool-wait")) is not None and record.status == "completed",
                 what="hidden tool refusal",
             )
-            hidden = _plugin_state(core, "parent")["last_await"]
-            assert hidden["result_status"] == "error" and "outside" in hidden["error"]
+            hidden = _last_await(core, "parent")
+            assert hidden["result_status"] == "error" and "outside" in str(hidden["error"])
             assert not any(
                 event.event_type == EventType.TOOL_INTENT and event.payload.get("call", {}).get("tool_name") == "root_probe"
                 for event in _events(core, "parent")
@@ -825,10 +842,10 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
 
             stale_action = _enqueue(core, "parent", mode="stale-probe")
             _wait_for(
-                lambda: core.store.background_action(stale_action).status == "completed",
+                lambda: (record := core.store.background_action(stale_action)) is not None and record.status == "completed",
                 what="stale revision refusal",
             )
-            assert "expected_revision differs from the active revision" in _plugin_state(core, "parent")["last_refusal"]
+            assert "expected_revision differs from the active revision" in str(_plugin_state(core, "parent")["last_refusal"])
 
             core.store.enqueue_background_action(
                 "legacy-missing-authority",
@@ -841,10 +858,10 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
             )
             core._background.notify()
             _wait_for(
-                lambda: core.store.background_action("legacy-missing-authority").status == "completed",
+                lambda: (record := core.store.background_action("legacy-missing-authority")) is not None and record.status == "completed",
                 what="legacy missing authority refusal",
             )
-            assert "require captured origin tool, stance, and root authorization" in _plugin_state(core, "parent")["last_refusal"]
+            assert "require captured origin tool, stance, and root authorization" in str(_plugin_state(core, "parent")["last_refusal"])
 
 
 def test_in_flight_cancel_preserves_confirmed_stop_without_late_write(tmp_path: Path) -> None:
@@ -866,7 +883,7 @@ def test_in_flight_cancel_preserves_confirmed_stop_without_late_write(tmp_path: 
             _wait_for(lambda: started.exists(), what="in-flight cancellable tool")
             assert core.cancel_background_action("parent", PLUGIN_ID, action_id, "test cancellation")
             _wait_for(
-                lambda: (core.store.background_action(action_id) is not None) and core.store.background_action(action_id).status == "cancelled",
+                lambda: (record := core.store.background_action(action_id)) is not None and record.status == "cancelled",
                 what="cooperative tool cancellation",
             )
             assert target.read_text(encoding="utf-8") == "unchanged\n"
@@ -910,11 +927,13 @@ def test_activation_retires_live_tool_wait_before_new_revision(tmp_path: Path) -
             assert outcome.status == "error"
             assert "blocked" in (outcome.error or "")
             assert core.revision_id == before_revision
-            assert core.store.background_action(action_id).status == "claimed"
+            record = core.store.background_action(action_id)
+            assert record is not None and record.status == "claimed"
             assert target.read_text(encoding="utf-8") == "unchanged\n"
             # Separately exercise the safe-boundary park transition before retirement.
             core.park_background_drivers(reason="capability activation")
-            assert core.store.background_action(action_id).status == "cancelled"
+            record = core.store.background_action(action_id)
+            assert record is not None and record.status == "cancelled"
             assert target.read_text(encoding="utf-8") == "unchanged\n"
             terminals = [event for event in _events(core, "parent") if event.event_type == EventType.TOOL_INTERRUPTED]
             assert terminals and terminals[-1].payload.get("stop_cause") == "shutdown"
@@ -936,7 +955,8 @@ def test_close_disarms_live_approval_wait_without_late_write(tmp_path: Path) -> 
         try:
             terminals = [event for event in _events(reopened, "parent") if event.event_type == EventType.TOOL_DEFERRED_CANCELLED]
             assert any(event.payload.get("status") == "interrupted" and event.payload.get("stop_cause") == "shutdown" for event in terminals)
-            assert reopened.store.background_action(action_id).status in ("cancelled", "interrupted")
+            reopened_record = reopened.store.background_action(action_id)
+            assert reopened_record is not None and reopened_record.status in ("cancelled", "interrupted")
         finally:
             reopened.close()
 
@@ -1018,12 +1038,12 @@ while True:
         )
         try:
             _wait_for(lambda: launched.exists() or process.poll() is not None, what="child action launch")
-            assert launched.exists(), f"child exited {process.returncode}: {process.stderr.read().decode(errors='replace')}"
+            assert launched.exists(), f"child exited {process.returncode}: {_child_stderr(process).decode(errors='replace')}"
             _wait_for(
                 lambda: waiting.exists() or process.poll() is not None,
                 what="second edit approval",
             )
-            assert waiting.exists(), f"child exited {process.returncode}: {process.stderr.read().decode(errors='replace')}"
+            assert waiting.exists(), f"child exited {process.returncode}: {_child_stderr(process).decode(errors='replace')}"
             process.kill()
             process.wait(timeout=10)
         finally:

@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
+from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.plugins.skills import create_plugin
 from voidcode.plugins.skills.skills_plugin import (
@@ -33,10 +35,60 @@ from voidcode.plugins.skills.skills_plugin import (
     parse_skill_manifest,
     parse_skills_config,
 )
-from voidcode.sdk.commands import CommandInvocation
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.tools import TextOutput
+from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.services import ArtifactPage, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
+from voidcode.sdk.tools import TextOutput, ToolDefinition
+
+
+class _ReaderServices:
+    """The narrow ``ResourceReaderServices`` surface a ``skill://`` reader may use."""
+
+    owner = "skills"
+
+    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+        _ = scope
+        return None, 0
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        raise FileNotFoundError(sha256)
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        _ = name
+        return None
+
+    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
+        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
+
+    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
+        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
+
+    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
+        return ()
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        return ()
+
+    def read_process_output(
+        self,
+        process_id: str,
+        *,
+        stream: Literal["stdout", "stderr"] = "stdout",
+        offset: int = 0,
+        limit: int = 65536,
+    ) -> ProcessOutput:
+        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
+
+
+def _data(result: CommandResult) -> Mapping[str, object]:
+    assert result.data is not None, result
+    return result.data
+
+
+def _presentation(result: CommandResult) -> CommandPresentation:
+    assert result.presentation is not None, result
+    return result.presentation
 
 
 def _context(workspace: Path) -> ToolContext:
@@ -104,7 +156,7 @@ def test_discovery_is_recursive_sorted_and_isolates_duplicate_names(tmp_path: Pa
     assert str(duplicate.resolve()) in failure.message
     assert failure.display_name == "alpha (duplicate 1)"
 
-    contribution = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())  # type: ignore[arg-type]
+    contribution = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())
     assert contribution is not None
     assert "<name>alpha</name>" in contribution.content
     assert "<skill_diagnostics>" in contribution.content
@@ -113,8 +165,8 @@ def test_discovery_is_recursive_sorted_and_isolates_duplicate_names(tmp_path: Pa
     listed = SkillsCommand(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
     assert listed.status == "ok"
     assert "[broken] alpha (duplicate 1)" in str(listed.output)
-    options = listed.presentation.data["options"]  # type: ignore[index]
-    assert len({option["id"] for option in options}) == len(options)
+    options = as_sequence(_presentation(listed).data["options"], what="options")
+    assert len({as_mapping(option, what="option")["id"] for option in options}) == len(options)
 
     shown = SkillShowCommand(SkillsConfig(enabled=True)).invoke(
         CommandInvocation(_context(tmp_path), "skills.show", {"name": "alpha (duplicate 1)"}),
@@ -268,7 +320,7 @@ def _read(
     return SkillReader(config).read(
         ResourceReadRequest(uri=uri, offset=offset, limit=limit, byte_offset=byte_offset, byte_limit=byte_limit),
         _caller(workspace),
-        FakeServices(),  # type: ignore[arg-type]
+        _ReaderServices(),
     )
 
 
@@ -357,8 +409,7 @@ def test_skills_command_lists_enabled_state_and_reports_absence(tmp_path: Path) 
         f"- [enabled] alpha — a ({tmp_path / '.voidcode/skills/alpha/SKILL.md'})\n"
         f"- [disabled] beta — b ({tmp_path / '.voidcode/skills/beta/SKILL.md'})"
     )
-    assert res.data is not None
-    assert [row["name"] for row in res.data["skills"]] == ["alpha", "beta"]
+    assert [as_mapping(row, what="skill")["name"] for row in as_sequence(_data(res)["skills"], what="skills")] == ["alpha", "beta"]
 
     disabled = SkillsCommand(SkillsConfig()).invoke(invocation, FakeServices())
     assert disabled.output == "Skills are disabled."
@@ -405,7 +456,8 @@ def test_create_plugin_registers_declared_reader_and_command() -> None:
 )
 def test_invalid_rule_state_is_not_silently_reset(tmp_path: Path, payload: Mapping[str, object]) -> None:
     class InvalidStateServices(FakeServices):
-        def get_state(self, scope="session"):
+        def get_state(self, scope: str = "session", owner: str | None = None) -> tuple[Mapping[str, object] | None, int]:
+            _ = (scope, owner)
             return payload, 3
 
     with pytest.raises(ValueError):
@@ -434,17 +486,17 @@ def test_skill_browser_selects_disabled_metadata_and_pages_unicode_without_loss(
     config = SkillsConfig(enabled=True, rules=(SkillEnableRule(name="long", enabled=False),))
     context = _context(tmp_path)
     listed = SkillsCommand(config).invoke(CommandInvocation(context, "skills"), FakeServices())
-    action, arguments = choices_dispatch(ChoicesViewData.from_payload(listed.presentation.data), "long")
+    action, arguments = choices_dispatch(ChoicesViewData.from_payload(_presentation(listed).data), "long")
     assert action == "skills.show"
     result = SkillShowCommand(config).invoke(CommandInvocation(context, action, {**arguments, "limit": 500}), FakeServices())
-    assert result.status == "ok" and result.data["enabled"] is False
-    detail = MarkdownViewData.from_payload(result.presentation.data)
+    assert result.status == "ok" and _data(result)["enabled"] is False
+    detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert "Status: disabled" in detail.content and "SKILL.md" in detail.content
     next_page = next(action for action in detail.actions if action.label == "Next page")
     assert next_page.arguments["offset"] == 500
     second = SkillShowCommand(config).invoke(CommandInvocation(context, next_page.action, next_page.arguments), FakeServices())
-    assert second.data["offset"] == 500 and second.data["next_offset"] == 1000
-    assert "Previous page" in [action.label for action in MarkdownViewData.from_payload(second.presentation.data).actions]
+    assert _data(second)["offset"] == 500 and _data(second)["next_offset"] == 1000
+    assert "Previous page" in [action.label for action in MarkdownViewData.from_payload(_presentation(second).data).actions]
     assert len(json.dumps(result.as_payload(), ensure_ascii=False).encode()) < 64 * 1024
 
 
@@ -452,14 +504,16 @@ def test_skill_browser_reports_empty_disabled_and_bad_offsets(tmp_path: Path) ->
     from voidcode.plugins.skills.skills_plugin import SkillShowCommand
 
     context = _context(tmp_path)
-    assert SkillsCommand(SkillsConfig()).invoke(CommandInvocation(context, "skills"), FakeServices()).presentation.view_type == "notice"
+    assert _presentation(SkillsCommand(SkillsConfig()).invoke(CommandInvocation(context, "skills"), FakeServices())).view_type == "notice"
     command = SkillShowCommand(SkillsConfig(enabled=True))
     assert command.prepare_input(CommandInvocation(context, "skills.show"), FakeServices()).view_type == "notice"
     _write_skill(tmp_path, name="tiny", description="Tiny", body="hello")
     result = command.invoke(CommandInvocation(context, "skills.show", {"name": "tiny", "offset": 999}), FakeServices())
-    assert result.status == "error" and "beyond" in result.error
+    assert result.status == "error"
+    assert result.error is not None and "beyond" in result.error
     missing = command.invoke(CommandInvocation(context, "skills.show", {"name": "missing"}), FakeServices())
-    assert missing.status == "error" and "Unknown skill" in missing.error
+    assert missing.status == "error"
+    assert missing.error is not None and "Unknown skill" in missing.error
 
 
 def test_skill_browser_adapts_emoji_pages_to_serialized_view_limit(tmp_path: Path) -> None:
@@ -473,14 +527,16 @@ def test_skill_browser_adapts_emoji_pages_to_serialized_view_limit(tmp_path: Pat
     while True:
         result = command.invoke(CommandInvocation(_context(tmp_path), "skills.show", arguments), FakeServices())
         assert result.status == "ok"
-        assert result.data["offset"] == offset
-        detail = MarkdownViewData.from_payload(result.presentation.data)
+        assert _data(result)["offset"] == offset
+        detail = MarkdownViewData.from_payload(_presentation(result).data)
         next_page = next((action for action in detail.actions if action.label == "Next page"), None)
         if next_page is None:
-            assert result.data["next_offset"] is None
+            assert _data(result)["next_offset"] is None
             break
-        assert offset < next_page.arguments["offset"] <= offset + 6000
-        offset = next_page.arguments["offset"]
+        next_offset = next_page.arguments["offset"]
+        assert isinstance(next_offset, int)
+        assert offset < next_offset <= offset + 6000
+        offset = next_offset
         arguments = dict(next_page.arguments)
     assert offset > 0
 
@@ -514,7 +570,8 @@ def test_malformed_entries_are_isolated(tmp_path: Path, folder: str, contents: b
     assert len(registry.failures) == 1
     assert message in registry.failures[0].message
 
-    contribution = plugin.context(_context(tmp_path), FakeServices())  # type: ignore[arg-type]
+    assert plugin.context is not None
+    contribution = plugin.context(_context(tmp_path), FakeServices())
     assert contribution is not None
     assert "<name>good</name>" in contribution.content
     assert "<skill_diagnostics>" in contribution.content
@@ -526,8 +583,8 @@ def test_malformed_entries_are_isolated(tmp_path: Path, folder: str, contents: b
     assert "fix " in str(listed.output)
 
     selector = SkillShowCommand(SkillsConfig(enabled=True)).prepare_input(CommandInvocation(_context(tmp_path), "skills.show"), FakeServices())
-    options = selector.data["fields"][0]["options"]  # type: ignore[index]
-    assert any(option["id"] == registry.failures[0].name for option in options)
+    options = as_sequence(at_path(selector.data, "fields", 0, "options"), what="options")
+    assert any(as_mapping(option, what="option")["id"] == registry.failures[0].name for option in options)
 
     broken = SkillShowCommand(SkillsConfig(enabled=True)).invoke(
         CommandInvocation(_context(tmp_path), "skills.show", {"name": registry.failures[0].name}),
@@ -652,7 +709,8 @@ def test_skill_page_byte_bounds_a_single_huge_line(tmp_path: Path) -> None:
         next_byte_offset = final.body["next_byte_offset"]
         if next_byte_offset is None:
             break
-        final = _read(config, tmp_path, "skill://huge", byte_offset=int(next_byte_offset))
+        assert isinstance(next_byte_offset, int)
+        final = _read(config, tmp_path, "skill://huge", byte_offset=next_byte_offset)
         assert isinstance(final, ResourcePage)
         assert len(str(final.body["raw_content"]).encode("utf-8")) <= MAX_RESOURCE_PAGE_BYTES
     assert final.body["next_byte_offset"] is None
@@ -678,7 +736,7 @@ def test_skill_read_honors_abort_signal(tmp_path: Path) -> None:
         SkillReader(SkillsConfig(enabled=True)).read(
             ResourceReadRequest(uri="skill://alpha"),
             caller,
-            FakeServices(),  # type: ignore[arg-type]
+            _ReaderServices(),
         )
 
 

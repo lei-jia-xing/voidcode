@@ -6,7 +6,6 @@ import json
 import sys
 from io import StringIO
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
@@ -127,12 +126,12 @@ def test_run_stream_jsonl_streams_events_and_continues_without_replaying_old_eve
         assert [ev["sequence"] for ev in events2] == sorted(ev["sequence"] for ev in events2)
 
 
-@pytest.mark.parametrize(("run_status", "expected_code"), [("failed", 1), ("interrupted", 130)])
+@pytest.mark.parametrize(("run_status", "expected_code"), [(SessionStatus.FAILED, 1), (SessionStatus.INTERRUPTED, 130)])
 def test_run_stream_jsonl_preserves_terminal_exit_codes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    run_status: Literal["failed", "interrupted"],
+    run_status: SessionStatus,
     expected_code: int,
 ) -> None:
     workspace_dir = tmp_path / "workspace"
@@ -164,7 +163,7 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
 
         def session(self, session_id: str) -> _FakeSession:
             if session_id != "fake-s1":
-                raise UnknownSession(session_id)
+                raise UnknownSession(f"session {session_id!r} does not exist", session_id)
             return _FakeSession()
 
         @property
@@ -199,7 +198,7 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
                 run_id="run-1",
                 revision_id="rev-1",
                 status=run_status,
-                error="boom" if run_status == "failed" else None,
+                error="boom" if run_status is SessionStatus.FAILED else None,
             )
 
     monkeypatch.setattr(cli, "open_core", lambda *_args, **_kwargs: _FakeCore())
@@ -209,4 +208,4 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
     assert len(lines) == 2
     assert lines[0]["type"] == "core.user_message"
     assert lines[1]["type"] == "run_result"
-    assert lines[1]["result"]["status"] == run_status
+    assert lines[1]["result"]["status"] == run_status.value
