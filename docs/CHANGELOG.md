@@ -6,6 +6,9 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### Provider login
+- Added `voidcode auth login|logout|check <provider>`: API-key login prompts without echo into the private auth store (`<state-dir>/private/auth.json`, 0600, serialized cross-process writes), logout removes the stored credential idempotently, and check reports readiness as JSON (exit 0/1/2). Stored logins join credential precedence between explicit `voidcode.toml` configuration and environment discovery and are captured into the revision snapshot at admission (adopt with `/reload`); the store validates the OAuth credential shape ahead of account sign-in flows.
+
 ### Product and engineering cleanup
 - Removed the React/Bun web client, static bundle delivery, generated frontend API types, frontend CI/hooks, and `serve --open`. The WebSocket/HTTP JSON-RPC transport and CLI/TUI remain; the Python artifact scene moved to `tests/fixtures/artifact_scene.py`.
 - Static analysis uses separate Ruff checks for non-test Python (`src`, `scripts`, `examples`) and tests (`tests`) in mise, pre-commit, CI, and release verification; ty remains on `src` only. A baseline `ty check src tests` emitted 2,396 test diagnostics, recorded as future gradual typing work rather than suppressed.

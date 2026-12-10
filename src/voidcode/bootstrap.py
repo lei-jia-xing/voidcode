@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
 from ._paths import state_directory as state_directory
+from .auth_store import AuthStore, auth_path
 from .config import (
     CONFIG_FILE_NAME,
     Config,
@@ -149,15 +150,21 @@ def _plugin_inputs(
     workspace: Path,
     bundled_sources: Mapping[str, Path],
     use_environment: bool,
+    state_dir: Path | None = None,
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
     entries = merged_entries(config, bundled_sources)
     provider_entry = entries.get("providers")
+    # Stored logins are live credentials like environment keys: a recorded
+    # admission (use_environment=False) never reads them, and the resolved
+    # value is captured into that revision's private snapshot.
+    stored_credentials = AuthStore(auth_path(state_dir)).read_all() if use_environment and state_dir is not None else None
     providers = resolve_providers(
         config,
         use_environment=use_environment,
         discover=provider_entry is not None and provider_entry.enabled and provider_entry.path is None,
+        stored_credentials=stored_credentials,
     )
     model_roles = config.model.roles.as_mapping()
     plugins: list[PluginSource] = []
@@ -221,9 +228,10 @@ def admit_live(
     bundled_sources: Mapping[str, Path],
     revision_id: str | None = None,
     use_environment: bool = True,
+    state_dir: Path | None = None,
 ) -> Admission:
     """Resolve every enabled configured plugin to a runtime input and build Admission."""
-    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment)
+    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment, state_dir=state_dir)
     # The model/policy sections are built once and shared: the private snapshot owns the
     # credential-bearing record, the public payload carries the same values credential-free,
     # and Admission deep-copies each side into its own read-only snapshot.
@@ -452,6 +460,7 @@ def _open_core(workspace: Path, state_dir: Path) -> Core:
             bundled_sources=bundled_sources(),
             revision_id=revision_id,
             use_environment=snapshot is None,
+            state_dir=state_dir,
         )
 
     if current_revision is None:

@@ -227,6 +227,38 @@ def build_cli_parser() -> argparse.ArgumentParser:
         description="Adopt this installation build and recover any orphaned run without opening a live core.",
     )
     adopt.add_argument("--session-id", metavar="SESSION", default=None, help="Optional session to check/recover alongside adoption")
+    auth = commands.add_parser(
+        "auth",
+        help="Manage stored provider credentials",
+        description="Store, remove, or check a provider API key in the private auth store without opening a core.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    auth_sub = auth.add_subparsers(dest="auth_command", metavar="COMMAND")
+    auth_login = auth_sub.add_parser(
+        "login",
+        help="Store an API key for a provider (prompted without echo)",
+        description="Prompt for an API key and save it to the private auth store for one provider.\nRun /reload afterwards to adopt it.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    auth_login.add_argument("provider", metavar="PROVIDER", help="Provider id from the shipped provider table, or a configured custom provider")
+    auth_login.add_argument(
+        "--api-key",
+        action="store_true",
+        help="Store an API key (the login method this build offers; account sign-in follows later)",
+    )
+    auth_logout = auth_sub.add_parser(
+        "logout",
+        help="Remove a provider's stored credential",
+        description="Remove the stored credential for one provider. Environment variables and voidcode.toml are unchanged.",
+    )
+    auth_logout.add_argument("provider", metavar="PROVIDER", help="Provider id whose stored credential to remove")
+    auth_check = auth_sub.add_parser(
+        "check",
+        help="Report whether a provider credential resolves",
+        description="Print the credential check as JSON: exit 0 ready, 1 not ready, 2 invalid stored credential.",
+    )
+    auth_check.add_argument("provider", metavar="PROVIDER", help="Provider id to check")
+    auth_sub.required = True
     usage = commands.add_parser(
         "usage", help="Print the session usage report as JSON", description="Print the truthful session token usage report as JSON."
     )

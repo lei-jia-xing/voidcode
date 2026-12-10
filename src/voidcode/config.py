@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .auth_store import ApiKeyCredential, Credential, OAuthCredential
 from .capabilities.providers.registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
 from .sdk.commands import normalize_default_shortcut
 from .sdk.json_values import own_json_object
@@ -471,8 +472,49 @@ def parse_config(payload: object) -> Config:
         raise ValueError(str(err)) from err
 
 
-def resolve_providers(config: Config, *, use_environment: bool = True, discover: bool = True) -> dict[str, object]:
-    """Resolve live credentials once; recorded admissions never read the environment."""
+def _stored_oauth_auth(name: str, credential: OAuthCredential) -> dict[str, object]:
+    """Map a stored OAuth credential into the native auth shape it can serve today.
+
+    Only Google (static access token for Vertex) and GitHub Copilot (token)
+    have a native shape for it; refresh/expiry stay in the store until the
+    OAuth login flows land. Every other provider fails visibly rather than
+    silently falling back to an environment key.
+    """
+    if name == "google":
+        return {"method": "oauth", "access_token": credential.access}
+    if name == "github-copilot":
+        return {"method": "oauth", "token": credential.access}
+    raise ValueError(
+        f"stored OAuth credential for provider {name!r} has no native auth shape yet; "
+        f"run `voidcode auth login {name} --api-key` to store an API key instead"
+    )
+
+
+def _stored_env_key(name: str, env: Mapping[str, str]) -> str | None:
+    row = PROVIDER_TABLE_BY_ID.get(name)
+    variables = (() if row is None else row.env_vars) + (f"{name.upper().replace('-', '_')}_API_KEY",)
+    for variable in variables:
+        value = env.get(variable)
+        if value is not None and value.strip():
+            return value
+    return None
+
+
+def resolve_providers(
+    config: Config,
+    *,
+    use_environment: bool = True,
+    discover: bool = True,
+    stored_credentials: Mapping[str, Credential] | None = None,
+) -> dict[str, object]:
+    """Resolve live credentials once; recorded admissions never read the environment.
+
+    Precedence per provider: explicit ``api_key`` in the file (including
+    ``false``), then an explicit nested ``auth`` block, then a stored login
+    credential (``voidcode auth login``), then table-declared environment
+    variables, then the generic ``<PROVIDER>_API_KEY`` fallback.
+    """
+    stored: Mapping[str, Credential] = stored_credentials or {}
     credentials: dict[str, str] = {}
     if use_environment:
         for row in PROVIDER_TABLE:
@@ -486,7 +528,7 @@ def resolve_providers(config: Config, *, use_environment: bool = True, discover:
                     break
 
     private: dict[str, object] = {}
-    for name in sorted(config.providers.keys() | credentials.keys()):
+    for name in sorted(config.providers.keys() | credentials.keys() | stored.keys()):
         entry = config.providers.get(name)
         row = PROVIDER_TABLE_BY_ID.get(name)
         base_url = None if entry is None else entry.base_url
@@ -495,6 +537,7 @@ def resolve_providers(config: Config, *, use_environment: bool = True, discover:
             base_url = base_url or row.default_base_url
         if base_url is None:
             raise ValueError(f"provider {name} requires an explicit base_url")
+        extra: dict[str, object] = {} if entry is None else {str(k): v for k, v in entry.extra.items()}
         if entry is not None and "api_key" in entry.model_fields_set:
             key = entry.api_key
         elif entry is not None and "auth" in entry.extra:
@@ -504,10 +547,21 @@ def resolve_providers(config: Config, *, use_environment: bool = True, discover:
             # boundary, so explicit auth stays authoritative.
             key = None
         else:
-            key = credentials.get(name)
-            if key is None and use_environment:
-                key = os.environ.get(f"{name.upper().replace('-', '_')}_API_KEY")
-        private[name] = {**({} if entry is None else entry.extra), "api_key": key, "base_url": base_url}
+            stored_credential = stored.get(name)
+            if isinstance(stored_credential, OAuthCredential):
+                extra["auth"] = _stored_oauth_auth(name, stored_credential)
+                key = None
+            elif isinstance(stored_credential, ApiKeyCredential):
+                key = stored_credential.key or None
+                if key is None and use_environment:
+                    key = _stored_env_key(name, stored_credential.env) or credentials.get(name)
+                if key is None and use_environment:
+                    key = os.environ.get(f"{name.upper().replace('-', '_')}_API_KEY")
+            else:
+                key = credentials.get(name)
+                if key is None and use_environment:
+                    key = os.environ.get(f"{name.upper().replace('-', '_')}_API_KEY")
+        private[name] = {**extra, "api_key": key, "base_url": base_url}
     return private
 
 

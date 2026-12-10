@@ -16,6 +16,9 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from ._cli_commands import (  # noqa: F401
+    _auth_check,
+    _auth_login,
+    _auth_logout,
     _change_session_archive,
     _dispatch,
     _list_sessions,
@@ -132,7 +135,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             _check_wait_timeout(args.wait_timeout)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
-        offline_commands = {"show", "sessions", "archive", "unarchive", "prune-plan", "prune", "state-usage", "state-compact", "state-gc", "adopt"}
+        offline_commands = {
+            "show",
+            "sessions",
+            "archive",
+            "unarchive",
+            "prune-plan",
+            "prune",
+            "state-usage",
+            "state-compact",
+            "state-gc",
+            "adopt",
+            "auth",
+        }
         configure_logging(
             state_dir=None if args.command in offline_commands else bare_directory,
             workspace=workspace,
@@ -191,6 +206,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = adopt_generation(workspace=workspace, state_dir=bare_directory, session_id=args.session_id)
             print(json.dumps(report, ensure_ascii=False, allow_nan=False))
             return 0
+        if args.command == "auth":
+            if args.auth_command == "login":
+                return _auth_login(bare_directory, workspace, args.provider)
+            if args.auth_command == "logout":
+                return _auth_logout(bare_directory, args.provider)
+            return _auth_check(workspace, bare_directory, args.provider)
         if args.command == "serve":
             from .transport.server import serve_core
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import sys
 import threading
 from collections.abc import Mapping
@@ -14,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from .sdk.json_values import json_wire_object
 
 if TYPE_CHECKING:
+    from .auth_store import AuthStore
     from .core.engine import Core, CoreResult
     from .sdk.commands import CommandResult
 
@@ -318,6 +321,156 @@ def _waited_background(core: Core, args: argparse.Namespace, result: CommandResu
     except RuntimeError as exc:
         return [{"action_id": action_id or "", "status": "failed", "error": str(exc)}]
     return [dict(item) for item in settled]
+
+
+def _auth_store(directory: Path) -> AuthStore:
+    from .auth_store import AuthStore, auth_path
+
+    return AuthStore(auth_path(directory))
+
+
+def _auth_provider_id(provider: str) -> str:
+    from .auth_store import canonical_provider_id
+
+    return canonical_provider_id(provider)
+
+
+def _auth_explicit_config(workspace: Path, provider: str) -> str | None:
+    """Why a stored login would be ignored for this provider, or ``None``.
+
+    An explicit ``api_key`` (including ``false``) or nested ``auth`` block in
+    ``voidcode.toml`` is authoritative over the store at admission, so storing
+    a key behind one would silently do nothing.
+    """
+    from .config import ProviderEntry, load_config
+
+    entry: ProviderEntry | None = load_config(workspace, allow_missing=True).providers.get(provider)
+    if entry is None:
+        return None
+    if "api_key" in entry.model_fields_set:
+        return f"provider {provider!r} sets api_key explicitly in voidcode.toml, which wins over a stored login"
+    if "auth" in entry.extra:
+        return f"provider {provider!r} sets an explicit auth block in voidcode.toml, which wins over a stored login"
+    return None
+
+
+def _auth_login(directory: Path, workspace: Path, provider: str) -> int:
+    """Prompt (without echo) for one provider API key and store it. Never prints the key."""
+    from .auth_store import ApiKeyCredential
+    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+
+    canonical = _auth_provider_id(provider)
+    ignored = _auth_explicit_config(workspace, canonical)
+    if ignored is not None:
+        raise ValueError(f"{ignored}; edit voidcode.toml instead of `voidcode auth login {canonical}`")
+    row = PROVIDER_TABLE_BY_ID.get(canonical)
+    label = row.label if row is not None else canonical
+    entered = getpass.getpass(f"Enter {label} API key for '{canonical}': ")
+    key = entered.strip()
+    if not key:
+        raise ValueError("API key must not be empty")
+    store = _auth_store(directory)
+    store.put(canonical, ApiKeyCredential(key=key))
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "provider": canonical,
+                "method": "api_key",
+                "auth_path": str(store.path),
+                "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
+            },
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    )
+    return 0
+
+
+def _auth_logout(directory: Path, provider: str) -> int:
+    """Remove one stored credential; idempotent like pi's ``auth logout``."""
+    canonical = _auth_provider_id(provider)
+    store = _auth_store(directory)
+    removed = store.delete(canonical)
+    print(
+        json.dumps(
+            {"status": "ok", "provider": canonical, "removed": removed},
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    )
+    return 0
+
+
+def _auth_check(workspace: Path, directory: Path, provider: str) -> int:
+    """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
+    from .auth_store import AuthStoreError, credential_type
+    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+    from .config import load_config
+
+    canonical = _auth_provider_id(provider)
+    try:
+        stored = _auth_store(directory).read(canonical)
+    except AuthStoreError as exc:
+        print(
+            json.dumps(
+                {"status": "invalid", "provider": canonical, "type": None, "source": None, "error": str(exc)},
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+        return 2
+    if stored is not None:
+        print(
+            json.dumps(
+                {"status": "ready", "provider": canonical, "type": credential_type(stored), "source": "stored credential"},
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+        return 0
+    entry = load_config(workspace, allow_missing=True).providers.get(canonical)
+    if entry is not None and "api_key" in entry.model_fields_set and entry.api_key:
+        print(
+            json.dumps(
+                {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"},
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+        return 0
+    if entry is not None and "auth" in entry.extra:
+        auth = entry.extra.get("auth")
+        kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
+        print(
+            json.dumps(
+                {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"},
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
+        return 0
+    row = PROVIDER_TABLE_BY_ID.get(canonical)
+    variables = (() if row is None else row.env_vars) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
+    for variable in variables:
+        value = os.environ.get(variable)
+        if value is not None and value.strip():
+            print(
+                json.dumps(
+                    {"status": "ready", "provider": canonical, "type": "api_key", "source": variable},
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+            )
+            return 0
+    print(
+        json.dumps(
+            {"status": "not_ready", "provider": canonical, "type": None, "source": None},
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    )
+    return 1
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
