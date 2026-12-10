@@ -323,10 +323,10 @@ def _waited_background(core: Core, args: argparse.Namespace, result: CommandResu
     return [dict(item) for item in settled]
 
 
-def _auth_store(directory: Path) -> AuthStore:
+def _auth_store() -> AuthStore:
     from .auth_store import AuthStore, auth_path
 
-    return AuthStore(auth_path(directory))
+    return AuthStore(auth_path())
 
 
 def _auth_provider_id(provider: str) -> str:
@@ -420,7 +420,7 @@ def _open_browser(url: str) -> None:
         pass
 
 
-def _auth_login(directory: Path, workspace: Path, provider: str, *, use_api_key: bool = False, browser: bool = True) -> int:
+def _auth_login(workspace: Path, provider: str, *, use_api_key: bool = False, browser: bool = True) -> int:
     """Store one provider credential: account sign-in where offered, else an API key. Never prints the key."""
     from .auth_store import ApiKeyCredential
     from .capabilities.providers.native.oauth_flows import get_flow
@@ -431,13 +431,13 @@ def _auth_login(directory: Path, workspace: Path, provider: str, *, use_api_key:
     if ignored is not None:
         raise ValueError(f"{ignored}; edit voidcode.toml instead of `voidcode auth login {canonical}`")
     flow = None if use_api_key else get_flow(canonical)
-    store = _auth_store(directory)
+    store = _auth_store()
     if flow is not None:
         import uuid
 
         from .capabilities.providers.native.oauth_common import LoginOptions
 
-        device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"voidcode-auth:{directory.resolve()}"))
+        device_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"voidcode-auth:{store.path.parent.resolve()}"))
         try:
             credential = flow.login(_CliAuthInteraction(browser=browser), LoginOptions(device_id=device_id))
         except (KeyboardInterrupt, EOFError) as exc:
@@ -482,10 +482,10 @@ def _auth_login(directory: Path, workspace: Path, provider: str, *, use_api_key:
     return 0
 
 
-def _auth_logout(directory: Path, provider: str) -> int:
+def _auth_logout(provider: str) -> int:
     """Remove one stored credential; idempotent like pi's ``auth logout``."""
     canonical = _auth_provider_id(provider)
-    store = _auth_store(directory)
+    store = _auth_store()
     removed = store.delete(canonical)
     print(
         json.dumps(
@@ -497,7 +497,7 @@ def _auth_logout(directory: Path, provider: str) -> int:
     return 0
 
 
-def _auth_check(workspace: Path, directory: Path, provider: str) -> int:
+def _auth_check(workspace: Path, provider: str) -> int:
     """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
     from .auth_store import AuthStoreError, OAuthCredential, credential_type
     from .capabilities.providers.native.oauth_common import OAuthLoginError
@@ -506,7 +506,7 @@ def _auth_check(workspace: Path, directory: Path, provider: str) -> int:
     from .config import load_config
 
     canonical = _auth_provider_id(provider)
-    store = _auth_store(directory)
+    store = _auth_store()
     try:
         stored = store.read(canonical)
         if isinstance(stored, OAuthCredential) and oauth_expired(stored):

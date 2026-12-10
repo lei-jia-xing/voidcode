@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from voidcode.auth_store import AuthStore, OAuthCredential, auth_path
+from voidcode.auth_store import AuthStore, OAuthCredential
 from voidcode.capabilities.providers.native import oauth_anthropic, oauth_copilot, oauth_kimi, oauth_openai_chatgpt, oauth_openrouter, oauth_xai
 from voidcode.capabilities.providers.native.oauth_common import (
     LoginOptions,
@@ -325,7 +325,7 @@ def test_refresh_stored_credentials_refreshes_only_expired_with_flow(tmp_path: P
         return 200, {"access_token": "acc-new", "refresh_token": "ref-new", "expires_in": 3600}
 
     monkeypatch.setattr(oauth_xai, "http_form", fake_form)
-    store = AuthStore(auth_path(tmp_path / "state"))
+    store = AuthStore(tmp_path / "state" / "auth.json")
     now_ms = int(time.time() * 1000)
     store.put("xai", OAuthCredential(access="acc-old", refresh="ref-old", expires=now_ms))
     store.put("openrouter", OAuthCredential(access="sk-or", refresh="", expires=now_ms))

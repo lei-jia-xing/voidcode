@@ -1,7 +1,9 @@
 """Stored provider credentials: the login store behind ``voidcode auth``.
 
-One file, ``<state-dir>/private/auth.json`` (mode 0600), holding at most one
-credential per provider id, shaped like pi's ``auth.json``::
+One machine-global file, ``<state-root>/auth.json`` (mode 0600, beside the
+per-workspace state directories), holding at most one credential per
+provider id — the pi-style single login shared by every workspace, shaped
+like pi's ``auth.json``::
 
     {"anthropic": {"type": "api_key", "key": "sk-..."},
      "google": {"type": "oauth", "access": "...", "refresh": "...", "expires": 0}}
@@ -29,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from ._paths import state_root
 from .sdk.json_values import own_json_object
 
 try:
@@ -42,9 +45,9 @@ _MAX_STORE_BYTES = 1024 * 1024
 _PROVIDER_ID = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
-def auth_path(state_dir: Path) -> Path:
-    """The auth store for one state directory, beside the private snapshots."""
-    return state_dir / "private" / AUTH_FILENAME
+def auth_path() -> Path:
+    """The machine-global auth store, shared across workspaces (``--state-dir`` does not move it)."""
+    return state_root() / AUTH_FILENAME
 
 
 class AuthStoreError(ValueError):

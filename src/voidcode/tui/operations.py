@@ -11,7 +11,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
-from voidcode._paths import state_directory
 from voidcode.auth_store import AuthStore, auth_path
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
@@ -445,7 +444,7 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
     try:
         config = load_config(workspace, allow_missing=True)
         entry = config.plugins.get("providers")
-        stored = AuthStore(auth_path(state_directory(workspace))).read_all()
+        stored = AuthStore(auth_path()).read_all()
         providers = resolve_providers(config, stored_credentials=stored) if entry is None or (entry.enabled and entry.path is None) else {}
         models = tuple(f"{provider}/{model}" for provider in providers for model in static_catalog_model_ids(provider))
     except (OSError, ValueError) as exc:

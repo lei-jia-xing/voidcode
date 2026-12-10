@@ -13,6 +13,12 @@ from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.cli import main
 
 
+@pytest.fixture(autouse=True)
+def _global_auth_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The auth store is machine-global; isolate it under this test's XDG root."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+
+
 def _args(workspace: Path, state: Path, *rest: str) -> list[str]:
     return ["--workspace", str(workspace), "--state-dir", str(state), *rest]
 
@@ -39,7 +45,7 @@ def test_login_stores_key_without_printing_it_then_check_and_logout(
     assert result["provider"] == "anthropic"
     assert result["method"] == "api_key"
     assert "sk-login-secret" not in json.dumps(result)
-    assert AuthStore(auth_path(state)).read("anthropic") is not None
+    assert AuthStore(auth_path()).read("anthropic") is not None
 
     assert main(_args(workspace, state, "auth", "check", "anthropic")) == 0
     (checked,) = _json_lines(capsys)
@@ -89,7 +95,7 @@ def test_oauth_login_stores_credential_without_printing_token(
     assert result["provider"] == "xai"
     assert "acc-secret-token" not in json.dumps(result)
     assert "ref-secret" not in json.dumps(result)
-    stored = AuthStore(auth_path(state)).read("xai")
+    stored = AuthStore(auth_path()).read("xai")
     assert stored is not None and stored.access == "acc-secret-token"
     assert seen["interaction"] == "_CliAuthInteraction"
 
@@ -114,7 +120,7 @@ def test_api_key_flag_bypasses_oauth_flow(tmp_path: Path, monkeypatch: pytest.Mo
     assert main(_args(workspace, state, "auth", "login", "xai", "--api-key")) == 0
     (result,) = _json_lines(capsys)
     assert result["method"] == "api_key"
-    assert AuthStore(auth_path(state)).read("xai") is not None
+    assert AuthStore(auth_path()).read("xai") is not None
 
 
 def test_check_refreshes_expired_oauth_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -126,7 +132,7 @@ def test_check_refreshes_expired_oauth_credential(tmp_path: Path, monkeypatch: p
     workspace = tmp_path / "ws"
     workspace.mkdir()
     state = tmp_path / "state"
-    store = AuthStore(auth_path(state))
+    store = AuthStore(auth_path())
     store.put("xai", OAuthCredential(access="acc-old", refresh="ref-old", expires=int(time_module.time() * 1000)))
 
     def fake_form(url: str, fields: object, **_kwargs: object) -> tuple[int, dict[str, object]]:
@@ -149,7 +155,7 @@ def test_login_rejects_empty_key_without_writing(tmp_path: Path, monkeypatch: py
     assert main(_args(workspace, state, "auth", "login", "openai")) == 1
     (result,) = _json_lines(capsys)
     assert result["status"] == "failed"
-    assert not auth_path(state).exists()
+    assert not auth_path().exists()
 
 
 def test_login_rejects_invalid_provider_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -173,7 +179,7 @@ def test_login_is_refused_when_toml_configures_provider_explicitly(
     (result,) = _json_lines(capsys)
     assert result["status"] == "failed"
     assert "explicitly in voidcode.toml" in str(result["error"])
-    assert not auth_path(state).exists()
+    assert not auth_path().exists()
 
 
 def test_check_reports_environment_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -195,7 +201,7 @@ def test_check_invalid_store_exits_2_and_login_leaves_it_untouched(
     workspace = tmp_path / "ws"
     workspace.mkdir()
     state = tmp_path / "state"
-    path = auth_path(state)
+    path = auth_path()
     path.parent.mkdir(parents=True)
     path.write_text("{not json", encoding="utf-8")
 

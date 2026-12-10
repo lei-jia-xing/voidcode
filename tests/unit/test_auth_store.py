@@ -13,6 +13,12 @@ from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import parse_config, resolve_providers
 
 
+@pytest.fixture(autouse=True)
+def _global_auth_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The auth store is machine-global; isolate it under this test's XDG root."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+
+
 def _clear_provider_env(monkeypatch: pytest.MonkeyPatch, *provider_ids: str) -> None:
     for row in PROVIDER_TABLE:
         for variable in row.env_vars:
@@ -22,7 +28,7 @@ def _clear_provider_env(monkeypatch: pytest.MonkeyPatch, *provider_ids: str) -> 
 
 
 def test_api_key_credential_round_trip_and_listing(tmp_path: Path) -> None:
-    path = auth_path(tmp_path / "state")
+    path = auth_path()
     store = AuthStore(path)
     store.put("Anthropic", ApiKeyCredential(key="sk-stored", env={"ANTHROPIC_REGION": "eu"}))
     assert store.read("anthropic") == ApiKeyCredential(key="sk-stored", env={"ANTHROPIC_REGION": "eu"})
@@ -30,15 +36,27 @@ def test_api_key_credential_round_trip_and_listing(tmp_path: Path) -> None:
     assert "sk-stored" not in repr(store.read("anthropic"))
 
 
+def test_auth_store_is_global_across_workspaces(tmp_path: Path) -> None:
+    # The pi-style global store lives at <XDG_STATE_HOME>/voidcode/auth.json,
+    # never inside a workspace state directory: a login made for one
+    # workspace is readable without any workspace/state-dir context.
+    expected = tmp_path / "xdg" / "voidcode" / "auth.json"
+    assert auth_path() == expected
+    AuthStore(auth_path()).put("deepseek", ApiKeyCredential(key="global-key"))
+    assert expected.is_file()
+    assert AuthStore(auth_path()).read("deepseek") == ApiKeyCredential(key="global-key")
+    assert not (tmp_path / "state").exists()
+
+
 def test_oauth_credential_round_trip_preserves_extra_fields(tmp_path: Path) -> None:
-    store = AuthStore(auth_path(tmp_path / "state"))
+    store = AuthStore(auth_path())
     credential = OAuthCredential(access="acc", refresh="", expires=2**53, extra={"account_id": "acct-1"})
     store.put("openrouter", credential)
     assert store.read("openrouter") == credential
 
 
 def test_store_writes_private_file_with_owner_only_mode(tmp_path: Path) -> None:
-    path = auth_path(tmp_path / "state")
+    path = auth_path()
     AuthStore(path).put("anthropic", ApiKeyCredential(key="sk-stored"))
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
@@ -46,7 +64,7 @@ def test_store_writes_private_file_with_owner_only_mode(tmp_path: Path) -> None:
 
 
 def test_modify_returning_none_leaves_entry_unchanged(tmp_path: Path) -> None:
-    store = AuthStore(auth_path(tmp_path / "state"))
+    store = AuthStore(auth_path())
     assert store.modify("anthropic", lambda _current: None) is None
     assert not store.path.exists()
     store.put("anthropic", ApiKeyCredential(key="sk-stored"))
@@ -55,7 +73,7 @@ def test_modify_returning_none_leaves_entry_unchanged(tmp_path: Path) -> None:
 
 
 def test_delete_is_idempotent(tmp_path: Path) -> None:
-    store = AuthStore(auth_path(tmp_path / "state"))
+    store = AuthStore(auth_path())
     assert store.delete("anthropic") is False
     store.put("anthropic", ApiKeyCredential(key="sk-stored"))
     assert store.delete("anthropic") is True
@@ -81,7 +99,7 @@ def test_delete_is_idempotent(tmp_path: Path) -> None:
     ],
 )
 def test_malformed_store_fails_visibly(tmp_path: Path, content: str) -> None:
-    path = auth_path(tmp_path / "state")
+    path = auth_path()
     path.parent.mkdir(parents=True)
     path.write_text(content, encoding="utf-8")
     with pytest.raises(AuthStoreError):
@@ -200,16 +218,13 @@ def test_live_admission_captures_stored_key_but_recorded_admission_ignores_it(tm
     from voidcode.bootstrap import admit_live, bundled_sources
 
     _clear_provider_env(monkeypatch, "anthropic")
-    state_dir = tmp_path / "state"
-    AuthStore(auth_path(state_dir)).put("anthropic", ApiKeyCredential(key="stored-key"))
+    AuthStore(auth_path()).put("anthropic", ApiKeyCredential(key="stored-key"))
     config = parse_config({"providers": {"anthropic": {}}})
 
-    live = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-live", state_dir=state_dir)
+    live = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-live")
     live_snapshot = as_mapping(at_path(live.private_snapshot, "providers", "anthropic"), what="live anthropic snapshot")
     assert live_snapshot["api_key"] == "stored-key"
 
-    recorded = admit_live(
-        config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-recorded", use_environment=False, state_dir=state_dir
-    )
+    recorded = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-recorded", use_environment=False)
     recorded_snapshot = as_mapping(at_path(recorded.private_snapshot, "providers", "anthropic"), what="recorded anthropic snapshot")
     assert recorded_snapshot["api_key"] is None

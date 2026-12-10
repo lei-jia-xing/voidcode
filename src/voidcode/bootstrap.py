@@ -150,7 +150,6 @@ def _plugin_inputs(
     workspace: Path,
     bundled_sources: Mapping[str, Path],
     use_environment: bool,
-    state_dir: Path | None = None,
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
@@ -163,10 +162,10 @@ def _plugin_inputs(
     # a failed refresh fails admission visibly instead of dispatching on a
     # dead token.
     stored_credentials = None
-    if use_environment and state_dir is not None:
+    if use_environment:
         from .capabilities.providers.native.oauth_flows import refresh_stored_credentials
 
-        store = AuthStore(auth_path(state_dir))
+        store = AuthStore(auth_path())
         stored_credentials = refresh_stored_credentials(store, store.read_all())
     providers = resolve_providers(
         config,
@@ -236,10 +235,9 @@ def admit_live(
     bundled_sources: Mapping[str, Path],
     revision_id: str | None = None,
     use_environment: bool = True,
-    state_dir: Path | None = None,
 ) -> Admission:
     """Resolve every enabled configured plugin to a runtime input and build Admission."""
-    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment, state_dir=state_dir)
+    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment)
     # The model/policy sections are built once and shared: the private snapshot owns the
     # credential-bearing record, the public payload carries the same values credential-free,
     # and Admission deep-copies each side into its own read-only snapshot.
@@ -468,7 +466,6 @@ def _open_core(workspace: Path, state_dir: Path) -> Core:
             bundled_sources=bundled_sources(),
             revision_id=revision_id,
             use_environment=snapshot is None,
-            state_dir=state_dir,
         )
 
     if current_revision is None:
