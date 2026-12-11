@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ...sdk.json_values import json_wire_object, json_wire_value, own_json_object
 from ...sdk.services import StateConflict as StateConflictBase
+from ..events import EventType
 from ._database import StorageError as StorageError
 
 if TYPE_CHECKING:
@@ -238,12 +239,21 @@ class SessionRecord:
 
 @dataclass(frozen=True, slots=True)
 class EventDraft:
+    """One event to append. ``core.*`` names must be real ``EventType`` values,
+    refused here at the write boundary instead of discovered by the read decoder;
+    non-core names (``plugin.*``, test synthetics) remain an open namespace."""
+
     event_type: str
     source: str
     actor: str
     payload: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        if isinstance(self.event_type, str) and self.event_type.startswith("core."):
+            try:
+                EventType(self.event_type)
+            except ValueError as exc:
+                raise ValueError(f"unknown core event type {self.event_type!r}") from exc
         object.__setattr__(self, "payload", own_json_object(self.payload))
 
 
@@ -308,8 +318,13 @@ class ActionConfirmationRecord:
     decided_at: int | None
 
 
-#: The conversational role a message, continuation, or wakeup is rendered with.
+#: The conversational role a message is rendered with.
 type MessageRole = Literal["system", "user", "assistant", "tool"]
+
+#: The role a scheduled continuation/wakeup is rendered with. Narrower than
+#: ``MessageRole`` on purpose: the continuations/wakeups tables CHECK this exact
+#: domain, and nothing legitimate schedules an assistant/tool continuation.
+type ScheduledMessageRole = Literal["system", "user"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,7 +342,11 @@ class ContinuationRecord:
     updated_at: int
     root_id: str | None = None
     #: Message role the core renders this continuation with ("system" by default).
-    role: MessageRole = "system"
+    role: ScheduledMessageRole = "system"
+
+    def __post_init__(self) -> None:
+        if self.role not in ("system", "user"):
+            raise ValueError(f"continuation role must be 'system' or 'user', got {self.role!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,9 +384,11 @@ class StagedContinuationDraft:
     idempotency_key: str | None = None
     ordinal: int = 0
     root_id: str | None = None
-    role: MessageRole = "system"
+    role: ScheduledMessageRole = "system"
 
     def __post_init__(self) -> None:
+        if self.role not in ("system", "user"):
+            raise ValueError(f"staged continuation role must be 'system' or 'user', got {self.role!r}")
         object.__setattr__(self, "payload", own_json_object(self.payload))
 
 
@@ -382,11 +403,15 @@ class WakeupRecord:
     payload: Mapping[str, object]
     root_id: str
     due_at: int
-    role: MessageRole
+    role: ScheduledMessageRole
     status: str
     claim_run_id: str | None = None
 
     root_action_budget: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.role not in ("system", "user"):
+            raise ValueError(f"wakeup role must be 'system' or 'user', got {self.role!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,9 +432,11 @@ class StagedWakeup:
     session_id: str
     payload: Mapping[str, object]
     due_at: int
-    role: MessageRole = "system"
+    role: ScheduledMessageRole = "system"
 
     def __post_init__(self) -> None:
+        if self.role not in ("system", "user"):
+            raise ValueError(f"staged wakeup role must be 'system' or 'user', got {self.role!r}")
         object.__setattr__(self, "payload", own_json_object(self.payload))
 
 

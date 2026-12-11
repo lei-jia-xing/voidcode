@@ -29,6 +29,7 @@ from ._values import (
     ContinuationStatus,
     EventDraft,
     FencedSubtree,
+    ScheduledMessageRole,
     SessionRecord,
     StoreConflict,
     StoredEvent,
@@ -100,7 +101,7 @@ class _ContinuationsMixin(_ConnectionStore):
         idempotency_key: str | None = None,
         root_id: str | None = None,
         root_budget: int | None = None,
-        role: str = "system",
+        role: ScheduledMessageRole = "system",
         caller_chain: frozenset[str] | None = None,
         admission_guard: Callable[[], bool] | None = None,
     ) -> str:

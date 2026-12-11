@@ -51,7 +51,7 @@ class WakeupServices(ServiceLease):
             lease.identity.session_id,
             owned,
             due_at_ms,
-            str(role),
+            role,
             root_action_id=lease.identity.root_action_id,
             root_action_budget=lease.identity.initial_root_budget,
         )

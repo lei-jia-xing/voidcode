@@ -29,6 +29,7 @@ from ._values import (
     MAX_WAKEUP_PAYLOAD_BYTES,
     CheckpointKind,
     EventDraft,
+    ScheduledMessageRole,
     SessionArchived,
     SessionRecord,
     SessionStatus,
@@ -328,12 +329,14 @@ class _WakeupsMixin(_ConnectionStore):
         session_id: str,
         payload: Mapping[str, object],
         due_at: int,
-        role: str = "system",
+        role: ScheduledMessageRole = "system",
         *,
         root_action_id: str | None = None,
         root_action_budget: int | None = None,
     ) -> str:
         """Persist a wakeup with the root authorization captured by its caller."""
+        if role not in ("system", "user"):
+            raise ValueError(f"wakeup role must be 'system' or 'user', got {role!r}")
         if root_action_id is not None and (not isinstance(root_action_id, str) or not root_action_id or "\0" in root_action_id):
             raise ValueError("root_action_id must be nonempty text without NUL")
         if root_action_budget is not None and (type(root_action_budget) is not int or root_action_budget < 0):
@@ -418,7 +421,7 @@ class _WakeupsMixin(_ConnectionStore):
                         canonical_json(payload),
                         root_action_id,
                         root_action_budget,
-                        role if role in ("system", "user") else "system",
+                        role,
                         due_at,
                         now,
                         now,

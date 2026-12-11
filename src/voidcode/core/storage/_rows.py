@@ -34,9 +34,9 @@ from ._values import (
     ConfirmationStatus,
     ContinuationRecord,
     ContinuationStatus,
-    MessageRole,
     PluginStateRow,
     ProviderUsageEventRow,
+    ScheduledMessageRole,
     SessionChildBinding,
     SessionOverlayRecord,
     SessionRecord,
@@ -398,8 +398,8 @@ def _decode_event(row: Sequence[Any]) -> StoredEvent:
     )
 
 
-def _decode_role(value: str, *, record: str) -> MessageRole:
-    if value in ("system", "user", "assistant", "tool"):
+def _decode_role(value: str, *, record: str) -> ScheduledMessageRole:
+    if value in ("system", "user"):
         return value
     raise StoredValueError(f"{record} has unknown role {value!r}", field="role", value=value)
 
