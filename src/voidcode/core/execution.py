@@ -152,6 +152,9 @@ class _Execution:
     #: Post-tool output replacements applied to the result currently being reported
     #: (governance-staged, consumed and cleared by result reporting).
     hook_transforms: tuple[dict[str, object], ...] = ()
+    #: Context-transform failures already recorded this drive, keyed by
+    #: owner+logical_turn so repeated projections of one dispatch record once.
+    context_transform_failures: set[str] = field(default_factory=set)
     #: Child await request ids already reminded once in this drive to prevent turn loops.
     reminded_parent_awaits: set[str] = field(default_factory=set)
 

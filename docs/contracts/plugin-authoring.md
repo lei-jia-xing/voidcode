@@ -183,6 +183,18 @@ produced result or when the tool's declared `output_schema` does not hold for it
 a rejection is recorded as a visible note on the result and the produced output stands.
 Applied replacements are attributed durably in the result event's `hook_transforms`.
 
+`Plugin.context_transform(segments, context, services)` may rewrite the dynamic
+context window: it receives only the `cache_scope="dynamic"` contributed segments
+(`DynamicContextSegment` values) and returns their replacement tuple, or `None` to
+leave them unchanged. Transforms chain in registration order, each seeing the previous
+replacement. The static system prefix is unreachable by construction — it is assembled
+separately and never enters the transform input — so prompt-cache stability cannot
+regress. A transform failure (or malformed return) falls back fail-closed to the
+untransformed window, records one durable `core.hook_invoked` event (kind
+`context_transform`, attributed to the failing owner) per logical turn, and tells the
+model via steering that the window was sent untransformed. Durable history and
+continuation/wakeup messages are never transform inputs.
+
 
 ## 4. Commands: revision binding, busy gate
 

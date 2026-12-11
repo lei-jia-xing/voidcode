@@ -21,6 +21,7 @@ from .commands import Command
 from .foreground import ForegroundContext
 from .hooks import (
     ContextContribution,
+    DynamicContextSegment,
     ObservedFactKind,
     PluginFact,
     PostToolDecision,
@@ -146,6 +147,13 @@ class Plugin:
     queries: tuple[PluginQuery, ...] = ()
     resource_readers: tuple[ResourceReader, ...] = ()
     context: Callable[[ToolContext, PluginServices], ContextContribution | None] | None = None
+    #: Dynamic-context transform: receives the dynamic-scope contributed segments (static
+    #: system prefix unreachable) and returns their replacement tuple, or None to leave
+    #: them unchanged. Transforms chain in registration order. A failure falls back to
+    #: the untransformed window and is recorded durably.
+    context_transform: Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None] | None = (
+        None
+    )
     observer: Callable[[PluginFact, ToolContext, PluginServices], None] | None = None
     #: Fact kinds this plugin's observer wants delivered.
     observed_facts: tuple[ObservedFactKind, ...] = ()

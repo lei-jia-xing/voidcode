@@ -14,18 +14,20 @@ import json
 import re
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Literal, Protocol
 
 from ..sdk.codec import decode_provider_result, decode_tool_result, encode_tool_call
+from ..sdk.hooks import DynamicContextSegment
 from ..sdk.json_values import json_wire_object
 from ..sdk.provider import ImageAttachment, ProviderMessage, ProviderTurnResult
-from ..sdk.services import ArtifactPage
+from ..sdk.services import ArtifactPage, ContextTransformFailed
 from ..sdk.tools import TOOL_OUTPUT_BYTES, ToolCall, ToolFailure, ToolResult
 from .coverage import allocate_tool_text_budget, measured_tokens_per_character, project_tool_result
+from .engine.governance import _bounded_hook_text
 from .events import EventType
 from .execution import _Execution, committed_event, wire_object
 from .plugins import PluginRuntime
-from .storage.store import SqliteStore
+from .storage.store import EventDraft, SqliteStore
 
 _REFUSAL_BOILERPLATE_PATTERNS = (
     re.compile(r"^\s*Refusal\s*\([^)]+\)\s*:\s*.*$", re.IGNORECASE | re.DOTALL),
@@ -62,6 +64,14 @@ def scrub_replayed_assistant_turn(turn: ProviderTurnResult) -> tuple[str | None,
     return turn.output, turn.reasoning, False
 
 
+def _segment_message(segment: DynamicContextSegment, scope: Literal["static", "dynamic"]) -> ProviderMessage:
+    """Wrap one contributed segment exactly as contributions have always been wrapped."""
+    if segment.role == "user":
+        # Declarative role: verbatim, never re-wrapped as core system prose.
+        return ProviderMessage("user", segment.content, cache_scope="dynamic")
+    return ProviderMessage("system", f"[{segment.owner} context]\n{segment.content}", cache_scope=scope)
+
+
 @dataclass(slots=True)
 class _ShrinkableToolProjection:
     """One ceiling-rendered tool message that adaptive sizing may re-project smaller."""
@@ -88,6 +98,10 @@ class ContextProjectionHost(Protocol):
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage: ...
 
+    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
+        """Commit hook bookkeeping events without advancing the checkpoint."""
+        ...
+
 
 class ContextProjector:
     def __init__(self, host: ContextProjectionHost) -> None:
@@ -107,24 +121,27 @@ class ContextProjector:
         dynamic_contributions: list[ProviderMessage] = []
         if not allow_pending:
             with self._host.dispatch("context") as snapshot:
-                contributions = snapshot.plugin_runtime.contribute_context(
+                static_segments, dynamic_segments = snapshot.plugin_runtime.collect_context_segments(
                     execution.session.session_id,
                     run_id=execution.run_id,
                     logical_turn=execution.cursor.logical_turn,
                 )
-                for c in contributions:
-                    if c.get("type") != "text":
-                        continue
-                    owner = str(c.get("owner", "plugin"))
-                    content = str(c.get("content", ""))
-                    scope = c.get("cache_scope")
-                    if c.get("role") == "user":
-                        # Declarative role: verbatim, never re-wrapped as core system prose.
-                        dynamic_contributions.append(ProviderMessage("user", content, cache_scope="dynamic"))
-                    elif scope == "static":
-                        static_contributions.append(ProviderMessage("system", f"[{owner} context]\n{content}", cache_scope="static"))
-                    else:
-                        dynamic_contributions.append(ProviderMessage("system", f"[{owner} context]\n{content}", cache_scope="dynamic"))
+                for segment in static_segments:
+                    static_contributions.append(_segment_message(segment, "static"))
+                # Transforms see only the dynamic window: the static prefix above is
+                # unreachable by construction, so prompt-cache stability cannot regress.
+                # A failure falls back to the untransformed window, recorded durably.
+                try:
+                    dynamic_segments = snapshot.plugin_runtime.transform_context(
+                        dynamic_segments,
+                        session_id=execution.session.session_id,
+                        run_id=execution.run_id,
+                        logical_turn=execution.cursor.logical_turn,
+                    )
+                except ContextTransformFailed as exc:
+                    self._record_context_transform_failure(execution, exc)
+                for segment in dynamic_segments:
+                    dynamic_contributions.append(_segment_message(segment, "dynamic"))
         messages.extend(static_contributions)
 
         pending_calls: tuple[ToolCall, ...] = ()
@@ -274,6 +291,33 @@ class ContextProjector:
             self._apply_projection_allocation(execution, messages, shrinkable, model=model, tool_schema_characters=tool_schema_characters)
 
         return tuple(messages)
+
+    def _record_context_transform_failure(self, execution: _Execution, exc: ContextTransformFailed) -> None:
+        """Record one transform fallback durably (once per owner per logical turn).
+
+        The untransformed window is what the model receives; the durable hook event and
+        the ephemeral steering note both say so, attributed to the failing owner.
+        """
+        key = f"{exc.owner}\0{execution.cursor.logical_turn}"
+        if key in execution.context_transform_failures:
+            return
+        execution.context_transform_failures.add(key)
+        failure, truncated = _bounded_hook_text(str(exc))
+        payload: dict[str, object] = {
+            "kind": "context_transform",
+            "owner": exc.owner,
+            "logical_turn": execution.cursor.logical_turn,
+            "status": "",
+            "outcome": "failed",
+            "failure": failure,
+            "failure_truncated": truncated,
+        }
+        try:
+            self._host.commit_hook_events(execution, (EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload),))
+        except Exception:
+            # The steering note below still makes the fallback visible to the model.
+            pass
+        execution.ephemeral_steering.append(f"[context transform by {exc.owner} failed; dynamic context sent untransformed]")
 
     def _apply_projection_allocation(
         self,

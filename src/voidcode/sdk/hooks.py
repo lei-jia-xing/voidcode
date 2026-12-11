@@ -69,6 +69,30 @@ class ContextContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class DynamicContextSegment:
+    """One dynamic-scope contributed context segment offered to a context transform.
+
+    Segments are the per-turn projections plugins contributed through ``Plugin.context``
+    with ``cache_scope="dynamic"`` — never durable history and never the static system
+    prefix, which transforms cannot reach by construction. A transform returns a
+    replacement tuple of segments (drop, add, reorder, rewrite); the core wraps them
+    exactly like contributions. ``owner`` is attribution only.
+    """
+
+    owner: str
+    content: str
+    role: ContributionRole = "system"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.owner, str) or not self.owner:
+            raise ValueError("dynamic context segment owner must be a non-empty string")
+        if not isinstance(self.content, str) or not self.content.strip():
+            raise ValueError("dynamic context segment content must be a non-empty string")
+        if self.role not in ("system", "user"):
+            raise ValueError("dynamic context segment role must be 'system' or 'user'")
+
+
+@dataclass(frozen=True, slots=True)
 class UsageFact:
     """Truthful provider dispatch and token usage fact."""
 

@@ -117,6 +117,18 @@ class ContextContributionFailed(RuntimeError):
     """A registered plugin context provider failed while assembling context."""
 
 
+class ContextTransformFailed(ContextContributionFailed):
+    """A plugin context transform failed; the untransformed window stands.
+
+    ``owner`` names the failing transform so projection can record the fallback
+    durably instead of inventing attribution from message text.
+    """
+
+    def __init__(self, message: str, owner: str = "") -> None:
+        super().__init__(message)
+        self.owner = owner
+
+
 class ModelQueryError(Exception):
     """Base type for governed model-query failures; classification never uses message text."""
 

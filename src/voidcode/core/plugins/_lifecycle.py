@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from voidcode.sdk.hooks import (
     ContextContribution,
+    DynamicContextSegment,
     PostToolDecision,
     PreToolDecision,
     RunLifecycle,
@@ -24,6 +25,7 @@ from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import (
     BackgroundActionStatus,
     ContextContributionFailed,
+    ContextTransformFailed,
 )
 from voidcode.sdk.tools import Change, ToolOutput
 
@@ -266,14 +268,16 @@ class PluginLifecycle(PluginFacts):
         finally:
             self._revoke_lease(lease)
 
-    def contribute_context(
+    def collect_context_segments(
         self: PluginRuntime,
         session_id: str,
         *,
         run_id: str = "",
         logical_turn: str = "",
-    ) -> tuple[dict[str, object], ...]:
-        contributions: list[dict[str, object]] = []
+    ) -> tuple[tuple[DynamicContextSegment, ...], tuple[DynamicContextSegment, ...]]:
+        """Collect contributed context as (static, dynamic) segments, in callback order."""
+        static: list[DynamicContextSegment] = []
+        dynamic: list[DynamicContextSegment] = []
         for plugin_id, callback in self._context_callbacks.items():
             lease = self._open_lease(owner=plugin_id, session_id=session_id, run_id=run_id, invocation_id=uuid4().hex, readonly=True, actor="plugin")
             context = ToolContext(
@@ -293,16 +297,68 @@ class PluginLifecycle(PluginFacts):
             finally:
                 self._revoke_lease(lease)
             if isinstance(contribution, ContextContribution):
-                contributions.append(
-                    {
-                        "type": "text",
-                        "content": contribution.content,
-                        "owner": plugin_id,
-                        "role": contribution.role,
-                        "cache_scope": contribution.cache_scope,
-                    }
+                segment = DynamicContextSegment(owner=plugin_id, content=contribution.content, role=contribution.role)
+                (static if contribution.cache_scope == "static" else dynamic).append(segment)
+        return tuple(static), tuple(dynamic)
+
+    def contribute_context(
+        self: PluginRuntime,
+        session_id: str,
+        *,
+        run_id: str = "",
+        logical_turn: str = "",
+    ) -> tuple[dict[str, object], ...]:
+        static, dynamic = self.collect_context_segments(session_id, run_id=run_id, logical_turn=logical_turn)
+        return tuple(
+            {"type": "text", "content": segment.content, "owner": segment.owner, "role": segment.role, "cache_scope": scope}
+            for scope, segments in (("static", static), ("dynamic", dynamic))
+            for segment in segments
+        )
+
+    def transform_context(
+        self: PluginRuntime,
+        segments: tuple[DynamicContextSegment, ...],
+        *,
+        session_id: str,
+        run_id: str = "",
+        logical_turn: str = "",
+    ) -> tuple[DynamicContextSegment, ...]:
+        """Chain registered dynamic-context transforms over ``segments``.
+
+        Each transform sees the previous replacement. A failure or malformed return
+        raises :class:`ContextTransformFailed` naming the owner; the caller owns the
+        fail-closed fallback (the untransformed window stands).
+        """
+        current = tuple(segments)
+        for plugin_id, callback in self._context_transform_callbacks.items():
+            lease = self._open_lease(
+                owner=plugin_id, session_id=session_id, run_id=run_id, invocation_id=uuid4().hex, readonly=True, actor="plugin", hook=True
+            )
+            context = ToolContext(
+                workspace=self.workspace,
+                session_id=session_id,
+                run_id=run_id,
+                invocation_id=lease.identity.invocation_id,
+                revision_id=self.revision_id,
+                actor="plugin",
+                logical_turn=logical_turn,
+            )
+            services = RuntimeServices(self, lease)
+            try:
+                result = callback(current, context, services)
+            except Exception as exc:
+                raise ContextTransformFailed(f"Context transform by {plugin_id} failed: {type(exc).__name__}: {exc}", owner=plugin_id) from exc
+            finally:
+                self._revoke_lease(lease)
+            if result is None:
+                continue
+            if not isinstance(result, tuple) or any(not isinstance(segment, DynamicContextSegment) for segment in result):
+                raise ContextTransformFailed(
+                    f"Context transform by {plugin_id} must return a tuple of DynamicContextSegment or None",
+                    owner=plugin_id,
                 )
-        return tuple(contributions)
+            current = result
+        return current
 
     def _forget_module(self, name: str) -> None:
         sys.modules.pop(name, None)

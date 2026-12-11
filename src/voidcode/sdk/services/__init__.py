@@ -39,6 +39,7 @@ from .common import (
 )
 from .model_query import (
     ContextContributionFailed,
+    ContextTransformFailed,
     ModelQueryBudgetExhausted,
     ModelQueryCancelled,
     ModelQueryContextFailed,
@@ -109,6 +110,7 @@ __all__ = [
     "QueryUnavailable",
     "QueryContractError",
     "ContextContributionFailed",
+    "ContextTransformFailed",
     "ModelQueryError",
     "ModelQueryCancelled",
     "ModelQueryToolCalls",

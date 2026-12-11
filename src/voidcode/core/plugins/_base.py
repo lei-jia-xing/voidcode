@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import (
         ContextContribution,
+        DynamicContextSegment,
         ObservedFactKind,
         PluginFact,
         PostToolDecision,
@@ -114,6 +115,9 @@ class PluginRuntimeState:
     _commands: dict[str, tuple[Command, str]]
     _views: dict[str, tuple[PluginView, str]]
     _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | None]]
+    _context_transform_callbacks: dict[
+        str, Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None]
+    ]
     _post_tool_hooks: list[
         tuple[Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
     ]

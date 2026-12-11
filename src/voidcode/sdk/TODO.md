@@ -67,6 +67,6 @@
 
 - [x] **工具调用重写契约（已完成）。** `pre_tool` 返回 `PreToolDecision`：`None` 放行 / `str` 拒绝 / `ToolRewrite` 重写参数（仅 mutating 门）；重写须幂等（审批后 deny-only 重问时等值重写为 no-op）。「cannot rewrite」旧表述已改写（`hooks.py` ToolIntent/ToolRewrite 文档、`plugin-authoring.md`「Tool interception」节）。
 - [x] **工具结果变换契约（已完成）。** `post_tool` 返回 `PostToolDecision`：note 之外可返回 `ToolOutputReplacement(output)`；替换类型结构上不携带 body/`changes`/`coverage`/`result_reference`/bounds，core 另校验 bounds 不变与工具 `output_schema`；多插件按注册序链式，后者观察前者替换。
-- [ ] **受控 context 变换契约（灵感：Pi `context` 重写）。** 新增变换面只允许替换 `cache_scope=dynamic` 段消息，static 系统前缀在契约层不可达（保 prompt-cache 前缀稳定）；与 additive `ContextContribution` 并存。
+- [x] **受控 context 变换契约（已完成）。** `Plugin.context_transform` 只接收 dynamic 段（`DynamicContextSegment` 元组），返回替换元组或 None；static 前缀在投影层独立组装、结构上不可达。与 additive `ContextContribution` 并存（前者整窗替换，后者追加贡献）。
 - [ ] **插件配置 Schema（灵感：Claude `userConfig`）。** `Plugin` 加可选 `config_schema`（JSON Schema 或 pydantic 模型二选一、定一即可）；admission 时校验插件自有配置（`providers` 注入键除外），失败在准入时可见拒绝而非运行时。敏感值仍只进 private snapshot。
 - [ ] **工具延迟加载契约（灵感：OMP xdev 按需发现、Pi exposure）。** `ToolDefinition` 加 `deferred` 标记：组合时只发索引（名称+描述+参数摘要），全定义经后续拉取进入目录；与 `tool_source` 的 digest pinning 兼容。
