@@ -21,9 +21,12 @@ from ..storage.store import CheckpointKind, SessionStatus
 from ._lease import ServiceLease
 
 if TYPE_CHECKING:
+    from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.foreground import CompositionDraft, CompositionReceipt
     from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
-    from voidcode.sdk.tools import ToolDefinition
+    from voidcode.sdk.services._read_protocols import CatalogSnapshot
+    from voidcode.sdk.tools import ToolDefinition, ToolVisibility
+    from voidcode.sdk.views import ViewCatalogEntry
 
     from ..plugins import LeaseContext
 
@@ -67,6 +70,42 @@ class InvocationServices(ServiceLease):
         from voidcode.sdk.codec import decode_tool_definition
 
         return decode_tool_definition(definition)
+
+    def _catalog(self) -> CatalogSnapshot:
+        lease = self._active_lease()
+        callback = self._runtime.catalog_callback
+        if callback is None:
+            raise RuntimeError("catalog service is unavailable in this runtime")
+        return callback(lease.identity.session_id)
+
+    def tool_definition_status(self, name: str) -> ToolVisibility:
+        lease = self._active_lease()
+        callback = self._runtime.tool_definition_callback
+        if callback is None:
+            raise RuntimeError("tool definitions are unavailable")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("tool_definition_status requires a non-empty name")
+        definition, reason = callback(lease.identity.session_id, name.strip(), lease.identity.revision_id)
+        if definition is not None:
+            return "visible"
+        return "unknown" if reason == "unknown" else "invisible"
+
+    def list_tools(self) -> tuple[ToolDefinition, ...]:
+        catalog = self._catalog()
+        visible = set(catalog.visible_tools)
+        return tuple(definition for definition in catalog.tools if definition.name in visible)
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
+        return self._catalog().commands
+
+    def list_providers(self) -> tuple[str, ...]:
+        return self._catalog().providers
+
+    def list_views(self) -> tuple[ViewCatalogEntry, ...]:
+        return self._catalog().views
+
+    def list_queries(self) -> tuple[str, ...]:
+        return self._catalog().queries
 
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
         identity = self._active_lease().identity

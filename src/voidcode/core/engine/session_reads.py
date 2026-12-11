@@ -14,14 +14,18 @@ from ...sdk._client_common import validated_session_id
 from ...sdk.json_values import json_wire_object
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.services import SessionUsageReport
+from ...sdk.services._read_protocols import CatalogSnapshot
 from ...sdk.trace import SessionTraceReport, compute_output_tps
 from ...sdk.transcript import ContextHistory, TranscriptPage
+from ...sdk.views import ViewCatalogEntry
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..plugins import PluginRuntime
 from ..state_gc import collect_state_garbage
 from ..storage.prune_plan import inspect_prune_plan
 from ..storage.store import SessionRecord, SqliteStore, StoredEvent
 from ..trace import TraceProjector
 from ..usage import UsageProjector
+from ._capability import _Snapshot
 
 
 class SessionReadHost(Protocol):
@@ -39,6 +43,11 @@ class SessionReadHost(Protocol):
     @property
     def plugin_runtime(self) -> PluginRuntime: ...
 
+    @property
+    def snapshot(self) -> _Snapshot: ...
+
+    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]: ...
+
     def ensure_open(self) -> None: ...
 
     def session(self, session_id: str) -> SessionRecord: ...
@@ -51,6 +60,19 @@ class SessionReadManager:
         self._host = host
         self._usage = UsageProjector(host.store)
         self._trace = TraceProjector(host.store)
+
+    def catalog_snapshot(self, session_id: str) -> CatalogSnapshot:
+        """The admitted catalog for one session: all tools with the visible subset marked."""
+        snapshot = self._host.snapshot
+        runtime = self._host.plugin_runtime
+        return CatalogSnapshot(
+            tools=tuple(snapshot.tools),
+            visible_tools=self._host.visible_tool_names_for_session(session_id, snapshot),
+            commands=tuple(snapshot.commands),
+            providers=runtime.providers,
+            views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
+            queries=runtime.query_names(),
+        )
 
     def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:
         """Fetch sessions for this workspace, ordered by updated_at descending, up to limit."""

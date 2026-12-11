@@ -226,6 +226,7 @@ class ServicesProbe:
                     "stream": {{"type": "string"}},
                     "stdin": {{"type": "boolean"}},
                     "stdout_suffix": {{"type": "string"}},
+                    "names": {{"type": "array", "items": {{"type": "string"}}}},
                 }},
                 "required": ["action"],
                 "additionalProperties": False,
@@ -236,6 +237,28 @@ class ServicesProbe:
     def invoke(self, call, *, context, services):
         action = str(call.arguments.get("action", ""))
         text = str(call.arguments.get("text", ""))
+        if action == "catalog":
+            names = [str(n) for n in call.arguments.get("names", []) if isinstance(n, str)]
+            tools = services.list_tools()
+            trace = services.trace()
+            return ToolSuccess(
+                call.tool_name,
+                TextOutput(
+                    json.dumps(
+                        {{
+                            "tools": [tool.name for tool in tools],
+                            "statuses": {{name: services.tool_definition_status(name) for name in names}},
+                            "commands": [command.name for command in services.list_commands()],
+                            "providers": list(services.list_providers()),
+                            "views": [{{"name": view.name, "owner": view.owner}} for view in services.list_views()],
+                            "queries": list(services.list_queries()),
+                            "trace_session": trace.session_id,
+                            "trace_spans": trace.span_count,
+                        }},
+                        sort_keys=True,
+                    )
+                ),
+            )
         if action == "wakeup":
             wakeup_id = services.schedule_wakeup({{"text": text}}, due_at_ms=0, idempotency_key=text, role="user")
             return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"wakeup_id": wakeup_id}})))

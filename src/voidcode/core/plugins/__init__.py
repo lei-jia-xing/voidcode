@@ -25,6 +25,8 @@ from voidcode.sdk.services import (
     SessionUsageReport,
     StructuredModelResult,
 )
+from voidcode.sdk.services._read_protocols import CatalogSnapshot
+from voidcode.sdk.trace import SessionTraceReport
 
 from ..artifacts import ArtifactStore
 from ..child_contracts import ChildCompletionReceipt, ChildSpawnRequest, ChildWaitDelivery
@@ -100,6 +102,8 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         ) = None,
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
+        catalog_callback: Callable[[str], CatalogSnapshot] | None = None,
+        trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
         validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
         artifacts_dir: Path | None = None,
@@ -132,6 +136,8 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.model_query_structured_callback = model_query_structured_callback
         self.progress_callback = progress_callback
         self.tool_definition_callback = tool_definition_callback
+        self.catalog_callback = catalog_callback
+        self.trace_callback = trace_callback
         self.session_read_only_callback = session_read_only_callback
         self.validate_model_callback = validate_model_callback
         #: Core-owned background wiring: the claim loop's wakeup and the claim liveness check.

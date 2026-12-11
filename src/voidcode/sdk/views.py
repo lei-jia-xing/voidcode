@@ -310,6 +310,14 @@ def parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -
 
 
 @dataclass(frozen=True, slots=True)
+class ViewCatalogEntry:
+    """One admitted view's catalog identity (name + owning plugin), without rendering it."""
+
+    name: str
+    owner: str
+
+
+@dataclass(frozen=True, slots=True)
 class PluginViewDescriptor:
     """Bounded, declarative view presentation contributed by an admitted plugin."""
 

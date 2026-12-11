@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from voidcode.sdk.hooks import FactPage
 from voidcode.sdk.services import EventView, SessionInfo, SessionUsageReport
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
 from ..events import EventType
@@ -35,6 +36,19 @@ class ReadServices(ServiceLease):
         if type(after_sequence) is not int or after_sequence < 0 or type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("after_sequence must be >= 0 and limit within 1..200")
         return self._runtime.transcript_page(lease.identity.session_id, after_sequence, limit)
+
+    def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> SessionTraceReport:
+        lease = self._active_lease()
+        if type(since_sequence) is not int:
+            raise ValueError("since_sequence must be an integer")
+        if until_sequence is not None and type(until_sequence) is not int:
+            raise ValueError("until_sequence must be an integer or null")
+        if type(include_children) is not bool:
+            raise ValueError("include_children must be a boolean")
+        callback = self._runtime.trace_callback
+        if callback is None:
+            raise RuntimeError("trace service is unavailable in this runtime")
+        return callback(lease.identity.session_id, since_sequence, until_sequence, include_children)
 
     def latest_event(self, event_type: str, run_id: str | None = None) -> TranscriptEntry | None:
         lease = self._active_lease()

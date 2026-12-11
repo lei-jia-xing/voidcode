@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .artifacts import ArtifactPageReader, ArtifactReference, ToolInvocationReceipt
@@ -12,6 +13,7 @@ from .model_query import StructuredModelResult
 from .projections import EventView, SessionInfo
 
 if TYPE_CHECKING:
+    from ..commands import CommandDescriptor
     from ..hooks import FactPage
     from ..resources import (
         ResourceEnumPage,
@@ -22,8 +24,10 @@ if TYPE_CHECKING:
         ResourceSearchPage,
         ResourceSearchRequest,
     )
-    from ..tools import ToolDefinition
+    from ..tools import ToolDefinition, ToolVisibility
+    from ..trace import SessionTraceReport
     from ..transcript import ContextHistory, TranscriptEntry, TranscriptPage
+    from ..views import ViewCatalogEntry
 
 
 class HistoryPageView(Protocol):
@@ -84,6 +88,15 @@ class HistoryServices(Protocol):
         """
         ...
 
+    def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> SessionTraceReport:
+        """Project this session's committed events into a hierarchical span tree.
+
+        The same projection the client trace surface renders: usage facts, tool
+        invocations, and child-run spans with truncation accounting. Scoped to
+        the calling session; ``include_children`` folds delegated descendants in.
+        """
+        ...
+
     def latest_event(self, event_type: str, run_id: str | None = None) -> TranscriptEntry | None:
         """Newest decoded conversation record of one event type in the calling session.
 
@@ -140,6 +153,24 @@ class HistoryServices(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogSnapshot:
+    """One session's admitted catalog as bound for a lease: every admitted tool with the
+    visible subset marked, plus the admitted commands, provider ids, views, and query names.
+
+    Assembled by the core at callback time from the active revision's snapshot and the
+    session's visibility predicate — the same source ``tool_definition`` answers from.
+    Internal plumbing type for the catalog services below, not a plugin-facing DTO.
+    """
+
+    tools: tuple[ToolDefinition, ...]
+    visible_tools: tuple[str, ...]
+    commands: tuple[CommandDescriptor, ...]
+    providers: tuple[str, ...]
+    views: tuple[ViewCatalogEntry, ...]
+    queries: tuple[str, ...]
+
+
 @runtime_checkable
 class ToolServices(Protocol):
     """Capability invocation and discovery: tools, plugin queries and model turns."""
@@ -153,6 +184,39 @@ class ToolServices(Protocol):
         the effective read-only stance are all honored without a second catalog. ``None`` covers
         both an unknown name and a name this session may not see.
         """
+        ...
+
+    def tool_definition_status(self, name: str) -> ToolVisibility:
+        """Classify ``name`` for this session without ambiguity: ``"visible"`` (admitted and
+        visible — ``tool_definition`` answers it), ``"invisible"`` (admitted but hidden by this
+        session's profile scope or effective read-only stance), or ``"unknown"`` (not admitted
+        in the active revision at all). Same predicate as ``tool_definition``; the reason the
+        status is invisible is deliberately not exposed.
+        """
+        ...
+
+    def list_tools(self) -> tuple[ToolDefinition, ...]:
+        """Every admitted tool definition visible to this session, in catalog order.
+
+        The model-facing set (profile scope and read-only stance applied), but with real
+        definitions — deferred tools appear in full here, not as model-facing stubs.
+        """
+        ...
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
+        """Every admitted command (reserved core commands included), in catalog order."""
+        ...
+
+    def list_providers(self) -> tuple[str, ...]:
+        """Provider ids admitted in the active revision, in registration order."""
+        ...
+
+    def list_views(self) -> tuple[ViewCatalogEntry, ...]:
+        """Every admitted view's catalog identity (name + owner), without rendering any."""
+        ...
+
+    def list_queries(self) -> tuple[str, ...]:
+        """Names of read-only plugin queries admitted in the active revision."""
         ...
 
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:

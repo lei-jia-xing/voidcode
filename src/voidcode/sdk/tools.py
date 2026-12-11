@@ -186,6 +186,10 @@ def extract_diff_preview(
     return None
 
 
+ToolVisibility = Literal["visible", "invisible", "unknown"]
+"""One tool name's standing for a session: admitted+visible, admitted+hidden, or not admitted."""
+
+
 @dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str

@@ -661,6 +661,32 @@ class FakeServices(PluginServices):
             return None
         return self.tool_definitions.get(name, ToolDefinition(name=name, description="Test capability"))
 
+    def tool_definition_status(self, name: str) -> str:
+        if name in self.unavailable_tools:
+            return "invisible"
+        if name in self.tool_definitions:
+            return "visible"
+        return "unknown"
+
+    def list_tools(self) -> tuple[ToolDefinition, ...]:
+        return tuple(d for n, d in self.tool_definitions.items() if n not in self.unavailable_tools)
+
+    def list_commands(self) -> tuple[object, ...]:
+        return ()
+
+    def list_providers(self) -> tuple[str, ...]:
+        return ()
+
+    def list_views(self) -> tuple[object, ...]:
+        return ()
+
+    def list_queries(self) -> tuple[str, ...]:
+        return ()
+
+    def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> object:
+        _ = since_sequence, until_sequence, include_children
+        raise NotImplementedError("FakeServices trace is not implemented")
+
     def invoke_tool(
         self,
         name: str,

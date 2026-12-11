@@ -45,7 +45,9 @@ if TYPE_CHECKING:
         SessionUsageReport,
         StructuredModelResult,
     )
+    from voidcode.sdk.services._read_protocols import CatalogSnapshot
     from voidcode.sdk.tools import Tool, ToolDefinition, ToolEffect, ToolSource
+    from voidcode.sdk.trace import SessionTraceReport
     from voidcode.sdk.views import PluginView
 
     from ..artifacts import ArtifactStore
@@ -93,6 +95,8 @@ class PluginRuntimeState:
     )
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
     tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None
+    catalog_callback: Callable[[str], CatalogSnapshot] | None
+    trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None
     session_read_only_callback: Callable[[str], bool] | None
     validate_model_callback: Callable[[str], tuple[str, str]] | None
     background_action_notify_callback: Callable[[], None] | None

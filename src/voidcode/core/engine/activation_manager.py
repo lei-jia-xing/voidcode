@@ -147,6 +147,10 @@ class ActivationManager:
             model_query_structured_callback=host.model_query.query_structured,
             progress_callback=host.commit_pipeline.report_progress,
             tool_definition_callback=host.governance.visible_tool_definition,
+            catalog_callback=host.session_reads.catalog_snapshot,
+            trace_callback=lambda sid, since, until, inc: host.session_reads.trace(
+                sid, since_sequence=since, until_sequence=until, include_children=inc
+            ),
             session_read_only_callback=host.governance.session_read_only,
             validate_model_callback=host.validate_model_target,
             artifacts_dir=host.state_dir / "artifacts",

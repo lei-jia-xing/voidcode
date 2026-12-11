@@ -352,6 +352,15 @@ never reconstruct a cursor from trimmed display text.
   another plugin answers (`None` = "nothing to report"; a name nobody
   answers raises `QueryUnavailable`, which callers catch by itself when
   provider absence is expected).
+- Catalog introspection: `services.list_tools()` returns the admitted,
+  session-visible definitions (deferred tools in full, not model stubs);
+  `services.tool_definition_status(name)` classifies one name as
+  `"visible"` / `"invisible"` (admitted but scope- or stance-hidden) /
+  `"unknown"` (not admitted) under the same predicate as `tool_definition`;
+  `list_commands()` / `list_providers()` / `list_views()` / `list_queries()`
+  enumerate the remaining admitted surfaces without rendering or invoking
+  anything. `services.trace()` returns the calling session's span projection
+  (the same shape the client trace surface renders).
   Queries follow the scoped read-only convention — no
   state mutation, writes, process starts, or other external effects
   (code-review contract, not an OS sandbox).

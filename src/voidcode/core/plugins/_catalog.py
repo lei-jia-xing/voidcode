@@ -320,6 +320,9 @@ class PluginCatalog(PluginState):
     def providers(self) -> tuple[str, ...]:
         return self._provider_names
 
+    def query_names(self) -> tuple[str, ...]:
+        return tuple(self._queries)
+
     def provider_supports_streaming(self, provider: str) -> bool:
         """Whether the registered provider answers stream_turn; unknown names never do."""
         entry = self._providers.get(provider)
