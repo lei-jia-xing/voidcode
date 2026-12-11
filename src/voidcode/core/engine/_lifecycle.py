@@ -466,6 +466,10 @@ class CoreLifecycle(_LifecycleContracts):
         return self._session_lock(session_id)
 
     @property
+    def admits(self) -> Callable[..., Admission] | None:
+        return self._admits
+
+    @property
     def session_locks_guard(self) -> Lock:
         return self._session_locks_guard
 
@@ -484,10 +488,6 @@ class CoreLifecycle(_LifecycleContracts):
     @property
     def config_filename(self) -> str:
         return self._config_filename
-
-    @property
-    def admits(self) -> Callable[..., Admission] | None:
-        return self._admits
 
     @property
     def snapshot(self) -> _Snapshot:

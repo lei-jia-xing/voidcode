@@ -9,9 +9,9 @@ public commit with its completion fact.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
@@ -21,15 +21,27 @@ from pydantic import ValidationError
 
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import NoArguments
-from ...sdk.commands import CommandDescriptor, CommandResult, ConfirmationRequest
+from ...sdk.command_help import grouped_help_entries
+from ...sdk.commands import (
+    CommandCatalog,
+    CommandDescriptor,
+    CommandInputSnapshot,
+    CommandResult,
+    ConfirmationRequest,
+    PluginCatalogEntry,
+)
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import ContinuationResult, PluginBudget, SessionUsageReport, StateConflict
 from ...sdk.tools import ToolEffect, denied_under_restriction
+from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from .._snapshot_contracts import ToolVisibilitySnapshot
+from ..activation import Admission, ExecutionConfig
+from ..cancellation import Cancellation, CancellationCoordinator
 from ..coverage import canonical_path
 from ..events import EventType
+from ..log_context import bind_log_context
 from ..plugins import CommandInvocationOutcome
 from ..storage.store import (
     ActionConfirmationRecord,
@@ -50,6 +62,7 @@ from ..storage.store import (
     StoreConflict,
 )
 from ._arguments import ResumeCommandArgs
+from ._capability import RELOAD_COMMAND_NAME
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -93,6 +106,12 @@ class CommandSnapshot(ToolVisibilitySnapshot, Protocol):
     @property
     def revision_id(self) -> str: ...
 
+    @property
+    def commands(self) -> tuple[CommandDescriptor, ...]: ...
+
+    @property
+    def admission(self) -> Admission | None: ...
+
     def command_of(self, name: str) -> CommandDescriptor | None: ...
 
 
@@ -124,9 +143,22 @@ class CommandHost(Protocol):
 
     def visible_tool_names_for_session(self, session_id: str, snapshot: CommandSnapshot) -> tuple[str, ...]: ...
 
-    def command_abort(self, context: ToolContext) -> AbstractContextManager[ToolContext]: ...
+    @property
+    def config(self) -> ExecutionConfig: ...
 
-    def command_help(self) -> CommandResult: ...
+    @property
+    def admits(self) -> Callable[..., Admission] | None: ...
+
+    @property
+    def cancellations(self) -> CancellationCoordinator: ...
+
+    def ensure_open(self) -> None: ...
+
+    def session(self, session_id: str) -> SessionRecord: ...
+
+    def check_expected_revision(self, expected_revision: str) -> None: ...
+
+    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]: ...
 
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
 
@@ -158,6 +190,34 @@ class CommandHost(Protocol):
     def drain_deferred_requests(self, session_id: str) -> None: ...
 
     def owner_cancel_claimed_work(self, session_id: str, cancellations: Sequence[StagedCancellation], reason: str) -> None: ...
+
+
+def _plugin_catalog_entries(snapshot: CommandSnapshot) -> tuple[PluginCatalogEntry, ...]:
+    """Catalog display entries from the snapshot's recorded plugin source records."""
+    recorded: Mapping[str, object] = {}
+    admission = snapshot.admission
+    if admission is not None:
+        raw = admission.revision_payload.get("plugin_metadata")
+        if isinstance(raw, Mapping):
+            recorded = raw
+
+    def _text(record: Mapping[str, object], key: str) -> str | None:
+        value = record.get(key)
+        return value if isinstance(value, str) else None
+
+    entries: list[PluginCatalogEntry] = []
+    for plugin_id in snapshot.plugin_runtime.plugin_ids:
+        raw_record = recorded.get(plugin_id)
+        record = raw_record if isinstance(raw_record, Mapping) else {}
+        entries.append(
+            PluginCatalogEntry(
+                id=plugin_id,
+                name=_text(record, "name"),
+                version=_text(record, "version"),
+                description=_text(record, "description"),
+            )
+        )
+    return tuple(entries)
 
 
 def core_command_result(result: CoreResult) -> CommandResult:
@@ -369,7 +429,7 @@ class CommandRuntime:
                     return CommandOutcome(core_command_result(self._host.resume(plan.session.session_id, resume_args.to_spec())))
                 case "help":
                     NoArguments.model_validate(json_wire_object(plan.arguments))
-                    return CommandOutcome(self._host.command_help())
+                    return CommandOutcome(self.command_help())
                 case name:
                     raise ValueError(f"Unknown core command: {name}")
         except ValidationError as exc:
@@ -424,7 +484,7 @@ class CommandRuntime:
     ) -> CommandOutcome:
         descriptor = plan.descriptor
         session_id = plan.session.session_id
-        with self._host.dispatch(f"command:{descriptor.name}", session_id=session_id) as snapshot, self._host.command_abort(plan.context) as context:
+        with self._host.dispatch(f"command:{descriptor.name}", session_id=session_id) as snapshot, self.command_abort(plan.context) as context:
             outcome = snapshot.plugin_runtime.invoke_command(
                 session_id,
                 descriptor.name,
@@ -525,3 +585,182 @@ class CommandRuntime:
         if isinstance(staged_budget, PluginBudget):
             return (StagedBudgetUpdate(owner=staged_budget.owner, action="set", budget=staged_budget),)
         return ()
+
+    def command_catalog(self) -> CommandCatalog:
+        """Command catalog captured together with the revision that admits it.
+
+        Descriptor list and revision come from ONE immutable snapshot, so a client can
+        bind a later action to exactly the generation it displayed.
+        """
+        self._host.ensure_open()
+        snapshot = self._host.snapshot
+        if snapshot is None:
+            raise RuntimeError("engine is closed")
+        return CommandCatalog(
+            revision_id=snapshot.revision_id,
+            commands=snapshot.commands,
+            plugins=_plugin_catalog_entries(snapshot),
+        )
+
+    def command_help(self) -> CommandResult:
+        """Reserved help command: the attached revision's command catalog with usage."""
+        catalog = self.command_catalog()
+        lines = ["Available commands:"]
+        for group, entries in grouped_help_entries(catalog.commands):
+            lines.append("")
+            lines.append(f"{group}:")
+            for entry in entries:
+                lines.append(f"  {'  ' * (entry.depth - 1)}{entry.usage} — {entry.description}")
+        return CommandResult(status="ok", output="\n".join(lines), data=catalog.as_payload())
+
+    @contextmanager
+    def command_abort(self, context: ToolContext) -> Generator[ToolContext]:
+        # Commands may run alongside a turn and other commands: each owns its signal.
+        self._host.ensure_open()
+        abort = Cancellation()
+        self._host.cancellations.register_command(context.session_id, context.invocation_id, abort)
+        try:
+            yield replace(context, abort_signal=abort)
+        finally:
+            self._host.cancellations.unregister_command(context.session_id, context.invocation_id)
+
+    def command_input(
+        self, session_id: str, name: str, *, expected_revision: str, arguments: Mapping[str, object] | None = None
+    ) -> CommandInputSnapshot:
+        """Render optional plugin-owned input; never execute the command to discover values."""
+        self._host.ensure_open()
+        session = self._host.session(session_id)
+        with self._host.dispatch("command_input") as snapshot:
+            if expected_revision != snapshot.revision_id:
+                raise StaleRevision("displayed catalog revision is stale; refresh the catalog", expected_revision, snapshot.revision_id)
+            context = ToolContext(
+                workspace=self._host.workspace,
+                session_id=session_id,
+                run_id=session.run_id or "",
+                invocation_id=uuid4().hex,
+                revision_id=snapshot.revision_id,
+                actor="user",
+            )
+            presentation = snapshot.plugin_runtime.prepare_command_input(name, context=context, arguments=arguments)
+            return CommandInputSnapshot(revision_id=snapshot.revision_id, presentation=presentation)
+
+    def invoke_command(
+        self,
+        session_id: str,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        expected_revision: str,
+    ) -> CommandResult:
+        """Capture one command plan and delegate its governed invocation to this runtime.
+
+        Catalog resolution, session truth, invocation identity, and the reserved
+        reload command stay at this entrypoint; policy checks, dispatch,
+        confirmation staging, and the atomic public commit belong to the runtime.
+        `expected_revision` is required and must be the revision the client
+        displayed: a command advertised by one generation is never silently
+        executed by another.
+        """
+        self._host.ensure_open()
+        self._host.check_expected_revision(expected_revision)
+        session = self._host.session(session_id)
+        session.require_unarchived()
+
+        with bind_log_context(session_id=session_id, revision_id=expected_revision, run_id=session.run_id):
+            # Core reserved commands dispatch through the advertised typed contract.
+            if name == RELOAD_COMMAND_NAME:
+                return self._invoke_reload_command(session_id, arguments)
+
+            snapshot = self._host.snapshot
+            descriptor = snapshot.command_of(name) if snapshot is not None else None
+            if snapshot is None or descriptor is None:
+                raise ValueError(f"Unknown command: {name}")
+            read_only = self._host.session_read_only(session_id)
+            core_command = descriptor.owner == "core"
+            root_action_id: str | None = None
+            initial_root_budget: int | None = None
+            origin_visible_tools: tuple[str, ...] | None = None
+            if not core_command:
+                root_action_id, initial_root_budget = self._host.capture_root_authorization(session)
+                origin_visible_tools = self._host.visible_tool_names_for_session(session_id, snapshot)
+            plan = CommandPlan(
+                descriptor=descriptor,
+                arguments=arguments,
+                expected_revision=expected_revision,
+                effects=frozenset(descriptor.effects),
+                read_only=read_only,
+                session=session,
+                root_action_id=root_action_id,
+                initial_root_budget=initial_root_budget,
+                context=ToolContext(
+                    workspace=self._host.workspace,
+                    session_id=session_id,
+                    run_id=session.run_id or uuid4().hex,
+                    invocation_id=uuid4().hex,
+                    revision_id=self._host.revision_id,
+                    actor="client",
+                    logical_turn=uuid4().hex,
+                    root_action_id=root_action_id,
+                    initial_root_budget=initial_root_budget,
+                    origin_visible_tools=origin_visible_tools,
+                    origin_readonly=None if core_command else read_only,
+                ),
+            )
+            return self.invoke(plan)
+
+    def _invoke_reload_command(self, session_id: str, arguments: Mapping[str, object]) -> CommandResult:
+        """Reserved core command: activate the configured sources on explicit user request."""
+        try:
+            NoArguments.model_validate(json_wire_object(arguments))
+        except ValidationError as exc:
+            detail = exc.errors(include_url=False)[0].get("msg", "invalid value")
+            return CommandResult(status="error", error=f"Command arguments failed schema: {detail}")
+        if self._host.admits is None:
+            return CommandResult(status="error", error="capability activation is unavailable")
+        if self._host.config.policy.read_only:
+            return CommandResult(status="error", error="read-only policy denies capability activation")
+        session = self._host.session(session_id)
+        if session.status not in {
+            SessionStatus.IDLE,
+            SessionStatus.COMPLETED,
+            SessionStatus.FAILED,
+            SessionStatus.INTERRUPTED,
+        }:
+            return CommandResult(
+                status="error",
+                error=f"session {session_id} is busy ({session.status.value}); activation requires an idle session",
+            )
+        outcome = self._host.activate(session_id=session_id, source="client")
+        if not outcome["activated"]:
+            return CommandResult(status="error", error=str(outcome["error"]))
+        return CommandResult(status="ok", data={key: value for key, value in outcome.items() if key != "error"})
+
+    def plugin_views(
+        self,
+        session_id: str,
+    ) -> ViewsSnapshot:
+        """Render declarative views contributed by admitted plugins for the session.
+
+        The whole set renders under ONE captured generation and carries that revision,
+        so a late view from an older revision is never relabelled with the new one.
+        """
+        self._host.ensure_open()
+        session = self._host.session(session_id)
+        with self._host.dispatch("views") as snapshot:
+            views: list[PluginViewDescriptor] = []
+            for view_name in snapshot.plugin_runtime.views:
+                try:
+                    v = snapshot.plugin_runtime.render_view(session_id, view_name, run_id=session.run_id or "")
+                    views.append(v)
+                except Exception as exc:
+                    owner = snapshot.plugin_runtime.view_owner(view_name)
+                    views.append(
+                        PluginViewDescriptor(
+                            owner=owner,
+                            name=view_name,
+                            title=f"{view_name} (error)",
+                            view_type="notice",
+                            data={"message": f"View {view_name} failed: {type(exc).__name__}", "level": "error"},
+                        )
+                    )
+            return ViewsSnapshot(revision_id=snapshot.revision_id, views=tuple(views))

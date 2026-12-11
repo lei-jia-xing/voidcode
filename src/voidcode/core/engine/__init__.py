@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 from threading import Lock
 from typing import Literal
@@ -20,13 +20,16 @@ from uuid import uuid4
 
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
+from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
+from ...sdk.invocation import ToolContext
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
-from ...sdk.services import ArtifactPage, BudgetExhaustion, PluginBudget, SessionUsageReport, StructuredModelResult
+from ...sdk.services import ArtifactPage, BudgetExhaustion, ContinuationResult, PluginBudget, SessionUsageReport, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
 from ...sdk.trace import SessionTraceReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
+from ...sdk.views import ViewsSnapshot
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
@@ -69,7 +72,6 @@ from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._capability import _Snapshot
 from ._children import CoreChildren
-from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle
@@ -99,7 +101,6 @@ __all__ = (
 
 
 class Core(
-    CoreCommands,
     CoreChildren,
     CoreForegroundComposition,
     CoreDeferredCancellation,
@@ -1031,3 +1032,86 @@ class Core(
     def wakeup_tick_status(self) -> WakeupTickStatus:
         """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
         return self._wakeups.wakeup_tick_status()
+
+    # Command facade: catalog/planning/execution live in CommandRuntime,
+    # continuation draining in ContinuationScheduler.
+
+    def command_catalog(self) -> CommandCatalog:
+        """Command catalog captured together with the revision that admits it."""
+        return self._command_runtime.command_catalog()
+
+    def command_help(self) -> CommandResult:
+        """Reserved help command: the attached revision's command catalog with usage."""
+        return self._command_runtime.command_help()
+
+    def owner_cancel_claimed_work(
+        self,
+        session_id: str,
+        cancellations: Sequence[StagedCancellation],
+        reason: str,
+    ) -> None:
+        """Settle work whose own claimed continuation an owner just cancelled."""
+        self._continuation_scheduler.settle_cancellations(session_id, cancellations, reason=reason)
+
+    def command_abort(self, context: ToolContext) -> AbstractContextManager[ToolContext]:
+        return self._command_runtime.command_abort(context)
+
+    def command_input(
+        self, session_id: str, name: str, *, expected_revision: str, arguments: Mapping[str, object] | None = None
+    ) -> CommandInputSnapshot:
+        """Render optional plugin-owned input; never execute the command to discover values."""
+        return self._command_runtime.command_input(session_id, name, expected_revision=expected_revision, arguments=arguments)
+
+    def invoke_command(
+        self,
+        session_id: str,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        expected_revision: str,
+    ) -> CommandResult:
+        """Capture one command plan and delegate its governed invocation to the command runtime."""
+        return self._command_runtime.invoke_command(session_id, name, arguments, expected_revision=expected_revision)
+
+    def confirm_action(
+        self,
+        session_id: str,
+        request_id: str,
+        decision: Literal["allow", "deny"],
+        *,
+        expected_revision: str,
+    ) -> CommandResult:
+        """Resolve a pending confirmation request by exact ID and state version."""
+        self.ensure_open()
+        self._check_expected_revision(expected_revision)
+        return self._command_runtime.confirm(
+            self.session(session_id),
+            request_id,
+            decision,
+            expected_revision=expected_revision,
+        )
+
+    def plugin_views(
+        self,
+        session_id: str,
+    ) -> ViewsSnapshot:
+        """Render declarative views contributed by admitted plugins for the session."""
+        return self._command_runtime.plugin_views(session_id)
+
+    def drain_continuations(
+        self,
+        session_id: str,
+        *,
+        limit: int = 10,
+        max_steps: int | None = None,
+        continuation_id: str | None = None,
+        _automatic: bool = False,
+    ) -> tuple[ContinuationResult, ...]:
+        """Claim and execute pending continuations as governed runs with plugin provenance."""
+        return self._continuation_scheduler.drain(
+            session_id,
+            limit=limit,
+            max_steps=max_steps,
+            continuation_id=continuation_id,
+            automatic=_automatic,
+        )
