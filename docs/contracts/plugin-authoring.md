@@ -275,8 +275,13 @@ Conventions that keep state debuggable:
   default, never fabricate a version.
 - Declare `state=StateSchema(version, schema)` (default version 1, no
   schema) when the shape matters. The core validates
-  unchanged-version copies against it at activation; a row above the
-  declared version is a downgrade and refuses.
+  unchanged-version copies against it at activation; a version mismatch
+  (upgrade or downgrade) refuses unless `migrate_state` converts the copy.
+- State migration is pure and candidate-side: `migrate_state(payload)` (arity 1)
+  runs in the candidate runtime at activation for retained owners whose stored rows
+  predate the declared `state.version`; the migrated copy is schema-validated and
+  committed with the new version in the same transaction. Without it, a version
+  mismatch refuses the switch. See `docs/contracts/hot-activation.md`.
 - Deactivation is pure: `prepare_deactivate(payload, scope, scope_key, tip)`
   (arity 4) runs in the current runtime for owners the candidate drops. A
   dropped owner that declares no transform has no state contract: its
@@ -361,6 +366,13 @@ never reconstruct a cursor from trimmed display text.
   enumerate the remaining admitted surfaces without rendering or invoking
   anything. `services.trace()` returns the calling session's span projection
   (the same shape the client trace surface renders).
+- Self-bootstrap staging: `services.request_activation(reason)` queues a
+  capability activation for this session at the next safe turn boundary (the
+  same staged path as the reserved `reload` tool, one atomic generation swap,
+  refusals recorded durably). Hook leases and read-only leases are refused;
+  the calling tool's own governance still applies. Write new plugin sources
+  first (e.g. under the workspace discovery directory), then request — the
+  switch imports current source at apply time.
   Queries follow the scoped read-only convention — no
   state mutation, writes, process starts, or other external effects
   (code-review contract, not an OS sandbox).

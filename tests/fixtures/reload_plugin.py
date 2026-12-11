@@ -259,6 +259,9 @@ class ServicesProbe:
                     )
                 ),
             )
+        if action == "activate":
+            services.request_activation(text)
+            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"activation_requested": True}})))
         if action == "wakeup":
             wakeup_id = services.schedule_wakeup({{"text": text}}, due_at_ms=0, idempotency_key=text, role="user")
             return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"wakeup_id": wakeup_id}})))

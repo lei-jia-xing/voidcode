@@ -812,6 +812,7 @@ class TurnDriver:
         return None
 
     def _apply_staged_activation(self, execution: _Execution, *, snapshot: TurnExecutionSnapshot) -> tuple[CoreResult | None, TurnExecutionSnapshot]:
+        self._host.stage_queued_activation_requests(execution)
         cursor = execution.cursor
         # A staged activation applies only here: the whole previous native batch has been
         # reported and committed, so no result can mix generations, and the request is
@@ -820,7 +821,7 @@ class TurnDriver:
         if pending_request is not None:
             outcome = self._host.activate(
                 session_id=execution.session.session_id,
-                source="model",
+                source=str(pending_request.get("source") or "model"),
                 request_id=str(pending_request.get("request_id", "")),
                 target_revision_id=str(pending_request.get("target_revision_id", "")),
             )

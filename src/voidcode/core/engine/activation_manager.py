@@ -8,9 +8,11 @@ publishing it atomically, and the activation bookkeeping facts.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 
 from ...sdk.codec import encode_tool_call
 from ...sdk.json_values import json_wire_object
@@ -23,10 +25,10 @@ from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..fact_delivery import FactDelivery
 from ..log_context import bind_log_context
-from ..plugins import PluginRuntime, PluginSource
+from ..plugins import LeaseIdentity, PluginRuntime, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
-from ..storage.store import CheckpointKind, EventDraft, SqliteStore, StoreConflict
+from ..storage.store import CheckpointKind, EventDraft, SessionStatus, SqliteStore, StoreConflict, StoredEvent
 from ._capability import _Snapshot
 from .commit_pipeline import CommitPipeline
 from .governance import ToolGovernance
@@ -84,12 +86,61 @@ class ActivationManagerHost(Protocol):
 
     def validate_model_target(self, model: str, *, snapshot: _Snapshot | None = None) -> tuple[str, str]: ...
 
+    def commit(
+        self,
+        execution: _Execution,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        *events: EventDraft,
+        start_turn: bool = False,
+    ) -> tuple[StoredEvent, ...]: ...
+
 
 class ActivationManager:
     """Build, fence, publish, and retire capability generations."""
 
     def __init__(self, host: ActivationManagerHost) -> None:
         self._host = host
+        self._activation_queue_lock = threading.Lock()
+        self._pending_activation_requests: list[tuple[str, str, str, str]] = []
+
+    def enqueue_activation_request(self, identity: LeaseIdentity, reason: str) -> None:
+        """Queue one plugin-staged activation for the next safe turn boundary of its session."""
+        if self._host.admits is None:
+            raise RuntimeError("capability activation is unavailable")
+        if identity.readonly:
+            raise PermissionError("read-only leases cannot request activation")
+        with self._activation_queue_lock:
+            self._pending_activation_requests.append((identity.session_id, identity.owner, identity.run_id, reason))
+
+    def stage_queued_activation_requests(self, execution: _Execution) -> None:
+        """Commit this session's queued activation requests as staged events at the boundary."""
+        with self._activation_queue_lock:
+            mine = [r for r in self._pending_activation_requests if r[0] == execution.session.session_id]
+            self._pending_activation_requests = [r for r in self._pending_activation_requests if r[0] != execution.session.session_id]
+        if not mine:
+            return
+        self._host.commit(
+            execution,
+            SessionStatus.RUNNING,
+            CheckpointKind.READY,
+            *(
+                EventDraft(
+                    EventType.ACTIVATION_REQUESTED,
+                    "core",
+                    "plugin",
+                    {
+                        "request_id": uuid4().hex,
+                        "source": f"plugin:{owner}",
+                        "run_id": run_id,
+                        "logical_turn": execution.cursor.logical_turn,
+                        "reason": reason,
+                        "target_revision_id": "",
+                    },
+                )
+                for _session_id, owner, run_id, reason in mine
+            ),
+        )
 
     def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]:
         """Run one capability activation for an already-safe boundary; refusals stay durable outcomes."""
@@ -148,6 +199,7 @@ class ActivationManager:
             progress_callback=host.commit_pipeline.report_progress,
             tool_definition_callback=host.governance.visible_tool_definition,
             catalog_callback=host.session_reads.catalog_snapshot,
+            activation_request_callback=self.enqueue_activation_request,
             trace_callback=lambda sid, since, until, inc: host.session_reads.trace(
                 sid, since_sequence=since, until_sequence=until, include_children=inc
             ),

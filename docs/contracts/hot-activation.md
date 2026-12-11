@@ -83,8 +83,13 @@ before the runtime loads it.
 ## State validation and deactivation
 
 - Admitted owners must match the candidate's declared state schema version exactly; a mismatch
-  is refused explicitly, with no compatibility migration and no automatic data deletion. Stored
-  payloads are validated against the candidate's declared schema before committing.
+  is refused explicitly with no automatic data deletion — unless the candidate declares
+  `Plugin.migrate_state(payload) -> Mapping` (arity 1), in which case that pure transform runs
+  in the candidate runtime during preparation and its result is validated against the new
+  schema and written with the new version inside the same activation transaction. A migrator
+  that raises or returns a schema-invalid copy refuses the switch visibly, like any other
+  preparation failure. Stored payloads are otherwise validated against the candidate's
+  declared schema before committing.
 - `Plugin.prepare_deactivate(payload, scope, scope_key, tip_sequence) -> Mapping`, arity 4, run in
   the *current* runtime for owners the candidate drops (disabled or removed from config). This
   is what turns "an owner was disabled" into an explicit lifecycle state instead of leaving opaque

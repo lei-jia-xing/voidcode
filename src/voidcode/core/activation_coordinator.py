@@ -275,6 +275,7 @@ class ActivationCoordinator:
                 deactivate=lambda owner, payload, scope, scope_key, tip: self._deactivate_state(
                     snapshot.plugin_runtime, owner, payload, scope, scope_key, tip
                 ),
+                migrate=lambda owner, payload, scope, scope_key: self._migrate_state(candidate_runtime, owner, payload, scope, scope_key),
             )
         except Exception:
             if candidate_runtime is not None:
@@ -310,6 +311,22 @@ class ActivationCoordinator:
             )
         except RuntimeError as exc:
             raise ValueError(f"state deactivation for {owner} failed: {exc}") from exc
+
+    @staticmethod
+    def _migrate_state(
+        runtime: PluginRuntime,
+        owner: str,
+        payload: Mapping[str, object],
+        scope: StateScope,
+        scope_key: str,
+    ) -> Mapping[str, object] | None:
+        migrator = runtime.state_migrator(owner)
+        if migrator is None:
+            return None
+        try:
+            return migrator(payload)
+        except Exception as exc:
+            raise ValueError(f"state migration for {owner} ({scope}:{scope_key}) failed: {type(exc).__name__}: {exc}") from exc
 
     @staticmethod
     def _deactivated_owners(snapshot: ActivationSnapshot, admission: Admission) -> frozenset[str]:

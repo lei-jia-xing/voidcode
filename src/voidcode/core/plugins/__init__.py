@@ -103,6 +103,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
         catalog_callback: Callable[[str], CatalogSnapshot] | None = None,
+        activation_request_callback: Callable[[LeaseIdentity, str], None] | None = None,
         trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
         validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
@@ -137,6 +138,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.progress_callback = progress_callback
         self.tool_definition_callback = tool_definition_callback
         self.catalog_callback = catalog_callback
+        self.activation_request_callback = activation_request_callback
         self.trace_callback = trace_callback
         self.session_read_only_callback = session_read_only_callback
         self.validate_model_callback = validate_model_callback
@@ -181,6 +183,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._background_actions = {}
         self._foreground_compositions = {}
         self._state_deactivators = {}
+        self._state_migrators = {}
         self._state_forkers = {}
         self._fork_inspectors = {}
         self._fork_settlers = {}

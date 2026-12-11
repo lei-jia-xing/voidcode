@@ -186,6 +186,9 @@ class _TurnHost:
     def now_ms(self) -> int:
         return int(time.time() * 1000)
 
+    def stage_queued_activation_requests(self, execution: object) -> None:
+        _ = execution
+
     def active_abort(self, session_id: str) -> Cancellation | None:
         _ = session_id
         return None

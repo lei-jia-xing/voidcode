@@ -178,14 +178,17 @@ def plan_state_copies(
     old_states: Mapping[str, StateSchema],
     candidate_states: Mapping[str, StateSchema],
     deactivate: Callable[[str, Mapping[str, object], StateScope, str, int | None], Mapping[str, object] | None],
+    migrate: Callable[[str, Mapping[str, object], StateScope, str], Mapping[str, object] | None] | None = None,
 ) -> StateCopyPlan:
-    """Validate or deactivate owner state for the candidate generation.
+    """Validate, migrate, or deactivate owner state for the candidate generation.
 
     An owner admitted by the candidate must match the candidate's declared state schema version
-    and payload schema (version mismatch is explicitly rejected). An owner the candidate does not
-    admit is deactivated by the runtime that still holds its schema. A dropped owner that declares
-    no deactivation transform has no state contract: its historic rows are preserved verbatim and
-    ignored rather than blocking the switch.
+    and payload schema. On a version mismatch the candidate's ``migrate_state`` transform (when
+    declared) converts the stored copy inside the activation transaction; without one the
+    mismatch is explicitly rejected. An owner the candidate does not admit is deactivated by
+    the runtime that still holds its schema. A dropped owner that declares no deactivation
+    transform has no state contract: its historic rows are preserved verbatim and ignored
+    rather than blocking the switch.
     """
     updates: list[StagedStateUpdate] = []
     deactivated: list[str] = []
@@ -199,7 +202,21 @@ def plan_state_copies(
             if candidate is not None:
                 target_version = candidate.version
                 if target_version != row.schema_version:
-                    raise ValueError(f"plugin {row.owner} state schema mismatch: stored v{row.schema_version}, target v{target_version}")
+                    migrated = migrate(row.owner, row.payload, scope, scope_key) if migrate is not None else None
+                    if migrated is None:
+                        raise ValueError(f"plugin {row.owner} state schema mismatch: stored v{row.schema_version}, target v{target_version}")
+                    payload = validate_state_payload(migrated, candidate)
+                    updates.append(
+                        StagedStateUpdate(
+                            owner=row.owner,
+                            scope=scope,
+                            scope_key=scope_key,
+                            payload=payload,
+                            expected_version=row.version,
+                            schema_version=target_version,
+                        )
+                    )
+                    continue
                 validate_state_payload(row.payload, candidate)
                 continue
             elif row.owner in deactivate_owners:

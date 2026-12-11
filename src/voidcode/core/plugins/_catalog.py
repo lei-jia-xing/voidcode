@@ -206,6 +206,9 @@ class PluginCatalog(PluginState):
         if plugin_instance.prepare_deactivate is not None:
             _check_arity(plugin_instance.prepare_deactivate, 4, f"Plugin {plugin_id} prepare_deactivate callback")
             self._state_deactivators[plugin_id] = plugin_instance.prepare_deactivate
+        if plugin_instance.migrate_state is not None:
+            _check_arity(plugin_instance.migrate_state, 1, f"Plugin {plugin_id} migrate_state callback")
+            self._state_migrators[plugin_id] = plugin_instance.migrate_state
         if plugin_instance.prepare_fork is not None:
             _check_arity(plugin_instance.prepare_fork, 2, f"Plugin {plugin_id} prepare_fork callback")
             self._state_forkers[plugin_id] = plugin_instance.prepare_fork

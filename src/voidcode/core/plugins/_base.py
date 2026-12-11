@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from ..processes import ProcessHost, ProcessRegistry
     from ..sandbox import SandboxBackend
     from ..storage.store import ContinuationRecord, SqliteStore
-    from ._contracts import LeaseContext
+    from ._contracts import LeaseContext, LeaseIdentity
 
 RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
     {"run", "resume", "show", "reload", "cancel", "close", "init", "help", "status", "sessions", "catalog"}
@@ -96,6 +96,7 @@ class PluginRuntimeState:
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
     tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None
     catalog_callback: Callable[[str], CatalogSnapshot] | None
+    activation_request_callback: Callable[[LeaseIdentity, str], None] | None
     trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None
     session_read_only_callback: Callable[[str], bool] | None
     validate_model_callback: Callable[[str], tuple[str, str]] | None
@@ -132,6 +133,7 @@ class PluginRuntimeState:
     _background_actions: dict[str, Callable[[BackgroundContext], None]]
     _foreground_compositions: dict[str, Callable[[ForegroundContext], None]]
     _state_deactivators: dict[str, Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]]]
+    _state_migrators: dict[str, Callable[[Mapping[str, object]], Mapping[str, object]]]
     _state_forkers: dict[str, Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None]]
     _fork_inspectors: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]
     _fork_settlers: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]

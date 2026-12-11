@@ -217,6 +217,10 @@ class Plugin:
     config_schema: Mapping[str, object] | None = None
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
+    #: Pure cross-version state migration, run by the CANDIDATE runtime at activation when
+    #: stored rows predate this plugin's declared ``state.version``. Required for any version
+    #: bump that retains stored state; without it the activation is refused on mismatch.
+    migrate_state: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
     prepare_fork: Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None] | None = None
     #: Read-only inspector reporting external/un-rewound plugin effects past a rewind cut.

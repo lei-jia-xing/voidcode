@@ -219,6 +219,22 @@ class ToolServices(Protocol):
         """Names of read-only plugin queries admitted in the active revision."""
         ...
 
+    def request_activation(self, reason: str = "") -> None:
+        """Stage a capability activation from inside this invocation.
+
+        The live ``voidcode.toml`` is re-admitted as a new generation at the next
+        safe turn boundary (the same staged path as the reserved ``reload`` tool):
+        nothing changes mid-batch, the switch is one atomic generation swap, and
+        refusals are recorded durably like any activation refusal. This is the
+        self-bootstrap seam: write new plugin sources first, then request.
+
+        Refused visibly when the calling lease is a hook lease or read-only, when
+        ``reason`` exceeds the reserved-tool bound (500 chars), or when this core
+        was opened without reload capability. The calling tool's own governance
+        still applies; staging is not an approval bypass for the work itself.
+        """
+        ...
+
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
         """Ask the runtime for a named query another admitted plugin answers.
 

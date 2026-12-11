@@ -1352,3 +1352,6 @@ class Core(
 
     def park_background_drivers(self, reason: str) -> None:
         self._activation_manager.park_background_drivers(reason)
+
+    def stage_queued_activation_requests(self, execution: _Execution) -> None:
+        self._activation_manager.stage_queued_activation_requests(execution)

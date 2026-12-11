@@ -107,6 +107,18 @@ class InvocationServices(ServiceLease):
     def list_queries(self) -> tuple[str, ...]:
         return self._catalog().queries
 
+    def request_activation(self, reason: str = "") -> None:
+        lease = self._active_lease()
+        self._check_hook("request_activation")
+        if not isinstance(reason, str):
+            raise ValueError("request_activation reason must be a string")
+        if len(reason) > 500:
+            raise ValueError("request_activation reason exceeds 500 characters")
+        callback = self._runtime.activation_request_callback
+        if callback is None:
+            raise RuntimeError("capability activation is unavailable")
+        callback(lease.identity, reason)
+
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
         identity = self._active_lease().identity
         return self._runtime.execute_query(

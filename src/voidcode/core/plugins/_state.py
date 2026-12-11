@@ -29,6 +29,10 @@ class PluginState(PluginRuntimeState):
         """The owner-state contract each loaded plugin declared at runtime."""
         return dict(self._plugin_states)
 
+    def state_migrator(self, owner: str) -> Callable[[Mapping[str, object]], Mapping[str, object]] | None:
+        """The declared cross-version migration for one owner, if it declared one."""
+        return self._state_migrators.get(owner)
+
     def state_schema_version(self, owner: str) -> int:
         """The declared state schema version of one loaded owner (1 when it declares none)."""
         state = self._plugin_states.get(owner)
