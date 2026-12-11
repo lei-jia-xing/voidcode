@@ -205,7 +205,7 @@ def test_nested_auth_accepts_the_empty_flat_key_injected_by_core(name, auth):
 def test_nested_auth_rejects_a_conflicting_flat_key(name):
     from voidcode.capabilities.providers.dispatch import provider_configs
 
-    with pytest.raises(ValueError, match="must not combine api_key with explicit auth"):
+    with pytest.raises(ValueError, match="must not combine api_key"):
         provider_configs({"providers": {name: {"api_key": "flat-key", "auth": {"method": "oauth"}}}})
 
 

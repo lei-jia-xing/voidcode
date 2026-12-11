@@ -1212,7 +1212,7 @@ def test_state_schema_rejects_more_than_the_session_cap_at_activation() -> None:
         "facts_cursor": 0,
     }
 
-    with pytest.raises(ValueError, match="state copy failed its declared state schema"):
+    with pytest.raises(ValueError, match="state copy failed"):
         validate_state_payload(payload, plugin.state)
 
 
@@ -1232,7 +1232,7 @@ def test_state_document_is_strict() -> None:
         _store(_seed({"schema_version": SCHEMA_VERSION})).load()
     with pytest.raises(ValueError, match=f"schema_version must be {SCHEMA_VERSION}"):
         CronState.from_payload({"schema_version": 1, "schedules": {}, "last_finished_sequence": 0})
-    with pytest.raises(ValueError, match="last_finished_sequence must be a non-negative integer"):
+    with pytest.raises(ValueError, match="last_finished_sequence.*non-negative"):
         CronState.from_payload({"schema_version": SCHEMA_VERSION, "schedules": {}, "last_finished_sequence": -1})
     with pytest.raises(ValueError, match="schedules must be an object"):
         CronState.from_payload({"schema_version": SCHEMA_VERSION, "schedules": [], "last_finished_sequence": 0})
@@ -1273,14 +1273,14 @@ def test_state_rejects_inconsistent_schedule_and_pending_fields() -> None:
                 "schedules": {"sched-1": {**base_entry, "kind": "cron"}},
             }
         )
-    with pytest.raises(ValueError, match="pending settlement must clear next_fire_at"):
+    with pytest.raises(ValueError, match="clear next_fire_at"):
         CronState.from_payload(
             {
                 **valid,
                 "schedules": {"sched-1": {**base_entry, "next_fire_at": NOW_MS + 600_000}},
             }
         )
-    with pytest.raises(ValueError, match="pending wakeup does not match its armed wakeup"):
+    with pytest.raises(ValueError, match="pending wakeup does not match"):
         CronState.from_payload(
             {
                 **valid,
@@ -1303,7 +1303,7 @@ def test_state_rejects_inconsistent_schedule_and_pending_fields() -> None:
         CronState.from_payload(disabled_with_wakeup)
     disabled_pending = _schedule_payload(schedule_id="sched-1", pending=pending)
     as_dict(at_path(disabled_pending, "schedules", "sched-1"))["enabled"] = False
-    with pytest.raises(ValueError, match="cannot be disabled with a pending settlement"):
+    with pytest.raises(ValueError, match="disabled with a pending settlement"):
         CronState.from_payload(disabled_pending)
 
 

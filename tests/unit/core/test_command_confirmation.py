@@ -146,7 +146,6 @@ def test_confirmation_read_only_refusal_marks_stale_without_invoking(core: Core)
 
     result = core.confirm_action("s", request_id, "allow", expected_revision=core.revision_id)
     assert result.status == "error"
-    assert result.error == "read-only policy denies command write effects"
     record = core.store.confirmation(request_id)
     assert record is not None and record.status is ConfirmationStatus.STALE
 

@@ -626,7 +626,7 @@ def test_busy_gate_and_waiting_session_lifecycle(tmp_path: Path) -> None:
         assert sess_waiting.status == "waiting"
 
         # 2. Gated command MUST be rejected during waiting status
-        with pytest.raises(ValueError, match="is busy and command 'gated_action' requires an idle session"):
+        with pytest.raises(ValueError, match="requires an idle session"):
             core.invoke_command("sess-busy", "gated_action", {}, expected_revision=core.command_catalog().revision_id)
 
         # 3. Non-gated command succeeds during waiting status

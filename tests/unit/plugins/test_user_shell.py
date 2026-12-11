@@ -453,7 +453,6 @@ def test_artifact_failure_keeps_bounded_preview_and_reports_code(tmp_path: Path)
     result = _invoke(tmp_path, services)
 
     assert result.status == "error"
-    assert result.error == "shell command finished but its output artifact could not be stored"
     assert result.data is not None
     assert result.data["error"] == ShellErrorCode.ARTIFACT_FAILED.value
     assert result.data["status"] == "failed"

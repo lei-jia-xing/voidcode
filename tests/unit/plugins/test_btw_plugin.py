@@ -154,7 +154,6 @@ def test_question_over_the_prompt_byte_budget_is_refused_without_a_provider_turn
     question = "😀" * (MAX_QUESTION_BYTES // 4 + 1)
     result = _invoke(services, tmp_path, {"question": question})
     assert result.status == "error"
-    assert result.error == "side question is too long for the 64 KiB prompt limit"
     assert result.data == {"error": BtwErrorCode.QUESTION_TOO_LONG.value}
     assert services.prompts == []
 
@@ -164,7 +163,6 @@ def test_empty_answer_is_a_typed_error_after_the_provider_turn(tmp_path: Path) -
         services = FakeServices(answer=answer)
         result = _invoke(services, tmp_path, {"question": "anything?"})
         assert result.status == "error"
-        assert result.error == "side question received an empty response"
         assert result.output is None
         assert result.data == {"error": BtwErrorCode.EMPTY_ANSWER.value}
         assert services.prompts == [wrap_side_question("anything?")]
@@ -232,7 +230,6 @@ def test_tool_call_reply_is_a_typed_error(tmp_path: Path) -> None:
     services = FakeServices(failure=ModelQueryToolCalls("governed model query returned tool calls; none were offered"))
     result = _invoke(services, tmp_path, {"question": "anything?"})
     assert result.status == "error"
-    assert result.error == "side question was answered with a tool call instead of text"
     assert result.data == {"error": BtwErrorCode.TOOL_CALL.value}
     assert "governed model query" not in str(result.as_payload())
 

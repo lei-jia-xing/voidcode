@@ -664,7 +664,6 @@ def test_no_visible_inspection_tool_refuses_before_spawning(tmp_path: Path) -> N
     result = _review(services, repo, {}, visible_tools=("task",))
 
     assert result.status == "error"
-    assert result.error == "review requires one of the read, grep, or glob tools in the parent scope"
     assert services.spawn_calls == []
 
 

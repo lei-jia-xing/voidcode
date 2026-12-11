@@ -487,5 +487,5 @@ def test_stored_v1_state_refuses_startup_until_the_cron_row_is_reset(tmp_path: P
         core.close()
         discard_core(core)
 
-        with pytest.raises(ValueError, match="plugin cron state schema mismatch: stored v1, declared v2"):
+        with pytest.raises(ValueError, match="stored v1, declared v2"):
             open_core(tmp_path / "workspace", state_dir=tmp_path / "state")

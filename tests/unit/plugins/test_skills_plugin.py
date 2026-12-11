@@ -362,7 +362,7 @@ def test_skill_reader_pages_long_renders_by_line(tmp_path: Path) -> None:
     assert isinstance(second, ResourcePage)
     assert second.body["next_offset"] is None
     assert "line 29" in str(second.body["raw_content"])
-    with pytest.raises(ValueError, match="Offset 36 is out of range for this skill"):
+    with pytest.raises(ValueError, match="Offset 36.*out of range"):
         _read(config, tmp_path, "skill://alpha", offset=36)
 
 

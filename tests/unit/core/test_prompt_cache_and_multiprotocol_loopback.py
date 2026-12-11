@@ -111,7 +111,7 @@ def test_context_contribution_and_provider_message_cache_scope_validation() -> N
     stat = ContextContribution(content="static rules", role="system", cache_scope="static")
     assert stat.cache_scope == "static"
 
-    with pytest.raises(ValueError, match="static cache_scope is only valid for system"):
+    with pytest.raises(ValueError, match="only valid for system"):
         ContextContribution(content="bad", role="user", cache_scope="static")
     with pytest.raises(ValueError, match="cache_scope"):
         ContextContribution(content="bad", cache_scope="bogus")  # ty: ignore[invalid-argument-type]

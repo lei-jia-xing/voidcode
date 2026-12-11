@@ -10,7 +10,7 @@ from uuid import uuid4
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call
 from ...sdk.provider import ProviderExecutionError, ProviderReasoningEffort, ProviderTurnRequest
 from ...sdk.services import BudgetExhaustion
-from ...sdk.tools import ToolFailure, extract_diff_preview
+from ...sdk.tools import ToolDiagnostics, ToolFailure, extract_diff_preview
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import RewriteStep, ToolIntentPayload, _Cursor, _Execution, committed_event, pending_tool_call, wire_object
@@ -64,7 +64,15 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
                     if cursor.deferred_authority_missing:
                         call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
-                        self._host.report(execution, call, ToolFailure(call.tool_name, "deferred tool request lacks captured origin authorization"))
+                        self._host.report(
+                            execution,
+                            call,
+                            ToolFailure(
+                                call.tool_name,
+                                "deferred tool request lacks captured origin authorization",
+                                diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "missing_origin_authorization"}),
+                            ),
+                        )
                         continue
                     try:
                         self._host.commit(
@@ -500,7 +508,17 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                 try:
                     self._host.visible_tools(execution, snapshot, refresh=True)
                 except Exception as exc:
-                    self._host.report(execution, call, ToolFailure(call.tool_name, f"effective tool catalog failed: {exc}"))
+                    self._host.report(
+                        execution,
+                        call,
+                        ToolFailure(
+                            call.tool_name,
+                            f"effective tool catalog failed: {exc}",
+                            diagnostics=ToolDiagnostics(
+                                kind="tool_environment_error", details={"reason": "effective_catalog_failed", "error": str(exc)}
+                            ),
+                        ),
+                    )
                     continue
                 if isinstance(expected_digest, str) and expected_digest and expected_digest != execution.effective_tools_digest:
                     self._host.interrupt_batch(execution)
@@ -522,24 +540,64 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     continue
 
             if cursor.deferred_sequence is not None and batch.payload["expected_revision"] != snapshot.revision_id:
-                self._host.report(execution, call, ToolFailure(call.tool_name, "requested tool belongs to a different capability revision"))
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(
+                        call.tool_name,
+                        "requested tool belongs to a different capability revision",
+                        diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "capability_revision_mismatch"}),
+                    ),
+                )
                 continue
             scope = execution.session.tool_allowlist
             if scope is not None and call.tool_name not in scope:
-                self._host.report(execution, call, ToolFailure(call.tool_name, "tool is outside this session's profile scope"))
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(
+                        call.tool_name,
+                        "tool is outside this session's profile scope",
+                        diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "outside_profile_scope"}),
+                    ),
+                )
                 continue
             if cursor.deferred_origin_tools is not None and call.tool_name not in cursor.deferred_origin_tools:
-                self._host.report(execution, call, ToolFailure(call.tool_name, "tool is outside the captured origin scope"))
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(
+                        call.tool_name,
+                        "tool is outside the captured origin scope",
+                        diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "outside_origin_scope"}),
+                    ),
+                )
                 continue
             effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
             if effective is None:
-                self._host.report(execution, call, ToolFailure(call.tool_name, "tool is not in the active capability revision"))
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(
+                        call.tool_name,
+                        "tool is not in the active capability revision",
+                        diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "not_in_active_revision"}),
+                    ),
+                )
                 continue
             definition = effective.definition
             if cursor.deferred_sequence is not None:
                 expected_binding_digest = batch.payload.get("definition_digest")
                 if isinstance(expected_binding_digest, str) and expected_binding_digest and expected_binding_digest != effective.digest:
-                    self._host.report(execution, call, ToolFailure(call.tool_name, "deferred tool binding changed before dispatch"))
+                    self._host.report(
+                        execution,
+                        call,
+                        ToolFailure(
+                            call.tool_name,
+                            "deferred tool binding changed before dispatch",
+                            diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "deferred_binding_changed"}),
+                        ),
+                    )
                     continue
             effective_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
             original_call = call

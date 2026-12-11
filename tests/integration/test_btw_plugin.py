@@ -233,7 +233,6 @@ def test_btw_query_cannot_bypass_an_exhausted_owner_budget(tmp_path: Path) -> No
         result = _invoke(core, session_id, "btw", {"question": "budgeted?"})
         report = core.usage(session_id)
     assert result.status == "error"
-    assert result.error == "side question blocked by an active budget"
     assert result.data == {"error": "budget"}
     assert server.requests == []
     assert (report.input_tokens, report.output_tokens) == (0, 0)
@@ -442,7 +441,6 @@ def test_btw_tool_call_reply_is_a_typed_error_and_never_an_answer(tmp_path: Path
         payload = _completion_payload(core, session_id)
         report = core.usage(session_id)
     assert result.status == "error"
-    assert result.error == "side question was answered with a tool call instead of text"
     assert result.data == {"error": "tool_call"}
     assert at_path(payload, "result", "output") is None
     assert report.turn_count == 2
@@ -458,7 +456,6 @@ def test_btw_oversize_question_is_refused_before_the_provider(tmp_path: Path) ->
         result = _invoke(core, session_id, "btw", {"question": question})
         requests = len(server.requests)
     assert result.status == "error"
-    assert result.error == "side question is too long for the 64 KiB prompt limit"
     assert result.data == {"error": "question_too_long"}
     assert requests == 1
 

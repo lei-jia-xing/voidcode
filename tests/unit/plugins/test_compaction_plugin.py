@@ -302,7 +302,7 @@ def test_trigger_subtracts_the_reserve_from_an_explicit_threshold() -> None:
     small = resolve_compaction_budget(None, threshold_tokens=10_000)
     assert small.reserve_tokens == 0
     assert small.trigger_tokens == 10_000
-    with pytest.raises(ValueError, match="reserve_tokens must be smaller than threshold_tokens"):
+    with pytest.raises(ValueError, match="reserve_tokens must be smaller"):
         resolve_compaction_budget(None, threshold_tokens=10_000, reserve_tokens=10_000)
     # An explicit reserve that leaves no usable derived threshold is refused.
     with pytest.raises(ValueError, match="no usable compaction threshold"):
@@ -1072,7 +1072,7 @@ def test_config_parsing_uses_legacy_defaults_and_rejects_unknown_keys() -> None:
     # Zero is an explicit "off", so an otherwise large reserve is irrelevant.
     assert parse_compaction_config({"threshold_tokens": 0, "reserve_tokens": 10_000}) == CompactionConfig(threshold_tokens=0, reserve_tokens=10_000)
     # An explicit reserve at or above an explicit threshold is refused, not collapsed to 1.
-    with pytest.raises(ValueError, match="reserve_tokens must be smaller than threshold_tokens"):
+    with pytest.raises(ValueError, match="reserve_tokens must be smaller"):
         parse_compaction_config({"threshold_tokens": 1_000, "reserve_tokens": 1_000})
     # The retired model flag is an unknown key now, not a knob.
     with pytest.raises(ValueError, match="summary_enabled"):

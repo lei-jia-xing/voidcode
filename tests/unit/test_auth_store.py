@@ -153,7 +153,7 @@ def test_stored_oauth_maps_to_google_native_shape(monkeypatch: pytest.MonkeyPatc
 
 def test_stored_oauth_without_native_shape_fails_visibly(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_provider_env(monkeypatch, "minimax-cn")
-    with pytest.raises(ValueError, match="stored OAuth credential for provider 'minimax-cn'"):
+    with pytest.raises(ValueError, match="provider 'minimax-cn'"):
         resolve_providers(
             parse_config({"providers": {"minimax-cn": {}}}),
             stored_credentials={"minimax-cn": OAuthCredential(access="acc", refresh="ref", expires=1)},

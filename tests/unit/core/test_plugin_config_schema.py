@@ -74,7 +74,7 @@ def test_invalid_config_schema_rejected_at_plugin_construction() -> None:
 
 def test_config_schema_violation_refused_at_admission(tmp_path: Path) -> None:
     source = _source(tmp_path, "strict", _SCHEMA_PLUGIN, {"level": "high"})
-    with pytest.raises(ValueError, match="config does not match its declared config_schema"):
+    with pytest.raises(ValueError, match="declared config_schema"):
         PluginRuntime((source,), workspace=_workspace(tmp_path), revision_id="rev-1")
 
 

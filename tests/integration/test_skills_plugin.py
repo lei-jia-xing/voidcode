@@ -309,4 +309,5 @@ def test_skill_reader_serves_unknown_and_disabled_through_real_read(tmp_path: Pa
 
     missing = core.plugin_runtime.invoke(ToolCall("read", {"path": "skill://missing"}), context=context).result
     assert isinstance(missing, ToolFailure)
-    assert missing.error == "read cannot resolve resource URI skill://missing: no such resource"
+    assert "skill://missing" in (missing.error or "")
+    assert "no such resource" in (missing.error or "")

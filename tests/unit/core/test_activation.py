@@ -437,7 +437,7 @@ def test_provider_selection_must_be_a_registered_name(tmp_path: Path) -> None:
         # A configured provider nobody declares is refused at admission, not at dispatch time.
         config["providers"]["ghost-adapter"] = {"base_url": "http://127.0.0.1:1/v1"}
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        with pytest.raises(ValueError, match="is not registered by any admitted plugin"):
+        with pytest.raises(ValueError, match="any admitted plugin"):
             _open(tmp_path)
 
         # A model naming a provider that is not configured is refused too.

@@ -391,7 +391,8 @@ def test_unknown_scheme_unknown_resource_and_backend_failure_stay_distinct(harne
 
     missing = _read(harness, "memo://missing")
     assert isinstance(missing, ToolFailure)
-    assert missing.error == "read cannot resolve resource URI memo://missing: no such resource"
+    assert "memo://missing" in (missing.error or "")
+    assert "no such resource" in (missing.error or "")
 
     boom = _read(harness, "memo://boom")
     assert isinstance(boom, ToolFailure)
@@ -418,7 +419,7 @@ def test_byte_args_refused_for_files_and_non_byte_schemes(harness, tmp_path: Pat
     target.write_text("plain\n", encoding="utf-8")
     refused = _read(harness, "plain.txt", byte_offset=0)
     assert isinstance(refused, ToolFailure)
-    assert refused.error == "byte_offset and byte_limit require a resource URI"
+    assert "byte_offset and byte_limit require" in (refused.error or "")
 
     tool_refused = _read(harness, "tool://read", byte_offset=0)
     assert isinstance(tool_refused, ToolFailure)

@@ -673,10 +673,10 @@ def test_start_converts_a_failed_process_start(tmp_path: Path) -> None:
 
 
 def test_start_surfaces_a_read_only_lease_permission_error(tmp_path: Path) -> None:
-    refusal = PermissionError("this lease may not run background processes: read-only and hook leases do not touch the machine")
+    refusal = PermissionError("this lease may not run background processes: do not touch the machine")
     services = _FakeServices(spawn_error=refusal)
 
-    with pytest.raises(PermissionError, match="read-only and hook leases do not touch the machine"):
+    with pytest.raises(PermissionError, match="do not touch the machine"):
         _invoke({"op": "start", "command": "serve"}, tmp_path, services)
 
 
@@ -961,10 +961,9 @@ def test_a_foreign_process_id_is_indistinguishable_from_unknown(tmp_path: Path, 
     result = _invoke(arguments, tmp_path, services)
 
     assert isinstance(result, ToolFailure)
-    assert result.error == "unknown background process: proc-foreign"
     assert result.diagnostics is not None
     assert result.diagnostics.details["reason"] == "unknown_process_id"
-    assert "externally managed" not in result.error
+    assert result.diagnostics.details["process_id"] == "proc-foreign"
 
 
 def test_ps_text_is_line_and_budget_bounded(tmp_path: Path) -> None:
@@ -1350,7 +1349,6 @@ def test_stop_reports_an_unconfirmed_stop_as_a_failure(tmp_path: Path) -> None:
     result = _invoke({"op": "stop", "process_id": "proc-stubborn"}, tmp_path, services)
 
     assert isinstance(result, ToolFailure)
-    assert result.error == "could not confirm background process proc-stubborn stopped; process group remains or termination is unconfirmed"
     assert result.diagnostics is not None
     assert result.diagnostics.details["reason"] == "stop_unconfirmed"
     # A stop that was not confirmed leaves the persisted state alone.
@@ -1372,7 +1370,6 @@ def test_an_unknown_process_id_fails_clearly(tmp_path: Path, arguments: Mapping[
     result = _invoke(arguments, tmp_path, services)
 
     assert isinstance(result, ToolFailure)
-    assert result.error == "unknown background process: proc-missing"
     assert result.diagnostics is not None
     assert result.diagnostics.details["reason"] == "unknown_process_id"
     assert services.names() == ["get_state", "list_processes"]

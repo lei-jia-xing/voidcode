@@ -742,7 +742,8 @@ def test_foreground_tool_allowlist_empty_is_enforced_by_core(tmp_path: Path) -> 
             assert len(nested) == 1
             nested_result = decode_tool_result(as_mapping(_payload(nested[0])["result"]))
             assert isinstance(nested_result, ToolFailure)
-            assert nested_result.error == "tool is outside the captured origin scope"
+            assert nested_result.diagnostics is not None
+            assert nested_result.diagnostics.details["reason"] == "outside_origin_scope"
 
 
 def test_foreground_tool_allowlist_none_uses_captured_scope(tmp_path: Path) -> None:

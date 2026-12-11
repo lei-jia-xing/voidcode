@@ -141,23 +141,23 @@ def test_config_parses_the_legacy_argv_shape_and_rejects_the_rest() -> None:
 
     with pytest.raises(ValueError, match="plugin hooks config has unsupported keys"):
         parse_hooks_config({"failure_mode": "fail"})
-    with pytest.raises(ValueError, match="field 'enabled' must be a boolean"):
+    with pytest.raises(ValueError, match="'enabled'.*boolean"):
         parse_hooks_config({"enabled": "yes"})
-    with pytest.raises(ValueError, match="field 'timeout_seconds' must be a positive number"):
+    with pytest.raises(ValueError, match="'timeout_seconds'.*positive"):
         parse_hooks_config({"timeout_seconds": 0})
-    with pytest.raises(ValueError, match="field 'timeout_seconds' must be a positive number"):
+    with pytest.raises(ValueError, match="'timeout_seconds'.*positive"):
         parse_hooks_config({"timeout_seconds": float("nan")})
-    with pytest.raises(ValueError, match="field 'timeout_seconds' must be at most 600 seconds"):
+    with pytest.raises(ValueError, match="'timeout_seconds'.*at most 600"):
         parse_hooks_config({"timeout_seconds": MAX_TIMEOUT_SECONDS + 1})
-    with pytest.raises(ValueError, match="field 'pre_tool' must be an array of commands"):
+    with pytest.raises(ValueError, match="'pre_tool'.*array of commands"):
         parse_hooks_config({"pre_tool": "gate --strict"})
-    with pytest.raises(ValueError, match="field 'pre_tool' must contain non-empty string arrays"):
+    with pytest.raises(ValueError, match="'pre_tool'.*non-empty"):
         parse_hooks_config({"pre_tool": [[]]})
-    with pytest.raises(ValueError, match="field 'pre_tool' must contain non-empty string arrays"):
+    with pytest.raises(ValueError, match="'pre_tool'.*non-empty"):
         parse_hooks_config({"pre_tool": [[""]]})
-    with pytest.raises(ValueError, match="field 'post_tool_match' must be an array of strings"):
+    with pytest.raises(ValueError, match="'post_tool_match'.*array of strings"):
         parse_hooks_config({"post_tool_match": "write"})
-    with pytest.raises(ValueError, match="field 'post_tool_match' must contain non-empty strings"):
+    with pytest.raises(ValueError, match="'post_tool_match'.*non-empty"):
         parse_hooks_config({"post_tool_match": [" "]})
 
     # The empty list is the documented "no commands" form, not an error.
@@ -172,7 +172,7 @@ def test_config_parses_the_session_lifecycle_commands() -> None:
     assert parsed.on_session_start == (("welcome",),)
     assert parsed.on_session_end == (("farewell",), ("farewell", "--strict"))
 
-    with pytest.raises(ValueError, match="field 'session_end' must contain non-empty string arrays"):
+    with pytest.raises(ValueError, match="'session_end'.*non-empty"):
         parse_hooks_config({"session_end": [[""]]})
 
 

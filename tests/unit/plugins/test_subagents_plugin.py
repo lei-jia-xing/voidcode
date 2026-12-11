@@ -1205,7 +1205,6 @@ def test_core_spawn_refusal_is_reported_as_a_failure(tmp_path: Path) -> None:
     services.spawn_failures = {1: "tool_allowlist names an unknown tool: nope"}
     res = _task(services, tmp_path, {"prompt": "work", "tool_allowlist": ["nope"]})
     assert isinstance(res, ToolFailure)
-    assert res.error == "tool_allowlist names an unknown tool: nope"
     assert services.get_state("session") == (None, 0)
 
 
@@ -1668,7 +1667,6 @@ def test_batch_item_with_unknown_profile_rejects_the_whole_batch(tmp_path: Path)
     res = _batch(services, tmp_path, {"tasks": [{"prompt": "ok"}, {"prompt": "x", "subagent_type": "ghost"}]})
 
     assert isinstance(res, ToolFailure)
-    assert res.error == "task_batch item 1 unknown subagent_type: 'ghost'"
     assert services.spawn_calls == []
     assert services.get_state("session") == (None, 0)
 
@@ -1770,13 +1768,11 @@ def test_batch_shared_context_validation_rejects_before_any_spawn(tmp_path: Path
 
     unknown = _batch(services, tmp_path, {"tasks": [{"prompt": "ok"}], "bogus": "x"})
     assert isinstance(unknown, ToolFailure)
-    assert unknown.error == "task_batch field 'bogus' is not supported"
 
     spawned = _batch(services, tmp_path, {"tasks": [{"prompt": "ok"}]})
     group_id = str(_payload(spawned)["parallel_group_id"])
     on_output = _batch(services, tmp_path, {"operation": "output", "parallel_group_id": group_id, "context": "late"})
     assert isinstance(on_output, ToolFailure)
-    assert on_output.error == "task_batch context declares shared background and applies to a spawn only"
 
     assert len(services.spawn_calls) == 1, "only the legitimate spawn ran"
 

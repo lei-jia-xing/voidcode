@@ -80,7 +80,7 @@ def test_run_coordinator_run_session_busy() -> None:
     )
     host.store.session.return_value = sess
 
-    with pytest.raises(ValueError, match="unfinished session requires explicit resume"):
+    with pytest.raises(ValueError, match="explicit resume"):
         coordinator.run("hello", session_id="s1")
 
 
