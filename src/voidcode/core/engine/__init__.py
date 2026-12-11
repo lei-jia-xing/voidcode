@@ -16,8 +16,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
 from typing import Literal
+from uuid import uuid4
 
-from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt
+from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.hooks import StopCause
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
@@ -72,7 +73,6 @@ from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
 from ._session_rewind import CoreSessionRewind
-from ._session_run import CoreSessionRun
 from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
@@ -99,7 +99,6 @@ __all__ = (
 
 class Core(
     CoreCommands,
-    CoreSessionRun,
     CoreSessionRewind,
     CoreChildren,
     CoreWakeups,
@@ -890,3 +889,102 @@ class Core(
         include_children: bool = True,
     ) -> SessionTraceReport:
         return self._session_reads.trace(session_id, since_sequence=since_sequence, until_sequence=until_sequence, include_children=include_children)
+
+    # Session-run facade: execution lives in RunCoordinator, asks in
+    # InteractiveAskManager, deferred drives in ContinuationScheduler.
+
+    def background_abort_cause(self, action_id: str) -> StopCause | None:
+        return self._background.abort_cause(action_id)
+
+    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        """Read immutable workspace artifact bytes, never a caller-supplied path."""
+        self.ensure_open()
+        return self._projection.read(sha256, offset=offset, limit=limit)
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        session_id: str | None = None,
+        max_steps: int | None = None,
+        root_action_budget: int | None = None,
+        images: tuple[ImageAttachment, ...] = (),
+        interaction: Literal["interactive", "unattended"] | None = None,
+    ) -> CoreResult:
+        return self._run_coordinator.run(
+            prompt,
+            session_id=session_id,
+            max_steps=max_steps,
+            root_action_budget=root_action_budget,
+            images=images,
+            interaction=interaction,
+        )
+
+    def _run(
+        self,
+        prompt: str,
+        *,
+        session_id: str | None = None,
+        max_steps: int | None = None,
+        root_action_budget: int | None = None,
+        prompt_max_bytes: int,
+        images: tuple[ImageAttachment, ...] = (),
+        _root_id: str | None = None,
+        _refuse_reserved_cancelled: bool = False,
+        interaction: Literal["interactive", "unattended"] | None = None,
+    ) -> CoreResult:
+        return self._run_coordinator._run(
+            prompt,
+            session_id=session_id,
+            max_steps=max_steps,
+            root_action_budget=root_action_budget,
+            prompt_max_bytes=prompt_max_bytes,
+            images=images,
+            _root_id=_root_id,
+            _refuse_reserved_cancelled=_refuse_reserved_cancelled,
+            interaction=interaction,
+        )
+
+    def resume(self, session_id: str, spec: ResumeSpec | None = None) -> CoreResult:
+        return self._run_coordinator.resume(session_id, spec or ResumeSpec())
+
+    def answer_ask(
+        self,
+        session_id: str,
+        request_id: str,
+        values: Mapping[str, object],
+        *,
+        expected_revision: str,
+    ) -> CoreResult:
+        """Adopt one client's answer for the session's live ask and continue the run."""
+        return self._interactive_ask.answer_ask(session_id, request_id, values, expected_revision=expected_revision)
+
+    def cancel_ask(self, session_id: str, request_id: str, *, expected_revision: str) -> CoreResult:
+        """Adopt one client's cancellation for the session's live ask and continue the run."""
+        return self._interactive_ask.cancel_ask(session_id, request_id, expected_revision=expected_revision)
+
+    def sweep_expired_asks(self) -> None:
+        """Settle caller-declared ask expiries due now; one bad session never stops the sweep."""
+        self._interactive_ask.sweep_expired_asks()
+
+    def drain_deferred_requests(
+        self,
+        session_id: str,
+        *,
+        background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
+        action_abort: threading.Event | None = None,
+    ) -> None:
+        """Run committed deferred requests after their caller's callback lease has returned."""
+        self._continuation_scheduler.drain_deferred_requests(
+            session_id,
+            background_action_id=background_action_id,
+            foreground_composition_id=foreground_composition_id,
+            action_abort=action_abort,
+        )
+
+    def create_session(self, session_id: str | None = None) -> SessionRecord:
+        """Create a new durable session in idle state bound to workspace and active revision."""
+        self.ensure_open()
+        sid = uuid4().hex if session_id is None else session_id
+        return self._create_session_row(sid)

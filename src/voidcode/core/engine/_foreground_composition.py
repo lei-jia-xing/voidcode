@@ -156,7 +156,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 self._cancellations.unregister_run(record.session_id)
         if resumed_notice is not None:
             self.deliver_child_notice(*resumed_notice)
-        self.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id)
+        self._continuation_scheduler.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id)
         self._background_execution.drain_pending(record.session_id)
         self._run_coordinator.drive_pending(record.session_id)
         if session.parent_session_id is not None:

@@ -10,29 +10,32 @@ Houses:
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion, ContinuationResult
-from ..cancellation import Cancellation
+from ..cancellation import Cancellation, CancellationCoordinator
 from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import CHILD_MESSAGE_OWNER, child_completion_notice_id
-from ..execution import _Cursor, _Execution, bound_session_events
+from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
+    EventDraft,
     SessionArchived,
     SessionRecord,
     SessionStatus,
     SqliteStore,
     StagedCancellation,
     StoreConflict,
+    StoredEvent,
 )
 from .governance import validate_steps
 from .tool_execution import cancels_claimed
@@ -109,6 +112,44 @@ class ContinuationSchedulerHost(Protocol):
     def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
 
     def notify_child_state_changed(self) -> None: ...
+
+    @property
+    def cancellations(self) -> CancellationCoordinator: ...
+
+    def admits_fresh_work(self, session: SessionRecord) -> bool: ...
+
+    def commit(
+        self,
+        execution: _Execution,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        *events: EventDraft,
+        start_turn: bool = False,
+    ) -> tuple[StoredEvent, ...]: ...
+
+    def background_abort_cause(self, action_id: str) -> StopCause | None: ...
+
+    def background_stop_cause(self, action_id: str) -> StopCause: ...
+
+    def cancel_background_tool_requests(
+        self,
+        session_id: str,
+        action_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None: ...
+
+    def cancel_foreground_tool_requests(
+        self,
+        session_id: str,
+        composition_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None: ...
 
     def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None: ...
 
@@ -383,3 +424,107 @@ class ContinuationScheduler:
             active.set_cancelled(True, reason=reason, stop_cause="owner_cancel")
             return
         self._host.settle_parked_cancel(session_id, reason, "owner_cancel")
+
+    def drain_deferred_requests(
+        self,
+        session_id: str,
+        *,
+        background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
+        action_abort: threading.Event | None = None,
+    ) -> None:
+        """Run committed deferred requests after their caller's callback lease has returned."""
+        with self._host.session_lock(session_id):
+            while True:
+                self._host.ensure_open()
+                session = self._host.session(session_id)
+                checkpoint = self._host.store.checkpoint(session_id)
+                foreground_parked = (
+                    foreground_composition_id is not None
+                    and session.status is SessionStatus.WAITING
+                    and checkpoint is not None
+                    and checkpoint.kind is not CheckpointKind.TERMINAL
+                    and checkpoint.run_id == session.run_id
+                    and checkpoint.payload.get("composition_id") == foreground_composition_id
+                )
+                if not self._host.admits_fresh_work(session) and not foreground_parked:
+                    return
+                events = bound_session_events(self._host.store, session)
+                decoded = find_pending_deferred_request(
+                    events,
+                    background_action_id=background_action_id,
+                    foreground_composition_id=foreground_composition_id,
+                )
+                if decoded is None:
+                    return
+                request_action_id = decoded.background_action_id
+                request_foreground_id = decoded.foreground_composition_id
+                action_id = decoded.action_id
+                if action_abort is not None and action_abort.is_set():
+                    if action_id is not None:
+                        action_stop_cause = self._host.background_abort_cause(action_id)
+                        status = "cancelled" if action_stop_cause == "owner_cancel" else "interrupted"
+                        cancel_requests = (
+                            self._host.cancel_foreground_tool_requests
+                            if request_foreground_id is not None
+                            else self._host.cancel_background_tool_requests
+                        )
+                        cancel_requests(
+                            session_id,
+                            action_id,
+                            status=status,
+                            stop_cause=action_stop_cause,
+                            reason="driver stopped before deferred dispatch",
+                        )
+                    return
+                root_id = decoded.root_id or ("" if action_id else uuid4().hex)
+                root_budget = decoded.root_action_budget
+                origin_tools = decoded.origin_visible_tools
+                origin_readonly = decoded.origin_readonly
+                authority_missing = decoded.authority_missing
+                foreground_resume_run_id: str | None = None
+                resume_payload: Mapping[str, object] | None = None
+                raw_owner: object | None = None
+                if request_foreground_id is not None:
+                    if not foreground_parked or checkpoint is None or not isinstance(checkpoint.payload, Mapping):
+                        raise StoreConflict("foreground deferred request lost its parked composition checkpoint")
+                    foreground_resume_run_id = session.run_id
+                    if not foreground_resume_run_id:
+                        raise StoreConflict("foreground deferred request lost its parent run identity")
+                    resume_payload = dict(checkpoint.payload)
+                    raw_owner = checkpoint.payload.get("composition_owner")
+                execution = _Execution(
+                    session,
+                    _Cursor(
+                        root_id=root_id,
+                        initial_root_budget=root_budget,
+                        deferred_only=True,
+                        deferred_action_id=request_action_id,
+                        deferred_origin_tools=origin_tools,
+                        deferred_origin_readonly=origin_readonly,
+                        deferred_authority_missing=authority_missing,
+                        logical_turn=uuid4().hex,
+                        composition_id=request_foreground_id,
+                        composition_owner=raw_owner if isinstance(raw_owner, str) else None,
+                        foreground_resume_payload=resume_payload,
+                        foreground_resume_run_id=foreground_resume_run_id,
+                    ),
+                    events,
+                    foreground_resume_run_id if foreground_resume_run_id is not None else uuid4().hex,
+                )
+                if action_abort is None:
+                    abort = Cancellation()
+                else:
+                    abort = Cancellation(
+                        action_abort,
+                        linked_reason="driver stopped",
+                        linked_stop_cause_provider=lambda action_id=action_id or "": self._host.background_stop_cause(action_id),
+                    )
+                self._host.cancellations.register_run(session_id, execution.run_id, abort)
+                try:
+                    self._host.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY)
+                    result = self._host.drive(execution)
+                finally:
+                    self._host.cancellations.unregister_run(session_id)
+                if result.status not in ("completed", "idle"):
+                    return

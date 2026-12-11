@@ -473,6 +473,16 @@ class CoreLifecycle(_LifecycleContracts):
             self._background.notify()
         return record
 
+    def _create_session_row(self, session_id: str) -> SessionRecord:
+        """Create a session on the workspace's recorded revision, retrying if it moves first."""
+        for _attempt in range(3):
+            recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
+            try:
+                return self.store.create_session(session_id, str(self.workspace), recorded)
+            except StoreConflict:
+                continue
+        raise StoreConflict(f"could not create session {session_id!r}: the workspace revision kept moving")
+
     def check_session(self, session: SessionRecord) -> None:
         if session.workspace != str(self.workspace) or session.active_revision_id != self.revision_id:
             raise ValueError("session workspace or revision mismatch")

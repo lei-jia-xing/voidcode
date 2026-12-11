@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
@@ -43,9 +42,6 @@ from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 
 class _LifecycleContracts(ABC):
     """Abstract collaborator surface implemented across specialized Core engine mixins."""
-
-    @abstractmethod
-    def _create_session_row(self, session_id: str) -> SessionRecord: ...
 
     @abstractmethod
     def _spawn_child_callback(self, request: ChildSpawnRequest) -> str: ...
@@ -173,16 +169,6 @@ class _LifecycleContracts(ABC):
         status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
         stop_cause: StopCause | None,
         reason: str,
-    ) -> None: ...
-
-    @abstractmethod
-    def drain_deferred_requests(
-        self,
-        session_id: str,
-        *,
-        background_action_id: str | None = None,
-        foreground_composition_id: str | None = None,
-        action_abort: threading.Event | None = None,
     ) -> None: ...
 
     @abstractmethod
