@@ -630,7 +630,7 @@ class CoreLifecycle:
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
 
-    def _commit(
+    def commit(
         self,
         execution: _Execution,
         status: SessionStatus,
@@ -676,7 +676,7 @@ class CoreLifecycle:
             ask_answer_guard=ask_answer_guard,
         )
 
-    def _interrupt_batch(
+    def interrupt_batch(
         self,
         execution: _Execution,
         *,

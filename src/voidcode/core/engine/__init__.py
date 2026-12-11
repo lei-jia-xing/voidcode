@@ -379,52 +379,6 @@ class Core(
             return {}
         return {"elapsed_ms": max(0, int(now_ms - min(starts)))}
 
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        start_turn: bool = False,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]:
-        return self._commit_pipeline.commit(
-            execution,
-            status,
-            kind,
-            *events,
-            start_turn=start_turn,
-            staged_state=staged_state,
-            staged_continuations=staged_continuations,
-            staged_cancellations=staged_cancellations,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
-            staged_budgets=staged_budgets,
-            observer_receipts=observer_receipts,
-            completed_continuation_id=completed_continuation_id,
-            completed_continuation_status=completed_continuation_status,
-            reserve_root=reserve_root,
-            root_budget_grant=root_budget_grant,
-            checkpoint_bindings=checkpoint_bindings,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
-            ask_answer_guard=ask_answer_guard,
-        )
-
     def commit_staged_rebased(
         self,
         execution: _Execution,
@@ -722,21 +676,6 @@ class Core(
             enforce_pin=enforce_pin,
             prefix_events=prefix_events,
             ask_answer_guard=ask_answer_guard,
-        )
-
-    def interrupt_batch(
-        self,
-        execution: _Execution,
-        *,
-        budget_exhaustion: BudgetExhaustion | None = None,
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-    ) -> None:
-        self._tool_execution.interrupt_batch(
-            execution,
-            budget_exhaustion=budget_exhaustion,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
         )
 
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
