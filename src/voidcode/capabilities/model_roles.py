@@ -6,14 +6,14 @@ no target model is configured for that role. Malformed answers raise ``QueryCont
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import QueryContractError, QueryUnavailable, ToolServices
+from voidcode.capabilities._query import TypedQuery
+from voidcode.sdk.services import QueryUnavailable, ToolServices
 
 MODEL_ROLE_QUERY = "workspace.model_role"
 
@@ -47,30 +47,11 @@ class ModelRoleRequest(BaseModel):
     role: ModelRoleName
 
 
-class _ModelRoleQuery:
-    name: str = MODEL_ROLE_QUERY
-
-    def ask(self, services: ToolServices, request: ModelRoleRequest) -> ModelRoleAnswer | None:
-        value = services.query(self.name, request.model_dump())
-        if value is None:
-            return None
-        if not isinstance(value, Mapping):
-            raise QueryContractError(f"query {self.name!r} must answer with a JSON object")
-        answer = ModelRoleAnswer.from_query(value, role=request.role)
-        if answer is None:
-            raise QueryContractError(f"query {self.name!r} answered outside its request/answer contract")
-        return answer
-
-    def bind(self, handler: Callable[[ModelRoleRequest, PluginQueryCaller], ModelRoleAnswer | None]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            req = ModelRoleRequest.model_validate(arguments)
-            ans = handler(req, caller)
-            return None if ans is None else ans.as_payload()
-
-        return PluginQuery(name=self.name, handler=invoke)
-
-
-MODEL_ROLES = _ModelRoleQuery()
+MODEL_ROLES = TypedQuery(
+    name=MODEL_ROLE_QUERY,
+    request_model=ModelRoleRequest,
+    answer_from=lambda value, req: ModelRoleAnswer.from_query(value, role=req.role),
+)
 
 
 def resolve_role_model(services: ToolServices, *preferred_roles: ModelRoleName) -> str | None:

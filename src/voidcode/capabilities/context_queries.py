@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal, TypeGuard
+from typing import Final, Literal, TypeGuard, get_args
 
 from pydantic import BaseModel, ConfigDict
 
-from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import QueryContractError, ToolServices
+from voidcode.capabilities._query import TypedQuery
 
 CONTEXT_STATS_QUERY = "context.stats"
 
@@ -25,20 +24,12 @@ type ContextSegmentCategory = Literal[
 ]
 type CompactionReasonLiteral = Literal["threshold", "manual"]
 
-_SEGMENT_CATEGORY_MAP: Final[dict[str, ContextSegmentCategory]] = {
-    "tools_schema": "tools_schema",
-    "system_static": "system_static",
-    "system_dynamic": "system_dynamic",
-    "user": "user",
-    "assistant": "assistant",
-    "tool_results": "tool_results",
-    "images": "images",
-}
+_SEGMENT_CATEGORIES: Final[frozenset[str]] = frozenset(value for value in get_args(ContextSegmentCategory.__value__) if isinstance(value, str))
 
 
 def is_segment_category(value: object) -> TypeGuard[ContextSegmentCategory]:
     """Check whether a decoded wire token names one context segment category."""
-    return isinstance(value, str) and value in _SEGMENT_CATEGORY_MAP
+    return isinstance(value, str) and value in _SEGMENT_CATEGORIES
 
 
 def _strict_mapping(raw: object, *, keys: frozenset[str], label: str) -> Mapping[str, object]:
@@ -254,9 +245,8 @@ class ContextSegmentBreakdown:
         raw_cat = data["category"]
         if not is_segment_category(raw_cat):
             raise ValueError(f"{label}.category has unsupported category: {raw_cat!r}")
-        category = _SEGMENT_CATEGORY_MAP[raw_cat]
         return cls(
-            category=category,
+            category=raw_cat,
             label=_req_str(data["label"], label=f"{label}.label"),
             count=_req_nonneg_int(data["count"], label=f"{label}.count"),
             characters=_req_nonneg_int(data["characters"], label=f"{label}.characters"),
@@ -560,31 +550,11 @@ class ContextStatsRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
-class _ContextStatsQuery:
-    name: str = CONTEXT_STATS_QUERY
-
-    def ask(self, services: ToolServices, request: ContextStatsRequest | None = None) -> ContextStatsReport | None:
-        req = ContextStatsRequest() if request is None else request
-        value = services.query(self.name, req.model_dump())
-        if value is None:
-            return None
-        if not isinstance(value, Mapping):
-            raise QueryContractError(f"query {self.name!r} must answer with a JSON object")
-        report = ContextStatsReport.from_query(value)
-        if report is None:
-            raise QueryContractError(f"query {self.name!r} answered outside its request/answer contract")
-        return report
-
-    def bind(self, handler: Callable[[ContextStatsRequest, PluginQueryCaller], ContextStatsReport | None]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            req = ContextStatsRequest.model_validate(arguments)
-            ans = handler(req, caller)
-            return None if ans is None else ans.as_payload()
-
-        return PluginQuery(name=self.name, handler=invoke)
-
-
-CONTEXT_STATS = _ContextStatsQuery()
+CONTEXT_STATS = TypedQuery(
+    name=CONTEXT_STATS_QUERY,
+    request_model=ContextStatsRequest,
+    answer_from=lambda value, _req: ContextStatsReport.from_query(value),
+)
 
 __all__ = [
     "CONTEXT_STATS",

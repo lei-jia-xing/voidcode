@@ -6,15 +6,15 @@ Malformed answers are contract violations, never an unknown agent.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from voidcode.capabilities._query import TypedQuery
 from voidcode.capabilities.model_roles import VALID_MODEL_ROLE_MAP, resolve_role_model
-from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import QueryContractError, ToolServices
+from voidcode.sdk.services import ToolServices
 
 AGENT_DEFINITION_QUERY = "workspace.agent_definition"
 
@@ -110,30 +110,11 @@ class AgentDefinitionRequest(BaseModel):
     name: str = Field(min_length=1)
 
 
-class _AgentDefinitionQuery:
-    name: str = AGENT_DEFINITION_QUERY
-
-    def ask(self, services: ToolServices, request: AgentDefinitionRequest) -> AgentDefinition | None:
-        value = services.query(self.name, request.model_dump())
-        if value is None:
-            return None
-        if not isinstance(value, Mapping):
-            raise QueryContractError(f"query {self.name!r} must answer with a JSON object")
-        agent = AgentDefinition.from_query(value, name=request.name)
-        if agent is None:
-            raise QueryContractError(f"query {self.name!r} answered outside its request/answer contract")
-        return agent
-
-    def bind(self, handler: Callable[[AgentDefinitionRequest, PluginQueryCaller], AgentDefinition | None]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            req = AgentDefinitionRequest.model_validate(arguments)
-            ans = handler(req, caller)
-            return None if ans is None else ans.as_payload()
-
-        return PluginQuery(name=self.name, handler=invoke)
-
-
-AGENT_DEFINITIONS = _AgentDefinitionQuery()
+AGENT_DEFINITIONS = TypedQuery(
+    name=AGENT_DEFINITION_QUERY,
+    request_model=AgentDefinitionRequest,
+    answer_from=lambda value, req: AgentDefinition.from_query(value, name=req.name),
+)
 
 
 def apply_agent_profile(
