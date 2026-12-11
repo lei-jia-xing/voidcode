@@ -14,6 +14,8 @@ import sqlite3
 import time
 from collections.abc import Mapping
 
+from voidcode.sdk.services.common import SQLITE_INT_MAX
+
 from ._database import _ConnectionStore
 from ._rows import _BackgroundActionColumns, _decode_background_action, _stored_root_budget
 from ._values import (
@@ -44,7 +46,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
         """Queue one background action with its captured root authorization (direct insert)."""
         if not isinstance(root_id, str) or not root_id:
             raise StoreConflict(f"background action {action_id!r} has no captured root authorization")
-        if root_action_budget is not None and (type(root_action_budget) is not int or not 0 <= root_action_budget <= 9_223_372_036_854_775_807):
+        if root_action_budget is not None and (type(root_action_budget) is not int or not 0 <= root_action_budget <= SQLITE_INT_MAX):
             raise StoreConflict(f"background action {action_id!r} has an invalid captured root budget")
         action_json = canonical_json(action)
         action_size = len(action_json.encode("utf-8"))

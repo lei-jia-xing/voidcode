@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from typing import Final, Literal
 
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from voidcode.capabilities.files._common import MAX_RESULT_LIMIT, validate_glob_patterns
 from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.services.common import SHA256_PATTERN
 
 _DEFAULT_LIMIT: Final[int] = 200
-_SHA256_TEXT = re.compile(r"^[0-9a-f]{64}$")
 
 
 class AstGrepArgs(Arguments):
@@ -54,7 +53,7 @@ class AstGrepReplaceTarget(Arguments):
     expectedHash: str = Field(
         min_length=64,
         max_length=64,
-        pattern=_SHA256_TEXT.pattern,
+        pattern=SHA256_PATTERN.pattern,
         description="Current SHA-256 of the target file's bytes, from read or read(hash_only=true).",
     )
 
@@ -76,7 +75,7 @@ class AstGrepReplaceArgs(Arguments):
         default=None,
         min_length=64,
         max_length=64,
-        pattern=_SHA256_TEXT.pattern,
+        pattern=SHA256_PATTERN.pattern,
         description="Current SHA-256 of the target file's bytes, from read or read(hash_only=true).",
     )
     targets: list[AstGrepReplaceTarget] | None = Field(

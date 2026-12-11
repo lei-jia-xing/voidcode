@@ -12,6 +12,7 @@ from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, TypeAdapter, fie
 
 from .json_values import json_wire_object, own_json_object
 from .services import ArtifactPage, ArtifactReference
+from .services.common import SHA256_PATTERN
 from .transcript import TranscriptEntry
 
 
@@ -56,7 +57,7 @@ class ArtifactPageWire(BaseModel):
     @model_validator(mode="after")
     def validate_page(self) -> ArtifactPageWire:
         reference = self.artifact
-        if len(reference.sha256) != 64 or any(char not in "0123456789abcdef" for char in reference.sha256):
+        if SHA256_PATTERN.fullmatch(reference.sha256) is None:
             raise ValueError("artifact page has an invalid sha256 digest")
         if type(reference.bytes) is not int or reference.bytes < 0:
             raise ValueError("artifact page has an invalid total byte count")

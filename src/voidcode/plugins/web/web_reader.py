@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.resources import (
     ResourcePage,
@@ -12,8 +10,7 @@ from voidcode.sdk.resources import (
     ResourceReaderServices,
     ResourceReadRequest,
 )
-
-_WEB_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+from voidcode.sdk.services.common import SHA256_PATTERN
 
 
 def read_web_snapshot(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
@@ -21,7 +18,7 @@ def read_web_snapshot(request: ResourceReadRequest, caller: ResourceReadCaller, 
     digest = request.uri.partition("://")[2].strip()
     if not digest:
         raise ValueError("web://<sha256> requires an artifact digest")
-    if _WEB_DIGEST_PATTERN.fullmatch(digest) is None:
+    if SHA256_PATTERN.fullmatch(digest) is None:
         raise ValueError("web:// requires a lowercase sha256 digest")
     return render_stored_artifact_page(
         uri=request.uri,

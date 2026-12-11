@@ -55,6 +55,7 @@ from .icons import Icon
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices, ToolSourceServices
+from .services.common import SHA256_PATTERN
 
 type ToolReplayPolicy = Literal["safe", "never"]
 
@@ -305,8 +306,6 @@ class UnconfirmedStop:
 
 type ExecutionObservation = ConfirmedStop | UnconfirmedStop
 
-_SHA256_TEXT = re.compile(r"^[0-9a-f]{64}$")
-
 
 @dataclass(frozen=True, slots=True)
 class ReadObservation:
@@ -332,7 +331,7 @@ class ReadObservation:
     def __post_init__(self) -> None:
         if not isinstance(self.path, str) or not self.path:
             raise ValueError("read observation path must be a non-empty string")
-        if not isinstance(self.content_hash, str) or _SHA256_TEXT.match(self.content_hash) is None:
+        if not isinstance(self.content_hash, str) or SHA256_PATTERN.match(self.content_hash) is None:
             raise ValueError("read observation content_hash must be a lowercase sha256 digest")
         if not isinstance(self.lines, tuple):
             object.__setattr__(self, "lines", tuple(self.lines))

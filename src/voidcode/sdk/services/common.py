@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Final, Literal
 
 #: Cache-placement tier for prompt system context and neutral provider messages.
@@ -38,6 +39,17 @@ def validate_reasoning_effort(value: object, *, field_name: str = "reasoning_eff
 #: Rendered-text budget for one history page. Defined here because the SDK
 #: service default and core's renderer must agree, and the SDK cannot import core.
 PAGE_BYTES: Final[int] = 40 * 1024
+
+#: Largest integer SQLite stores, the bound every root-budget validator shares.
+SQLITE_INT_MAX: Final[int] = 9_223_372_036_854_775_807
+
+#: The one lowercase sha256 digest shape every artifact reference must match.
+SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
+
+
+def is_sha256(value: object) -> bool:
+    """Whether ``value`` is a lowercase sha256 digest."""
+    return isinstance(value, str) and SHA256_PATTERN.fullmatch(value) is not None
 
 
 class StateConflict(RuntimeError):

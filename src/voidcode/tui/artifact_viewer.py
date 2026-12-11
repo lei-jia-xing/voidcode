@@ -25,6 +25,7 @@ from voidcode.capabilities.images import (
 )
 from voidcode.sdk.client import SessionClient
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
+from voidcode.sdk.services.common import SHA256_PATTERN
 from voidcode.sdk.tools import CompositeOutput, JsonPart, MediaPart, TablePart, TextPart, ToolResult, sniff_raster_image_mime
 
 from .keys import Key
@@ -43,7 +44,7 @@ class ArtifactSource:
     reference: ArtifactReference | None = None
 
     def __post_init__(self) -> None:
-        if len(self.sha256) != 64 or any(char not in "0123456789abcdef" for char in self.sha256):
+        if SHA256_PATTERN.fullmatch(self.sha256) is None:
             raise ValueError("artifact source requires a lowercase sha256 digest")
         if self.reference is not None and self.reference.sha256 != self.sha256:
             raise ValueError("artifact source reference digest does not match")

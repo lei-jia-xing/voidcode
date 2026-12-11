@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .services.common import SQLITE_INT_MAX
+
 if TYPE_CHECKING:
     from .provider import ProviderAbortSignal
 
@@ -53,7 +55,7 @@ class ToolContext:
         if self.root_action_id is not None and (not isinstance(self.root_action_id, str) or not self.root_action_id):
             raise ValueError("root action identity must be nonempty text or null")
         if self.initial_root_budget is not None and (
-            type(self.initial_root_budget) is not int or not 0 <= self.initial_root_budget <= 9_223_372_036_854_775_807
+            type(self.initial_root_budget) is not int or not 0 <= self.initial_root_budget <= SQLITE_INT_MAX
         ):
             raise ValueError("initial root action budget must fit a non-negative SQLite INTEGER or be null")
         if self.origin_visible_tools is not None and (

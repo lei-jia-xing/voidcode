@@ -6,7 +6,6 @@ Malformed answers are contract violations, never an unavailable resource.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, TypeIs, get_args
@@ -15,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import QueryContractError, ToolServices
+from voidcode.sdk.services.common import SHA256_PATTERN
 
 DOCUMENT_VERSION_QUERY = "workspace.document_version"
-_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 type PositionEncoding = Literal["utf-8", "utf-16", "utf-32"]
 _POSITION_ENCODINGS: Final[frozenset[str]] = frozenset(value for value in get_args(PositionEncoding.__value__) if isinstance(value, str))
@@ -45,7 +44,7 @@ class DocumentState:
             return None
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
             return None
-        if not isinstance(content_hash, str) or _SHA256_PATTERN.fullmatch(content_hash) is None:
+        if not isinstance(content_hash, str) or SHA256_PATTERN.fullmatch(content_hash) is None:
             return None
         if not is_position_encoding(encoding):
             return None

@@ -26,7 +26,17 @@ from .budgets import (
     PluginBudget,
     SessionUsageReport,
 )
-from .common import PAGE_BYTES, ChildSpawnIncomplete, ChildWaitCycleError, QueryContractError, QueryUnavailable, StateConflict
+from .common import (
+    PAGE_BYTES,
+    SHA256_PATTERN,
+    SQLITE_INT_MAX,
+    ChildSpawnIncomplete,
+    ChildWaitCycleError,
+    QueryContractError,
+    QueryUnavailable,
+    StateConflict,
+    is_sha256,
+)
 from .model_query import (
     ContextContributionFailed,
     ModelQueryBudgetExhausted,
@@ -86,6 +96,9 @@ from .protocols import (
 
 __all__ = [
     "PAGE_BYTES",
+    "SHA256_PATTERN",
+    "SQLITE_INT_MAX",
+    "is_sha256",
     "ProcessStream",
     "StructuredQueryParseError",
     "StructuredModelResult",

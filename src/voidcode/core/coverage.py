@@ -7,12 +7,13 @@ import codecs
 import hashlib
 import json
 import math
-import re
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+
+from voidcode.sdk.services.common import SHA256_PATTERN
 
 from ..sdk.codec import decode_provider_result
 from ..sdk.hooks import RequestWindow
@@ -36,7 +37,6 @@ from .artifacts import MAX_PAGE_BYTES
 from .events import EventType
 
 MODEL_PROJECTION_MARKER = "partial model projection; complete result unchanged"
-_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 type ArtifactPageReader = Callable[[str, int, int], ArtifactPage]
 
 
@@ -48,7 +48,7 @@ def _digest(reference: ArtifactReference | str) -> str | None:
     if isinstance(reference, ArtifactReference):
         return reference.sha256
     candidate = reference.removeprefix("artifact://")
-    return candidate if _SHA256_HEX.fullmatch(candidate) is not None else None
+    return candidate if SHA256_PATTERN.fullmatch(candidate) is not None else None
 
 
 def _read_page(reference: ArtifactReference | str, reader: ArtifactPageReader, offset: int, limit: int) -> ArtifactPage:

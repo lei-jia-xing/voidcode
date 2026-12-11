@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import stat
 import threading
 import uuid
@@ -19,8 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Final, Protocol
 
+from voidcode.sdk.services.common import SHA256_PATTERN
+
 #: Content address: a sha256 digest, and nothing else — never a caller-supplied path.
-SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 #: One artifact is bounded so a runaway producer cannot exhaust the disk through this service.
 MAX_ARTIFACT_BYTES: Final[int] = 256 * 1024 * 1024
 #: Bounded page size for reading artifact and process-output chunks.

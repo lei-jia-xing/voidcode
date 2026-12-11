@@ -17,6 +17,8 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
+from voidcode.sdk.services.common import SQLITE_INT_MAX
+
 from ..events import EventType
 from ._database import _ConnectionStore
 from ._rows import (
@@ -180,7 +182,7 @@ class _CommitsMixin(_ConnectionStore):
                         if state is None:
                             raise StoreConflict("there is no finite root action budget to extend")
                         (existing_root_budget,) = state
-                        if existing_root_budget + amount > 9_223_372_036_854_775_807:
+                        if existing_root_budget + amount > SQLITE_INT_MAX:
                             raise ValueError("root action budget extension exceeds SQLite INTEGER range")
                         self._connection.execute(
                             "UPDATE root_budgets SET budget = budget + ?, updated_at = ? WHERE root_id = ?",
@@ -307,7 +309,7 @@ class _CommitsMixin(_ConnectionStore):
                             if "root_action_budget" not in draft:
                                 raise StoreConflict(f"background action {cont.continuation_id!r} has no captured root budget")
                             staged_budget = draft["root_action_budget"]
-                            if staged_budget is not None and (type(staged_budget) is not int or not 0 <= staged_budget <= 9_223_372_036_854_775_807):
+                            if staged_budget is not None and (type(staged_budget) is not int or not 0 <= staged_budget <= SQLITE_INT_MAX):
                                 raise StoreConflict(f"background action {cont.continuation_id!r} has an invalid captured root budget")
                             if not isinstance(cont.root_id, str) or not cont.root_id:
                                 raise StoreConflict(f"background action {cont.continuation_id!r} has no captured root authorization")

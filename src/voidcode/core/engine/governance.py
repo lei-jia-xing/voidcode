@@ -13,6 +13,8 @@ import jsonschema
 from jsonschema.protocols import Validator
 from referencing import Registry
 
+from voidcode.sdk.services.common import SQLITE_INT_MAX
+
 from ...sdk.codec import encode_tool_definition
 from ...sdk.hooks import RequestWindow, WindowSegment
 from ...sdk.invocation import ToolContext
@@ -182,7 +184,7 @@ def validate_interaction(interaction: Literal["interactive", "unattended"] | Non
 
 
 def validate_root_action_budget(budget: int | None) -> None:
-    if budget is not None and (type(budget) is not int or not 0 <= budget <= 9_223_372_036_854_775_807):
+    if budget is not None and (type(budget) is not int or not 0 <= budget <= SQLITE_INT_MAX):
         raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER")
 
 

@@ -10,6 +10,7 @@ from voidcode.core.artifacts import MAX_PAGE_BYTES
 from voidcode.sdk.client import ResumeRequest as ResumeRequest
 from voidcode.sdk.client import RewindPoint, SessionFrameWire, SessionId, SessionRow
 from voidcode.sdk.services import ContinuationResult
+from voidcode.sdk.services.common import SQLITE_INT_MAX
 from voidcode.sdk.transcript import TranscriptEntryWire
 
 RPC_SUBPROTOCOL = "voidcode.rpc.v1"
@@ -121,7 +122,7 @@ class ImageAttachmentPayload(RpcModel):
 class RunRequest(SessionParams):
     prompt: str = Field(min_length=1, max_length=65536)
     max_steps: int | None = Field(default=None, ge=1)
-    root_action_budget: int | None = Field(default=None, ge=0, le=9_223_372_036_854_775_807)
+    root_action_budget: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
     images: list[ImageAttachmentPayload] = Field(default_factory=list)
     interaction: Literal["interactive", "unattended"] | None = None
 

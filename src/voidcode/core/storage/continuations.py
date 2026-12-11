@@ -15,6 +15,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 
+from voidcode.sdk.services.common import SQLITE_INT_MAX
+
 from ..events import CHILD_MESSAGE_OWNER
 from ._database import _ConnectionStore
 from ._rows import (
@@ -159,7 +161,7 @@ class _ContinuationsMixin(_ConnectionStore):
                     f"exceeding the {MAX_CONTINUATION_PAYLOAD_BYTES}-byte continuation-payload bound"
                 )
             if root_budget is not None:
-                if type(root_budget) is not int or not 0 <= root_budget <= 9_223_372_036_854_775_807:
+                if type(root_budget) is not int or not 0 <= root_budget <= SQLITE_INT_MAX:
                     raise ValueError("root_budget must fit a non-negative SQLite INTEGER")
                 self._connection.execute(
                     """
@@ -200,7 +202,7 @@ class _ContinuationsMixin(_ConnectionStore):
         """Record a finite root action authorization once; `None` means no action cap."""
         if budget is None:
             return
-        if type(budget) is not int or not 0 <= budget <= 9_223_372_036_854_775_807:
+        if type(budget) is not int or not 0 <= budget <= SQLITE_INT_MAX:
             raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER")
         with self._lock:
             self._check_open()

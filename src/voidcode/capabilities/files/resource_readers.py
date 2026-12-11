@@ -36,9 +36,9 @@ from voidcode.sdk.resources import (
     ResourceUnsupported,
 )
 from voidcode.sdk.services import ArtifactPage
+from voidcode.sdk.services.common import SHA256_PATTERN
 from voidcode.sdk.tools import OutputBounds, is_read_tier
 
-_ARTIFACT_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_ARTIFACT_LIMIT = 2000
 DEFAULT_TRANSCRIPT_LIMIT = 20
 MAX_EVENT_PAGE = 200
@@ -49,7 +49,7 @@ def _artifact_id(uri: str) -> str:
     artifact_id = uri[len("artifact://") :].strip()
     if not artifact_id:
         raise ValueError("artifact://<id> requires an artifact id")
-    if _ARTIFACT_ID_PATTERN.fullmatch(artifact_id) is None:
+    if SHA256_PATTERN.fullmatch(artifact_id) is None:
         raise ValueError(f"invalid artifact id: {artifact_id}")
     return artifact_id
 

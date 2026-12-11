@@ -13,6 +13,7 @@ from .hooks import StopCause
 from .json_values import json_wire_object, own_json_object
 from .provider import ImageAttachment
 from .services import BudgetExhaustion
+from .services.common import SQLITE_INT_MAX
 
 # Shared client ingress bounds: exactly the HTTP transport's. The core ingress
 # guard enforces the same byte bound.
@@ -34,11 +35,11 @@ def _validated_steps(max_steps: int | None) -> None:
 
 
 def _validated_root_action_budget(budget: int | None) -> None:
-    if budget is not None and (type(budget) is not int or not 0 <= budget <= 9_223_372_036_854_775_807):
+    if budget is not None and (type(budget) is not int or not 0 <= budget <= MAX_SQLITE_INTEGER):
         raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER or be null")
 
 
-MAX_SQLITE_INTEGER: Final = 9_223_372_036_854_775_807
+MAX_SQLITE_INTEGER: Final = SQLITE_INT_MAX
 
 
 @dataclass(frozen=True, slots=True)
