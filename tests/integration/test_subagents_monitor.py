@@ -549,7 +549,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
 
 
 def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> None:
-    """A bound parked settle gated at _interrupt_batch never settles the newer run."""
+    """A bound parked settle gated at the batch interrupter never settles the newer run."""
     probe_code = (
         "from voidcode.sdk.plugin import Plugin\n"
         "from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess\n"
@@ -610,7 +610,10 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             # settle. The pin guard (not the entry stale guard) must refuse.
             at_batch = threading.Event()
             batch_release = threading.Event()
-            original_interrupt = core._interrupt_batch
+            # Gate the tool-execution manager both Core interrupt names delegate to:
+            # the parked settle reaches it through the private Core alias, so a
+            # public-name-only patch on Core would never be entered.
+            original_interrupt = core._tool_execution.interrupt_batch
 
             def _gated_interrupt(execution, **kwargs):  # type: ignore[no-untyped-def]
                 if not at_batch.is_set():
@@ -618,7 +621,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                     assert batch_release.wait(timeout=30), "settle gate never released"
                 return original_interrupt(execution, **kwargs)
 
-            core._interrupt_batch = _gated_interrupt  # type: ignore[method-assign]
+            core._tool_execution.interrupt_batch = _gated_interrupt  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
@@ -676,7 +679,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             finally:
                 batch_release.set()
                 release.set()
-                core._interrupt_batch = original_interrupt  # type: ignore[method-assign]
+                core._tool_execution.interrupt_batch = original_interrupt  # type: ignore[method-assign]
                 worker.join(timeout=30)
 
 
@@ -694,7 +697,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
             assert entered["NOTICE-DESCENDANT"].wait(timeout=30)
             child_run = core.session(child).run_id
             grandchild_run = core.session(grandchild).run_id
-            original_commit = core._commit
+            original_commit = core.commit
             original_deliver = core._delegation._deliver_child_notice
 
             def hold_terminal(execution, status, kind, *events, **kwargs):
@@ -709,7 +712,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
                     if session_id == child:
                         delivered.set()
 
-            monkeypatch.setattr(core, "_commit", hold_terminal)
+            monkeypatch.setattr(core, "commit", hold_terminal)
             monkeypatch.setattr(core._delegation, "_deliver_child_notice", observe_delivery)
             try:
                 receipt = core.cancel_descendant_subtree("root", child, expected_run_id=child_run)

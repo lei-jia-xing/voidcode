@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -645,25 +645,27 @@ def test_cancel_stale_proposal_preserves_other_background_approval(tmp_path: Pat
 
             proposal_ready = threading.Event()
             release_proposal = threading.Event()
-            original_commit = core._commit_tool_wait_events
+            original_commit_staged = core.store.commit_staged
 
-            def hold_action_a_proposal(
-                session_id: str,
-                expected_session: Any,
-                events: Sequence[Any],
-                **kwargs: Any,
-            ) -> None:
-                is_action_a_cancel = session_id == "parent" and any(
-                    event.event_type == EventType.TOOL_DEFERRED_CANCELLED and event.payload.get("background_action_id") == action_a
-                    for event in events
-                )
-                if is_action_a_cancel:
-                    proposal_ready.set()
-                    if not release_proposal.wait(timeout=30):
-                        raise TimeoutError("cancel proposal gate was not released")
-                original_commit(session_id, expected_session, events, **kwargs)
+            def hold_action_a_proposal(session_id: str, **kwargs: Any) -> Any:
+                # Gate action A's cancel-sweep proposal at the store seam
+                # _commit_tool_wait_events delegates to. The sweep is the only
+                # caller reaching commit_staged without staged-* kwargs;
+                # pipeline commits (the racing deny settle) always pass them
+                # and stay ungated, matching the old _commit_tool_wait_events
+                # gate where every matching sweep commit waited for release.
+                if session_id == "parent" and "staged_state" not in kwargs:
+                    events = kwargs.get("events") or ()
+                    if any(
+                        event.event_type == EventType.TOOL_DEFERRED_CANCELLED and event.payload.get("background_action_id") == action_a
+                        for event in events
+                    ):
+                        proposal_ready.set()
+                        if not release_proposal.wait(timeout=30):
+                            raise TimeoutError("cancel proposal gate was not released")
+                return original_commit_staged(session_id, **kwargs)
 
-            core._commit_tool_wait_events = hold_action_a_proposal  # type: ignore[method-assign]
+            core.store.commit_staged = hold_action_a_proposal  # type: ignore[method-assign]
             cancel_results: list[bool] = []
             cancel_errors: list[Exception] = []
 
@@ -723,7 +725,7 @@ def test_cancel_stale_proposal_preserves_other_background_approval(tmp_path: Pat
                 release_proposal.set()
                 if cancel_thread.ident is not None:
                     cancel_thread.join(timeout=30)
-                core._commit_tool_wait_events = original_commit  # type: ignore[method-assign]
+                core.store.commit_staged = original_commit_staged  # type: ignore[method-assign]
 
 
 def test_active_tool_callback_cannot_reenter_background_wait(tmp_path: Path) -> None:
