@@ -105,6 +105,30 @@ def test_duplicates_in_one_scope_and_malformed_files_report_paths(tmp_path):
     assert str(second) in str(error.value)
 
 
+def test_extra_dirs_layer_last_and_must_exist(tmp_path):
+    workspace = tmp_path / "workspace"
+    extra = tmp_path / "bundle-agents"
+    _write(project_agent_dir(workspace), "helper.md", _document("helper", body="project body"))
+    _write(extra, "helper.md", _document("helper", body="extra body"))
+    _write(extra, "bundled.md", _document("bundled-only", body="from extra dir"))
+    registry = load_agent_registry(workspace, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "user")}, extra_dirs=(extra,))
+    helper = registry.get("helper")
+    assert helper is not None and helper.prompt == "extra body"
+    bundled = registry.get("bundled-only")
+    assert bundled is not None and bundled.prompt == "from extra dir"
+    with pytest.raises(ValueError, match="does not exist"):
+        load_agent_registry(workspace, env={"CLAUDE_CONFIG_DIR": str(tmp_path / "user")}, extra_dirs=(tmp_path / "missing",))
+
+
+def test_create_plugin_parses_agent_dirs_strictly():
+    create_plugin({"agent_dirs": ["/tmp/agents"], "providers": {}})
+    create_plugin(None)
+    with pytest.raises(ValueError, match="unsupported keys"):
+        create_plugin({"surprise": True})
+    with pytest.raises(ValueError, match="agent_dirs"):
+        create_plugin({"agent_dirs": "not-a-list"})
+
+
 def test_builtin_prompts_and_stances_are_preserved():
     resources = files("voidcode.plugins.subagents.profiles").joinpath("texts")
     agents = list_builtin_agents()

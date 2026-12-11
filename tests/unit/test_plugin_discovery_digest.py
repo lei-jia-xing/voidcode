@@ -127,18 +127,18 @@ def _restore(tmp_path: Path, admission: object, *, bundled: dict[str, Path] | No
         snapshot,
         revision_id=admission.revision_id,  # ty: ignore[attr-defined]
         workspace=tmp_path,
-        bundled_sources=bundled or {},
+        bundled_sources=bundled if bundled is not None else bundled_sources(),
         config=config_from_snapshot(snapshot),
     )
 
 
 def test_user_plugin_source_drift_refused_on_restore(tmp_path: Path) -> None:
     root, admission, _config_obj = _admitted(tmp_path, "userplug")
-    _restore(tmp_path, admission)
+    _restore(tmp_path, admission, bundled={})
 
     (root / "__init__.py").write_text(_MINIMAL_PLUGIN + "\n# drifted\n", encoding="utf-8")
     with pytest.raises(ValueError, match="source changed since this revision was admitted"):
-        _restore(tmp_path, admission)
+        _restore(tmp_path, admission, bundled={})
 
 
 def test_pycache_churn_does_not_count_as_drift(tmp_path: Path) -> None:
@@ -146,7 +146,7 @@ def test_pycache_churn_does_not_count_as_drift(tmp_path: Path) -> None:
     cache = root / "__pycache__"
     cache.mkdir()
     (cache / "__init__.cpython-314.pyc").write_bytes(b"stale bytecode")
-    _restore(tmp_path, admission)  # must not raise
+    _restore(tmp_path, admission, bundled={})  # must not raise
 
 
 def test_bundled_plugin_source_drift_not_pinned(tmp_path: Path) -> None:
@@ -189,6 +189,116 @@ def test_command_catalog_displays_discovered_plugin_metadata(tmp_path: Path) -> 
     assert entry.version == "2.0"
     assert entry.description == "demo plugin"
     assert entry.source_sha256 is not None and len(entry.source_sha256) == 64
+
+
+def _bundle(tmp_path: Path, manifest: dict[str, object], bundle_id: str = "mybundle") -> Path:
+    root = tmp_path / ".voidcode" / "plugins" / bundle_id
+    root.mkdir(parents=True)
+    (root / "bundle.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "skills-extra").mkdir()
+    (root / "agents-extra").mkdir()
+    return root
+
+
+def test_bundle_expands_to_synthesized_entries(tmp_path: Path) -> None:
+    root = _bundle(
+        tmp_path,
+        {
+            "plugins": {"todo": {"config": {}}},
+            "disable": ["cron"],
+            "skills": ["skills-extra"],
+            "agents": ["agents-extra"],
+        },
+    )
+    admission = admit_live(
+        _config({}),
+        workspace=tmp_path,
+        bundled_sources=bundled_sources(),
+        revision_id="rev-bundle",
+    )
+    plugin_ids = [plugin.plugin_id for plugin in admission.plugins]
+    assert "mybundle" not in plugin_ids
+    assert "todo" in plugin_ids
+    assert "cron" not in plugin_ids
+
+    snapshot_plugins = admission.private_snapshot["plugins"]
+    assert isinstance(snapshot_plugins, Mapping)
+    skills_config = snapshot_plugins["skills"]["config"]
+    assert list(skills_config["paths"]) == [str((root / "skills-extra").resolve())]
+    subagents_config = snapshot_plugins["subagents"]["config"]
+    assert list(subagents_config["agent_dirs"]) == [str((root / "agents-extra").resolve())]
+    # The bundle itself is not a recorded plugin composition member.
+    assert "mybundle" not in snapshot_plugins
+
+
+def test_bundle_explicit_config_wins_and_skills_paths_append(tmp_path: Path) -> None:
+    _bundle(tmp_path, {"plugins": {"todo": {"config": {}}}, "skills": ["skills-extra"]})
+    config = _config(
+        {
+            "todo": {"enabled": False},
+            "skills": {"enabled": True, "config": {"paths": ["explicit-skills"]}},
+        }
+    )
+    admission = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b2")
+    plugin_ids = [plugin.plugin_id for plugin in admission.plugins]
+    assert "todo" not in plugin_ids  # explicit disable beats the bundle's enable
+    snapshot_plugins = admission.private_snapshot["plugins"]
+    assert isinstance(snapshot_plugins, Mapping)
+    paths = snapshot_plugins["skills"]["config"]["paths"]
+    assert paths[0] == "explicit-skills"
+    assert len(paths) == 2 and paths[1].endswith("skills-extra")
+
+
+def test_bundle_via_explicit_path_entry(tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "bundle.json").write_text(json.dumps({"disable": ["cron"]}), encoding="utf-8")
+    config = _config({"extbundle": {"path": str(outside), "enabled": True}})
+    admission = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b3")
+    assert "extbundle" not in [plugin.plugin_id for plugin in admission.plugins]
+    assert "cron" not in [plugin.plugin_id for plugin in admission.plugins]
+
+
+def test_bundle_disabled_explicitly_does_not_expand(tmp_path: Path) -> None:
+    _bundle(tmp_path, {"disable": ["cron"]})
+    config = _config({"mybundle": {"enabled": False}})
+    admission = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b4")
+    assert "cron" in [plugin.plugin_id for plugin in admission.plugins]
+
+
+def test_bundle_ambiguous_and_invalid_manifests_refused(tmp_path: Path) -> None:
+    root = _bundle(tmp_path, {"disable": ["cron"]})
+    (root / "__init__.py").write_text(_MINIMAL_PLUGIN, encoding="utf-8")
+    with pytest.raises(ValueError, match="both __init__.py and bundle.json"):
+        admit_live(_config({}), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b5")
+
+    (root / "__init__.py").unlink()
+    (root / "bundle.json").write_text(json.dumps({"surprise": True}), encoding="utf-8")
+    with pytest.raises(ValueError, match="unsupported keys"):
+        admit_live(_config({}), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b6")
+
+    (root / "bundle.json").write_text(json.dumps({"plugins": {"nosuchplugin": {}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown plugin"):
+        admit_live(_config({}), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b7")
+
+    (root / "bundle.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable bundle.json"):
+        admit_live(_config({}), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b8")
+
+
+def test_bundle_restore_uses_recorded_entries_not_live_manifest(tmp_path: Path) -> None:
+    root = _bundle(tmp_path, {"disable": ["cron"], "skills": ["skills-extra"]})
+    admission = admit_live(_config({}), workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-b9")
+    original_ids = sorted(plugin.plugin_id for plugin in admission.plugins)
+
+    # The live manifest drifts after admission; restart must replay the recorded
+    # composition, not the drifted bundle.
+    (root / "bundle.json").write_text(json.dumps({"disable": ["todo"], "skills": ["other"]}), encoding="utf-8")
+    restored = _restore(tmp_path, admission)
+    assert sorted(plugin.plugin_id for plugin in restored.plugins) == original_ids
+    snapshot_plugins = restored.private_snapshot["plugins"]
+    assert isinstance(snapshot_plugins, Mapping)
+    assert list(snapshot_plugins["skills"]["config"]["paths"]) == [str((root / "skills-extra").resolve())]
 
 
 def test_merged_entries_without_discovery_unchanged(tmp_path: Path) -> None:

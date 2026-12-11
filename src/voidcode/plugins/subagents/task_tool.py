@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import ClassVar
 
 from voidcode.capabilities.prompts import load_prompt
@@ -54,6 +55,9 @@ TASK_DESCRIPTION = load_prompt(__package__, "prompts/task_tool.md")
 
 class TaskTool(PydanticTool[TaskArgsModel]):
     args_model = TaskArgsModel
+
+    def __init__(self, agent_dirs: tuple[Path, ...] = ()) -> None:
+        self._agent_dirs = agent_dirs
 
     def argument_schema(self) -> dict[str, object]:
         return json_wire_object(self.definition.input_schema)
@@ -189,7 +193,7 @@ class TaskTool(PydanticTool[TaskArgsModel]):
             message = "task not started: the parent task was cancelled before a child was spawned."
             return _stopped_failure(self.definition.name, message, body=_spawn_body(args, None, error=message))
         try:
-            profile = _load_profile(context, args.subagent_type, where="task")
+            profile = _load_profile(context, args.subagent_type, where="task", agent_dirs=self._agent_dirs)
         except (ValueError, PermissionError, RuntimeError) as exc:
             return _failure(self.definition.name, str(exc))
         if _parent_stopped(context):

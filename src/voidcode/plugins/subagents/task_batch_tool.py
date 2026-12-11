@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
 
@@ -46,6 +47,9 @@ TASK_BATCH_DESCRIPTION = load_prompt(__package__, "prompts/task_batch_tool.md")
 
 class TaskBatchTool(PydanticTool[BatchArgsModel]):
     args_model = BatchArgsModel
+
+    def __init__(self, agent_dirs: tuple[Path, ...] = ()) -> None:
+        self._agent_dirs = agent_dirs
 
     def argument_schema(self) -> dict[str, object]:
         return json_wire_object(self.definition.input_schema)
@@ -169,7 +173,7 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
         resolved: tuple[AgentDefinition | None, ...]
         if any(item.subagent_type is not None for item in items):
             try:
-                registry = _load_registry(context)
+                registry = _load_registry(context, self._agent_dirs)
                 resolved = tuple(
                     _resolve_subagent(registry, item.subagent_type, where=f"task_batch item {index}") if item.subagent_type is not None else None
                     for index, item in enumerate(items)

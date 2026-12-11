@@ -35,10 +35,28 @@ def project_agent_dir(workspace: Path) -> Path:
     return workspace.resolve() / ".claude" / "agents"
 
 
-def load_agent_registry(workspace: Path, *, env: Mapping[str, str] | None = None) -> AgentRegistry:
+def load_agent_registry(
+    workspace: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    extra_dirs: tuple[Path, ...] = (),
+) -> AgentRegistry:
+    """Builtins, then user, then project, then configured extra dirs (later layers win).
+
+    Extra dirs come from plugin configuration (e.g. a declarative bundle's
+    ``agents`` directories); unlike the conventional locations they must exist —
+    a configured-but-missing directory is a visible error, never a silent skip.
+    """
     agents = {agent.name: agent for agent in list_builtin_agents()}
-    for directory, scope in ((user_agent_dir(env), "user"), (project_agent_dir(workspace), "project")):
+    layers: list[tuple[Path, AgentSourceScope, bool]] = [
+        (user_agent_dir(env), "user", False),
+        (project_agent_dir(workspace), "project", False),
+        *((directory, "project", True) for directory in extra_dirs),
+    ]
+    for directory, scope, required in layers:
         if not directory.exists():
+            if required:
+                raise ValueError(f"configured agent directory does not exist: {directory}")
             continue
         if not directory.is_dir():
             raise ValueError(f"agent path must be a directory: {directory}")

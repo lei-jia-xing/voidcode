@@ -102,23 +102,42 @@ DISCOVERY_PLUGINS_DIR = Path(".voidcode") / "plugins"
 _PLUGIN_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
+def _discovered_child_dirs(workspace: Path) -> list[Path]:
+    base = Path(workspace) / DISCOVERY_PLUGINS_DIR
+    if not base.is_dir():
+        return []
+    return [child for child in sorted(base.iterdir()) if child.is_dir()]
+
+
+def _check_discovered_id(child: Path) -> None:
+    if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
+        raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
+
+
 def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
-    """Workspace-local plugins under ``.voidcode/plugins/<id>/`` (with ``__init__.py``).
+    """Workspace-local code plugins under ``.voidcode/plugins/<id>/`` (with ``__init__.py``).
 
     Discovery only ever *adds* enabled entries: an explicit ``voidcode.toml`` entry
     for the same id (including ``enabled = false``) always overrides the discovered
     one. A candidate directory whose name is not a valid plugin id is a visible
     error, never a silent skip — it sits in the plugin namespace by intent.
     """
-    base = Path(workspace) / DISCOVERY_PLUGINS_DIR
-    if not base.is_dir():
-        return {}
     entries: dict[str, PluginEntry] = {}
-    for child in sorted(base.iterdir()):
-        if not child.is_dir() or not (child / "__init__.py").is_file():
+    for child in _discovered_child_dirs(workspace):
+        if not (child / "__init__.py").is_file():
             continue
-        if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
-            raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
+        _check_discovered_id(child)
+        entries[child.name] = PluginEntry(enabled=True, path=f"{DISCOVERY_PLUGINS_DIR.as_posix()}/{child.name}")
+    return entries
+
+
+def discover_bundle_entries(workspace: Path) -> dict[str, PluginEntry]:
+    """Workspace-local zero-code bundles: ``.voidcode/plugins/<id>/bundle.json`` without code."""
+    entries: dict[str, PluginEntry] = {}
+    for child in _discovered_child_dirs(workspace):
+        if (child / "__init__.py").is_file() or not (child / "bundle.json").is_file():
+            continue
+        _check_discovered_id(child)
         entries[child.name] = PluginEntry(enabled=True, path=f"{DISCOVERY_PLUGINS_DIR.as_posix()}/{child.name}")
     return entries
 
@@ -170,6 +189,148 @@ def _plugin_metadata(root: Path, plugin_id: str) -> dict[str, str]:
             raise ValueError(f"plugin {plugin_id} plugin.json field {key!r} must be a string")
         metadata[key] = value
     return metadata
+
+
+class _BundleManifest(NamedTuple):
+    """One parsed zero-code bundle: synthesized entries plus directory contributions."""
+
+    plugins: dict[str, Mapping[str, object]]
+    disable: tuple[str, ...]
+    skills_dirs: tuple[str, ...]
+    agents_dirs: tuple[str, ...]
+
+
+def _bundle_string_list(raw: object, *, bundle_id: str, field: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or any(not isinstance(item, str) or not item for item in raw):
+        raise ValueError(f"bundle {bundle_id} field {field!r} must be a list of non-empty strings")
+    return tuple(raw)
+
+
+def _parse_bundle_manifest(root: Path, bundle_id: str) -> _BundleManifest:
+    """Strictly parse one ``bundle.json``; unknown shapes are visible refusals."""
+    manifest_path = root / "bundle.json"
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"bundle {bundle_id} has an unreadable bundle.json: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"bundle {bundle_id} bundle.json must be a JSON object")
+    unknown = set(raw) - {"plugins", "disable", "skills", "agents"}
+    if unknown:
+        raise ValueError(f"bundle {bundle_id} bundle.json has unsupported keys: {sorted(unknown)}")
+    raw_plugins = raw.get("plugins", {})
+    if not isinstance(raw_plugins, dict):
+        raise ValueError(f"bundle {bundle_id} bundle.json field 'plugins' must be an object")
+    plugins: dict[str, Mapping[str, object]] = {}
+    for plugin_id, spec in raw_plugins.items():
+        if not isinstance(spec, dict) or set(spec) - {"config"}:
+            raise ValueError(f"bundle {bundle_id} plugin {plugin_id!r} must be an object with only an optional 'config'")
+        spec_config = spec.get("config", {})
+        if not isinstance(spec_config, dict):
+            raise ValueError(f"bundle {bundle_id} plugin {plugin_id!r} config must be an object")
+        plugins[plugin_id] = spec_config
+    return _BundleManifest(
+        plugins=plugins,
+        disable=_bundle_string_list(raw.get("disable"), bundle_id=bundle_id, field="disable"),
+        skills_dirs=_bundle_string_list(raw.get("skills"), bundle_id=bundle_id, field="skills"),
+        agents_dirs=_bundle_string_list(raw.get("agents"), bundle_id=bundle_id, field="agents"),
+    )
+
+
+def _entry_root(
+    workspace: Path,
+    bundled: Mapping[str, Path],
+    plugin_id: str,
+    entry: PluginEntry,
+) -> Path | None:
+    """The directory an entry resolves to, without admission requirements (bundle scan)."""
+    if entry.path is not None:
+        root = (workspace / entry.path).resolve()
+        return root if root.is_dir() else None
+    source = bundled.get(plugin_id)
+    return source.resolve() if source is not None and source.is_dir() else None
+
+
+def _append_config_paths(entry: PluginEntry, key: str, paths: Sequence[str]) -> PluginEntry:
+    """Return ``entry`` with ``paths`` appended (deduped, order preserved) under a config key."""
+    config = dict(entry.config)
+    existing = config.get(key)
+    # Frozen plugin configs store sequences as tuples; accept both spellings.
+    existing_items = existing if isinstance(existing, (list, tuple)) else ()
+    merged: list[str] = []
+    for item in (*existing_items, *paths):
+        if isinstance(item, str) and item and item not in merged:
+            merged.append(item)
+    config[key] = merged
+    return PluginEntry(enabled=entry.enabled, config=config, path=entry.path)
+
+
+def _expand_bundles(
+    entries: dict[str, PluginEntry],
+    config: Config,
+    *,
+    workspace: Path,
+    bundled: Mapping[str, Path],
+) -> dict[str, PluginEntry]:
+    """Replace bundle entries with the entries their manifests synthesize.
+
+    A bundle is an enabled entry whose directory holds ``bundle.json`` (and no
+    ``__init__.py`` — both together is a visible ambiguity). Contributions land
+    *under* explicit ``voidcode.toml`` entries: an explicit entry for a plugin
+    always wins, except ``skills``/``agents`` directory lists, which append to the
+    explicit entry's config. Bundle ids themselves never reach the runtime.
+    """
+    explicit = set(config.plugins)
+    bundles: dict[str, tuple[Path, _BundleManifest]] = {}
+    for plugin_id, entry in sorted(entries.items()):
+        if not entry.enabled:
+            continue
+        root = _entry_root(workspace, bundled, plugin_id, entry)
+        if root is None:
+            continue
+        has_bundle = (root / "bundle.json").is_file()
+        has_code = (root / "__init__.py").is_file()
+        if has_bundle and has_code:
+            raise ValueError(f"plugin {plugin_id} directory has both __init__.py and bundle.json; refusing ambiguous source")
+        if has_bundle:
+            bundles[plugin_id] = (root, _parse_bundle_manifest(root, plugin_id))
+    if not bundles:
+        return entries
+
+    result = {plugin_id: entry for plugin_id, entry in entries.items() if plugin_id not in bundles}
+
+    def contribute(plugin_id: str, entry: PluginEntry) -> None:
+        if plugin_id in explicit:
+            return
+        result[plugin_id] = entry
+
+    def append_dirs(plugin_id: str, key: str, paths: Sequence[str]) -> None:
+        if not paths:
+            return
+        current = result.get(plugin_id)
+        if current is None:
+            if plugin_id in explicit:
+                return
+            current = PluginEntry(enabled=True)
+        if not current.enabled:
+            return
+        result[plugin_id] = _append_config_paths(current, key, paths)
+
+    known_ids = set(result) | set(bundled) | explicit
+    for bundle_id in sorted(bundles):
+        root, manifest = bundles[bundle_id]
+        for plugin_id in (*manifest.plugins, *manifest.disable):
+            if plugin_id not in known_ids:
+                raise ValueError(f"bundle {bundle_id} names unknown plugin {plugin_id!r}")
+        for plugin_id, plugin_config in manifest.plugins.items():
+            contribute(plugin_id, PluginEntry(enabled=True, config=dict(plugin_config)))
+        for plugin_id in manifest.disable:
+            contribute(plugin_id, PluginEntry(enabled=False))
+        append_dirs("skills", "paths", tuple(str((root / item).resolve()) for item in manifest.skills_dirs))
+        append_dirs("subagents", "agent_dirs", tuple(str((root / item).resolve()) for item in manifest.agents_dirs))
+    return result
 
 
 def _plugin_root(
@@ -226,7 +387,13 @@ def _plugin_inputs(
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
-    entries = merged_entries(config, bundled_sources, discover_plugin_entries(workspace))
+    discovered = {**discover_plugin_entries(workspace), **discover_bundle_entries(workspace)}
+    entries = _expand_bundles(
+        merged_entries(config, bundled_sources, discovered),
+        config,
+        workspace=workspace,
+        bundled=bundled_sources,
+    )
     provider_entry = entries.get("providers")
     # Stored logins are live credentials like environment keys: a recorded
     # admission (use_environment=False) never reads them, and the resolved
