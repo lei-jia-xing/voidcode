@@ -254,10 +254,3 @@ class TurnExecutionHost(Protocol):
     def measured_run_elapsed_fields(self, execution: _Execution, *, now_ms: int) -> dict[str, int]: ...
     @property
     def store(self) -> SqliteStore: ...
-
-
-class TurnDriverState:
-    """Host binding shared by the turn-execution responsibility mixins."""
-
-    def __init__(self, host: TurnExecutionHost) -> None:
-        self._host = host

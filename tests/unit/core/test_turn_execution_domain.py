@@ -354,7 +354,7 @@ def test_decide_terminal_stop_matrix(
 ) -> None:
     from typing import Literal
 
-    from voidcode.core.engine._turn_terminal import decide_terminal_stop
+    from voidcode.core.engine.turn_execution import decide_terminal_stop
     from voidcode.core.storage.store import CheckpointKind
     from voidcode.sdk.hooks import StopCause
 
