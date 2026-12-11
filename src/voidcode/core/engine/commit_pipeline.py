@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import uuid4
@@ -12,6 +13,7 @@ from ...sdk.json_values import json_wire_object
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..facts import FACT_EVENT_TYPES
+from ..plugins import LeaseContext
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -30,6 +32,7 @@ from ..storage.store import (
     StagedWakeupCancel,
     StoreConflict,
     StoredEvent,
+    canonical_json,
 )
 from .interactive_ask import is_parked_intervening
 
@@ -535,4 +538,73 @@ class CommitPipeline:
             events=(event,),
             root_action_id=root_action_id,
             initial_root_budget=initial_root_budget,
+        )
+
+    def commit_accounted_event(self, session_id: str, event: EventDraft) -> None:
+        """Append one account-bearing fact, raising when it cannot be persisted.
+
+        A provider turn already happened when its usage event is written, so a
+        failed accounting commit must fail the caller instead of leaving billed
+        spend silently unrecorded. An accounted event that is also a public fact
+        (a governed model query) is delivered to its frozen owners exactly once.
+        """
+        # A side query can finish beside an active turn. Reuse the public commit
+        # path so a lost sequence CAS retries against the fresh tip instead of
+        # failing after the provider was already billed.
+        self.commit_public_fact(session_id, event)
+
+    def commit_control_event(self, session_id: str, event: EventDraft) -> None:
+        """Append one best-effort diagnostic control fact; losing it never blocks owner work."""
+        with suppress(Exception):
+            self.commit_accounted_event(session_id, event)
+
+    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
+        """Append hook bookkeeping events without advancing the execution checkpoint."""
+        if events:
+            self.commit(execution, execution.session.status, None, *events)
+
+    def report_provider_progress(
+        self,
+        session_id: str,
+        *,
+        run_id: str,
+        dispatch_id: str,
+        dispatch_sequence: int,
+        channel: str,
+        text_delta: str | None,
+    ) -> None:
+        """Observational stream fragment on the existing control-event path; never raises."""
+        if text_delta is None or not text_delta:
+            return
+        payload = {
+            "run_id": run_id,
+            "dispatch_id": dispatch_id,
+            "dispatch_sequence": dispatch_sequence,
+            "channel": channel,
+            "text_delta": text_delta,
+        }
+        if len(canonical_json(payload).encode("utf-8")) > 16 * 1024:
+            return
+        self.commit_control_event(
+            session_id,
+            EventDraft(EventType.PROVIDER_PROGRESS, "provider", "model", payload),
+        )
+
+    def report_progress(self, lease: LeaseContext, payload: Mapping[str, object]) -> None:
+        if len(canonical_json(payload).encode("utf-8")) > 16 * 1024:
+            raise ValueError("progress report exceeds the 16 KiB bound")
+        self.commit_control_event(
+            lease.identity.session_id,
+            EventDraft(
+                EventType.TOOL_PROGRESS,
+                f"plugin.{lease.identity.owner}",
+                lease.identity.actor,
+                {
+                    "invocation_id": lease.identity.invocation_id,
+                    "owner": lease.identity.owner,
+                    "run_id": lease.identity.run_id,
+                    "revision_id": lease.identity.revision_id,
+                    "progress": json_wire_object(payload),
+                },
+            ),
         )

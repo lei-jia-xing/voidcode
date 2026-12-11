@@ -381,7 +381,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 return False
             execution.cursor = parent_cursor
             execution.run_id = parent_run_id
-            self._commit(execution, SessionStatus.WAITING, CheckpointKind.READY, *settlement_events)
+            self._commit_pipeline.commit(execution, SessionStatus.WAITING, CheckpointKind.READY, *settlement_events)
         cursor = execution.cursor
         if cursor.composition_sequence is None or cursor.intent_sequence is None:
             return False
@@ -403,7 +403,7 @@ class CoreForegroundComposition(CoreLifecycle):
             raise StoreConflict(f"foreground composition {composition_id!r} has an invalid root budget")
         result = ToolFailure(call.tool_name, reason)
         try:
-            self.commit_public_staged(
+            self._commit_pipeline.commit_public_staged(
                 record.session_id,
                 revision_id=record.revision_id,
                 events=(

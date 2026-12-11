@@ -27,7 +27,7 @@ from ...sdk.trace import SessionTraceReport
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..execution import _Execution
-from ..plugins import LeaseContext, PluginRuntime, PluginSource
+from ..plugins import PluginRuntime, PluginSource
 from ..sandbox import SandboxBackend
 from ..storage.store import (
     CheckpointKind,
@@ -38,7 +38,6 @@ from ..storage.store import (
     SessionStatus,
     StagedBudgetUpdate,
     StagedCancellation,
-    StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
     StagedWakeup,
@@ -159,32 +158,6 @@ class _LifecycleContracts(ABC):
     ) -> StructuredModelResult: ...
 
     @abstractmethod
-    def _report_progress(self, lease: LeaseContext, payload: Mapping[str, object]) -> None: ...
-
-    @abstractmethod
-    def commit_public_staged(
-        self,
-        session_id: str,
-        *,
-        events: Sequence[EventDraft],
-        run_id: str | None = None,
-        status: SessionStatus | None = None,
-        revision_id: str | None = None,
-        checkpoint_kind: CheckpointKind | None = None,
-        checkpoint_payload: Mapping[str, object] | None = None,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        staged_confirmations: Sequence[StagedConfirmation] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        root_action_id: str | None = None,
-        initial_root_budget: int | None = None,
-    ) -> SessionRecord: ...
-
-    @abstractmethod
     def _commit(
         self,
         execution: _Execution,
@@ -218,10 +191,6 @@ class _LifecycleContracts(ABC):
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
     ) -> None: ...
-
-    @staticmethod
-    @abstractmethod
-    def measured_run_elapsed_fields(execution: _Execution, *, now_ms: int) -> dict[str, int]: ...
 
     @abstractmethod
     def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]: ...

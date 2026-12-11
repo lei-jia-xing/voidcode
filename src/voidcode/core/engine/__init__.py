@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt
 from ...sdk.hooks import StopCause
@@ -29,6 +30,7 @@ from ..cancellation import Cancellation, CancellationCoordinator
 from ..clock import SYSTEM_CLOCK, Clock
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
+from ..events import EventType
 from ..execution import _Cursor, _Execution
 from ..fact_delivery import FactDelivery
 from ..output_projection import ResultProjector
@@ -36,7 +38,25 @@ from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_lock import state_directory_lease
-from ..storage.store import DATABASE_FILENAME, ContinuationRecord, SessionRecord, SqliteStore
+from ..storage.store import (
+    DATABASE_FILENAME,
+    CheckpointKind,
+    ContinuationRecord,
+    ContinuationStatus,
+    EventDraft,
+    ObserverReceiptRecord,
+    SessionRecord,
+    SessionStatus,
+    SqliteStore,
+    StagedBudgetUpdate,
+    StagedCancellation,
+    StagedConfirmation,
+    StagedContinuationDraft,
+    StagedStateUpdate,
+    StagedWakeup,
+    StagedWakeupCancel,
+    StoredEvent,
+)
 from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ..workspace_lock import acquire_workspace_lock
@@ -48,16 +68,15 @@ from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._host_adapters import CoreHostAdapters
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
-from ._persistence import CorePersistence
 from ._session_reads import CoreSessionReads
 from ._session_rewind import CoreSessionRewind
 from ._session_run import CoreSessionRun
 from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
-from .commit_pipeline import CommitPipeline
+from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
 from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
-from .governance import ToolGovernance
+from .governance import GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
@@ -84,7 +103,6 @@ class Core(
     CoreWakeups,
     CoreForegroundComposition,
     CoreDeferredCancellation,
-    CorePersistence,
     CoreHostAdapters,
     CoreActivation,
     CoreLifecycle,
@@ -337,3 +355,214 @@ class Core(
 
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None:
         self._interactive_ask.adopt_ask_terminal(execution, binding, outcome)
+
+    # Persistence facade: durable writes go through CommitPipeline; these Core
+    # methods are the surface turn execution, tools, and plugins bind to.
+
+    @staticmethod
+    def measured_run_elapsed_fields(execution: _Execution, *, now_ms: int) -> dict[str, int]:
+        """Stamp the duration this process actually measured for the run, if it dispatched at all."""
+        starts: list[float] = []
+        for event in execution.events:
+            if event.run_id != execution.run_id or event.event_type != EventType.PROVIDER_INTENT:
+                continue
+            start_ms = event.payload.get("start_time_ms")
+            if isinstance(start_ms, (int, float)) and not isinstance(start_ms, bool):
+                starts.append(float(start_ms))
+        if not starts:
+            return {}
+        return {"elapsed_ms": max(0, int(now_ms - min(starts)))}
+
+    def commit(
+        self,
+        execution: _Execution,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        *events: EventDraft,
+        start_turn: bool = False,
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        completed_continuation_id: str | None = None,
+        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
+        reserve_root: bool = False,
+        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
+        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        ask_answer_guard: str | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        return self._commit_pipeline.commit(
+            execution,
+            status,
+            kind,
+            *events,
+            start_turn=start_turn,
+            staged_state=staged_state,
+            staged_continuations=staged_continuations,
+            staged_cancellations=staged_cancellations,
+            staged_wakeups=staged_wakeups,
+            staged_wakeup_cancels=staged_wakeup_cancels,
+            staged_budgets=staged_budgets,
+            observer_receipts=observer_receipts,
+            completed_continuation_id=completed_continuation_id,
+            completed_continuation_status=completed_continuation_status,
+            reserve_root=reserve_root,
+            root_budget_grant=root_budget_grant,
+            checkpoint_bindings=checkpoint_bindings,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+            ask_answer_guard=ask_answer_guard,
+        )
+
+    _commit = commit
+
+    def commit_staged_rebased(
+        self,
+        execution: _Execution,
+        *,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        events: Sequence[EventDraft] = (),
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        completed_continuation_id: str | None = None,
+        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
+        reserve_root: bool = False,
+        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
+        start_turn: bool = False,
+        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        ask_answer_guard: str | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        return self._commit_pipeline.commit_staged_rebased(
+            execution,
+            status=status,
+            kind=kind,
+            events=events,
+            staged_state=staged_state,
+            staged_continuations=staged_continuations,
+            staged_cancellations=staged_cancellations,
+            staged_wakeups=staged_wakeups,
+            staged_wakeup_cancels=staged_wakeup_cancels,
+            staged_budgets=staged_budgets,
+            observer_receipts=observer_receipts,
+            completed_continuation_id=completed_continuation_id,
+            completed_continuation_status=completed_continuation_status,
+            reserve_root=reserve_root,
+            root_budget_grant=root_budget_grant,
+            start_turn=start_turn,
+            checkpoint_bindings=checkpoint_bindings,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+            ask_answer_guard=ask_answer_guard,
+        )
+
+    def commit_public_staged(
+        self,
+        session_id: str,
+        *,
+        events: Sequence[EventDraft],
+        run_id: str | None = None,
+        status: SessionStatus | None = None,
+        revision_id: str | None = None,
+        checkpoint_kind: CheckpointKind | None = None,
+        checkpoint_payload: Mapping[str, object] | None = None,
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        staged_confirmations: Sequence[StagedConfirmation] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+    ) -> SessionRecord:
+        return self._commit_pipeline.commit_public_staged(
+            session_id,
+            events=events,
+            run_id=run_id,
+            status=status,
+            revision_id=revision_id,
+            checkpoint_kind=checkpoint_kind,
+            checkpoint_payload=checkpoint_payload,
+            staged_state=staged_state,
+            staged_continuations=staged_continuations,
+            staged_cancellations=staged_cancellations,
+            staged_wakeups=staged_wakeups,
+            staged_wakeup_cancels=staged_wakeup_cancels,
+            staged_budgets=staged_budgets,
+            staged_confirmations=staged_confirmations,
+            observer_receipts=observer_receipts,
+            root_action_id=root_action_id,
+            initial_root_budget=initial_root_budget,
+        )
+
+    def commit_public_fact(
+        self,
+        session_id: str,
+        event: EventDraft,
+        *,
+        run_id: str | None = None,
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+    ) -> SessionRecord:
+        return self._commit_pipeline.commit_public_fact(
+            session_id,
+            event,
+            run_id=run_id,
+            root_action_id=root_action_id,
+            initial_root_budget=initial_root_budget,
+        )
+
+    def commit_accounted_event(self, session_id: str, event: EventDraft) -> None:
+        return self._commit_pipeline.commit_accounted_event(session_id, event)
+
+    def commit_control_event(self, session_id: str, event: EventDraft) -> None:
+        return self._commit_pipeline.commit_control_event(session_id, event)
+
+    _commit_control_event = commit_control_event
+
+    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
+        return self._commit_pipeline.commit_hook_events(execution, events)
+
+    def lifecycle_events(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        kind: Literal["session_start", "session_end"],
+        *,
+        status: Literal["completed", "failed", "interrupted", ""] = "",
+        error: str | None = None,
+    ) -> tuple[EventDraft, ...]:
+        return self._governance.lifecycle_events(execution, snapshot, kind, status=status, error=error)
+
+    def report_provider_progress(
+        self,
+        session_id: str,
+        *,
+        run_id: str,
+        dispatch_id: str,
+        dispatch_sequence: int,
+        channel: str,
+        text_delta: str | None,
+    ) -> None:
+        return self._commit_pipeline.report_provider_progress(
+            session_id,
+            run_id=run_id,
+            dispatch_id=dispatch_id,
+            dispatch_sequence=dispatch_sequence,
+            channel=channel,
+            text_delta=text_delta,
+        )

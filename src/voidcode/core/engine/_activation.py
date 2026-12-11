@@ -117,7 +117,7 @@ class CoreActivation(CoreLifecycle):
             cancel_background_action_callback=self._background.cancel_action,
             model_query_callback=self.governed_model_query,
             model_query_structured_callback=self.governed_model_query_structured,
-            progress_callback=self._report_progress,
+            progress_callback=self._commit_pipeline.report_progress,
             tool_definition_callback=self._governance.visible_tool_definition,
             session_read_only_callback=self.session_read_only,
             validate_model_callback=self.validate_model_target,
