@@ -86,6 +86,7 @@ class _ProviderEndpointConfigPayload(_ProviderPayloadModel):
     base_url: BoundaryOptionalString = None
     auth_header: BoundaryOptionalString = None
     auth_scheme: EndpointAuthScheme | None = None
+    api: Literal["chat_completions", "responses"] = "chat_completions"
     ssl_verify: BoundaryOptionalBool = None
     timeout_seconds: BoundaryOptionalTimeout = None
     model_map: BoundaryStringMapping = Field(default_factory=dict)
@@ -165,6 +166,9 @@ class ProviderConfigsPayload(_ProviderPayloadModel):
     synthetic: _OpenAICompatibleProviderConfigPayload | None = None
     verda: _OpenAICompatibleProviderConfigPayload | None = None
     vercel_ai_gateway: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="vercel-ai-gateway")
+    litellm: _ProviderEndpointConfigPayload | None = None
+    bifrost: _ProviderEndpointConfigPayload | None = None
+    abliteration: _ProviderEndpointConfigPayload | None = None
     arkanecloud: _OpenAICompatibleProviderConfigPayload | None = None
     charm_hyper: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="charm-hyper")
     firepass: _OpenAICompatibleProviderConfigPayload | None = None
@@ -458,6 +462,7 @@ class ProviderEndpointConfig:
     openai_organization: str | None = None
     openai_project: str | None = None
     wire: RoutedWire = "openai-chat-completions"
+    api: Literal["chat_completions", "responses"] = "chat_completions"
 
 
 @dataclass(frozen=True, slots=True)
@@ -527,6 +532,9 @@ class ProviderConfigs:
     synthetic: OpenAICompatibleProviderConfig | None = None
     verda: OpenAICompatibleProviderConfig | None = None
     vercel_ai_gateway: OpenAICompatibleProviderConfig | None = None
+    litellm: ProviderEndpointConfig | None = None
+    bifrost: ProviderEndpointConfig | None = None
+    abliteration: ProviderEndpointConfig | None = None
     arkanecloud: OpenAICompatibleProviderConfig | None = None
     charm_hyper: OpenAICompatibleProviderConfig | None = None
     firepass: OpenAICompatibleProviderConfig | None = None
@@ -785,6 +793,7 @@ def _parse_endpoint_provider_config(payload: _ProviderEndpointConfigPayload) -> 
         base_url=payload.base_url,
         auth_header=payload.auth_header,
         auth_scheme=payload.auth_scheme or "bearer",
+        api=payload.api,
         ssl_verify=payload.ssl_verify,
         timeout_seconds=payload.timeout_seconds,
         model_map=payload.model_map,

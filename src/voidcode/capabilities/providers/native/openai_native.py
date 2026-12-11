@@ -156,7 +156,13 @@ class OpenAIChatCompletionsProvider:
         return config if isinstance(config, ProviderEndpointConfig) else None
 
     def _uses_responses_api(self) -> bool:
-        return isinstance(self.config, OpenAIProviderConfig) and self.config.api == "responses"
+        if isinstance(self.config, OpenAIProviderConfig):
+            return self.config.api == "responses"
+        if isinstance(self.config, ProviderEndpointConfig):
+            # Direct endpoint providers may select the Responses API in config;
+            # routed gateways (zen/go) select their wire per model instead.
+            return self.config.api == "responses" and self.name not in ("opencode-zen", "opencode-go")
+        return False
 
     def _model_name(self, request: ProviderTurnRequest) -> str:
         model_name = request.model_name
@@ -249,7 +255,7 @@ class OpenAIChatCompletionsProvider:
                     organization = endpoint.openai_organization
                     project = endpoint.openai_project
                 owned.value = OpenAIChatCompletionsTransport(
-                    api=openai_config.api if openai_config is not None else "chat_completions",
+                    api="responses" if self._uses_responses_api() else "chat_completions",
                     base_url=base_url,
                     api_key=None if config is None else config.api_key,
                     organization=organization,

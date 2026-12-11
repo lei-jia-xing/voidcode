@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import getpass
 import json
+import webbrowser
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,18 @@ from voidcode.cli import main
 def _global_auth_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The auth store is machine-global; isolate it under this test's XDG root."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+
+
+_OPENED_URLS: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fail if a test reaches the real browser opener (a default OAuth login would)."""
+    _OPENED_URLS.clear()
+    monkeypatch.setattr(webbrowser, "open", lambda url: _OPENED_URLS.append(url) or True)
+    yield
+    assert _OPENED_URLS == [], f"test attempted a real browser open: {_OPENED_URLS}"
 
 
 def _args(workspace: Path, state: Path, *rest: str) -> list[str]:
@@ -152,7 +166,9 @@ def test_login_rejects_empty_key_without_writing(tmp_path: Path, monkeypatch: py
     workspace.mkdir()
     state = tmp_path / "state"
     _prompt_key(monkeypatch, "   ")
-    assert main(_args(workspace, state, "auth", "login", "openai")) == 1
+    # --api-key: the default login for openai is the OAuth flow, which must
+    # never run unmocked in tests (it would open the real browser).
+    assert main(_args(workspace, state, "auth", "login", "openai", "--api-key")) == 1
     (result,) = _json_lines(capsys)
     assert result["status"] == "failed"
     assert not auth_path().exists()
@@ -210,7 +226,7 @@ def test_check_invalid_store_exits_2_and_login_leaves_it_untouched(
     assert checked["status"] == "invalid"
 
     _prompt_key(monkeypatch, "sk-login-secret")
-    assert main(_args(workspace, state, "auth", "login", "anthropic")) == 1
+    assert main(_args(workspace, state, "auth", "login", "anthropic", "--api-key")) == 1
     (result,) = _json_lines(capsys)
     assert result["status"] == "failed"
     assert path.read_text(encoding="utf-8") == "{not json"

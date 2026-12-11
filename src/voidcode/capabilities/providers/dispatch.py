@@ -38,9 +38,9 @@ from .native.config import (
     parse_provider_configs_payload,
 )
 from .native.naming import UnknownProviderIdError, canonical_provider_id
-from .native.provider_config import copilot_provider_config, endpoint_provider_config
+from .native.provider_config import copilot_provider_config, endpoint_provider_config, vendor_endpoint_config
 from .pricing import price_event, price_result
-from .registry import PROVIDER_TABLE
+from .registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
 
 #: Provider names this plugin registers with the plugin host: every built-in
 #: provider the shipped table declares. The configured name is the selection and
@@ -141,6 +141,15 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             return OpenAIChatCompletionsProvider(
                 name=provider_name, config=copilot_provider_config(entry), extra_request_headers=dict(COPILOT_CHAT_HEADERS)
             )
+        case "abliteration" if entry is None or isinstance(entry, ProviderEndpointConfig):
+            # Responses-only gateway: the endpoint shape carries the selection,
+            # and this named row pins it (a completions request would 404/400).
+            from dataclasses import replace
+
+            from .native.openai_native import OpenAIChatCompletionsProvider
+
+            endpoint = replace(vendor_endpoint_config(entry, base_url=PROVIDER_TABLE_BY_ID["abliteration"].default_base_url), api="responses")
+            return OpenAIChatCompletionsProvider(name=provider_name, config=endpoint)
         case "endpoint" if entry is None or isinstance(entry, ProviderEndpointConfig):
             from .native.openai_native import OpenAIChatCompletionsProvider
 
@@ -153,7 +162,7 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             from .native.opencode_go import OpenCodeGoModelProvider
 
             return OpenCodeGoModelProvider(config=entry).turn_provider()
-        case "opencode-zen" | "openai" | "google" | "github-copilot" | "endpoint" | "openrouter" | "opencode-go":
+        case "opencode-zen" | "openai" | "google" | "github-copilot" | "endpoint" | "openrouter" | "opencode-go" | "abliteration":
             raise ValueError(f"provider configuration has the wrong type for {provider_name!r}")
     wire = PROVIDER_WIRES.get(provider_name)
     if wire is not None:

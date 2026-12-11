@@ -975,6 +975,39 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("VLLM_API_KEY",),
             models_dev_keys=(),
         ),
+        # OMP local-gateway addition; omp default http://localhost:4000/v1 (LITELLM_BASE_URL
+        # overrides). A self-hosted proxy deployment, like the custom endpoint row with a named
+        # default. Not probed (no local proxy running).
+        ProviderTableRow(
+            id="litellm",
+            label="LiteLLM",
+            wire="openai-completions",
+            default_base_url="http://localhost:4000/v1",
+            env_vars=("LITELLM_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP local-gateway addition; omp default http://localhost:8080/v1 (BIFROST_BASE_URL
+        # overrides). A self-hosted gateway deployment. Not probed (no local gateway running).
+        ProviderTableRow(
+            id="bifrost",
+            label="Bifrost",
+            wire="openai-completions",
+            default_base_url="http://localhost:8080/v1",
+            env_vars=("BIFROST_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /v1/models -> 401 missing_api_key JSON.
+        # Responses-only gateway (omp seed api=openai-responses): dispatch pins api=responses
+        # for this row; the bundled fallback models are not catalogued here, discovery is
+        # runtime-only.
+        ProviderTableRow(
+            id="abliteration",
+            label="Abliteration",
+            wire="openai-completions",
+            default_base_url="https://api.abliteration.ai/v1",
+            env_vars=("ABLITERATION_API_KEY", "ABLIT_KEY"),
+            models_dev_keys=(),
+        ),
     )
 )
 

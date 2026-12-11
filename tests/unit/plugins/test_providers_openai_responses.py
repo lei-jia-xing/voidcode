@@ -380,6 +380,35 @@ def test_stream_cancellation_stops_after_the_observed_summary_delta(provider: Re
     assert server.paths == ["/v1/responses"]
 
 
+def _named_adapter(server: _ResponsesLoopback, name: str, entry: dict[str, object]) -> RegisteredProvider:
+    adapters = {adapter.name: adapter for adapter in build_registered_providers({"providers": {name: entry}})}
+    return adapters[name]
+
+
+def test_endpoint_api_responses_selects_responses_wire(server: _ResponsesLoopback) -> None:
+    adapter = _named_adapter(server, "endpoint", {"api_key": "loopback-key", "base_url": server.base_url, "api": "responses"})
+    server.replies.append(_response("resp_endpoint", [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]))
+    try:
+        result = adapter.propose_turn(_request(ProviderMessage("user", "Hello."), raw_model="endpoint/loopback-model", provider_name="endpoint"))
+    finally:
+        adapter.close()
+    assert result.output == "ok"
+    assert server.paths == ["/v1/responses"]
+
+
+def test_abliteration_row_pins_responses_wire(server: _ResponsesLoopback) -> None:
+    adapter = _named_adapter(server, "abliteration", {"api_key": "loopback-key", "base_url": server.base_url})
+    server.replies.append(_response("resp_abliteration", [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]))
+    try:
+        result = adapter.propose_turn(
+            _request(ProviderMessage("user", "Hello."), raw_model="abliteration/loopback-model", provider_name="abliteration")
+        )
+    finally:
+        adapter.close()
+    assert result.output == "ok"
+    assert server.paths == ["/v1/responses"]
+
+
 def test_responses_http_errors_are_reported_without_chat_completions_fallback(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
     server.status = 400
     server.replies.append({"error": {"message": "unknown model", "type": "invalid_request_error", "code": "model_not_found"}})
