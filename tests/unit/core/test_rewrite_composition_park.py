@@ -19,6 +19,9 @@ from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect
 class _Host:
     revision_id = "rev"
 
+    def now_ms(self) -> int:
+        return 1_700_000_000_000
+
     def __init__(self) -> None:
         self.captured: dict[str, Any] = {}
 
