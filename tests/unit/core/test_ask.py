@@ -22,6 +22,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
+from voidcode.core.storage.store import SessionStatus
 from voidcode.sdk._ask_models import AskRequest
 from voidcode.sdk._ask_validation import (
     AskError,
@@ -801,10 +802,16 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
                 )
 
             wait_for(lambda: nested_approval() is not None, what="foreground nested approval")
+            # The approval event lands before the driver commits its WAITING park;
+            # cancelling inside that window loses the settle CAS to the parking
+            # commit and reports False ("moved on"), so wait for the park itself.
+            wait_for(lambda: core.session("s").status is SessionStatus.WAITING, what="nested approval parked")
             approval = nested_approval()
             assert approval is not None
             request_id = str(approval.payload["request_id"])
-            assert core.cancel_session("s") is True
+            # A settle that loses a concurrent commit race reports False; like a
+            # real client, retry until the cancellation lands.
+            wait_for(lambda: core.cancel_session("s") is True, what="cancellation lands on the parked composition")
             # Cancellation signals the live run; the settle is committed by that run.
             wait_for(
                 lambda: any(event.event_type == EventType.COMPOSITION_SETTLED for event in core.store.events("s")),
