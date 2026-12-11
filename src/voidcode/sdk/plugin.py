@@ -194,6 +194,12 @@ class Plugin:
     post_tool_mutating: bool = False
     #: Owner-state schema the deactivation operator below assumes.
     state: StateSchema = StateSchema()
+    #: Optional JSON Schema (Draft 2020-12) for this plugin's own configuration. When
+    #: declared, admission validates the plugin config against it (the injected
+    #: ``providers``/``model_roles`` keys excluded) and refuses the generation on
+    #: mismatch — visible at admission, not mid-run. ``None`` means the factory's own
+    #: parsing is the only contract, as before.
+    config_schema: Mapping[str, object] | None = None
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
@@ -222,6 +228,7 @@ class Plugin:
                 raise ValueError(f"plugin {name} must be a boolean")
         if not isinstance(self.state, StateSchema):
             raise ValueError("plugin state must be a StateSchema")
+        object.__setattr__(self, "config_schema", _validated_schema(self.config_schema, field_name="plugin config schema"))
         if self.observed_facts and self.observer is None:
             raise ValueError("plugin declares observed_facts but provides no observer callback")
         if self.observer is not None and not self.observed_facts:

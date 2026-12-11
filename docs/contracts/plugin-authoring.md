@@ -281,9 +281,12 @@ Conventions that keep state debuggable:
 - External sources are configured per plugin id in `voidcode.toml`
   (`plugins.<id>.path`, resolved relative to the workspace). Bundled ids
   need no entry: they are enabled with an empty configuration by default.
-- Plugin `config` is validated by the plugin itself in `create_plugin`;
-  there is no `config_schema` file. A plugin's own config must never own
-  the reserved `providers` key.
+- Plugin `config` is validated by the plugin itself in `create_plugin`. A
+  plugin may also declare `Plugin.config_schema` (JSON Schema for its own
+  config); admission then validates the config — injected `providers`/
+  `model_roles` keys excluded — and refuses the generation on mismatch,
+  instead of failing mid-run. A plugin's own config must never own the
+  reserved `providers` key.
 - The admitted generation is the revision: an opaque UUID names the recorded
   config/composition, with the private snapshot digest remaining for config
   integrity. A restart imports the *current* source with the *recorded*

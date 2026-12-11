@@ -37,6 +37,22 @@ from ._base import RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_T
 from ._contracts import PluginSource
 from ._state import PluginState
 
+#: Factory-config keys the product layer injects (never user config — admission
+#: refuses them as plugin-authored keys), excluded from config_schema validation.
+_CONFIG_INJECTED_KEYS: tuple[str, ...] = ("providers", "model_roles")
+
+
+def _validate_plugin_config(plugin_id: str, plugin_instance: Plugin, config: Mapping[str, object]) -> None:
+    """Validate the plugin's own config against its declared schema at admission."""
+    schema = plugin_instance.config_schema
+    if schema is None:
+        return
+    own_config = {key: value for key, value in config.items() if key not in _CONFIG_INJECTED_KEYS}
+    try:
+        jsonschema.Draft202012Validator(json_wire_object(schema)).validate(json_wire_object(own_config))
+    except jsonschema.ValidationError as err:
+        raise ValueError(f"Plugin {plugin_id} config does not match its declared config_schema: {err.message}") from err
+
 
 def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
     if json_wire_object(declared) != json_wire_object(generated):
@@ -103,6 +119,7 @@ class PluginCatalog(PluginState):
         self._plugins.append(plugin_instance)
         self._plugin_ids.append(plugin_id)
         self._plugin_states[plugin_id] = plugin_instance.state
+        _validate_plugin_config(plugin_id, plugin_instance, source.config)
 
         seen_tools: set[str] = set()
         for tool in plugin_instance.tools:
