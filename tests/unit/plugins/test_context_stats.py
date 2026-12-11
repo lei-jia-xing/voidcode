@@ -217,7 +217,7 @@ def test_context_stats_query_contract_and_strict_validation() -> None:
     bad = dict(res.data)
     bad["unknown"] = 1
     assert ContextStatsReport.from_query(bad) is None
-    with pytest.raises(ValueError, match="unsupported category"):
+    with pytest.raises(ValueError, match="category"):
         ContextSegmentBreakdown.from_payload(
             {
                 "category": "bogus",

@@ -1,15 +1,21 @@
-"""Optional context window and compaction telemetry query contract."""
+"""Optional context window and compaction telemetry query contract.
+
+Every stats type is a strict pydantic model decoded through the SDK's one
+``decode_payload`` funnel, so validation semantics (object shape, strict
+types, no extras, bounds) live in exactly one place. Fields with domain
+defaults are optional on the wire and take those defaults when omitted;
+fields without defaults are required — a payload missing one is malformed.
+"""
 
 from __future__ import annotations
 
-import math
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Final, Literal, TypeGuard, get_args
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from voidcode.capabilities._query import TypedQuery
+from voidcode.sdk.json_values import decode_payload
 
 CONTEXT_STATS_QUERY = "context.stats"
 
@@ -32,107 +38,24 @@ def is_segment_category(value: object) -> TypeGuard[ContextSegmentCategory]:
     return isinstance(value, str) and value in _SEGMENT_CATEGORIES
 
 
-def _strict_mapping(raw: object, *, keys: frozenset[str], label: str) -> Mapping[str, object]:
+def _from_payload[T: BaseModel](adapter: TypeAdapter[T], raw: object, *, label: str) -> T:
     if not isinstance(raw, Mapping):
         raise ValueError(f"{label} must be a JSON object")
-    unknown = sorted(str(k) for k in raw if k not in keys)
-    if unknown:
-        raise ValueError(f"{label} has unsupported field: {unknown[0]}")
-    missing = sorted(k for k in keys if k not in raw)
-    if missing:
-        raise ValueError(f"{label} is missing field: {missing[0]}")
-    return raw
+    return decode_payload(adapter, raw, label)
 
 
-def _req_nonneg_int(raw: object, *, label: str) -> int:
-    if type(raw) is not int or raw < 0:
-        raise ValueError(f"{label} must be a non-negative integer")
-    return raw
-
-
-def _opt_nonneg_int(raw: object, *, label: str) -> int | None:
-    if raw is None:
-        return None
-    return _req_nonneg_int(raw, label=label)
-
-
-def _opt_int(raw: object, *, label: str) -> int | None:
-    if raw is None:
-        return None
-    if type(raw) is not int:
-        raise ValueError(f"{label} must be an integer or null")
-    return raw
-
-
-def _opt_nonneg_float(raw: object, *, label: str) -> float | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
-        raise ValueError(f"{label} must be a number or null")
-    value = float(raw)
-    if not math.isfinite(value) or value < 0.0:
-        raise ValueError(f"{label} must be finite and non-negative")
-    return value
-
-
-def _req_bool(raw: object, *, label: str) -> bool:
-    if type(raw) is not bool:
-        raise ValueError(f"{label} must be a boolean")
-    return raw
-
-
-def _req_str(raw: object, *, label: str) -> str:
-    if not isinstance(raw, str) or not raw:
-        raise ValueError(f"{label} must be a non-empty string")
-    return raw
-
-
-def _opt_str(raw: object, *, label: str) -> str | None:
-    if raw is None:
-        return None
-    return _req_str(raw, label=label)
-
-
-def _opt_reason(raw: object, *, label: str) -> CompactionReasonLiteral | None:
-    if raw is None:
-        return None
-    if raw == "threshold":
-        return "threshold"
-    if raw == "manual":
-        return "manual"
-    raise ValueError(f"{label} must be 'threshold', 'manual', or null")
-
-
-def _sequence(raw: object, *, label: str) -> Sequence[object]:
-    if isinstance(raw, (list, tuple)):
-        return raw
-    raise ValueError(f"{label} must be a list")
-
-
-_PRE_PRUNE_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "superseded_reads_pruned",
-        "cache_protected_skips",
-        "shaken_results",
-        "shaken_blocks",
-        "pruned_tokens_saved",
-        "shaken_tokens_saved",
-        "estimated_tokens_saved",
-    }
-)
-
-
-@dataclass(frozen=True, slots=True)
-class PrePruneStats:
+class PrePruneStats(BaseModel):
     """Durable zero-LLM superseded-read pruning and mechanical shaking statistics."""
 
-    superseded_reads_pruned: int = 0
-    cache_protected_skips: int = 0
-    shaken_results: int = 0
-    shaken_blocks: int = 0
-    pruned_tokens_saved: int = 0
-    shaken_tokens_saved: int = 0
-    estimated_tokens_saved: int = 0
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    superseded_reads_pruned: int = Field(default=0, ge=0)
+    cache_protected_skips: int = Field(default=0, ge=0)
+    shaken_results: int = Field(default=0, ge=0)
+    shaken_blocks: int = Field(default=0, ge=0)
+    pruned_tokens_saved: int = Field(default=0, ge=0)
+    shaken_tokens_saved: int = Field(default=0, ge=0)
+    estimated_tokens_saved: int = Field(default=0, ge=0)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -147,42 +70,24 @@ class PrePruneStats:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "pre_prune") -> PrePruneStats:
-        data = _strict_mapping(raw, keys=_PRE_PRUNE_KEYS, label=label)
-        return cls(
-            superseded_reads_pruned=_req_nonneg_int(data["superseded_reads_pruned"], label=f"{label}.superseded_reads_pruned"),
-            cache_protected_skips=_req_nonneg_int(data["cache_protected_skips"], label=f"{label}.cache_protected_skips"),
-            shaken_results=_req_nonneg_int(data["shaken_results"], label=f"{label}.shaken_results"),
-            shaken_blocks=_req_nonneg_int(data["shaken_blocks"], label=f"{label}.shaken_blocks"),
-            pruned_tokens_saved=_req_nonneg_int(data["pruned_tokens_saved"], label=f"{label}.pruned_tokens_saved"),
-            shaken_tokens_saved=_req_nonneg_int(data["shaken_tokens_saved"], label=f"{label}.shaken_tokens_saved"),
-            estimated_tokens_saved=_req_nonneg_int(data["estimated_tokens_saved"], label=f"{label}.estimated_tokens_saved"),
-        )
+        return _from_payload(_PRE_PRUNE_ADAPTER, raw, label=label)
 
 
-_CUMULATIVE_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "compaction_count",
-        "manual_count",
-        "threshold_count",
-        "covered_bytes",
-        "dropped_bytes",
-        "replacement_bytes",
-        "pre_prune",
-    }
-)
+_PRE_PRUNE_ADAPTER: TypeAdapter[PrePruneStats] = TypeAdapter(PrePruneStats)
 
 
-@dataclass(frozen=True, slots=True)
-class CompactionTotals:
+class CompactionTotals(BaseModel):
     """Session-lifetime compaction and zero-LLM pre-pruning totals."""
 
-    compaction_count: int = 0
-    manual_count: int = 0
-    threshold_count: int = 0
-    covered_bytes: int = 0
-    dropped_bytes: int = 0
-    replacement_bytes: int = 0
-    pre_prune: PrePruneStats = PrePruneStats()
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    compaction_count: int = Field(default=0, ge=0)
+    manual_count: int = Field(default=0, ge=0)
+    threshold_count: int = Field(default=0, ge=0)
+    covered_bytes: int = Field(default=0, ge=0)
+    dropped_bytes: int = Field(default=0, ge=0)
+    replacement_bytes: int = Field(default=0, ge=0)
+    pre_prune: PrePruneStats = Field(default_factory=PrePruneStats)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -197,35 +102,25 @@ class CompactionTotals:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "cumulative") -> CompactionTotals:
-        data = _strict_mapping(raw, keys=_CUMULATIVE_KEYS, label=label)
-        return cls(
-            compaction_count=_req_nonneg_int(data["compaction_count"], label=f"{label}.compaction_count"),
-            manual_count=_req_nonneg_int(data["manual_count"], label=f"{label}.manual_count"),
-            threshold_count=_req_nonneg_int(data["threshold_count"], label=f"{label}.threshold_count"),
-            covered_bytes=_req_nonneg_int(data["covered_bytes"], label=f"{label}.covered_bytes"),
-            dropped_bytes=_req_nonneg_int(data["dropped_bytes"], label=f"{label}.dropped_bytes"),
-            replacement_bytes=_req_nonneg_int(data["replacement_bytes"], label=f"{label}.replacement_bytes"),
-            pre_prune=PrePruneStats.from_payload(data["pre_prune"], label=f"{label}.pre_prune"),
-        )
+        return _from_payload(_COMPACTION_TOTALS_ADAPTER, raw, label=label)
 
 
-_SEGMENT_KEYS: Final[frozenset[str]] = frozenset(
-    {"category", "label", "count", "characters", "reasoning_characters", "image_bytes", "share_percent", "estimated_tokens"}
-)
+_COMPACTION_TOTALS_ADAPTER: TypeAdapter[CompactionTotals] = TypeAdapter(CompactionTotals)
 
 
-@dataclass(frozen=True, slots=True)
-class ContextSegmentBreakdown:
+class ContextSegmentBreakdown(BaseModel):
     """Measured size and share of one context category in the newest dispatched window."""
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     category: ContextSegmentCategory
-    label: str
-    count: int
-    characters: int
-    reasoning_characters: int = 0
-    image_bytes: int = 0
-    share_percent: float | None = None
-    estimated_tokens: int | None = None
+    label: str = Field(min_length=1)
+    count: int = Field(ge=0)
+    characters: int = Field(ge=0)
+    reasoning_characters: int = Field(default=0, ge=0)
+    image_bytes: int = Field(default=0, ge=0)
+    share_percent: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    estimated_tokens: int | None = Field(default=None, ge=0)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -241,35 +136,23 @@ class ContextSegmentBreakdown:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "segment") -> ContextSegmentBreakdown:
-        data = _strict_mapping(raw, keys=_SEGMENT_KEYS, label=label)
-        raw_cat = data["category"]
-        if not is_segment_category(raw_cat):
-            raise ValueError(f"{label}.category has unsupported category: {raw_cat!r}")
-        return cls(
-            category=raw_cat,
-            label=_req_str(data["label"], label=f"{label}.label"),
-            count=_req_nonneg_int(data["count"], label=f"{label}.count"),
-            characters=_req_nonneg_int(data["characters"], label=f"{label}.characters"),
-            reasoning_characters=_req_nonneg_int(data["reasoning_characters"], label=f"{label}.reasoning_characters"),
-            image_bytes=_req_nonneg_int(data["image_bytes"], label=f"{label}.image_bytes"),
-            share_percent=_opt_nonneg_float(data["share_percent"], label=f"{label}.share_percent"),
-            estimated_tokens=_opt_nonneg_int(data["estimated_tokens"], label=f"{label}.estimated_tokens"),
-        )
+        return _from_payload(_SEGMENT_ADAPTER, raw, label=label)
 
 
-_TOOL_SLICE_KEYS: Final[frozenset[str]] = frozenset({"tool_name", "calls", "characters", "image_count", "image_bytes", "share_percent"})
+_SEGMENT_ADAPTER: TypeAdapter[ContextSegmentBreakdown] = TypeAdapter(ContextSegmentBreakdown)
 
 
-@dataclass(frozen=True, slots=True)
-class ToolContextSlice:
+class ToolContextSlice(BaseModel):
     """Aggregated context footprint for one tool (or remainder rollup) in the active window."""
 
-    tool_name: str
-    calls: int
-    characters: int
-    image_count: int | None = None
-    image_bytes: int | None = None
-    share_percent: float | None = None
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    tool_name: str = Field(min_length=1)
+    calls: int = Field(ge=0)
+    characters: int = Field(ge=0)
+    image_count: int | None = Field(default=None, ge=0)
+    image_bytes: int | None = Field(default=None, ge=0)
+    share_percent: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -283,31 +166,22 @@ class ToolContextSlice:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "tool_slice") -> ToolContextSlice:
-        data = _strict_mapping(raw, keys=_TOOL_SLICE_KEYS, label=label)
-        return cls(
-            tool_name=_req_str(data["tool_name"], label=f"{label}.tool_name"),
-            calls=_req_nonneg_int(data["calls"], label=f"{label}.calls"),
-            characters=_req_nonneg_int(data["characters"], label=f"{label}.characters"),
-            image_count=_opt_nonneg_int(data["image_count"], label=f"{label}.image_count"),
-            image_bytes=_opt_nonneg_int(data["image_bytes"], label=f"{label}.image_bytes"),
-            share_percent=_opt_nonneg_float(data["share_percent"], label=f"{label}.share_percent"),
-        )
+        return _from_payload(_TOOL_SLICE_ADAPTER, raw, label=label)
 
 
-_GATE_KEYS: Final[frozenset[str]] = frozenset(
-    {"enabled", "threshold_tokens", "reserve_tokens", "trigger_tokens", "keep_recent_tokens", "explicit_threshold", "headroom_to_trigger_tokens"}
-)
+_TOOL_SLICE_ADAPTER: TypeAdapter[ToolContextSlice] = TypeAdapter(ToolContextSlice)
 
 
-@dataclass(frozen=True, slots=True)
-class CompactionGateStats:
+class CompactionGateStats(BaseModel):
     """Resolved auto-compaction trigger configuration and remaining headroom."""
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     enabled: bool
-    threshold_tokens: int
-    reserve_tokens: int
-    trigger_tokens: int
-    keep_recent_tokens: int
+    threshold_tokens: int = Field(ge=0)
+    reserve_tokens: int = Field(ge=0)
+    trigger_tokens: int = Field(ge=0)
+    keep_recent_tokens: int = Field(ge=0)
     explicit_threshold: bool
     headroom_to_trigger_tokens: int | None = None
 
@@ -324,68 +198,37 @@ class CompactionGateStats:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "gate") -> CompactionGateStats:
-        data = _strict_mapping(raw, keys=_GATE_KEYS, label=label)
-        return cls(
-            enabled=_req_bool(data["enabled"], label=f"{label}.enabled"),
-            threshold_tokens=_req_nonneg_int(data["threshold_tokens"], label=f"{label}.threshold_tokens"),
-            reserve_tokens=_req_nonneg_int(data["reserve_tokens"], label=f"{label}.reserve_tokens"),
-            trigger_tokens=_req_nonneg_int(data["trigger_tokens"], label=f"{label}.trigger_tokens"),
-            keep_recent_tokens=_req_nonneg_int(data["keep_recent_tokens"], label=f"{label}.keep_recent_tokens"),
-            explicit_threshold=_req_bool(data["explicit_threshold"], label=f"{label}.explicit_threshold"),
-            headroom_to_trigger_tokens=_opt_int(data["headroom_to_trigger_tokens"], label=f"{label}.headroom_to_trigger_tokens"),
-        )
+        return _from_payload(_GATE_ADAPTER, raw, label=label)
 
 
-_TELEMETRY_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "provider_name",
-        "model_name",
-        "dispatch_sequence",
-        "dispatch_interrupted",
-        "context_window",
-        "input_limit_tokens",
-        "measured_input_tokens",
-        "cache_read_tokens",
-        "cache_write_tokens",
-        "uncached_input_tokens",
-        "cache_hit_percent",
-        "stored_estimate_tokens",
-        "effective_input_tokens",
-        "tokens_per_character",
-        "window_message_characters",
-        "tool_schema_characters",
-        "tool_count",
-        "unknown_image_inventory",
-        "trailing_events",
-        "trailing_stored_estimate_tokens",
-    }
-)
+_GATE_ADAPTER: TypeAdapter[CompactionGateStats] = TypeAdapter(CompactionGateStats)
 
 
-@dataclass(frozen=True, slots=True)
-class ContextWindowTelemetry:
+class ContextWindowTelemetry(BaseModel):
     """Truthful model-window, cache, and dispatch measurements plus trailing un-dispatched delta."""
 
-    provider_name: str | None = None
-    model_name: str | None = None
-    dispatch_sequence: int | None = None
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    provider_name: str | None = Field(default=None, min_length=1)
+    model_name: str | None = Field(default=None, min_length=1)
+    dispatch_sequence: int | None = Field(default=None, ge=0)
     dispatch_interrupted: bool = False
-    context_window: int | None = None
-    input_limit_tokens: int | None = None
-    measured_input_tokens: int | None = None
-    cache_read_tokens: int | None = None
-    cache_write_tokens: int | None = None
-    uncached_input_tokens: int | None = None
-    cache_hit_percent: float | None = None
-    stored_estimate_tokens: int | None = None
-    effective_input_tokens: int | None = None
-    tokens_per_character: float | None = None
-    window_message_characters: int | None = None
-    tool_schema_characters: int | None = None
-    tool_count: int | None = None
+    context_window: int | None = Field(default=None, ge=0)
+    input_limit_tokens: int | None = Field(default=None, ge=0)
+    measured_input_tokens: int | None = Field(default=None, ge=0)
+    cache_read_tokens: int | None = Field(default=None, ge=0)
+    cache_write_tokens: int | None = Field(default=None, ge=0)
+    uncached_input_tokens: int | None = Field(default=None, ge=0)
+    cache_hit_percent: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    stored_estimate_tokens: int | None = Field(default=None, ge=0)
+    effective_input_tokens: int | None = Field(default=None, ge=0)
+    tokens_per_character: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    window_message_characters: int | None = Field(default=None, ge=0)
+    tool_schema_characters: int | None = Field(default=None, ge=0)
+    tool_count: int | None = Field(default=None, ge=0)
     unknown_image_inventory: bool = False
-    trailing_events: int = 0
-    trailing_stored_estimate_tokens: int = 0
+    trailing_events: int = Field(default=0, ge=0)
+    trailing_stored_estimate_tokens: int = Field(default=0, ge=0)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -413,63 +256,27 @@ class ContextWindowTelemetry:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "telemetry") -> ContextWindowTelemetry:
-        data = _strict_mapping(raw, keys=_TELEMETRY_KEYS, label=label)
-        return cls(
-            provider_name=_opt_str(data["provider_name"], label=f"{label}.provider_name"),
-            model_name=_opt_str(data["model_name"], label=f"{label}.model_name"),
-            dispatch_sequence=_opt_nonneg_int(data["dispatch_sequence"], label=f"{label}.dispatch_sequence"),
-            dispatch_interrupted=_req_bool(data["dispatch_interrupted"], label=f"{label}.dispatch_interrupted"),
-            context_window=_opt_nonneg_int(data["context_window"], label=f"{label}.context_window"),
-            input_limit_tokens=_opt_nonneg_int(data["input_limit_tokens"], label=f"{label}.input_limit_tokens"),
-            measured_input_tokens=_opt_nonneg_int(data["measured_input_tokens"], label=f"{label}.measured_input_tokens"),
-            cache_read_tokens=_opt_nonneg_int(data["cache_read_tokens"], label=f"{label}.cache_read_tokens"),
-            cache_write_tokens=_opt_nonneg_int(data["cache_write_tokens"], label=f"{label}.cache_write_tokens"),
-            uncached_input_tokens=_opt_nonneg_int(data["uncached_input_tokens"], label=f"{label}.uncached_input_tokens"),
-            cache_hit_percent=_opt_nonneg_float(data["cache_hit_percent"], label=f"{label}.cache_hit_percent"),
-            stored_estimate_tokens=_opt_nonneg_int(data["stored_estimate_tokens"], label=f"{label}.stored_estimate_tokens"),
-            effective_input_tokens=_opt_nonneg_int(data["effective_input_tokens"], label=f"{label}.effective_input_tokens"),
-            tokens_per_character=_opt_nonneg_float(data["tokens_per_character"], label=f"{label}.tokens_per_character"),
-            window_message_characters=_opt_nonneg_int(data["window_message_characters"], label=f"{label}.window_message_characters"),
-            tool_schema_characters=_opt_nonneg_int(data["tool_schema_characters"], label=f"{label}.tool_schema_characters"),
-            tool_count=_opt_nonneg_int(data["tool_count"], label=f"{label}.tool_count"),
-            unknown_image_inventory=_req_bool(data["unknown_image_inventory"], label=f"{label}.unknown_image_inventory"),
-            trailing_events=_req_nonneg_int(data["trailing_events"], label=f"{label}.trailing_events"),
-            trailing_stored_estimate_tokens=_req_nonneg_int(
-                data["trailing_stored_estimate_tokens"], label=f"{label}.trailing_stored_estimate_tokens"
-            ),
-        )
+        return _from_payload(_TELEMETRY_ADAPTER, raw, label=label)
 
 
-_COMPACTION_SNAPSHOT_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "active_covered_from_sequence",
-        "active_covered_to_sequence",
-        "active_covered_bytes",
-        "active_dropped_bytes",
-        "last_reason",
-        "last_covered_events",
-        "last_replacement_bytes",
-        "last_pre_prune",
-        "cumulative",
-        "live_reclaimable",
-    }
-)
+_TELEMETRY_ADAPTER: TypeAdapter[ContextWindowTelemetry] = TypeAdapter(ContextWindowTelemetry)
 
 
-@dataclass(frozen=True, slots=True)
-class CompactionSnapshotStats:
+class CompactionSnapshotStats(BaseModel):
     """Active window projection, latest pre-prune breakdown, lifetime totals, and live reclaimable."""
 
-    active_covered_from_sequence: int | None = None
-    active_covered_to_sequence: int | None = None
-    active_covered_bytes: int | None = None
-    active_dropped_bytes: int | None = None
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    active_covered_from_sequence: int | None = Field(default=None, ge=0)
+    active_covered_to_sequence: int | None = Field(default=None, ge=0)
+    active_covered_bytes: int | None = Field(default=None, ge=0)
+    active_dropped_bytes: int | None = Field(default=None, ge=0)
     last_reason: CompactionReasonLiteral | None = None
-    last_covered_events: int | None = None
-    last_replacement_bytes: int | None = None
+    last_covered_events: int | None = Field(default=None, ge=0)
+    last_replacement_bytes: int | None = Field(default=None, ge=0)
     last_pre_prune: PrePruneStats | None = None
-    cumulative: CompactionTotals = CompactionTotals()
-    live_reclaimable: PrePruneStats = PrePruneStats()
+    cumulative: CompactionTotals = Field(default_factory=CompactionTotals)
+    live_reclaimable: PrePruneStats = Field(default_factory=PrePruneStats)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -487,28 +294,16 @@ class CompactionSnapshotStats:
 
     @classmethod
     def from_payload(cls, raw: object, *, label: str = "compaction") -> CompactionSnapshotStats:
-        data = _strict_mapping(raw, keys=_COMPACTION_SNAPSHOT_KEYS, label=label)
-        raw_pre = data["last_pre_prune"]
-        return cls(
-            active_covered_from_sequence=_opt_nonneg_int(data["active_covered_from_sequence"], label=f"{label}.active_covered_from_sequence"),
-            active_covered_to_sequence=_opt_nonneg_int(data["active_covered_to_sequence"], label=f"{label}.active_covered_to_sequence"),
-            active_covered_bytes=_opt_nonneg_int(data["active_covered_bytes"], label=f"{label}.active_covered_bytes"),
-            active_dropped_bytes=_opt_nonneg_int(data["active_dropped_bytes"], label=f"{label}.active_dropped_bytes"),
-            last_reason=_opt_reason(data["last_reason"], label=f"{label}.last_reason"),
-            last_covered_events=_opt_nonneg_int(data["last_covered_events"], label=f"{label}.last_covered_events"),
-            last_replacement_bytes=_opt_nonneg_int(data["last_replacement_bytes"], label=f"{label}.last_replacement_bytes"),
-            last_pre_prune=None if raw_pre is None else PrePruneStats.from_payload(raw_pre, label=f"{label}.last_pre_prune"),
-            cumulative=CompactionTotals.from_payload(data["cumulative"], label=f"{label}.cumulative"),
-            live_reclaimable=PrePruneStats.from_payload(data["live_reclaimable"], label=f"{label}.live_reclaimable"),
-        )
+        return _from_payload(_COMPACTION_SNAPSHOT_ADAPTER, raw, label=label)
 
 
-_REPORT_KEYS: Final[frozenset[str]] = frozenset({"telemetry", "gate", "segments", "top_tools", "compaction"})
+_COMPACTION_SNAPSHOT_ADAPTER: TypeAdapter[CompactionSnapshotStats] = TypeAdapter(CompactionSnapshotStats)
 
 
-@dataclass(frozen=True, slots=True)
-class ContextStatsReport:
+class ContextStatsReport(BaseModel):
     """Complete typed snapshot of one session's context window, cache, segments, and compaction savings."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     telemetry: ContextWindowTelemetry
     gate: CompactionGateStats
@@ -528,22 +323,12 @@ class ContextStatsReport:
     @classmethod
     def from_query(cls, raw: Mapping[str, object]) -> ContextStatsReport | None:
         try:
-            data = _strict_mapping(raw, keys=_REPORT_KEYS, label="context_stats")
-            return cls(
-                telemetry=ContextWindowTelemetry.from_payload(data["telemetry"]),
-                gate=CompactionGateStats.from_payload(data["gate"]),
-                segments=tuple(
-                    ContextSegmentBreakdown.from_payload(item, label=f"segments[{idx}]")
-                    for idx, item in enumerate(_sequence(data["segments"], label="segments"))
-                ),
-                top_tools=tuple(
-                    ToolContextSlice.from_payload(item, label=f"top_tools[{idx}]")
-                    for idx, item in enumerate(_sequence(data["top_tools"], label="top_tools"))
-                ),
-                compaction=CompactionSnapshotStats.from_payload(data["compaction"]),
-            )
-        except ValueError:
+            return decode_payload(_REPORT_ADAPTER, raw, "context_stats")
+        except TypeError, ValueError:
             return None
+
+
+_REPORT_ADAPTER: TypeAdapter[ContextStatsReport] = TypeAdapter(ContextStatsReport)
 
 
 class ContextStatsRequest(BaseModel):
