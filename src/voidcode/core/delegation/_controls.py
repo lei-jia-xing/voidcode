@@ -27,9 +27,97 @@ from ..storage.store import (
 from ._outcomes import _decode_terminal_run_capture, _utf8_preview
 from ._wait import _DelegationWait
 
+type _Delivery = Literal["started", "queued", "parked"]
+
 
 class _DelegationControls(_DelegationWait):
     """Owner-facing child controls: sends, cancellation, descendant listing, and snapshots."""
+
+    def _enqueue_attributed_message(
+        self,
+        *,
+        target_session_id: str,
+        fence_target_id: str,
+        fence_error: Callable[[str], str],
+        message_id: str,
+        run_id: str,
+        payload: dict[str, object],
+        root_id: str | None,
+        chain: frozenset[str],
+        admission_guard: Callable[[], bool] | None,
+    ) -> None:
+        """Fence pre-check, then durably enqueue one attributed child message.
+
+        The pre-check on the captured chain is fast feedback only; the
+        authoritative fence decision happens inside the store transaction.
+        """
+        with self._lifecycle_lock:
+            fenced = self._fence_holds(chain, fence_target_id)
+            if fenced is not None:
+                raise PermissionError(fence_error(fenced))
+        try:
+            self.core.store.enqueue_continuation(
+                message_id,
+                CHILD_MESSAGE_OWNER,
+                target_session_id,
+                "core",
+                run_id=run_id,
+                revision_id=self.core.revision_id,
+                payload=payload,
+                root_id=root_id,
+                role="user",
+                caller_chain=chain,
+                admission_guard=admission_guard,
+            )
+        except FencedSubtree as exc:
+            raise PermissionError(str(exc)) from exc
+
+    def _claim_message_run(
+        self,
+        target_session_id: str,
+        message_id: str,
+        chain: frozenset[str],
+        *,
+        noun: str,
+    ) -> tuple[_Delivery, str | None]:
+        """Claim one queued message into a fresh run, or report why it queued.
+
+        A loss to a concurrent claim stays queued behind that run. The winning
+        run may already have merged this message at its batch boundary and
+        settled it completed; that is delivered, not lost, so the queued
+        receipt stays honest. An interrupted target with a non-terminal
+        checkpoint cannot claim follow-ups without an explicit resume, so its
+        receipt must not promise a future boundary (``parked``).
+        """
+        try:
+            claimed, _session = self.core.store.claim_and_start_continuation(
+                target_session_id,
+                uuid4().hex,
+                uuid4().hex,
+                revision_id=self.core.revision_id,
+                initial_root_budget=None,
+                continuation_id=message_id,
+                caller_chain=chain,
+            )
+        except FencedSubtree:
+            # The fence won the race: the message stays queued and the
+            # canceller's disarm sweep owns it. The receipt honestly says queued.
+            return "queued", None
+        except StoreConflict as exc:
+            current = self.core.store.session(target_session_id)
+            if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
+                return "parked", None
+            status_now = self.core.store.continuation_status(message_id)
+            if status_now not in (
+                ContinuationStatus.PENDING,
+                ContinuationStatus.CLAIMED,
+                ContinuationStatus.COMPLETED,
+            ):
+                raise StoreConflict(f"{noun} {message_id!r} is no longer durably claimable (status {status_now})") from exc
+            return "queued", None
+        self.core.notify_commit()
+        # The receipt names the run the store actually claimed, never an unused token.
+        return "started", claimed.run_id
 
     def send_child(
         self,
@@ -65,75 +153,30 @@ class _DelegationControls(_DelegationWait):
         message_id = uuid4().hex
         attributed = "[Follow-up from your parent agent; delegated agent input, not a direct user message]\n\n" + prompt
         root_id = self._root_action_id_for_send(child)
-        # Fast pre-check on a captured chain; the authoritative fence decision
-        # happens inside the store transaction via _guard_fence.
         chain = self._chain_of(parent_session_id)
-        with self._lifecycle_lock:
-            fenced = self._fence_holds(chain, physical_child_id)
-            if fenced is not None:
-                raise PermissionError(f"session {logical_child_id!r} is inside subtree {fenced!r} under cancellation")
-        try:
-            self.core.store.enqueue_continuation(
-                message_id,
-                CHILD_MESSAGE_OWNER,
-                physical_child_id,
-                "core",
-                run_id=parent.run_id or uuid4().hex,
-                revision_id=self.core.revision_id,
-                payload={
-                    "kind": "child_followup",
-                    "text": attributed,
-                    "prompt": prompt,
-                    "label": label,
-                    "notify_on_completion": notify_on_completion,
-                    "origin_parent_sequence": parent.last_event_sequence,
-                },
-                root_id=root_id,
-                role="user",
-                caller_chain=chain,
-                admission_guard=admission_guard,
-            )
-        except FencedSubtree as exc:
-            raise PermissionError(str(exc)) from exc
+        self._enqueue_attributed_message(
+            target_session_id=physical_child_id,
+            fence_target_id=physical_child_id,
+            fence_error=lambda fenced: f"session {logical_child_id!r} is inside subtree {fenced!r} under cancellation",
+            message_id=message_id,
+            run_id=parent.run_id or uuid4().hex,
+            payload={
+                "kind": "child_followup",
+                "text": attributed,
+                "prompt": prompt,
+                "label": label,
+                "notify_on_completion": notify_on_completion,
+                "origin_parent_sequence": parent.last_event_sequence,
+            },
+            root_id=root_id,
+            chain=chain,
+            admission_guard=admission_guard,
+        )
         outstanding = child.status in (SessionStatus.RUNNING, SessionStatus.WAITING)
-        delivery: Literal["started", "queued", "parked"] = "queued"
+        delivery: _Delivery = "queued"
         started_run: str | None = None
         if not outstanding:
-            run_id = uuid4().hex
-            try:
-                claimed, _session = self.core.store.claim_and_start_continuation(
-                    physical_child_id,
-                    run_id,
-                    uuid4().hex,
-                    revision_id=self.core.revision_id,
-                    initial_root_budget=None,
-                    continuation_id=message_id,
-                    caller_chain=chain,
-                )
-                self.core.notify_commit()
-            except FencedSubtree:
-                # The fence won the race: the message stays queued and the
-                # canceller's disarm sweep owns it. The receipt honestly says queued.
-                pass
-            except StoreConflict as exc:
-                # A loss to a concurrent claim stays queued behind that run. An interrupted
-                # child with a non-terminal checkpoint cannot claim follow-ups without an
-                # explicit resume, so its receipt must not promise a future boundary.
-                current = self.core.store.session(physical_child_id)
-                if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
-                    delivery = "parked"
-                elif (status_now := self.core.store.continuation_status(message_id)) not in (
-                    ContinuationStatus.PENDING,
-                    ContinuationStatus.CLAIMED,
-                    # The winning run may already have merged this message at its
-                    # batch boundary and settled it completed; that is delivered,
-                    # not lost, so the queued receipt stays honest.
-                    ContinuationStatus.COMPLETED,
-                ):
-                    raise StoreConflict(f"follow-up {message_id!r} is no longer durably claimable (status {status_now})") from exc
-            else:
-                # The receipt names the run the store actually claimed, never an unused token.
-                delivery, started_run = "started", claimed.run_id
+            delivery, started_run = self._claim_message_run(physical_child_id, message_id, chain, noun="follow-up")
         self._driver_executor.submit(self._deliver_child_messages, physical_child_id, message_id)
         status = "running" if delivery == "started" else self.core.store.session(physical_child_id).status
         self._clear_parent_await(physical_child_id)
@@ -194,71 +237,38 @@ class _DelegationControls(_DelegationWait):
         message_id = uuid4().hex
         root_id = self._captured_child_root_id(child_session_id)
         chain = self._chain_of(parent_id)
-        with self._lifecycle_lock:
-            fenced = self._fence_holds(chain, child_session_id)
-            if fenced is not None:
-                raise PermissionError(f"session {fenced!r} is under cancellation")
-        try:
-            self.core.store.enqueue_continuation(
-                message_id,
-                CHILD_MESSAGE_OWNER,
-                parent_id,
-                "core",
-                run_id=child.run_id or uuid4().hex,
-                revision_id=self.core.revision_id,
-                payload={
-                    "kind": "child_parent_message",
-                    "child_session_id": logical_child_id,
-                    "child_label": child_label,
-                    "message_kind": kind,
-                    "progress": progress,
-                    "await_reply": await_reply,
-                    "text": attributed,
-                    "prompt": prompt,
-                },
-                root_id=root_id,
-                role="user",
-                caller_chain=chain,
-                admission_guard=admission_guard,
-            )
-        except FencedSubtree as exc:
-            raise PermissionError(str(exc)) from exc
+        self._enqueue_attributed_message(
+            target_session_id=parent_id,
+            fence_target_id=child_session_id,
+            fence_error=lambda fenced: f"session {fenced!r} is under cancellation",
+            message_id=message_id,
+            run_id=child.run_id or uuid4().hex,
+            payload={
+                "kind": "child_parent_message",
+                "child_session_id": logical_child_id,
+                "child_label": child_label,
+                "message_kind": kind,
+                "progress": progress,
+                "await_reply": await_reply,
+                "text": attributed,
+                "prompt": prompt,
+            },
+            root_id=root_id,
+            chain=chain,
+            admission_guard=admission_guard,
+        )
         if await_reply:
             with self._child_finished_lock:
                 self._awaiting_parent[child_session_id] = (parent_id, message_id, _utf8_preview(prompt, 160))
         outstanding = parent.status in (SessionStatus.RUNNING, SessionStatus.WAITING)
-        delivery: Literal["started", "queued", "parked"] = "queued"
+        delivery: _Delivery = "queued"
         started_run: str | None = None
         if not outstanding:
             if parent.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(parent):
                 delivery = "parked"
             elif not progress:
-                run_id = uuid4().hex
-                try:
-                    claimed, _session = self.core.store.claim_and_start_continuation(
-                        parent_id,
-                        run_id,
-                        uuid4().hex,
-                        revision_id=self.core.revision_id,
-                        initial_root_budget=None,
-                        continuation_id=message_id,
-                        caller_chain=chain,
-                    )
-                    self.core.notify_commit()
-                except FencedSubtree:
-                    pass
-                except StoreConflict as exc:
-                    current = self.core.store.session(parent_id)
-                    if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
-                        delivery = "parked"
-                    elif (status_now := self.core.store.continuation_status(message_id)) not in (
-                        ContinuationStatus.PENDING,
-                        ContinuationStatus.CLAIMED,
-                        ContinuationStatus.COMPLETED,  # merged by the winning run; delivered, not lost
-                    ):
-                        raise StoreConflict(f"parent message {message_id!r} is no longer durably claimable (status {status_now})") from exc
-                else:
-                    delivery, started_run = "started", claimed.run_id
+                delivery, started_run = self._claim_message_run(parent_id, message_id, chain, noun="parent message")
+                if delivery == "started":
                     self._driver_executor.submit(self._deliver_child_messages, parent_id, message_id)
         status = "running" if delivery == "started" else self.core.store.session(parent_id).status.value
         self.notify_child_state_changed()
