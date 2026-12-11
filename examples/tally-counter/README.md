@@ -70,6 +70,6 @@ re-admits the live configuration as a new generation in-session.
   single source of truth for what this plugin registers.
 - The full author contract (registration, scope/approval, revisions, errors,
   state validation/deactivation, activation, diagnostics) lives in
-  [plugin authoring](../../docs/contracts/plugin-authoring.md). There is no
-  `migrate_state` hook: a stored state a schema increase does not match is
-  refused visibly.
+  [plugin authoring](../../docs/contracts/plugin-authoring.md). A stored state a
+  schema increase does not match is refused visibly unless the plugin declares a
+  `migrate_state` hook to convert it during activation.

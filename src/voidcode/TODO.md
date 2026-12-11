@@ -28,7 +28,7 @@
 
 - **运行时准入服务**：`PluginServices` 增加请求激活面（写文件后经服务触发，仍走批准门 + 整代原子切换；或扩展保留 `reload` 工具参数指定启用集）。禁止绕过批准的自由注册（不学 Pi/Neovim 无门加载）。触发：Batch 1 完成。
 - **`migrate_state` 钩**：`Plugin` 增加可选纯函数迁移（同 owner 跨版本状态变换），与现有"版本精确匹配拒绝"契约对齐（声明迁移才允许版本差）。触发：与运行时准入同批——自写新版插件改状态形状即需要。
-- **dogfood 验证**：agent 自己写插件并经准入服务自举生效一次，作为回路闭环证据。触发：前两项落地后立即做。
+- **dogfood 验证**：确定性版已落地（`tests/unit/core/test_self_bootstrap.py::test_agent_self_bootstrap_full_lifecycle_discovered_plugin`：discovered 插件经 `reload` 工具激活→使用→v2+migrate→坏版本拒绝且旧世代存活→禁用+`prepare_deactivate`）。剩余 live 版：真实模型在 scratch 工作区仅靠 `docs://plugin-authoring` 自主完成同一生老病死，人在场批准，记录卡点回折文档/测试。触发：排期一次真实会话（需真实 provider 配置）。
 
 ### Batch 3 — 语义补齐（事件总线 / provider 观察钩 / 工具字段）
 
