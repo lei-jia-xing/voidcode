@@ -39,6 +39,8 @@ from ._background import CoreBackground
 from ._capability import _Snapshot
 from ._children import CoreChildren
 from ._commands import CoreCommands
+from ._deferred_cancellation import CoreDeferredCancellation
+from ._foreground_composition import CoreForegroundComposition
 from ._host_adapters import CoreHostAdapters
 from ._lifecycle import CoreLifecycle
 from ._persistence import CorePersistence
@@ -72,6 +74,8 @@ class Core(
     CoreChildren,
     CoreWakeups,
     CoreBackground,
+    CoreForegroundComposition,
+    CoreDeferredCancellation,
     CorePersistence,
     CoreHostAdapters,
     CoreActivation,

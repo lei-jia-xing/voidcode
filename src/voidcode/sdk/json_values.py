@@ -9,12 +9,25 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from pydantic import TypeAdapter
+
+
+#: Largest integer SQLite stores, the bound every root-budget validator shares.
+SQLITE_INT_MAX: Final[int] = 9_223_372_036_854_775_807
+
+#: The one lowercase sha256 digest shape every artifact reference must match.
+SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
+
+
+def is_sha256(value: object) -> bool:
+    """Whether ``value`` is a lowercase sha256 digest."""
+    return isinstance(value, str) and SHA256_PATTERN.fullmatch(value) is not None
 
 
 def own_json_value(value: object) -> object:

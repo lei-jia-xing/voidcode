@@ -113,5 +113,5 @@
 
 - [x] **删除已验证死代码。** `staged_failure_kwargs`（`engine/_tool_contracts.py`）、`CommitResult`（`engine/commit_pipeline.py`）、`validate_root_action_extension`（`engine/governance.py`）全仓仅定义处出现，已删。
 - [ ] **拆分 `CoreSessions` god-mixin（`engine/_sessions.py`，48 方法/11 职责）。** 按 run/resume、rewind、reads、follow-ups、approvals 切为五个 mixin（`_children.py` 模式），`Core` 组合与公开签名不变；难点是跨 mixin 的 `self.*` host 依赖，逐簇验证。
-- [ ] **拆分 `CoreBackground`（`engine/_background.py`）。** foreground-composition settlement 与 deferred-request cancellation 互不相关，切为 `_foreground_composition.py` + `_deferred_cancellation.py`；结算路径行为须逐字节不变。
+- [x] **拆分 `CoreBackground`（已完成，731 → `_background` 79 + `_foreground_composition` 465 + `_deferred_cancellation` 277）。** foreground-composition settlement 与 deferred-request cancellation 切为 `_foreground_composition.py` + `_deferred_cancellation.py`，`Core` 组合三者；跨簇调用（settle→cancel、cancel→tool-wait commit、adopt→pending drain）经 `_LifecycleContracts` 新增抽象声明解析。
 - [ ] **（远期）mixin 迁移到显式 manager。** `Core` 9-mixin 共享可变 `self` + 280 行 `_LifecycleContracts` ABC 使单 mixin 不可测；方向是把 mixin 体迁入已有的 `CommitPipeline`/`ToolGovernance` 式显式 manager 并注入依赖。增量推进，不大爆炸。

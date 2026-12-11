@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Final, Protocol
 
-from voidcode.sdk.services.common import SHA256_PATTERN
+from voidcode.sdk.json_values import SHA256_PATTERN
 
 #: Content address: a sha256 digest, and nothing else — never a caller-supplied path.
 #: One artifact is bounded so a runaway producer cannot exhaust the disk through this service.

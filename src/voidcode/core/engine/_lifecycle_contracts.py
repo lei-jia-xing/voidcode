@@ -121,6 +121,25 @@ class _LifecycleContracts(ABC):
     def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool: ...
 
     @abstractmethod
+    def drain_background_pending(self, session_id: str) -> None: ...
+
+    @abstractmethod
+    def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
+
+    @abstractmethod
+    def _commit_tool_wait_events(
+        self,
+        session_id: str,
+        expected_session: SessionRecord,
+        events: Sequence[EventDraft],
+        *,
+        status: SessionStatus | str | None = None,
+        checkpoint_kind: CheckpointKind | str | None = None,
+        checkpoint_payload: Mapping[str, object] | None = None,
+        run_id: str | None = None,
+    ) -> None: ...
+
+    @abstractmethod
     def governed_model_query(
         self,
         session_id: str,
