@@ -203,6 +203,11 @@ class _FakeServices:
         self.calls.append(("list_processes", {}))
         return tuple(self.handles)
 
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
+        # Not recorded: tombstone lookup is not part of the scripted call surface
+        # the ps assertions pin down (cf. _ReaderServices below).
+        return ()
+
 
 class _ReaderServices:
     """The narrow ``ResourceReaderServices`` surface a ``proc://`` reader may use, over the scripted fake."""

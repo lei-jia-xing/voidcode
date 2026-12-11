@@ -154,7 +154,9 @@ def _context(workspace: Path, abort_signal: ProviderAbortSignal | None = None) -
 
 
 def _invoke(command: str, tmp_path: Path, lease: _FakeLease, *, timeout: int | None = None, abort_signal: ProviderAbortSignal | None = None):
-    arguments: dict[str, object] = {"command": command}
+    # This fake implements only the synchronous run_process surface, so pin
+    # auto_background off; the supervised path is covered by integration tests.
+    arguments: dict[str, object] = {"command": command, "auto_background": False}
     if timeout is not None:
         arguments["timeout"] = timeout
     return _shell_tool().invoke(
@@ -415,7 +417,7 @@ def test_shell_exec_forwards_bounded_progress_chunks(tmp_path: Path) -> None:
     chunks: list[Mapping[str, object]] = []
     context = _context_with_progress(tmp_path, chunks)
 
-    result = _shell_tool().invoke(ToolCall("shell_exec", {"command": "echo hi"}), context=context, services=lease)  # type: ignore[arg-type]
+    result = _shell_tool().invoke(ToolCall("shell_exec", {"command": "echo hi", "auto_background": False}), context=context, services=lease)  # type: ignore[arg-type]
 
     assert isinstance(result, ToolSuccess)
     on_output = lease.calls[0]["on_output"]
