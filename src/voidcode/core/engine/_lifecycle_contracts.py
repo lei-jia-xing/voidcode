@@ -55,6 +55,9 @@ class _LifecycleContracts(ABC):
     def session(self, session_id: str) -> SessionRecord: ...
 
     @abstractmethod
+    def _create_session_row(self, session_id: str) -> SessionRecord: ...
+
+    @abstractmethod
     def _get_session_usage(
         self, session_id: str, since_sequence: int = 0, until_sequence: int | None = None, *, session: SessionRecord | None = None
     ) -> SessionUsageReport: ...

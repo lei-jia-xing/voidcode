@@ -44,6 +44,10 @@ from ._foreground_composition import CoreForegroundComposition
 from ._host_adapters import CoreHostAdapters
 from ._lifecycle import CoreLifecycle
 from ._persistence import CorePersistence
+from ._session_followups import CoreSessionFollowups
+from ._session_reads import CoreSessionReads
+from ._session_rewind import CoreSessionRewind
+from ._session_run import CoreSessionRun
 from ._sessions import CoreSessions
 from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
@@ -70,6 +74,10 @@ __all__ = (
 
 class Core(
     CoreCommands,
+    CoreSessionRun,
+    CoreSessionRewind,
+    CoreSessionReads,
+    CoreSessionFollowups,
     CoreSessions,
     CoreChildren,
     CoreWakeups,
