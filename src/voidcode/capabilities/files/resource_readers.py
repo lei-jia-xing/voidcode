@@ -24,6 +24,7 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import (
     MAX_RESOURCE_PAGE_BYTES,
     MAX_RESOURCE_PAGE_ITEMS,
+    TOOL_DOCUMENTATION_BODY_TYPE,
     ResourcePage,
     ResourceReadCaller,
     ResourceReader,
@@ -139,7 +140,7 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
         output=format_resource_text(f"Read documentation for tool {tool_name}.", raw_content=content),
         body={
             "path": request.uri,
-            "type": "tool_documentation",
+            "type": TOOL_DOCUMENTATION_BODY_TYPE,
             "tool_name": definition.name,
             "effects": effects,
             "read_only": read_only,

@@ -123,5 +123,5 @@
 - [x] **重写调用的治理重解析（已完成）。** `ToolGovernance.gate_decision` 链式应用重写；驱动对生效调用重跑 schema 与只读解析，审批策略/预览/弹窗绑定生效参数；`core.tool_intent` 与 `core.tool_completed` 以 `call`=原始请求恒定不变、`effective_call`+`rewrites`（归属+逐步参数）记录生效调用，审批载荷同理。intent/审批恢复按持久化生效调用精确重放，不重新推导。
 - [x] **结果变换链与审计边界（已完成）。** 替换在 durable commit 前应用并链式传递；bounds 变更或 `output_schema` 不满足时该插件本次变换失效并以可见 note 记录（整调用不失败）；应用归属入 `hook_transforms` 可回放。`changes/coverage/result_reference`/body 由替换类型结构性排除。
 - [x] **context 变换的缓存护栏（已完成）。** 投影阶段对 dynamic 段链式执行变换，static 前缀独立组装、字节级不变（prompt-cache 稳定性测试为护栏）；失败 fail-closed 回退未变换窗口，按 owner+logical_turn 去重记录 `core.hook_invoked`（kind=`context_transform`）并附 steering 说明。
-- [x] **延迟工具目录组合（经既有 read-uri 机制加载，已完成）。** deferred 工具广告为索引 stub（描述指向 `read(path="tool://<name>")`）；模型读完 `tool://` 文档后全定义进入广告，加载集从 `tool_documentation` 结果体契约派生（重启可恢复、无元工具）。MCP 远程工具 >16 时默认 deferred。
+- [x] **延迟工具目录组合（经既有 read-uri 机制加载，已完成）。** deferred 工具广告为索引 stub（描述指向 `read(path="tool://<name>")`）；模型读完 `tool://` 文档后全定义进入广告，加载集从 SDK 拥有的 `tool_documentation` 结果体契约派生（重启可恢复、无元工具）。deferred 是定义作者的显式 opt-in，不按工具数量自动触发。
 - [ ] **生成准入的源码 digest。** revision payload/private snapshot 记录每个插件源码树 digest（现仅记 python/deps 标签）；重启恢复时 digest 不符则可见拒绝并指向 adoption 路径，杜绝第三方源码静默漂移。

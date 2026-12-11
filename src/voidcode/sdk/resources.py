@@ -43,6 +43,20 @@ _URI_SCHEME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
 MAX_RESOURCE_PAGE_ITEMS: Final[int] = 200
 MAX_RESOURCE_PAGE_BYTES: Final[int] = TOOL_OUTPUT_BYTES - 4096
 
+#: Body ``type`` marker of the ``tool://`` documentation page. The reader that
+#: serves tool documentation stamps this type (and the tool's name) into its page
+#: body; consumers keying on "documentation was read" — deferred-tool loading in
+#: the core — depend on this SDK-level contract, never on a producer's internals.
+TOOL_DOCUMENTATION_BODY_TYPE: Final = "tool_documentation"
+
+
+def documented_tool_name(body: object) -> str | None:
+    """The tool a documentation page body documents, or None for any other body."""
+    if not isinstance(body, Mapping) or body.get("type") != TOOL_DOCUMENTATION_BODY_TYPE:
+        return None
+    name = body.get("tool_name")
+    return name if isinstance(name, str) and name else None
+
 
 def _bounded_resource_items[T](items: Iterable[T], *, name: str) -> tuple[T, ...]:
     bounded = tuple(islice(items, MAX_RESOURCE_PAGE_ITEMS + 1))

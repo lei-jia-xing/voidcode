@@ -50,10 +50,6 @@ from .types import (
 _PORTABLE_PART = re.compile(r"[^a-z0-9_]+")
 _MAX_SURFACE_BYTES = 16 * 1024 * 1024
 _SURFACE_STATE_VERSION = 1
-#: Beyond this many discovered remote tools, definitions are advertised deferred:
-#: only an index stub reaches the provider until the model reads ``tool://<name>``
-#: documentation through the standard read tool.
-_DEFERRED_TOOL_THRESHOLD = 16
 
 
 def _part(value: str, fallback: str) -> str:
@@ -226,11 +222,10 @@ def _read_surface_state(services: ToolSourceServices, configuration_digest: str)
 class McpRemoteTool:
     """One exact remote tool binding projected with its discovered input schema."""
 
-    def __init__(self, *, manager: McpManager, descriptor: McpToolDescriptor, name: str, deferred: bool = False) -> None:
+    def __init__(self, *, manager: McpManager, descriptor: McpToolDescriptor, name: str) -> None:
         self._manager = manager
         self._descriptor = descriptor
         self._name = name
-        self._deferred = deferred
 
     @property
     def definition(self) -> ToolDefinition:
@@ -245,7 +240,6 @@ class McpRemoteTool:
             input_schema=self._descriptor.input_schema,
             effects=MCP_EFFECTS,
             replay_policy="never",
-            deferred=self._deferred,
         )
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
@@ -400,14 +394,13 @@ def mcp_tool_source(manager: McpManager):
         for descriptor in descriptors:
             base = _base_tool_name(descriptor.server_name, descriptor.tool_name)
             counts[base] = counts.get(base, 0) + 1
-        deferred = len(descriptors) > _DEFERRED_TOOL_THRESHOLD
         contributions: list[ToolContribution] = []
         for descriptor in descriptors:
             base = _base_tool_name(descriptor.server_name, descriptor.tool_name)
             name = _tool_name(descriptor.server_name, descriptor.tool_name, collision=counts[base] > 1)
             contributions.append(
                 ToolContribution(
-                    McpRemoteTool(manager=manager, descriptor=descriptor, name=name, deferred=deferred),
+                    McpRemoteTool(manager=manager, descriptor=descriptor, name=name),
                     _target_id(descriptor.server_name, descriptor.tool_name),
                 )
             )

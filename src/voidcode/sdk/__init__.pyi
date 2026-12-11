@@ -194,6 +194,8 @@ from .resources import (
     ResourceSearchRequest as ResourceSearchRequest,
     ResourceUnavailable as ResourceUnavailable,
     ResourceUnsupported as ResourceUnsupported,
+    TOOL_DOCUMENTATION_BODY_TYPE as TOOL_DOCUMENTATION_BODY_TYPE,
+    documented_tool_name as documented_tool_name,
 )
 from .result_schema import (
     ToolBodyValidationError as ToolBodyValidationError,

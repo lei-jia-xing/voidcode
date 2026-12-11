@@ -20,6 +20,7 @@ from ...sdk.hooks import RequestWindow, ToolOutputReplacement, ToolRewrite, Wind
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object, own_json_object
 from ...sdk.provider import ProviderAbortSignal, ProviderMessage
+from ...sdk.resources import documented_tool_name
 from ...sdk.tools import (
     AttachmentOutput,
     CompositeOutput,
@@ -406,9 +407,10 @@ class ToolGovernance:
     def _documented_tools(execution: _Execution) -> frozenset[str]:
         """Deferred tools whose ``tool://`` documentation was successfully read.
 
-        Keyed on the documentation reader's declared body contract
-        (``type="tool_documentation"``), not on any tool's name, and derived from
-        committed events so the loaded set survives restart without new state.
+        Keyed on the SDK-owned documentation body contract
+        (:func:`documented_tool_name`), not on any tool's name or a capability's
+        internals, and derived from committed events so the loaded set survives
+        restart without new state.
         """
         documented: set[str] = set()
         for event in execution.events:
@@ -420,11 +422,8 @@ class ToolGovernance:
             result = wire_object(raw_result, "completed tool result")
             if result.get("status") != "ok":
                 continue
-            body = result.get("body")
-            if not isinstance(body, Mapping) or body.get("type") != "tool_documentation":
-                continue
-            name = body.get("tool_name")
-            if isinstance(name, str) and name:
+            name = documented_tool_name(result.get("body"))
+            if name is not None:
                 documented.add(name)
         return frozenset(documented)
 

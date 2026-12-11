@@ -145,8 +145,8 @@ the model reads that documentation — the standard `tool://` resource the files
 plugin serves — the full definition joins the advertised catalog from the next
 dispatch; the loaded set is derived from committed documentation-read results, so
 it survives restart with no extra state. Governance (effects, schema, approval)
-always applies to the real definition, stub or not. MCP marks remote tools
-deferred when discovery surfaces more than 16 of them.
+always applies to the real definition, stub or not. Deferred is an explicit
+author opt-in on the definition; tool volume alone never defers a tool.
 
 The model receives `TextOutput.text` as the authoritative selected page, not
 another copy of its `ToolBody`. The complete structured result is recoverable
