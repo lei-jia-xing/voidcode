@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, admit_live, bundled_sources, discover_plugin_entries, merged_entries
+from tests.fixtures.core_factory import bundled_plugin_config
+from voidcode.bootstrap import admit_live, bundled_sources, discover_plugin_entries, merged_entries
 from voidcode.config import PluginEntry, parse_config
 from voidcode.sdk.commands import CommandCatalog, PluginCatalogEntry
 
@@ -22,7 +23,7 @@ def create_plugin(config=None):
 
 
 def _all_bundled_disabled() -> dict[str, object]:
-    return {plugin_id: {"enabled": False} for plugin_id in BUNDLED_PLUGIN_IDS}
+    return bundled_plugin_config()
 
 
 def _discovered(tmp_path: Path, plugin_id: str = "myplug", *, manifest: dict[str, object] | None = None) -> Path:

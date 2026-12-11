@@ -8,9 +8,9 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.plugins.review.review_plugin import REVIEW_CHILD_LABEL, REVIEW_INSPECTION_TOOLS
@@ -52,7 +52,7 @@ def _core(
     if max_root_children is not None:
         policy["max_root_children"] = max_root_children
     plugins: dict[str, object] = {
-        **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+        **bundled_plugin_config(),
         "files": {"enabled": True},
         "providers": {"enabled": True},
         "review": {"path": str(_REVIEW_PLUGIN_ROOT), "enabled": True},

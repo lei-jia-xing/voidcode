@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft, SessionStatus, StagedBudgetUpdate
@@ -18,7 +19,7 @@ def _workspace(tmp_path: Path) -> Path:
     (workspace / "voidcode.toml").write_text(
         dumps_toml(
             {
-                "plugins": {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                "plugins": bundled_plugin_config(),
             }
         ),
         encoding="utf-8",
@@ -86,7 +87,7 @@ def test_core_help_stays_read_only_direct_receipt(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "voidcode.toml").write_text(
-        dumps_toml({"policy": {"approval_mode": "ask", "read_only": True}, "plugins": {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}}),
+        dumps_toml({"policy": {"approval_mode": "ask", "read_only": True}, "plugins": bundled_plugin_config()}),
         encoding="utf-8",
     )
     with open_core(workspace, state_dir=tmp_path / "state") as core:

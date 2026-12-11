@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from threading import Event
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
@@ -34,7 +34,7 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, script: str = _REVIEW_SC
     (flows / "parallel_review.py").write_text(script, encoding="utf-8")
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+    plugins: dict[str, object] = bundled_plugin_config()
     plugins["providers"] = {"enabled": True}
     plugins["subagents"] = {"enabled": True}
     plugins["exec"] = {"enabled": True}

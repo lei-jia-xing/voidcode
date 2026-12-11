@@ -7,11 +7,11 @@ import sys
 import time
 from pathlib import Path
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.sdk.json_values import json_wire_object
@@ -84,7 +84,7 @@ def _configure_workspace(
         "policy": {"approval_mode": "yolo", "read_only": False},
         "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{llm_port}/v1"}},
         "plugins": {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+            **bundled_plugin_config(),
             "providers": {"enabled": True},
             "ask": {"enabled": ask_enabled},
             "mcp": {

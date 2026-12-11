@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.polling import wait_for
 from tests.fixtures.reload_plugin import PROBE_TOOL, PROCESS_READ_TOOL, PROCESS_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.activation import SandboxPolicy
@@ -92,12 +93,8 @@ _STARTUP_DEADLINE_SECONDS = 60.0
 
 
 def _wait_for_file(path: Path, *, timeout: float = _STARTUP_DEADLINE_SECONDS) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.exists():
-            return path.read_text(encoding="utf-8")
-        time.sleep(0.02)
-    raise AssertionError(f"{path} was never written")
+    wait_for(path.exists, what=f"{path} written", timeout=timeout)
+    return path.read_text(encoding="utf-8")
 
 
 def _wait_for_pid_exit(pid: int, *, marker: str | None = None, timeout: float = _STARTUP_DEADLINE_SECONDS) -> bool:

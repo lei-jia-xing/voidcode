@@ -9,9 +9,10 @@ from threading import Thread
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config
 from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import ToolFailure, ToolSuccess
@@ -53,7 +54,7 @@ def test_file_tools_use_any_optional_workspace_provider(tmp_path: Path, mode: st
     provider = tmp_path / "alternate-provider"
     provider.mkdir()
     (provider / "__init__.py").write_text(_PROVIDER, encoding="utf-8")
-    plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+    plugins: dict[str, object] = bundled_plugin_config()
     plugins["files"] = {"enabled": True}
     plugins["providers"] = {"enabled": True}
     if mode != "absent":

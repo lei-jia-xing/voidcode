@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests.fixtures.core_factory import discard_core, open_core_for_test, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, open_core_for_test, register_core
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, OPTIONAL_BUNDLED_PLUGIN_IDS, bundled_sources, merged_entries, open_core
 from voidcode.cli import main as cli_main
 from voidcode.config import Config, SandboxConfig, dumps_toml, parse_config
@@ -155,7 +155,7 @@ def test_cli_adopt_exposes_adopt_generation_cleanly(tmp_path: Path, capsys: pyte
     workspace.mkdir()
     state_dir = tmp_path / "state-adopt"
     (workspace / "voidcode.toml").write_text(
-        dumps_toml({"schema_version": 1, "plugins": {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}}),
+        dumps_toml({"schema_version": 1, "plugins": bundled_plugin_config()}),
         encoding="utf-8",
     )
     with open_core(workspace, state_dir=state_dir) as core:

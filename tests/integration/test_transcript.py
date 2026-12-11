@@ -1,8 +1,8 @@
 """Public transcript services and panels preserve committed history across restart."""
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.unit.core.test_nested_tools import _call, _turn
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.transcript import TranscriptDispatch, TranscriptRun, TranscriptTool
@@ -44,7 +44,7 @@ def test_public_transcript_survives_restart_without_clipping_messages(tmp_path):
     prompt = "完整用户正文" * 2_000
     answer = "完整答复" * 20_000 + "\n```python\nprint('complete')\n```"
     with loopback_server([_turn(_call("lookup-1", "arbitrary_lookup")), _turn(output=answer)]) as server:
-        plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+        plugins: dict[str, object] = bundled_plugin_config()
         plugins["providers"] = {"enabled": True}
         plugins["probe"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(
@@ -81,7 +81,7 @@ def test_transcript_preserves_run_failure_and_interruption_details(tmp_path):
     source = tmp_path / "probe"
     source.mkdir()
     (source / "__init__.py").write_text(PLUGIN)
-    plugins: dict[str, object] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+    plugins: dict[str, object] = bundled_plugin_config()
     plugins["providers"] = {"enabled": True}
     plugins["probe"] = {"path": str(source)}
 

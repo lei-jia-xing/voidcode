@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
@@ -36,7 +36,7 @@ def _open_minimal_subagents_core(tmp_path: Path, server: OpenAILoopbackServer) -
             }
         },
         "plugins": {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+            **bundled_plugin_config(),
             "providers": {"enabled": True},
             "files": {"enabled": True},
             "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True},

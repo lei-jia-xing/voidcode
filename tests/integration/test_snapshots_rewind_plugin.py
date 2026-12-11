@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.tui_stubs import StubTerminal, plain_rows
 from tests.provider_loopback import openai_response
@@ -584,7 +584,7 @@ def create_plugin(_config=None):
             "policy": {"approval_mode": "yolo", "read_only": False},
             "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{ast_server.server_port}/v1"}},
             "plugins": {
-                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                **bundled_plugin_config(),
                 "providers": {"enabled": True},
                 "snapshots": {"enabled": True},
                 "ast-stub": {"path": str(ast_stub_pkg), "enabled": True},

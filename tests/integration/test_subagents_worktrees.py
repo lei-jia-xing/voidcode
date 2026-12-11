@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 
@@ -56,7 +56,7 @@ def _open_subagents_git_core(tmp_path: Path, server: OpenAILoopbackServer) -> tu
             }
         },
         "plugins": {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+            **bundled_plugin_config(),
             "providers": {"enabled": True},
             "files": {"enabled": True},
             "subagents": {"path": str(_SUBAGENTS_ROOT), "enabled": True},
@@ -335,7 +335,7 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
                 }
             },
             "plugins": {
-                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                **bundled_plugin_config(),
                 "providers": {"enabled": True},
                 "files": {"enabled": True},
                 "snapshots": {"enabled": True},

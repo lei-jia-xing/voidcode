@@ -2,10 +2,10 @@
 
 import time
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.fixtures.narrowing import as_mapping
 from tests.unit.core.test_nested_tools import _turn
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.sdk.hooks import WakeupFiredFact
@@ -58,7 +58,7 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
     state = tmp_path / "state"
     due = int(time.time() * 1000) + 600_000
     with loopback_server([_turn(output="awake")]) as server:
-        plugins: dict[str, dict[str, object]] = {name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS}
+        plugins: dict[str, dict[str, object]] = bundled_plugin_config()
         plugins["providers"] = {"enabled": True}
         plugins["probe"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(

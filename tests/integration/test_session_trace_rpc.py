@@ -10,9 +10,9 @@ from pathlib import Path
 
 import uvicorn
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.provider_loopback import openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.cli import main as cli_main
 from voidcode.config import dumps_toml
 from voidcode.sdk.trace import SessionTraceReport
@@ -75,7 +75,7 @@ def test_session_trace_end_to_end_rpc_local_and_cli(tmp_path: Path, capsys) -> N
             "policy": {"approval_mode": "yolo", "read_only": False},
             "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
             "plugins": {
-                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                **bundled_plugin_config(),
                 "providers": {"enabled": True},
                 "files": {"enabled": True},
                 "subagents": {"enabled": True},

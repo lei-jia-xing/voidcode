@@ -12,9 +12,10 @@ from threading import Thread
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config
 from tests.fixtures.mcp_processes import CoreMcpProcessServices
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import build_mcp_manager
@@ -390,7 +391,7 @@ def test_mcp_order_lookup_completes_customer_task_through_core(tmp_path: Path) -
             "policy": {"approval_mode": "yolo"},
             "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
             "plugins": {
-                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                **bundled_plugin_config(),
                 "providers": {"enabled": True},
                 "mcp": {"config": {"servers": {"demo": {"command": [sys.executable, str(source)]}}}},
             },
@@ -479,7 +480,7 @@ def test_admitted_mcp_resource_operations_reach_the_model(tmp_path: Path) -> Non
             "policy": {"approval_mode": "yolo"},
             "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
             "plugins": {
-                **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+                **bundled_plugin_config(),
                 "providers": {"enabled": True},
                 "mcp": {"config": {"servers": {"demo": {"command": [sys.executable, str(source)]}}}},
             },

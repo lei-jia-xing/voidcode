@@ -10,10 +10,9 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.cli import run_cli
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.provider_loopback import openai_response
 from voidcode import cli
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
 from voidcode.core.engine import CoreResult
 from voidcode.core.storage._values import SessionStatus
@@ -27,7 +26,7 @@ def _write_loopback_config(workspace: Path, port: int) -> None:
         "policy": {"approval_mode": "yolo", "read_only": False},
         "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{port}/v1"}},
         "plugins": {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+            **bundled_plugin_config(),
             "providers": {"enabled": True},
         },
     }

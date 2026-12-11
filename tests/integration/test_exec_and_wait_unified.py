@@ -9,10 +9,10 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.fixtures.core_factory import discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import openai_response
-from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.processes._procfs import _pid_alive
@@ -48,7 +48,7 @@ def _open_exec_subagents_core(tmp_path: Path, port: int) -> Core:
             }
         },
         "plugins": {
-            **{name: {"enabled": False} for name in BUNDLED_PLUGIN_IDS},
+            **bundled_plugin_config(),
             "providers": {"enabled": True},
             "files": {"enabled": True},
             "exec": {"enabled": True},

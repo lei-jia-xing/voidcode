@@ -6,12 +6,12 @@ import base64
 import hashlib
 import json
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
+from tests.fixtures.polling import wait_for
 from tests.fixtures.reload_plugin import BLOCK_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.engine import Core
@@ -41,11 +41,7 @@ def _setup_core(tmp_path: Path, server: OpenAILoopbackServer) -> tuple[Core, Pat
 
 
 def _wait_for_marker(workspace: Path) -> None:
-    marker = workspace / "block.started"
-    deadline = time.monotonic() + 10
-    while not marker.is_file() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert marker.is_file()
+    wait_for((workspace / "block.started").is_file, what="block.started marker", timeout=10)
 
 
 def _read_all(core: Core, sha: str) -> bytes:
