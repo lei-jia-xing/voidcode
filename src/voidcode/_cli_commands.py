@@ -657,41 +657,27 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             return 0
         if args.include_conflicts and not args.restore_files:
             raise ValueError("--include-conflicts requires --restore-files")
-        catalog_snapshot = core.command_catalog()
-        if args.restore_files and not any(cmd.name == "snapshots.restore" for cmd in catalog_snapshot.commands):
-            raise ValueError("snapshots.restore command unavailable: enable the snapshots plugin to restore workspace files")
-        receipt = core.rewind_session(
-            args.session_id,
+        from ._rewind_restore import core_rewind_client, rewind_with_file_restore
+
+        outcome = rewind_with_file_restore(
+            core_rewind_client(core),
+            session_id=args.session_id,
             before_sequence=args.before_sequence,
             through_sequence=args.through_sequence,
             new_session_id=args.new_session_id,
             cancel_active=not args.no_cancel_active,
+            restore_files=args.restore_files,
+            include_conflicts=args.include_conflicts,
+            # --restore-files is the consent; still surface what is about to happen.
+            on_confirmation_preview=lambda confirmation: print(
+                json.dumps(confirmation.as_payload(), ensure_ascii=False, allow_nan=False), file=sys.stderr
+            ),
         )
-        payload = receipt.as_payload()
-        if args.restore_files:
-            child_cuts = (
-                {child.source_child_id: child.through_sequence for child in receipt.effects.forked_children} if receipt.effects is not None else {}
-            )
-            restore_res = core.invoke_command(
-                receipt.session.session_id,
-                "snapshots.restore",
-                {
-                    "source_session_id": receipt.source_session_id,
-                    "through_sequence": receipt.through_sequence,
-                    "include_conflicts": args.include_conflicts,
-                    **({"child_cuts": child_cuts} if child_cuts else {}),
-                },
-                expected_revision=catalog_snapshot.revision_id,
-            )
-            if restore_res.status == "pending_confirmation" and restore_res.confirmation is not None:
-                # --restore-files is the consent; still surface what is about to happen.
-                print(json.dumps(restore_res.confirmation.as_payload(), ensure_ascii=False, allow_nan=False), file=sys.stderr)
-                restore_res = core.confirm_action(
-                    receipt.session.session_id,
-                    restore_res.confirmation.request_id,
-                    "allow",
-                    expected_revision=catalog_snapshot.revision_id,
-                )
+        payload = outcome.receipt.as_payload()
+        if outcome.restore_error is not None:
+            payload["file_restore"] = {"status": "error", "error": outcome.restore_error}
+        elif outcome.restore_result is not None:
+            restore_res = outcome.restore_result
             payload["file_restore"] = (
                 json_wire_object(restore_res.data) if restore_res.data is not None else {"status": restore_res.status, "error": restore_res.error}
             )

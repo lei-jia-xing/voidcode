@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
+from voidcode._rewind_restore import rewind_with_file_restore as _run_rewind_with_file_restore
 from voidcode.auth_store import AuthStore, auth_path
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
@@ -306,42 +307,27 @@ def rewind_with_file_restore(
 ) -> SessionRewoundEvent | SessionRewindFailedEvent:
     """Fork the session and optionally apply tracked workspace file restore."""
     try:
-        receipt = client.rewind(session_id, before_sequence=before_sequence)
+        outcome = _run_rewind_with_file_restore(
+            client,
+            session_id=session_id,
+            before_sequence=before_sequence,
+            restore_files=restore_mode in ("safe", "force"),
+            include_conflicts=restore_mode == "force",
+        )
     except Exception as exc:
         return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     file_restore: Mapping[str, object] | None = None
     file_restore_error: str | None = None
-    if restore_mode in ("safe", "force"):
-        child_cuts = (
-            {child.source_child_id: child.through_sequence for child in receipt.effects.forked_children} if receipt.effects is not None else {}
-        )
-        try:
-            res = client.invoke_command(
-                receipt.session.session_id,
-                "snapshots.restore",
-                {
-                    "through_sequence": receipt.through_sequence,
-                    "source_session_id": receipt.source_session_id,
-                    "include_conflicts": restore_mode == "force",
-                    **({"child_cuts": child_cuts} if child_cuts else {}),
-                },
-                expected_revision=receipt.session.active_revision_id,
-            )
-            if res.status == "pending_confirmation" and res.confirmation is not None:
-                res = client.confirm(
-                    receipt.session.session_id,
-                    res.confirmation.request_id,
-                    "allow",
-                    expected_revision=receipt.session.active_revision_id,
-                )
-            if res.status == "ok" and isinstance(res.data, Mapping):
-                file_restore = res.data
-            else:
-                file_restore_error = res.error or f"snapshots.restore settled with status {res.status}"
-        except Exception as exc:
-            file_restore_error = str(exc)
+    if outcome.restore_error is not None:
+        file_restore_error = outcome.restore_error
+    elif outcome.restore_result is not None:
+        res = outcome.restore_result
+        if res.status == "ok" and isinstance(res.data, Mapping):
+            file_restore = res.data
+        else:
+            file_restore_error = res.error or f"snapshots.restore settled with status {res.status}"
     return SessionRewoundEvent(
-        receipt=receipt,
+        receipt=outcome.receipt,
         file_restore=file_restore,
         file_restore_error=file_restore_error,
         session_id=session_id,
