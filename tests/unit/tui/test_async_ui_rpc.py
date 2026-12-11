@@ -11,7 +11,11 @@ from typing import Any
 
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
-from voidcode.sdk.client import CommandCatalog, CommandResult, SessionRow
+from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandResult,
+)
 from voidcode.sdk.maintenance import ArtifactGarbage, PruneBlocker, PruneBlockerKind, PrunePlan, StateGcPlan
 from voidcode.tui import catalog
 from voidcode.tui.local_client import CoreLocalClient
@@ -206,7 +210,7 @@ def test_model_switch_rewrites_and_reloads_off_the_ui_thread(tmp_path: Path) -> 
 
 
 def test_model_switch_rolls_back_config_and_clears_status_on_reload_failure(tmp_path: Path) -> None:
-    from voidcode.sdk.client import CoreClientError
+    from voidcode.sdk._client_common import CoreClientError
 
     config_path = tmp_path / "voidcode.toml"
     original = 'schema_version = 1\n\n[model]\nmodel = "old/model"\n'
@@ -256,7 +260,7 @@ def test_model_switch_removes_newly_created_config_on_reload_failure(tmp_path: P
 
 
 def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) -> None:
-    from voidcode.sdk.client import CoreClientError
+    from voidcode.sdk._client_common import CoreClientError
 
     class _FencedClient(_FakeLocalClient):
         def invoke_command(

@@ -7,7 +7,10 @@ from typing import Any
 from tests.fixtures.tui_stubs import StubClient as _StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain_rows
-from voidcode.sdk.client import HealthModel, HealthStatus
+from voidcode.sdk._client_common import (
+    HealthModel,
+    HealthStatus,
+)
 from voidcode.tui.formatting import footer_row
 from voidcode.tui.terminal_app import CoreTuiApp
 

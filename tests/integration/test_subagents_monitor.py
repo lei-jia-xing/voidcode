@@ -21,8 +21,8 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import child_completion_notice_id
 from voidcode.core.history_renderer import iter_event_blocks
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.client import ResumeSpec
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.services import CancelSubtreeReceipt, ChildOutcome
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch

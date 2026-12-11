@@ -15,7 +15,10 @@ from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from voidcode.config import parse_config
 from voidcode.plugins.files import create_plugin as create_files_plugin
 from voidcode.sdk import ui
-from voidcode.sdk.client import HealthModel, HealthStatus
+from voidcode.sdk._client_common import (
+    HealthModel,
+    HealthStatus,
+)
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
@@ -277,7 +280,7 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     from tests.fixtures.tui_stubs import StubTerminal
     from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
     from voidcode.core.events import EventType
-    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput
     from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
     from voidcode.tui.stream_handlers import handle_stream_event

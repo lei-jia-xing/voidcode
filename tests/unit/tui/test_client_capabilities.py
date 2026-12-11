@@ -13,13 +13,17 @@ import pytest
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
-from voidcode.sdk.client import (
-    ClientCapabilities,
-    ClientCapability,
-    CommandCatalog,
-    CommandResult,
+from voidcode.sdk._client_common import (
     HealthModel,
     HealthStatus,
+)
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    ClientCapability,
+)
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandResult,
 )
 from voidcode.tui import catalog, rendering
 from voidcode.tui.client import CoreRpcClient

@@ -20,7 +20,11 @@ from voidcode.bootstrap import open_core
 from voidcode.cli import main as cli_main
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import SessionStatus
-from voidcode.sdk.client import ResumeSpec, RewindPoint, RewindReceipt
+from voidcode.sdk._client_rewind_models import (
+    RewindPoint,
+    RewindReceipt,
+)
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.transport.http import create_core_app
 from voidcode.tui.client import CoreRpcClient

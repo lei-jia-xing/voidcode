@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     pass
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
 from ...sdk.provider import ProviderAbortSignal
 from ...sdk.services import (
+    BudgetExhaustion,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildSendReceipt,

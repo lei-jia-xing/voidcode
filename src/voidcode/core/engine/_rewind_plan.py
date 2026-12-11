@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from ...sdk.client import (
+from ...sdk._client_rewind_models import (
     ForkedChildReceipt,
     IrreversibleEffectSummary,
     RewindEffectSummary,

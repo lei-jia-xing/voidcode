@@ -18,7 +18,12 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.unit.test_session_client_conformance import _EXAMPLE, _client, _configure
 from voidcode.config import dumps_toml
 from voidcode.core.artifacts import MAX_PAGE_BYTES, ArtifactStore
-from voidcode.sdk.client import ArtifactPageWire, CoreClientError, RunSpec, SessionClient
+from voidcode.sdk._client_common import (
+    ArtifactPageWire,
+    CoreClientError,
+)
+from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput, ToolCall, ToolSuccess

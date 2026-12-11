@@ -25,7 +25,7 @@ from voidcode.core.storage.store import (
     UnknownWorkspace,
 )
 from voidcode.core.transcript import transcript_entry
-from voidcode.sdk.client import HeadHydration
+from voidcode.sdk._client_frames import HeadHydration
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.suspend import ParkRevisionError

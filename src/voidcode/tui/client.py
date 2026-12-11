@@ -18,44 +18,58 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin, Subprotocol
 
-from voidcode.sdk.arguments import validation_error_message
-from voidcode.sdk.client import (
-    ApprovalPolicyListReceipt,
-    ApprovalPolicyRevokeReceipt,
-    ApprovalPolicyRule,
+from voidcode.sdk._client_common import (
     ArtifactPageWire,
-    CancelReceipt,
-    ClientCapabilities,
-    CommandCatalog,
-    CommandResult,
-    ContinuationResult,
     CoreClientError,
+    HealthStatus,
+    SessionRow,
+)
+from voidcode.sdk._client_frames import (
     ErrorFrame,
     EventFrame,
-    FollowupListReceipt,
-    FollowupWithdrawReceipt,
     HeadFrame,
-    HealthStatus,
-    ResumeRequest,
-    ResumeSpec,
+    SessionFrame,
+    parse_session_frame,
+)
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    SessionClient,
+)
+from voidcode.sdk._client_rewind_models import (
     RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
+)
+from voidcode.sdk._client_run_models import (
+    ApprovalPolicyListReceipt,
+    ApprovalPolicyRevokeReceipt,
+    ApprovalPolicyRule,
+    CancelReceipt,
+    FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    ResumeRequest,
+    ResumeSpec,
     RunResult,
     RunSpec,
-    SessionClient,
-    SessionFrame,
-    SessionRow,
-    SessionTraceReport,
-    SessionUsageReport,
-    StreamCancellation,
-    ViewsSnapshot,
-    parse_session_frame,
 )
-from voidcode.sdk.commands import CommandInputSnapshot
+from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk.arguments import validation_error_message
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandInputSnapshot,
+    CommandResult,
+)
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
-from voidcode.sdk.services import ArtifactPage, QueryContractError, QueryUnavailable
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ContinuationResult,
+    QueryContractError,
+    QueryUnavailable,
+    SessionUsageReport,
+)
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.transcript import ContextHistory, TranscriptPage, decode_context_history, decode_transcript_page
+from voidcode.sdk.views import ViewsSnapshot
 from voidcode.transport.models import RPC_MAX_MESSAGE_BYTES, RPC_QUEUE_MESSAGES, RPC_SUBPROTOCOL, RpcFailure, RpcNotification, RpcSuccess
 
 _END = object()

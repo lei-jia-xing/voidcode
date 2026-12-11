@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from ...sdk.client import RewindPoint
+from ...sdk._client_rewind_models import RewindPoint
 from ...sdk.codec import decode_provider_result, encode_tool_call
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment

@@ -97,7 +97,7 @@ graph TD
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
 - **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the default and optional bundled plugin id lists (`BUNDLED_PLUGIN_IDS`, `OPTIONAL_BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
 - **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, and `server.py` binds loopback, handing endpoint+bearer token to clients through a 0600 `server.json` in the state dir (removed on shutdown; a bare `--server` client without `--token` reads it from there).
-- **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. Local and RPC implementations satisfy `sdk.client.SessionClient`; the embedded arm calls the core directly, while the remote arm uses WebSocket JSON-RPC. The UI thread owns a worker loop with task cancellation and generation isolation.
+- **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. Local and RPC implementations satisfy `sdk._client_protocol.SessionClient`; the embedded arm calls the core directly, while the remote arm uses WebSocket JSON-RPC. The UI thread owns a worker loop with task cancellation and generation isolation.
 
 ### SDK (`src/voidcode/sdk/`)
 

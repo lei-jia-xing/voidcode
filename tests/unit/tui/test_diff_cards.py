@@ -223,7 +223,7 @@ def _harness_app() -> CoreTuiApp:
 
 
 def test_edit_card_flows_through_transcript_harness() -> None:
-    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.transcript import TranscriptEntry
 
     app = _harness_app()

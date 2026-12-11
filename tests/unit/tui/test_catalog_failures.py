@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
-from voidcode.sdk.client import CommandCatalog, HealthStatus, SessionRow
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk._client_common import (
+    HealthStatus,
+    SessionRow,
+)
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData, FormField, FormViewData
 from voidcode.tui import catalog
 from voidcode.tui.keys import Key

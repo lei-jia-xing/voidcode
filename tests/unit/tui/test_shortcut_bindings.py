@@ -7,8 +7,11 @@ from collections.abc import Mapping
 from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
-from voidcode.sdk.client import CommandCatalog, CommandInputSnapshot
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandDescriptor,
+    CommandInputSnapshot,
+)
 from voidcode.tui import catalog
 from voidcode.tui.formatting import shortcut_bindings as _shortcut_bindings
 from voidcode.tui.keys import Key

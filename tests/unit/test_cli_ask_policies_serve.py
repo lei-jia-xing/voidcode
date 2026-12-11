@@ -14,7 +14,7 @@ from tests.provider_loopback import openai_response
 from tests.rpc_client import request as rpc_request
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import ToolSuccess
 
@@ -23,7 +23,7 @@ PLUGIN_ID = "cli-ask-fixture"
 _PLUGIN_CODE = """
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskRequestDraft
+from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
 from voidcode.sdk.views import FormField

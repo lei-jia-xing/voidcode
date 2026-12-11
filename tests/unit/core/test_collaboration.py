@@ -40,7 +40,7 @@ from voidcode.core.delegation import DelegationManager
 from voidcode.core.engine import Core
 from voidcode.core.events import CHILD_OUTCOME_RECEIPT_OWNER, EventType, child_completion_notice_id
 from voidcode.core.storage.store import EventDraft, SessionStatus, StoreConflict, StoredEvent
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.services import ChildOutcome, ChildSendReceipt, ChildSpawnIncomplete
 

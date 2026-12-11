@@ -15,7 +15,15 @@ from tests.fixtures.core_factory import loopback_server
 from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL
 from tests.unit.core.test_nested_tools import _call, _configure, _turn
-from voidcode.sdk.client import EventFrame, HeadFrame, RunResult, RunSpec, StreamEvent
+from voidcode.sdk._client_common import StreamEvent
+from voidcode.sdk._client_frames import (
+    EventFrame,
+    HeadFrame,
+)
+from voidcode.sdk._client_run_models import (
+    RunResult,
+    RunSpec,
+)
 from voidcode.transport.http import create_core_app
 from voidcode.tui.client import CoreRpcClient
 

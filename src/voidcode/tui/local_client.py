@@ -19,43 +19,56 @@ from voidcode import __version__
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.storage.store import SessionStatus
 from voidcode.core.transcript import transcript_entry
-from voidcode.sdk.client import (
-    ApprovalPolicyRule,
-    ArtifactPage,
-    CancelReceipt,
-    ClientCapabilities,
-    ClientCapability,
-    CommandCatalog,
-    CommandResult,
-    ContinuationResult,
+from voidcode.sdk._client_common import (
     CoreClientError,
-    ErrorFrame,
-    EventFrame,
-    FollowupListReceipt,
-    FollowupWithdrawReceipt,
-    HeadFrame,
     HealthModel,
     HealthStatus,
-    ResumeSpec,
+    SessionRow,
+    StreamEvent,
+    validated_session_id,
+)
+from voidcode.sdk._client_frames import (
+    ErrorFrame,
+    EventFrame,
+    HeadFrame,
+    SessionFrame,
+)
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    ClientCapability,
+    SessionClient,
+)
+from voidcode.sdk._client_rewind_models import (
     RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
+)
+from voidcode.sdk._client_run_models import (
+    ApprovalPolicyRule,
+    CancelReceipt,
+    FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    ResumeSpec,
     RunResult,
     RunSpec,
-    SessionClient,
-    SessionFrame,
-    SessionRow,
-    SessionTraceReport,
-    SessionUsageReport,
-    StreamCancellation,
-    StreamEvent,
-    ViewsSnapshot,
-    validated_session_id,
 )
-from voidcode.sdk.commands import CommandInputSnapshot
+from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandInputSnapshot,
+    CommandResult,
+)
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
-from voidcode.sdk.services import QueryContractError, QueryUnavailable
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ContinuationResult,
+    QueryContractError,
+    QueryUnavailable,
+    SessionUsageReport,
+)
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.transcript import ContextHistory, TranscriptPage
+from voidcode.sdk.views import ViewsSnapshot
 from voidcode.transport.projection import (
     FOLLOW_TAIL_LIMIT,
     LAUNCH_PROTOCOL_VERSION,

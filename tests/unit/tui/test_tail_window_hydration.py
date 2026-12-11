@@ -18,13 +18,13 @@ from tests.fixtures.tui_stubs import StubTerminal, plain_rows
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
-from voidcode.sdk.client import (
-    CoreClientError,
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_frames import (
     EventFrame,
     HeadFrame,
     HeadHydration,
-    RunSpec,
 )
+from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.services.budgets import SessionUsageReport
 from voidcode.sdk.trace import compute_output_tps
 from voidcode.transport.http import create_core_app

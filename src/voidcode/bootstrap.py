@@ -55,7 +55,8 @@ from .sdk.json_values import json_wire_object
 from .sdk.plugin import StateScope
 
 if TYPE_CHECKING:
-    from .sdk.client import SessionClient
+    from .sdk._client_protocol import SessionClient
+
 
 BUNDLED_PLUGIN_IDS = (
     "ast_grep",

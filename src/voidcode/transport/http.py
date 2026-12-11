@@ -21,7 +21,8 @@ from voidcode import __version__
 from voidcode.bootstrap import open_core
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import DATABASE_FILENAME, inspect_existing_workspace
-from voidcode.sdk.client import HealthStatus, SessionFrame
+from voidcode.sdk._client_common import HealthStatus
+from voidcode.sdk._client_frames import SessionFrame
 from voidcode.sdk.views import (
     ChoicesViewData,
     ConfirmationViewData,

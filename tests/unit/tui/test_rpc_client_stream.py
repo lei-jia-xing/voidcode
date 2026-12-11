@@ -10,7 +10,11 @@ from typing import Any
 import pytest
 from websockets.exceptions import ConnectionClosed
 
-from voidcode.sdk.client import EventFrame, SessionFrame, StreamEvent
+from voidcode.sdk._client_common import StreamEvent
+from voidcode.sdk._client_frames import (
+    EventFrame,
+    SessionFrame,
+)
 from voidcode.tui.client import _END, CoreRpcClient
 
 

@@ -6,7 +6,10 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from voidcode.sdk.ask import AskMultiSelect, AskRequest
+from voidcode.sdk._ask_models import (
+    AskMultiSelect,
+    AskRequest,
+)
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.views import ChoiceOption, FormField, FormViewData
 from voidcode.tui.artifact_viewer import ArtifactOpenRequested, ArtifactPageRequested, ArtifactSource, InteractiveArtifactViewer

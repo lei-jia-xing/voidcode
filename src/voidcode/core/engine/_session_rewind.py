@@ -5,12 +5,14 @@ from __future__ import annotations
 import time
 from uuid import uuid4
 
-from ...sdk.client import (
+from ...sdk._client_common import (
+    SessionRow,
+    validated_session_id,
+)
+from ...sdk._client_rewind_models import (
     RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
-    SessionRow,
-    validated_session_id,
 )
 from ..events import CHILD_MESSAGE_OWNER
 from ..execution import bound_session_events

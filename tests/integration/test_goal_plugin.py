@@ -21,8 +21,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import StagedStateUpdate
 from voidcode.plugins.goal.goal_plugin import SCHEMA_VERSION
-from voidcode.sdk.client import CommandInputSnapshot
-from voidcode.sdk.commands import CommandPresentation, CommandResult
+from voidcode.sdk.commands import CommandInputSnapshot, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadRequest, ResourceUnavailable

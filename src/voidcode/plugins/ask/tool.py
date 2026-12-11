@@ -7,8 +7,14 @@ from typing import Annotated, ClassVar, Literal
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from voidcode.sdk._ask_models import (
+    AskContextBlock,
+    AskContextKind,
+    AskMultiSelect,
+    AskQuestion,
+    AskRequestDraft,
+)
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.ask import AskContextBlock, AskContextKind, AskMultiSelect, AskQuestion, AskRequestDraft
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices
 from voidcode.sdk.tools import PydanticTool, ToolDefinition, ToolEffect, ToolResult

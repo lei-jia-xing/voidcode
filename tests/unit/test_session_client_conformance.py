@@ -28,7 +28,11 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore, StoredEvent
 from voidcode.sdk import SessionClient
-from voidcode.sdk.client import CoreClientError, ResumeSpec, RunSpec
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_run_models import (
+    ResumeSpec,
+    RunSpec,
+)
 from voidcode.transport.http import create_core_app
 from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.local_client import CoreLocalClient
@@ -376,7 +380,7 @@ def test_root_budget_grant_and_resume_cross_local_and_rpc_clients(
 @pytest.mark.parametrize("arm", ["local", "remote"])
 def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: str, tmp_path: Path) -> None:
     from voidcode.core.events import EventType
-    from voidcode.sdk.client import RunResult
+    from voidcode.sdk._client_run_models import RunResult
     from voidcode.sdk.codec import decode_tool_result
     from voidcode.sdk.tools import TextOutput, ToolSuccess
 
@@ -471,7 +475,10 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
 
 
 def test_stream_frames_carry_typed_transcript(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
-    from voidcode.sdk.client import EventFrame, HeadFrame
+    from voidcode.sdk._client_frames import (
+        EventFrame,
+        HeadFrame,
+    )
     from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 
     _, client, _, _ = arm_client
@@ -536,7 +543,7 @@ def test_invalid_inputs_refused_identically(arm_client: tuple[str, SessionClient
 def test_sse_preserves_business_tool_body() -> None:
     """Consumer regression: an opaque tool body survives the RPC wire unwrapped."""
     from voidcode.core.storage.store import StoredEvent
-    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.codec import encode_tool_call, encode_tool_result
     from voidcode.sdk.tools import OpaqueToolBody, TextOutput, ToolCall, ToolSuccess
     from voidcode.sdk.transcript import TranscriptTool
@@ -567,7 +574,7 @@ def test_sse_preserves_business_tool_body() -> None:
 def test_cancelled_tool_records_decode_through_sse_and_keep_execution_flags(event_type: str, stopped_args: dict[str, bool]) -> None:
     """Cancelled tools keep their confirmed/unconfirmed stop across the RPC wire."""
     from voidcode.core.storage.store import StoredEvent
-    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.codec import encode_tool_call, encode_tool_result
     from voidcode.sdk.tools import ConfirmedStop, TextOutput, ToolCall, ToolFailure, UnconfirmedStop
     from voidcode.sdk.transcript import TranscriptTool

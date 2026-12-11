@@ -58,7 +58,6 @@ from voidcode.core.storage.store import (
     StoredEvent,
     WindowProjectionRecord,
 )
-from voidcode.sdk.client import BudgetExhaustion
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
 from voidcode.sdk.observed_effects import Change
 from voidcode.sdk.provider import (
@@ -68,7 +67,7 @@ from voidcode.sdk.provider import (
     ProviderTurnRequest,
     ProviderTurnResult,
 )
-from voidcode.sdk.services import ArtifactPage, ArtifactReference, PluginBudget, SessionUsageReport
+from voidcode.sdk.services import ArtifactPage, ArtifactReference, BudgetExhaustion, PluginBudget, SessionUsageReport
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 

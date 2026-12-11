@@ -14,7 +14,13 @@ import pytest
 
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk.client import CoreClientError, EventFrame, HeadFrame, RunSpec, SessionFrame
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_frames import (
+    EventFrame,
+    HeadFrame,
+    SessionFrame,
+)
+from voidcode.sdk._client_run_models import RunSpec
 from voidcode.tui.local_client import CoreLocalClient
 
 

@@ -17,7 +17,10 @@ from voidcode.core.engine.interactive_ask import (
 )
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import StoredEvent
-from voidcode.sdk.ask import AskMultiSelect, AskRequest
+from voidcode.sdk._ask_models import (
+    AskMultiSelect,
+    AskRequest,
+)
 from voidcode.sdk.views import ChoiceOption, FormField
 
 
@@ -261,7 +264,7 @@ def test_adopt_ask_terminal_branches() -> None:
     from voidcode.core.engine.interactive_ask import InteractiveAskHost, InteractiveAskManager
     from voidcode.core.execution import _Cursor, _Execution
     from voidcode.core.storage.store import AskAnswerConflict, SessionRecord, SessionStatus
-    from voidcode.sdk.ask import AskError
+    from voidcode.sdk._ask_validation import AskError
     from voidcode.sdk.codec import encode_provider_result, encode_tool_call
     from voidcode.sdk.provider import ProviderTurnResult
     from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess

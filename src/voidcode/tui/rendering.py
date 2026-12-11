@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from voidcode.config import BannerConfig
-from voidcode.sdk.client import QueuedFollowup
+from voidcode.sdk._client_run_models import QueuedFollowup
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.transcript import (

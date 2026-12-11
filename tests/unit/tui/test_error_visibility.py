@@ -9,7 +9,11 @@ from typing import Any
 from tests.fixtures.tui_stubs import StubClient as _StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
-from voidcode.sdk.client import CoreClientError, EventFrame, StreamEvent
+from voidcode.sdk._client_common import (
+    CoreClientError,
+    StreamEvent,
+)
+from voidcode.sdk._client_frames import EventFrame
 from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.tui import operations
 from voidcode.tui.clipboard_image import ClipboardImageUnavailable

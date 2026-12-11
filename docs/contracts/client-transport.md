@@ -232,17 +232,17 @@ The footer reads the admitted generation DTO only — `GET /api/health` — refr
 
 ## Typed Programmatic Clients
 
-Both arms satisfy `sdk.client.SessionClient` (runtime-checkable Protocol) and
+Both arms satisfy `sdk._client_protocol.SessionClient` (runtime-checkable Protocol) and
 return the same SDK types; only the transport differs. Each arm additionally
 declares `client.capabilities.supports(ClientCapability.EMBEDDED |
 MODEL_SWITCH | THINKING_SWITCH)`; callers dispatch on that declaration rather
-than the concrete class. Failures raise `sdk.client.CoreClientError` (`str` =
+than the concrete class. Failures raise `sdk._client_common.CoreClientError` (`str` =
 server message, `.code` machine code, `.status_code` HTTP-equivalent
 application status).
 
 ```python
 from voidcode.bootstrap import open_session_client
-from voidcode.sdk.client import ClientCapability, ResumeSpec, RunSpec
+from voidcode.sdk import ClientCapability, ResumeSpec, RunSpec
 
 with open_session_client(workspace=ws) as client:  # or server_url=..., token=...
     session = client.create_session()

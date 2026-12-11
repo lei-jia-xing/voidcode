@@ -10,11 +10,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Literal, Protocol
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
 from ...sdk.observed_effects import Change
 from ...sdk.provider import ImageAttachment, ProviderMessage
-from ...sdk.services import ContinuationResult, PluginBudget
+from ...sdk.services import BudgetExhaustion, ContinuationResult, PluginBudget
 from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..cancellation import Cancellation
 from ..child_contracts import ChildRunStatus

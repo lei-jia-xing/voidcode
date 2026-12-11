@@ -8,24 +8,33 @@ from types import MappingProxyType
 from typing import Literal
 
 from voidcode.capabilities.files.path_queries import PathCompletionResult
-from voidcode.sdk.client import (
-    ApprovalPolicyRule,
-    CommandCatalog,
-    CommandResult,
-    EventFrame,
-    FollowupWithdrawReceipt,
-    HeadFrame,
+from voidcode.sdk._client_common import (
     HealthStatus,
-    QueuedFollowup,
+    SessionRow,
+)
+from voidcode.sdk._client_frames import (
+    EventFrame,
+    HeadFrame,
+)
+from voidcode.sdk._client_rewind_models import (
     RewindPlanReceipt,
     RewindPoint,
     RewindReceipt,
-    SessionRow,
-    SessionTraceReport,
 )
-from voidcode.sdk.commands import CommandPresentation, ConfirmationRequest
+from voidcode.sdk._client_run_models import (
+    ApprovalPolicyRule,
+    FollowupWithdrawReceipt,
+    QueuedFollowup,
+)
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandPresentation,
+    CommandResult,
+    ConfirmationRequest,
+)
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import ArtifactPage
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .artifact_viewer import InteractiveArtifactViewer

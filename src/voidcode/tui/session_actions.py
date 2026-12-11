@@ -13,16 +13,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk import ui
-from voidcode.sdk.client import (
-    ApprovalPolicyRule,
-    ClientCapability,
-    CommandCatalog,
-    RewindPoint,
-    SessionRow,
-    SessionTraceReport,
-)
+from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk._client_protocol import ClientCapability
+from voidcode.sdk._client_rewind_models import RewindPoint
+from voidcode.sdk._client_run_models import ApprovalPolicyRule
 from voidcode.sdk.command_help import command_label
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.views import (
     ChoiceOption,
     ChoicesViewData,

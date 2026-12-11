@@ -11,7 +11,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 
 
 def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, object]:

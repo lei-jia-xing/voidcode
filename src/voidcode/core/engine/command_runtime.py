@@ -19,8 +19,8 @@ from uuid import uuid4
 import jsonschema
 from pydantic import ValidationError
 
+from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import NoArguments
-from ...sdk.client import ResumeSpec
 from ...sdk.commands import CommandDescriptor, CommandResult, ConfirmationRequest
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object

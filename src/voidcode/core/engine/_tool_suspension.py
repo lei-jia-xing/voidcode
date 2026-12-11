@@ -7,7 +7,10 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from ...sdk.ask import AskRequest, AskRequestDraft
+from ...sdk._ask_models import (
+    AskRequest,
+    AskRequestDraft,
+)
 from ...sdk.codec import encode_tool_call
 from ...sdk.foreground import CompositionDraft, CompositionNestedRefused
 from ...sdk.suspend import SuspendPark

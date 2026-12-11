@@ -10,11 +10,9 @@ import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal
 
-from voidcode.sdk.client import (
-    CommandResult,
-    CoreClientError,
-    ResumeSpec,
-)
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_run_models import ResumeSpec
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.views import (
     PluginViewDescriptor,
 )

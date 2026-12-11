@@ -16,18 +16,22 @@ from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.engine import Core
 from voidcode.core.log_context import bind_log_context
 from voidcode.core.storage.store import SessionRecord
-from voidcode.sdk.client import (
+from voidcode.sdk._client_common import (
+    ArtifactPageWire,
+    SessionRow,
+)
+from voidcode.sdk._client_frames import HeadHydration
+from voidcode.sdk._client_rewind_models import (
+    RewindPlanReceipt,
+    RewindReceipt,
+)
+from voidcode.sdk._client_run_models import (
     ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt,
-    ArtifactPageWire,
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
-    HeadHydration,
-    RewindPlanReceipt,
-    RewindReceipt,
     RunResult,
-    SessionRow,
 )
 from voidcode.sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from voidcode.sdk.json_values import json_wire_object

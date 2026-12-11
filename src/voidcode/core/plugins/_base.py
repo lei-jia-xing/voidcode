@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final
 from jsonschema.protocols import Validator
 
 if TYPE_CHECKING:
-    from voidcode.sdk.client import IrreversibleEffectSummary
+    from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
     from voidcode.sdk.commands import Command, CommandDescriptor
     from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import (

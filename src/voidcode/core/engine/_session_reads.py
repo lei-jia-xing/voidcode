@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ...sdk.client import (
-    validated_session_id,
-)
+from ...sdk._client_common import validated_session_id
 from ...sdk.json_values import json_wire_object
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.services import SessionUsageReport

@@ -16,7 +16,7 @@ from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
-from voidcode.sdk.client import SessionClient
+from voidcode.sdk._client_protocol import SessionClient
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import PluginViewDescriptor

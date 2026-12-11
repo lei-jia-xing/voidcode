@@ -19,7 +19,10 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import SequenceConflict, StateVersionConflict
 from voidcode.plugins.plan.plan_plugin import PLAN_MODE_INSTRUCTION
-from voidcode.sdk.client import ClientCapabilities, ClientCapability
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    ClientCapability,
+)
 from voidcode.tui.chrome import resolve_chrome
 from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
 from voidcode.tui.styles import Styles

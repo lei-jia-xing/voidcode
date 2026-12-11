@@ -58,18 +58,22 @@ def test_sdk_exports_match_static_re_exports() -> None:
     assert all(namespace[name] is value for name, value in exports.items())
 
 
-def test_client_facade_imports_stay_within_public_surface() -> None:
-    """Every name the sdk.client facade imports is top-level exported or in its __all__.
+def test_lazy_export_table_resolves_to_defining_submodules() -> None:
+    """Every lazy-exported name lives in the submodule the table claims.
 
-    Private helpers (_decode/_validated_*) must not leak through the public facade;
-    promoted cross-layer names belong in the lazy table instead.
+    The sdk.client/sdk.ask facade modules are gone: the lazy table is the one
+    top-level surface, and each name resolves in its defining submodule (no
+    private helper leaks through a facade re-export).
     """
-    from voidcode.sdk import client as client_facade
+    from importlib import import_module
 
-    tree = ast.parse(Path(client_facade.__file__).read_text(encoding="utf-8"))
-    imported = {(alias.asname or alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names}
-    allowed = set(sdk.__all__) | set(client_facade.__all__)
-    assert not (imported - allowed - {"annotations"}), sorted(imported - allowed)
+    sdk_root = Path(sdk.__file__).resolve().parent
+    assert not (sdk_root / "client.py").exists()
+    assert not (sdk_root / "ask.py").exists()
+    exports = vars(sdk)["_EXPORTS"]
+    for name, module_name in exports.items():
+        module = import_module(f"voidcode.sdk.{module_name}")
+        assert name == module_name or hasattr(module, name), (name, module_name)
 
 
 def test_sdk_json_import_leaves_other_contracts_unloaded() -> None:
@@ -85,7 +89,7 @@ from voidcode.sdk import own_json_object
 from voidcode.sdk.json_values import own_json_object as original
 
 assert own_json_object is original
-assert "voidcode.sdk.client" not in sys.modules
+assert "voidcode.sdk._client_protocol" not in sys.modules
 assert "voidcode.sdk.ui" not in sys.modules
 assert "pydantic" not in sys.modules
 assert "jsonschema" not in sys.modules

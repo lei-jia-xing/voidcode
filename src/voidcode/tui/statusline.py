@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from voidcode.sdk.client import ClientCapability, HealthStatus, SessionClient
+from voidcode.sdk._client_common import HealthStatus
+from voidcode.sdk._client_protocol import (
+    ClientCapability,
+    SessionClient,
+)
 from voidcode.sdk.views import (
     FieldsViewData,
     NoticeViewData,

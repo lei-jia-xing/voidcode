@@ -6,14 +6,16 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping
-from voidcode.sdk.ask import (
-    AskAlreadyParked,
-    AskAnswer,
+from voidcode.sdk._ask_models import (
     AskContextBlock,
-    AskError,
     AskMultiSelect,
     AskRequest,
     AskRequestDraft,
+)
+from voidcode.sdk._ask_validation import (
+    AskAlreadyParked,
+    AskAnswer,
+    AskError,
     AskResultBody,
     AskValidationError,
     SuspendAsk,
@@ -494,7 +496,11 @@ def test_ask_gate_validates_request() -> None:
 
 
 def test_interaction_fields_and_pending_ask() -> None:
-    from voidcode.sdk.client import ResumeSpec, RunResult, RunSpec
+    from voidcode.sdk._client_run_models import (
+        ResumeSpec,
+        RunResult,
+        RunSpec,
+    )
 
     assert RunSpec(prompt="hi").interaction is None
     assert RunSpec(prompt="hi", interaction="unattended").interaction == "unattended"

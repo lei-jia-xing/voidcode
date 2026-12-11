@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 
-from voidcode.sdk.client import IrreversibleEffectSummary
+from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import SessionForkContext, StateSchema, StateScope
 from voidcode.sdk.services import (

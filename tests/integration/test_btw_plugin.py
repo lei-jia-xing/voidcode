@@ -23,7 +23,7 @@ from voidcode.plugins.btw.btw_plugin import (
     MAX_ANSWER_BYTES,
     MAX_QUESTION_BYTES,
 )
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnRequest

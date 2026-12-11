@@ -11,7 +11,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 
 _REVIEW_SCRIPT = '''"""Parallel review then summary: the first configured example workflow."""
 

@@ -18,7 +18,10 @@ from voidcode.config import dumps_toml
 from voidcode.core.coverage import project_tool_result
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import StoreConflict
-from voidcode.sdk.client import CLIENT_PROMPT_MAX_BYTES, ResumeSpec
+from voidcode.sdk._client_run_models import (
+    CLIENT_PROMPT_MAX_BYTES,
+    ResumeSpec,
+)
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, TextOutput, ToolFailure, ToolResult, ToolSuccess
 

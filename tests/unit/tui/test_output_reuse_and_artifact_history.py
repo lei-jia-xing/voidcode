@@ -11,7 +11,11 @@ import pytest
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, plain_rows, settle_app, strip_ansi
 from voidcode.config import parse_config
-from voidcode.sdk.client import ClientCapabilities, ClientCapability, SessionRow
+from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    ClientCapability,
+)
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput, ToolCall, ToolFailure, ToolSuccess

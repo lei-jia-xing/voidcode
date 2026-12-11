@@ -22,7 +22,7 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk.client import RunResult
+from voidcode.sdk._client_run_models import RunResult
 from voidcode.tui.client import CoreRpcClient
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
@@ -470,7 +470,7 @@ class _LiveScene:
         self._client: CoreRpcClient | None = None
 
     def __enter__(self) -> _LiveScene:
-        from voidcode.sdk.client import RunSpec
+        from voidcode.sdk._client_run_models import RunSpec
 
         def _hold(payload: dict[str, object], index: int):  # type: ignore[no-untyped-def]
             text = json.dumps(payload.get("messages"), ensure_ascii=False)

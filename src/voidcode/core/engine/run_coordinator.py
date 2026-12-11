@@ -7,7 +7,10 @@ from contextlib import ExitStack
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.client import CLIENT_PROMPT_MAX_BYTES, ResumeSpec
+from ...sdk._client_run_models import (
+    CLIENT_PROMPT_MAX_BYTES,
+    ResumeSpec,
+)
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ..cancellation import Cancellation

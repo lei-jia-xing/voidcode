@@ -19,7 +19,7 @@ from voidcode.core.engine import Core
 from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent, WakeupRecord
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 
 OBSERVER_PLUGIN_ID = "wakeup-probe"
 STAGE_PLUGIN_ID = "stage-probe"

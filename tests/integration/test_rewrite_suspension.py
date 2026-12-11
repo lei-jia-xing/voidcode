@@ -22,7 +22,7 @@ _PLUGIN_SOURCE = '''"""Fixture: ask-suspending tool behind a mutating rewrite ga
 
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskRequestDraft
+from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.hooks import ToolRewrite
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolDefinition, ToolEffect

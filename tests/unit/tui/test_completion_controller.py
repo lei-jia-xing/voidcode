@@ -8,7 +8,7 @@ from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
-from voidcode.sdk.client import HealthStatus
+from voidcode.sdk._client_common import HealthStatus
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.completion import CompletionController
 from voidcode.tui.composer import Composer

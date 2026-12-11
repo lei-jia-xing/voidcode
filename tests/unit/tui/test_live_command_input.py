@@ -6,8 +6,8 @@ import time
 from collections.abc import Mapping
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
-from voidcode.sdk.client import CommandCatalog, HealthStatus
-from voidcode.sdk.commands import CommandDescriptor, CommandInputSnapshot, CommandPresentation
+from voidcode.sdk._client_common import HealthStatus
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, CommandInputSnapshot, CommandPresentation
 from voidcode.tui import catalog
 from voidcode.tui.events import LiveInputReadyEvent
 from voidcode.tui.gates import ConfirmationGate, ConfirmationRequested

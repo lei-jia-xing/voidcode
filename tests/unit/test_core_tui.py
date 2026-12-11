@@ -9,24 +9,33 @@ import pytest
 
 from tests.fixtures.tui_stubs import StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
-from voidcode.sdk.client import (
-    CancelReceipt,
-    CommandCatalog,
-    CommandResult,
+from voidcode.sdk._client_common import (
     CoreClientError,
+    HealthStatus,
+    SessionRow,
+    StreamEvent,
+)
+from voidcode.sdk._client_frames import (
     EventFrame,
     HeadFrame,
-    HealthStatus,
     RestartFrame,
+    SessionFrame,
+)
+from voidcode.sdk._client_run_models import (
+    CancelReceipt,
     ResumeSpec,
     RunResult,
     RunSpec,
-    SessionFrame,
-    SessionRow,
-    StreamCancellation,
-    StreamEvent,
 )
-from voidcode.sdk.commands import CommandDescriptor, ConfirmationRequest, PrefixEntry, SlashEntry
+from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandDescriptor,
+    CommandResult,
+    ConfirmationRequest,
+    PrefixEntry,
+    SlashEntry,
+)
 from voidcode.sdk.provider import ProviderMessage, ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.tools import OutputBounds, TextOutput, ToolCall, ToolEffect, ToolFailure, ToolSuccess
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptPage, TranscriptRun, TranscriptTool
@@ -547,7 +556,7 @@ class _StubClient(StubClient):
         return ViewsSnapshot(revision_id="rev-1", views=())
 
     def list_followups(self, session_id: str) -> Any:
-        from voidcode.sdk.client import FollowupListReceipt
+        from voidcode.sdk._client_run_models import FollowupListReceipt
 
         return FollowupListReceipt(session_id=session_id, revision_id="rev-1", followups=())
 
@@ -1404,7 +1413,7 @@ def test_activation_tombstones_old_revision_confirmation() -> None:
 
 def test_head_transcript_arrives_canonical_and_terminal_error_stops_the_worker() -> None:
     """Stream-carried transcript renders; a terminal error exits the worker without reconnect."""
-    from voidcode.sdk.client import ErrorFrame
+    from voidcode.sdk._client_frames import ErrorFrame
     from voidcode.tui.terminal_app import CoreTuiApp
 
     approval = _event(1, "core.approval_requested", request_id="appr-1", call={"tool_name": "write", "arguments": {}})
@@ -1580,7 +1589,10 @@ def test_busy_run_failed_followup_restores_draft() -> None:
 def test_queued_followup_panel_and_alt_up_withdraw_to_composer() -> None:
     import time
 
-    from voidcode.sdk.client import FollowupWithdrawReceipt, QueuedFollowup
+    from voidcode.sdk._client_run_models import (
+        FollowupWithdrawReceipt,
+        QueuedFollowup,
+    )
     from voidcode.tui.keys import Key
     from voidcode.tui.stream_handlers import handle_stream_event
     from voidcode.tui.terminal_app import CoreTuiApp
@@ -2402,7 +2414,7 @@ def test_footer_row_degrade_order() -> None:
 def test_model_turn_updates_footer_context() -> None:
     from dataclasses import replace
 
-    from voidcode.sdk.client import HealthModel
+    from voidcode.sdk._client_common import HealthModel
     from voidcode.sdk.codec import encode_provider_result
     from voidcode.tui.terminal_app import CoreTuiApp
 

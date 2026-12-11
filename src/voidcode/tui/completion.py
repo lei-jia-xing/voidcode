@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
-from voidcode.sdk.client import SessionClient
+from voidcode.sdk._client_protocol import SessionClient
 from voidcode.sdk.commands import PrefixEntry
 
 from . import events, operations

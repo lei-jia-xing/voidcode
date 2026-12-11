@@ -8,7 +8,10 @@ from types import MappingProxyType
 from rich import box as rich_box
 from rich.text import Text
 
-from voidcode.sdk.ask import AskMultiSelect, AskRequest
+from voidcode.sdk._ask_models import (
+    AskMultiSelect,
+    AskRequest,
+)
 from voidcode.sdk.views import FormViewData, validate_form_submission
 
 from .keys import Key

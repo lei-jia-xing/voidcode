@@ -23,7 +23,12 @@ from websockets.typing import Subprotocol
 
 from voidcode.bootstrap import bundled_sources
 from voidcode.config import dumps_toml
-from voidcode.sdk.client import CoreClientError, ErrorFrame, EventFrame, HeadFrame
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_frames import (
+    ErrorFrame,
+    EventFrame,
+    HeadFrame,
+)
 from voidcode.transport.http import CoreTransportApp, create_core_app
 from voidcode.transport.models import RPC_SUBPROTOCOL
 from voidcode.tui.client import CoreRpcClient

@@ -67,7 +67,7 @@ def _icon_app():
 
 
 def _stream_event(sequence: int, event_type: str, payload: dict, content=None):
-    from voidcode.sdk.client import StreamEvent
+    from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.transcript import TranscriptEntry
 
     entry = TranscriptEntry(sequence, "r", "rev-1", "k", content) if content is not None else None

@@ -20,7 +20,7 @@ from voidcode.cli import main
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
-from voidcode.sdk.client import ResumeRequest
+from voidcode.sdk._client_run_models import ResumeRequest
 from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
 
 
@@ -48,7 +48,7 @@ try:
     runpy.run_module("voidcode", run_name="__main__")
 except SystemExit as exit:
     assert exit.code == 0, exit.code
-modules = ["voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk.client", "voidcode.sdk.ui"]
+modules = ["voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk._client_protocol", "voidcode.sdk.ui"]
 if sys.argv[-1] != "sessions":
     modules.extend(("pydantic", "jsonschema"))
 for module in modules:

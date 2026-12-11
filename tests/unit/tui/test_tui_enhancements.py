@@ -9,9 +9,12 @@ from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from voidcode.capabilities.files.edit_tool import EditTool
 from voidcode.capabilities.files.write_tool import WriteTool
 from voidcode.config import parse_config
-from voidcode.sdk.client import CommandCatalog, HealthModel, HealthStatus
+from voidcode.sdk._client_common import (
+    HealthModel,
+    HealthStatus,
+)
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
-from voidcode.sdk.commands import CommandDescriptor, SlashEntry
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
 from voidcode.sdk.tools import ApprovalDiffPreview, ApprovalPreviewSpec, ToolDefinition, extract_diff_preview
 from voidcode.sdk.views import DiffViewData, TableViewData
 from voidcode.tui.catalog import cache as cache_catalog

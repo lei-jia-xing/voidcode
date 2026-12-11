@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ...sdk.client import (
+from ...sdk._client_run_models import (
     FollowupListReceipt,
     FollowupWithdrawReceipt,
     QueuedFollowup,

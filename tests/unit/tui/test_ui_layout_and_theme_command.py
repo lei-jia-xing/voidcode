@@ -9,7 +9,10 @@ from rich.color import ColorSystem
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, plain_rows, settle_app
 from voidcode.config import load_config, parse_config
 from voidcode.sdk import ui
-from voidcode.sdk.client import ClientCapabilities, ClientCapability
+from voidcode.sdk._client_protocol import (
+    ClientCapabilities,
+    ClientCapability,
+)
 from voidcode.sdk.ui import UiViewData
 from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.tui.keys import Key
@@ -174,7 +177,7 @@ def test_theme_command_live_preview_save_revert_and_error(tmp_path: Path) -> Non
 
 
 def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
-    from voidcode.sdk.ask import AskRequest
+    from voidcode.sdk._ask_models import AskRequest
     from voidcode.sdk.views import FormField
     from voidcode.tui.views import InteractiveAsk
 
@@ -199,8 +202,8 @@ def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
 
 
 def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
-    from voidcode.sdk.client import ApprovalPolicyRule, CommandCatalog
-    from voidcode.sdk.commands import CommandDescriptor
+    from voidcode.sdk._client_run_models import ApprovalPolicyRule
+    from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
     from voidcode.sdk.tools import ToolEffect
 
     class _PermClient(StubClient):

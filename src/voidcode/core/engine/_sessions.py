@@ -10,9 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from ...sdk.client import (
-    ApprovalPolicyRule,
-)
+from ...sdk._client_run_models import ApprovalPolicyRule
 from ...sdk.services import ArtifactPage, PluginBudget
 from ..storage.store import SessionRecord
 from ._lifecycle import CoreLifecycle

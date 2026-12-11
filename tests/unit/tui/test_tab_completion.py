@@ -10,8 +10,7 @@ from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import settle_app as _settle
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, complete_workspace_paths
-from voidcode.sdk.client import CommandCatalog
-from voidcode.sdk.commands import CommandDescriptor, SlashEntry
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.tui.catalog import cache as cache_catalog
 from voidcode.tui.composer import Composer, ComposerAction

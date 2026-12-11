@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.client import ResumeSpec
+from ...sdk._client_run_models import ResumeSpec
 from ...sdk.codec import decode_tool_call
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall, ToolFailure

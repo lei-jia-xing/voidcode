@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.client import HeadHydration
+from voidcode.sdk._client_frames import HeadHydration
 from voidcode.sdk.tools import (
     ToolResult,
 )

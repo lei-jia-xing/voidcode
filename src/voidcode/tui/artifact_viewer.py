@@ -23,7 +23,7 @@ from voidcode.capabilities.images import (
     raster_format_label,
     validate_raster_stream,
 )
-from voidcode.sdk.client import SessionClient
+from voidcode.sdk._client_protocol import SessionClient
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.services.common import SHA256_PATTERN
 from voidcode.sdk.tools import CompositeOutput, JsonPart, MediaPart, TablePart, TextPart, ToolResult, sniff_raster_image_mime

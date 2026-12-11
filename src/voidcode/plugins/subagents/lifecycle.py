@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from voidcode.capabilities.worktrees import load_worktree_for_child, remove_worktree
-from voidcode.sdk.client import IrreversibleEffectSummary
+from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.plugin import SessionForkContext
 
 from .state import DelegationState

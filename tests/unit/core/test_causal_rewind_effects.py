@@ -571,7 +571,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from voidcode.sdk.client import IrreversibleEffectSummary
+from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.plugin import Plugin, SessionForkContext
 
 LOG_PATH = Path({str(log_path)!r})

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 from .processes import EvictedJob, ProcessHandle, ProcessOutput, ProcessResult, ProcessStream, ServiceProcessTransport
 
 if TYPE_CHECKING:
-    from ..ask import AskRequestDraft
+    from .._ask_models import AskRequestDraft
     from ..foreground import CompositionDraft, CompositionReceipt
 
 

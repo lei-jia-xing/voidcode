@@ -7,10 +7,19 @@ import pytest
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, settle_app, strip_ansi
 from voidcode.config import parse_config
 from voidcode.core.events import EventType
-from voidcode.sdk.client import CoreClientError, HealthModel, HealthStatus, SessionTraceReport, TraceSpan, TruncationMetrics
+from voidcode.sdk._client_common import (
+    CoreClientError,
+    HealthModel,
+    HealthStatus,
+)
 from voidcode.sdk.codec import encode_provider_result
 from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
-from voidcode.sdk.trace import compute_output_tps
+from voidcode.sdk.trace import (
+    SessionTraceReport,
+    TraceSpan,
+    TruncationMetrics,
+    compute_output_tps,
+)
 from voidcode.tui.chrome import resolve_chrome
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key

@@ -21,7 +21,7 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.tools import ConfirmedStop, ToolFailure
@@ -974,7 +974,7 @@ import time
 from pathlib import Path
 from voidcode.bootstrap import open_core
 from voidcode.core.events import EventType
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 workspace = Path(__import__('sys').argv[1])
 state = Path(__import__('sys').argv[2])
 core = open_core(workspace, state_dir=state)

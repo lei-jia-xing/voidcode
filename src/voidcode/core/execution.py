@@ -14,10 +14,10 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..sdk.client import BudgetExhaustion
 from ..sdk.codec import decode_provider_result, decode_tool_call, encode_tool_call
 from ..sdk.hooks import StopCause
 from ..sdk.json_values import json_wire_object
+from ..sdk.services import BudgetExhaustion
 from ..sdk.tools import ToolCall
 from .coverage import ProjectionAllocation
 from .events import EventType

@@ -7,7 +7,11 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, NoReturn
 from uuid import uuid4
 
-from voidcode.sdk.ask import AskAlreadyParked, AskRequestDraft, SuspendAsk
+from voidcode.sdk._ask_models import AskRequestDraft
+from voidcode.sdk._ask_validation import (
+    AskAlreadyParked,
+    SuspendAsk,
+)
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.services import ArtifactReference, ModelQueryUnavailable, StructuredModelResult, ToolInvocationReceipt
 

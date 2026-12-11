@@ -10,10 +10,8 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
-from voidcode.sdk.client import (
-    SessionClient,
-    StreamCancellation,
-)
+from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_stream import StreamCancellation
 from voidcode.sdk.commands import PrefixEntry
 
 from . import catalog, events

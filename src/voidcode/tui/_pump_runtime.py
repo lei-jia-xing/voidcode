@@ -6,7 +6,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.client import StreamEvent
+from voidcode.sdk._client_common import StreamEvent
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, PluginViewDescriptor, UiViewData, parse_view_data
 
 from . import catalog

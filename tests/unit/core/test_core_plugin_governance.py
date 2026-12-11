@@ -16,7 +16,7 @@ from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.plugins import PluginSource
 from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.command_help import command_usage
 from voidcode.sdk.commands import PrefixEntry, SlashEntry
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
 from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from tests.provider_loopback import openai_response
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import TextOutput
 

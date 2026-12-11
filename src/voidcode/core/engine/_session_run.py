@@ -7,10 +7,8 @@ from collections.abc import Mapping
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.client import (
-    ResumeSpec,
-    validated_session_id,
-)
+from ...sdk._client_common import validated_session_id
+from ...sdk._client_run_models import ResumeSpec
 from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage
 from ..cancellation import Cancellation

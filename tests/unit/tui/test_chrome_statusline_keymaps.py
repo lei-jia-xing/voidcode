@@ -13,7 +13,11 @@ from voidcode.bootstrap import admit_live, bundled_sources
 from voidcode.cli import _tui_prefs
 from voidcode.config import parse_config
 from voidcode.sdk import ui
-from voidcode.sdk.client import ClientCapabilities, HealthModel, HealthStatus
+from voidcode.sdk._client_common import (
+    HealthModel,
+    HealthStatus,
+)
+from voidcode.sdk._client_protocol import ClientCapabilities
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.chrome import CHROME_PRESETS, resolve_chrome
 from voidcode.tui.formatting import resolve_keymaps

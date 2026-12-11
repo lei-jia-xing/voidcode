@@ -40,7 +40,7 @@ from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import StoredEvent, WakeupRecord
 from voidcode.plugins.cron.loop_command import USAGE_MESSAGE
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 
 _CRON_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins" / "cron"
 

@@ -16,7 +16,8 @@ from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft
-from voidcode.sdk.client import SessionFrame, StreamCancellation
+from voidcode.sdk._client_frames import SessionFrame
+from voidcode.sdk._client_stream import StreamCancellation
 from voidcode.transport.http import CoreTransportApp
 from voidcode.transport.rpc import RpcConnection
 from voidcode.tui.client import CoreRpcClient

@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import encode_tool_result
 from ...sdk.hooks import StopCause
+from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolFailure
 from ..events import EventType
 from ..execution import DeferredToolRequest, _Cursor, _Execution, committed_event, deferred_cancellation_draft

@@ -14,7 +14,7 @@ from voidcode.capabilities.providers.native.openai_native import OpenAIChatCompl
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
 from voidcode.core.transcript import transcript_entry
-from voidcode.sdk.client import RunSpec
+from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.provider import (
     ImageAttachment,
     ProviderExecutionError,

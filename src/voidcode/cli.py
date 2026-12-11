@@ -113,7 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "answer-ask":
             args.parsed_values = _parse_arguments(args.values, field_name="values")
         elif args.command == "resume":
-            from .sdk.client import ResumeRequest
+            from .sdk._client_run_models import ResumeRequest
 
             args.resume_request = ResumeRequest(
                 session_id=args.session_id,

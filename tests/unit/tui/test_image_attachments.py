@@ -10,13 +10,13 @@ from typing import Any
 import pytest
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
-from voidcode.sdk.client import (
-    ClientCapabilities,
-    CommandCatalog,
+from voidcode.sdk._client_protocol import ClientCapabilities
+from voidcode.sdk._client_run_models import (
     FollowupWithdrawReceipt,
     RunResult,
     RunSpec,
 )
+from voidcode.sdk.commands import CommandCatalog
 from voidcode.sdk.provider import ImageAttachment, ProviderMessage
 from voidcode.tui import events, rendering
 from voidcode.tui.attachments import (

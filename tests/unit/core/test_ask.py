@@ -22,8 +22,12 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
-from voidcode.sdk.ask import AskError, AskRequest, AskValidationError
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._ask_models import AskRequest
+from voidcode.sdk._ask_validation import (
+    AskError,
+    AskValidationError,
+)
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
@@ -33,7 +37,8 @@ PLUGIN_ID = "ask-fixture"
 _PLUGIN_CODE = """
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskMultiSelect, AskRequestDraft, SuspendAsk
+from voidcode.sdk._ask_models import AskMultiSelect, AskRequestDraft
+from voidcode.sdk._ask_validation import SuspendAsk
 from voidcode.sdk.commands import CommandDefinition, CommandResult
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.plugin import Plugin
@@ -226,7 +231,7 @@ def create_plugin(config):
 _HOOK_PLUGIN_CODE = """
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskRequestDraft
+from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.views import FormField
 

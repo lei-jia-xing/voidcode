@@ -45,7 +45,10 @@ def test_implicit_replay_requires_unambiguously_read_only_effects(effects: froze
 
 
 def test_external_effect_classification_distinguishes_read_only_network_queries() -> None:
-    from voidcode.sdk.client import IrreversibleEffectSummary, RewindEffectSummary
+    from voidcode.sdk._client_rewind_models import (
+        IrreversibleEffectSummary,
+        RewindEffectSummary,
+    )
 
     assert is_read_only_network_query({ToolEffect.READ, ToolEffect.NETWORK}) is True
     assert is_read_only_network_query({ToolEffect.NETWORK}) is False

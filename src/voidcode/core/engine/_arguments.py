@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import Arguments, NoArguments
-from ...sdk.client import ResumeSpec
 
 
 class ResumeCommandArgs(Arguments):

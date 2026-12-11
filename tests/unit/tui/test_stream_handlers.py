@@ -7,7 +7,7 @@ from typing import Any
 from tests.fixtures.tui_stubs import StubClient as _StubClient
 from tests.fixtures.tui_stubs import StubTerminal
 from tests.fixtures.tui_stubs import make_stream_event as _make_event
-from voidcode.sdk.client import StreamEvent
+from voidcode.sdk._client_common import StreamEvent
 from voidcode.sdk.codec import encode_tool_call, encode_tool_result
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.services import ArtifactReference

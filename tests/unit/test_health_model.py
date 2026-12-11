@@ -10,7 +10,7 @@ import pytest
 from tests.fixtures.narrowing import as_sequence
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk.client import HealthStatus
+from voidcode.sdk._client_common import HealthStatus
 from voidcode.transport.projection import model_payload
 from voidcode.tui.local_client import CoreLocalClient
 

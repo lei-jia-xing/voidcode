@@ -10,7 +10,15 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 from voidcode.plugins.ask import AskTool, create_plugin
-from voidcode.sdk.ask import AskContextBlock, AskMultiSelect, AskRequestDraft, AskResultBody, SuspendAsk
+from voidcode.sdk._ask_models import (
+    AskContextBlock,
+    AskMultiSelect,
+    AskRequestDraft,
+)
+from voidcode.sdk._ask_validation import (
+    AskResultBody,
+    SuspendAsk,
+)
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import ArtifactPage, ArtifactReference, PluginServices

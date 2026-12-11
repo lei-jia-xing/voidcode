@@ -10,16 +10,16 @@ import queue
 import threading
 from collections.abc import Callable
 
-from voidcode.sdk.client import (
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_frames import (
     DEFAULT_HEAD_TAIL_LIMIT,
-    CoreClientError,
     ErrorFrame,
     EventFrame,
     HeadFrame,
     RestartFrame,
-    SessionClient,
-    StreamCancellation,
 )
+from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_stream import StreamCancellation
 
 from .events import (
     AbortToken,

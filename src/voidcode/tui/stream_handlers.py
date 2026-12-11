@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.core.events import EventType
-from voidcode.sdk.ask import AskRequest
-from voidcode.sdk.client import CommandResult, QueuedFollowup, StreamEvent
+from voidcode.sdk._ask_models import AskRequest
+from voidcode.sdk._client_common import StreamEvent
+from voidcode.sdk._client_run_models import QueuedFollowup
 from voidcode.sdk.codec import decode_tool_call, decode_tool_result
-from voidcode.sdk.commands import ConfirmationRequest
+from voidcode.sdk.commands import CommandResult, ConfirmationRequest
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.tools import ToolCall, ToolResult

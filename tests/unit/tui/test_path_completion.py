@@ -13,8 +13,8 @@ from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _Terminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
-from voidcode.sdk.client import CommandCatalog, CoreClientError
-from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, PrefixEntry
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.tui import catalog
 from voidcode.tui.client import CoreRpcClient

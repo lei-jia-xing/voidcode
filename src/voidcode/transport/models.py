@@ -7,8 +7,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.core.artifacts import MAX_PAGE_BYTES
-from voidcode.sdk.client import ResumeRequest as ResumeRequest
-from voidcode.sdk.client import RewindPoint, SessionFrame, SessionId, SessionRow
+from voidcode.sdk._client_common import (
+    SessionId,
+    SessionRow,
+)
+from voidcode.sdk._client_frames import SessionFrame
+from voidcode.sdk._client_rewind_models import RewindPoint
+from voidcode.sdk._client_run_models import ResumeRequest as ResumeRequest
 from voidcode.sdk.services import ContinuationResult
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 from voidcode.sdk.transcript import TranscriptEntryWire

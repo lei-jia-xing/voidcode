@@ -13,7 +13,13 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
-from ...sdk.ask import AskAnswerStatus, AskError, AskRequest, AskResultBody, validate_ask_answer
+from ...sdk._ask_models import AskRequest
+from ...sdk._ask_validation import (
+    AskAnswerStatus,
+    AskError,
+    AskResultBody,
+    validate_ask_answer,
+)
 from ...sdk.codec import encode_tool_call
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object, json_wire_value

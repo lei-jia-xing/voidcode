@@ -6,7 +6,14 @@ from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
-from voidcode.sdk.client import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS, CommandCatalog, HealthStatus, RunResult, RunSpec
+from voidcode.sdk._client_common import HealthStatus
+from voidcode.sdk._client_run_models import (
+    MAX_PROMPT_BYTES,
+    MAX_PROMPT_CHARS,
+    RunResult,
+    RunSpec,
+)
+from voidcode.sdk.commands import CommandCatalog
 from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles

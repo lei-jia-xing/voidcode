@@ -150,7 +150,7 @@ def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool)
 def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
     from .core.storage import DATABASE_FILENAME
     from .core.storage.prune_plan import inspect_prune_plan
-    from .sdk.client import validated_session_id
+    from .sdk._client_common import validated_session_id
 
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     plan = inspect_prune_plan(database, workspace=str(workspace), session_id=validated_session_id(session_id))
@@ -161,7 +161,7 @@ def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
 def _prune_branch(workspace: Path, directory: Path, session_id: str) -> int:
     from .core.storage.pruning import PruneBlocked
     from .core.storage.store import prune_state_branch
-    from .sdk.client import validated_session_id
+    from .sdk._client_common import validated_session_id
 
     state_dir = _inspection_directory(workspace, directory)
     try:
@@ -193,7 +193,7 @@ def _change_session_archive(workspace: Path, directory: Path, session_id: str, *
     from .core.state_lock import state_directory_lease
     from .core.storage.store import DATABASE_FILENAME, SqliteStore
     from .core.workspace_lock import workspace_lease
-    from .sdk.client import validated_session_id
+    from .sdk._client_common import validated_session_id
     from .transport.session_projection import session_payload
 
     validated_session_id(session_id)

@@ -7,7 +7,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from voidcode.sdk.client import HealthStatus, QueuedFollowup
+from voidcode.sdk._client_common import HealthStatus
+from voidcode.sdk._client_run_models import QueuedFollowup
 from voidcode.sdk.views import PluginViewDescriptor
 
 from . import events

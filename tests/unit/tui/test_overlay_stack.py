@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskMultiSelect, AskRequest
+from voidcode.sdk._ask_models import (
+    AskMultiSelect,
+    AskRequest,
+)
 from voidcode.sdk.tools import ToolCall
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData, ConfirmationViewData, FormField
 from voidcode.tui.events import LiveInput

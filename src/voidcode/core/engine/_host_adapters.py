@@ -10,10 +10,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
 from ...sdk.provider import ProviderAbortSignal, ProviderMessage
-from ...sdk.services import PluginBudget, StructuredModelResult
+from ...sdk.services import BudgetExhaustion, PluginBudget, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..execution import RewriteStep, _Execution

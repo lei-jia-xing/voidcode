@@ -7,9 +7,9 @@ import time
 from collections.abc import Sequence
 from uuid import uuid4
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call
 from ...sdk.provider import ProviderExecutionError, ProviderReasoningEffort, ProviderTurnRequest
+from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolFailure, extract_diff_preview
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType

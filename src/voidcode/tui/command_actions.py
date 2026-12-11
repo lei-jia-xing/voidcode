@@ -11,11 +11,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from voidcode.sdk.client import (
-    ClientCapability,
-    CoreClientError,
-    RunSpec,
-)
+from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_protocol import ClientCapability
+from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.tools import (

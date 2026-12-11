@@ -6,7 +6,11 @@ import base64
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, settle_app, strip_ansi
 from voidcode.core.events import EventType
-from voidcode.sdk.client import RewindPoint, RewindReceipt, SessionRow
+from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk._client_rewind_models import (
+    RewindPoint,
+    RewindReceipt,
+)
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.tui.keys import Key
 from voidcode.tui.stream_handlers import handle_stream_event
@@ -225,7 +229,11 @@ def test_session_picker_renders_derived_branch_tree_and_selects_current() -> Non
 
 
 def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> None:
-    from voidcode.sdk.client import IrreversibleEffectSummary, RewindEffectSummary, RewindPlanReceipt
+    from voidcode.sdk._client_rewind_models import (
+        IrreversibleEffectSummary,
+        RewindEffectSummary,
+        RewindPlanReceipt,
+    )
     from voidcode.tui.events import RewindFilePreviewEvent, SessionRewoundEvent
     from voidcode.tui.operations import prepare_rewind
     from voidcode.tui.views import InteractiveUiOverlay

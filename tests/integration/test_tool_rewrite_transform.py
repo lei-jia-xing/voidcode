@@ -17,7 +17,7 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.narrowing import as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.engine import Core
-from voidcode.sdk.client import ResumeSpec
+from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_call, decode_tool_result
 from voidcode.sdk.tools import TextOutput, ToolFailure
 

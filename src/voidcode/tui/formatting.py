@@ -12,8 +12,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Final, Literal
 
-from voidcode.sdk.client import CommandResult, HealthModel
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk._client_common import HealthModel
+from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .styles import Styles

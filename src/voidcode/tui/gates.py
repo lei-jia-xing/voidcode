@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from voidcode.sdk.ask import AskRequest
+from voidcode.sdk._ask_models import AskRequest
 from voidcode.sdk.codec import decode_tool_call
 from voidcode.sdk.commands import ConfirmationRequest
 from voidcode.sdk.tools import ApprovalDiffPreview, ToolCall

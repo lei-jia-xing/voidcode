@@ -9,12 +9,11 @@ from typing import Literal, Protocol
 
 from jsonschema.protocols import Validator
 
-from ...sdk.client import BudgetExhaustion
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import Change
 from ...sdk.provider import ProviderMessage
-from ...sdk.services import PluginBudget, SessionUsageReport
+from ...sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation

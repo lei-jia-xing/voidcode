@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.client import (
+from voidcode.sdk._client_run_models import (
     MAX_PROMPT_BYTES,
     MAX_PROMPT_CHARS,
 )

@@ -3,7 +3,12 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from voidcode.sdk.client import ApprovalDecision, ResumeRequest, ResumeSpec, RootActionExtension
+from voidcode.sdk._client_run_models import (
+    ApprovalDecision,
+    ResumeRequest,
+    ResumeSpec,
+    RootActionExtension,
+)
 from voidcode.sdk.services import SQLITE_INT_MAX
 
 

@@ -9,34 +9,44 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from rich.color import ColorSystem
 
-from voidcode.sdk.client import (
-    ApprovalPolicyRule,
-    ArtifactPage,
-    CancelReceipt,
-    ClientCapabilities,
-    CommandCatalog,
-    CommandInputSnapshot,
-    CommandResult,
-    ContextHistory,
-    ContinuationResult,
-    FollowupListReceipt,
-    FollowupWithdrawReceipt,
-    ResumeSpec,
+from voidcode.sdk._client_common import (
+    SessionRow,
+    StreamEvent,
+)
+from voidcode.sdk._client_frames import SessionFrame
+from voidcode.sdk._client_protocol import ClientCapabilities
+from voidcode.sdk._client_rewind_models import (
     RewindEffectSummary,
     RewindPlanReceipt,
     RewindReceipt,
+)
+from voidcode.sdk._client_run_models import (
+    ApprovalPolicyRule,
+    CancelReceipt,
+    FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    ResumeSpec,
     RunResult,
     RunSpec,
-    SessionFrame,
-    SessionRow,
-    SessionTraceReport,
-    SessionUsageReport,
-    StreamCancellation,
-    StreamEvent,
-    TranscriptPage,
+)
+from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandInputSnapshot,
+    CommandResult,
 )
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
-from voidcode.sdk.transcript import TranscriptEntry
+from voidcode.sdk.services import (
+    ArtifactPage,
+    ContinuationResult,
+    SessionUsageReport,
+)
+from voidcode.sdk.trace import SessionTraceReport
+from voidcode.sdk.transcript import (
+    ContextHistory,
+    TranscriptEntry,
+    TranscriptPage,
+)
 from voidcode.sdk.views import ViewsSnapshot
 from voidcode.tui.term import Terminal
 from voidcode.tui.term_kitty import TerminalKittyReply

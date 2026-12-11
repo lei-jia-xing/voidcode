@@ -35,9 +35,14 @@ from voidcode.plugins.compaction.compaction_plugin import (
 from voidcode.plugins.compaction.context_commands import ContextCommand, create_context_query
 from voidcode.plugins.compaction.context_render import render_context_markdown, render_context_ui
 from voidcode.plugins.compaction.context_stats import ContextStatsCache, collect_context_stats
-from voidcode.sdk.client import CommandCatalog, CommandInputSnapshot
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
-from voidcode.sdk.commands import CommandDescriptor, CommandInvocation, SlashEntry
+from voidcode.sdk.commands import (
+    CommandCatalog,
+    CommandDescriptor,
+    CommandInputSnapshot,
+    CommandInvocation,
+    SlashEntry,
+)
 from voidcode.sdk.hooks import PluginFact, RequestWindow, UsageFact, WindowSegment
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import own_json_object
