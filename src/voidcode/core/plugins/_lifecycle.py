@@ -10,9 +10,13 @@ from uuid import uuid4
 
 from voidcode.sdk.hooks import (
     ContextContribution,
+    PostToolDecision,
+    PreToolDecision,
     RunLifecycle,
     ToolIntent,
     ToolOutcome,
+    ToolOutputReplacement,
+    ToolRewrite,
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -21,7 +25,7 @@ from voidcode.sdk.services import (
     BackgroundActionStatus,
     ContextContributionFailed,
 )
-from voidcode.sdk.tools import Change
+from voidcode.sdk.tools import Change, ToolOutput
 
 from ..services import RuntimeServices
 from ..storage.store import (
@@ -139,11 +143,12 @@ class PluginLifecycle(PluginFacts):
         readonly: bool,
         logical_turn: str = "",
         abort_signal: ProviderAbortSignal | None = None,
-    ) -> str | None:
+    ) -> PreToolDecision:
         """Ask one owner's pre-tool gate whether this call may run.
 
-        Returns a denial reason, or None to allow. The gate observes the intent: it cannot
-        rewrite the call, and a failure on this path is the caller's to treat as a refusal.
+        Returns a denial reason, a :class:`ToolRewrite` replacing the arguments, or
+        None to allow unchanged. A failure on this path is the caller's to treat as a
+        refusal (fail-closed).
         """
         lease = self._open_lease(
             owner=owner,
@@ -172,13 +177,16 @@ class PluginLifecycle(PluginFacts):
                 if plugin_id != owner:
                     continue
                 try:
-                    reason = callback(intent, context, services)
+                    decision = callback(intent, context, services)
                 except Exception as exc:
                     raise RuntimeError(f"Gate failed: {type(exc).__name__}: {exc}") from exc
-                if reason is not None:
-                    if not isinstance(reason, str) or not reason.strip():
-                        raise ValueError(f"pre_tool gate of {plugin_id} must return a non-empty reason or None")
-                    return reason
+                if decision is None:
+                    continue
+                if isinstance(decision, ToolRewrite):
+                    return decision
+                if not isinstance(decision, str) or not decision.strip():
+                    raise ValueError(f"pre_tool gate of {plugin_id} must return a non-empty reason, a ToolRewrite, or None")
+                return decision
             return None
         finally:
             self._revoke_lease(lease)
@@ -197,13 +205,15 @@ class PluginLifecycle(PluginFacts):
         readonly: bool,
         logical_turn: str = "",
         changes: tuple[Change, ...] = (),
+        output: ToolOutput | None = None,
         abort_signal: ProviderAbortSignal | None = None,
-    ) -> str | None:
+    ) -> PostToolDecision:
         """Run one owner's post-tool hook inside the governed invocation.
 
         The hook observes a settled result under its own lease: it cannot start nested
-        governed work, and its failure is the caller's to record, never a rewrite of the
-        tool verdict this invocation already decided.
+        governed work. Its failure is the caller's to record. A returned
+        :class:`ToolOutputReplacement` is handed back verbatim; the governance layer
+        owns the bounds/schema checks before anything is applied.
         """
         lease = self._open_lease(
             owner=owner,
@@ -222,6 +232,7 @@ class PluginLifecycle(PluginFacts):
             text=text,
             arguments=json_wire_object(arguments),
             changes=changes,
+            output=output,
         )
         context = ToolContext(
             workspace=self.workspace,
@@ -235,7 +246,7 @@ class PluginLifecycle(PluginFacts):
         )
         services = RuntimeServices(self, lease)
         try:
-            note: str | None = None
+            decision: PostToolDecision = None
             for callback, _, _, plugin_id, _ in self._post_tool_hooks:
                 if plugin_id != owner:
                     continue
@@ -243,11 +254,15 @@ class PluginLifecycle(PluginFacts):
                     returned = callback(outcome, context, services)
                 except Exception as exc:
                     raise RuntimeError(f"Hook failed: {type(exc).__name__}: {exc}") from exc
-                if returned is not None:
-                    if not isinstance(returned, str):
-                        raise ValueError(f"post_tool hook of {plugin_id} must return str or None")
-                    note = returned
-            return note
+                if returned is None:
+                    continue
+                if isinstance(returned, ToolOutputReplacement):
+                    decision = returned
+                    continue
+                if not isinstance(returned, str):
+                    raise ValueError(f"post_tool hook of {plugin_id} must return str, a ToolOutputReplacement, or None")
+                decision = returned
+            return decision
         finally:
             self._revoke_lease(lease)
 

@@ -65,8 +65,8 @@
 
 > 目标：插件可重写调用、变换结果与上下文（用户自负信任，不做沙箱/信任门/远程市场）。契约先行，治理重解析与审计在 Core 侧（见 core/TODO.md 同名节）。
 
-- [ ] **工具调用重写契约（灵感：Pi `tool_call` 改参、Claude `PreToolUse.updatedInput`）。** `pre_tool` 返回改为决策类型：放行 / 拒绝（带理由）/ 重写参数（新 `ToolIntent`）；仅 `pre_tool_mutating` 门可重写。删除/改写「cannot rewrite」旧表述（`hooks.py` ToolIntent 文档、`plugin-authoring.md`）。
-- [ ] **工具结果变换契约（灵感：Pi `tool_result` 链、Claude `updatedToolOutput`）。** `post_tool` 在 note 之外可返回可选输出替换；替换须通过工具 `output_schema` 校验，`changes/coverage/result_reference` 审计字段不可改写；多插件按注册序链式、后者见前者结果。
+- [x] **工具调用重写契约（已完成）。** `pre_tool` 返回 `PreToolDecision`：`None` 放行 / `str` 拒绝 / `ToolRewrite` 重写参数（仅 mutating 门）；重写须幂等（审批后 deny-only 重问时等值重写为 no-op）。「cannot rewrite」旧表述已改写（`hooks.py` ToolIntent/ToolRewrite 文档、`plugin-authoring.md`「Tool interception」节）。
+- [x] **工具结果变换契约（已完成）。** `post_tool` 返回 `PostToolDecision`：note 之外可返回 `ToolOutputReplacement(output)`；替换类型结构上不携带 body/`changes`/`coverage`/`result_reference`/bounds，core 另校验 bounds 不变与工具 `output_schema`；多插件按注册序链式，后者观察前者替换。
 - [ ] **受控 context 变换契约（灵感：Pi `context` 重写）。** 新增变换面只允许替换 `cache_scope=dynamic` 段消息，static 系统前缀在契约层不可达（保 prompt-cache 前缀稳定）；与 additive `ContextContribution` 并存。
 - [ ] **插件配置 Schema（灵感：Claude `userConfig`）。** `Plugin` 加可选 `config_schema`（JSON Schema 或 pydantic 模型二选一、定一即可）；admission 时校验插件自有配置（`providers` 注入键除外），失败在准入时可见拒绝而非运行时。敏感值仍只进 private snapshot。
 - [ ] **工具延迟加载契约（灵感：OMP xdev 按需发现、Pi exposure）。** `ToolDefinition` 加 `deferred` 标记：组合时只发索引（名称+描述+参数摘要），全定义经后续拉取进入目录；与 `tool_source` 的 digest pinning 兼容。

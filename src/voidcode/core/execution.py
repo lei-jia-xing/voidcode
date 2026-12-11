@@ -34,6 +34,43 @@ def wire_object(value: object, what: str) -> Mapping[str, object]:
     return json_wire_object(value)
 
 
+@dataclass(frozen=True, slots=True)
+class RewriteStep:
+    """One mutating gate's rewrite of a tool call, as recorded durably.
+
+    ``arguments`` are the arguments *after* this gate rewrote the call, so the full
+    chain original → step → … → effective is replayable from the intent event alone.
+    """
+
+    owner: str
+    arguments: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.owner, str) or not self.owner:
+            raise ValueError("rewrite step owner must be a non-empty string")
+        object.__setattr__(self, "arguments", wire_object(self.arguments, "rewrite step arguments"))
+
+    def as_payload(self) -> dict[str, object]:
+        return {"owner": self.owner, "arguments": json_wire_object(self.arguments)}
+
+    @staticmethod
+    def from_payload(payload: object) -> RewriteStep:
+        raw = wire_object(payload, "rewrite step")
+        owner = raw.get("owner")
+        if not isinstance(owner, str) or not owner:
+            raise ValueError("rewrite step owner must be a non-empty string")
+        return RewriteStep(owner=owner, arguments=wire_object(raw.get("arguments"), "rewrite step arguments"))
+
+
+def _rewrite_steps(payload: Mapping[str, object]) -> tuple[RewriteStep, ...]:
+    raw = payload.get("rewrites")
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("durable rewrites must be a list")
+    return tuple(RewriteStep.from_payload(item) for item in raw)
+
+
 class _EventReader(Protocol):
     def events(self, session_id: str, *, after_sequence: int = 0, limit: int | None = 200) -> Sequence[StoredEvent]: ...
 
@@ -112,6 +149,9 @@ class _Execution:
     loop_guard: object | None = None
     #: Accepted child yield output staged to complete the active delegated run normally.
     accepted_yield_output: str | None = None
+    #: Post-tool output replacements applied to the result currently being reported
+    #: (governance-staged, consumed and cleared by result reporting).
+    hook_transforms: tuple[dict[str, object], ...] = ()
     #: Child await request ids already reminded once in this drive to prevent turn loops.
     reminded_parent_awaits: set[str] = field(default_factory=set)
 
@@ -143,16 +183,24 @@ def pending_tool_call(execution: _Execution) -> tuple[StoredEvent, ToolCall]:
 
 @dataclass(frozen=True, slots=True)
 class ApprovalRequestPayload:
-    """Typed boundary projection decoded from one committed ``core.approval_requested`` event."""
+    """Typed boundary projection decoded from one committed ``core.approval_requested`` event.
+
+    ``encoded_call`` is the call the user is asked to approve (the effective call after
+    any gate rewrite); ``original_call`` is the model-issued call it must still match at
+    resume, and ``rewrites`` is the durable rewrite chain that produced it.
+    """
 
     request_id: str
     batch_sequence: int
     encoded_call: Mapping[str, object]
     definition_digest: str
     target_id: str
+    original_call: Mapping[str, object] | None = None
+    rewrites: tuple[RewriteStep, ...] = ()
 
     def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
-        return self.batch_sequence == batch_sequence and self.encoded_call == encode_tool_call(call)
+        expected = self.original_call if self.original_call is not None else self.encoded_call
+        return self.batch_sequence == batch_sequence and expected == encode_tool_call(call)
 
     @staticmethod
     def from_event(event: StoredEvent) -> ApprovalRequestPayload:
@@ -165,22 +213,32 @@ class ApprovalRequestPayload:
             raise ValueError("pending approval is missing its request identity")
         if type(raw_batch_sequence) is not int or raw_batch_sequence < 1:
             raise ValueError("pending approval has an invalid batch sequence")
+        raw_original = payload.get("original_call")
         return ApprovalRequestPayload(
             request_id=raw_request_id,
             batch_sequence=raw_batch_sequence,
             encoded_call=wire_object(payload.get("call"), "pending approval call"),
             definition_digest=raw_digest if isinstance(raw_digest, str) else "",
             target_id=raw_target if isinstance(raw_target, str) else "",
+            original_call=wire_object(raw_original, "pending approval original call") if raw_original is not None else None,
+            rewrites=_rewrite_steps(payload),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class ToolIntentPayload:
-    """Typed boundary projection decoded from one committed ``core.tool_intent`` event."""
+    """Typed boundary projection decoded from one committed ``core.tool_intent`` event.
+
+    ``encoded_call`` is the original (model-issued) call, the identity every batch
+    validator matches against; ``effective_call`` is present only when a gate rewrote
+    the arguments, and ``rewrites`` records each rewriting owner in chain order.
+    """
 
     batch_sequence: int
     encoded_call: Mapping[str, object]
     replay_policy: str
+    effective_call: Mapping[str, object] | None = None
+    rewrites: tuple[RewriteStep, ...] = ()
 
     def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
         return self.batch_sequence == batch_sequence and self.encoded_call == encode_tool_call(call)
@@ -194,10 +252,13 @@ class ToolIntentPayload:
         raw_policy = payload.get("replay_policy")
         if not isinstance(raw_policy, str):
             raise ValueError("pending intent has an invalid replay policy")
+        raw_effective = payload.get("effective_call")
         return ToolIntentPayload(
             batch_sequence=raw_batch_sequence,
             encoded_call=wire_object(payload.get("call"), "pending intent call"),
             replay_policy=raw_policy,
+            effective_call=wire_object(raw_effective, "pending intent effective call") if raw_effective is not None else None,
+            rewrites=_rewrite_steps(payload),
         )
 
 

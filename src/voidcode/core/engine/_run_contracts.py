@@ -19,7 +19,7 @@ from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..cancellation import Cancellation
 from ..child_contracts import ChildRunStatus
 from ..events import EventType
-from ..execution import ApprovalRequestPayload, _Cursor, _Execution
+from ..execution import ApprovalRequestPayload, RewriteStep, _Cursor, _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
     CheckpointKind,
@@ -40,6 +40,7 @@ from ..storage.store import (
 )
 from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 from .followup import ClaimedFollowup
+from .governance import GateOutcome
 from .interactive_ask import AskBinding, AskOutcome
 from .turn_execution import CoreResult, TurnExecutionSnapshot
 
@@ -221,7 +222,15 @@ class RunCoordinatorHost(Protocol):
         prefix_events: tuple[EventDraft, ...] = (),
         ask_answer_guard: str | None = None,
     ) -> None: ...
-    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None: ...
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
+    ) -> CoreResult | None: ...
     def invoke_readonly_batch(
         self,
         execution: _Execution,
@@ -271,3 +280,12 @@ class RunCoordinatorHost(Protocol):
     def visible_tools(self, execution: _Execution, snapshot: TurnExecutionSnapshot) -> tuple[ToolDefinition, ...]: ...
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
     def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None: ...
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+    ) -> GateOutcome: ...

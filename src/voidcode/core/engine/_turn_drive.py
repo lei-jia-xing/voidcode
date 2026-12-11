@@ -13,7 +13,7 @@ from ...sdk.provider import ProviderExecutionError, ProviderReasoningEffort, Pro
 from ...sdk.tools import ToolFailure, extract_diff_preview
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
-from ..execution import _Cursor, _Execution, pending_tool_call, wire_object
+from ..execution import RewriteStep, ToolIntentPayload, _Cursor, _Execution, committed_event, pending_tool_call, wire_object
 from ..storage.store import CheckpointKind, ContinuationStatus, EventDraft, RootBudgetExhausted, SessionOverlayRecord, SessionStatus
 from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
 from ._provider_turn import TurnStreamMixin
@@ -542,14 +542,33 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     self._host.report(execution, call, ToolFailure(call.tool_name, "deferred tool binding changed before dispatch"))
                     continue
             effective_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
+            original_call = call
+            rewrites: tuple[RewriteStep, ...] = ()
+            # An intent-resume replays the call exactly as pinned durably: the effective
+            # arguments and rewrite chain come from the intent event, never re-derived.
+            pinned = cursor.intent_sequence is not None
+            if pinned:
+                intent_payload = ToolIntentPayload.from_event(committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT))
+                if intent_payload.effective_call is not None:
+                    call = decode_tool_call(wire_object(intent_payload.effective_call, "pinned effective tool call"))
+                    rewrites = intent_payload.rewrites
             denial = self._host.denial(call, definition, read_only=effective_read_only)
             if denial is None:
-                denial = self._host.gate_denial(execution, snapshot, call, readonly=effective_read_only)
+                gate = self._host.gate_decision(execution, snapshot, call, readonly=effective_read_only, allow_rewrite=not pinned)
+                denial = gate.denial
+                if denial is None:
+                    call = gate.call
+                    if gate.rewrites:
+                        rewrites = gate.rewrites
+                        # Re-govern the rewritten call before it may execute: schema and
+                        # read-only resolution run again on the effective arguments (tool
+                        # identity — hence effects — is unchanged by a rewrite).
+                        denial = self._host.denial(call, definition, read_only=effective_read_only)
                 late_abort = self.abort_stop(execution, session_abort)
                 if late_abort is not None:
                     return late_abort
             if denial:
-                self._host.report(execution, call, ToolFailure(call.tool_name, denial))
+                self._host.report(execution, original_call, ToolFailure(original_call.tool_name, denial))
                 continue
             approval_required = cursor.intent_sequence is None and self._host.needs_approval(definition)
             approval_policy_satisfied = (
@@ -576,11 +595,13 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                 # model sees explicit unsupported, never a hang or a fabricated allow.
                 self._host.report(
                     execution,
-                    call,
-                    ToolFailure(call.tool_name, f"approval is unsupported while unattended; {call.tool_name} was not executed"),
+                    original_call,
+                    ToolFailure(original_call.tool_name, f"approval is unsupported while unattended; {original_call.tool_name} was not executed"),
                 )
                 continue
             if approval_action is ToolApprovalAction.REQUEST:
+                # The user approves the effective call; original_call + rewrites keep the
+                # resume-time batch identity and audit chain attached.
                 payload = {
                     "request_id": uuid4().hex,
                     "batch_sequence": batch.sequence,
@@ -589,6 +610,9 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     "definition_digest": effective.digest,
                     "target_id": effective.target_id,
                 }
+                if rewrites:
+                    payload["original_call"] = encode_tool_call(original_call)
+                    payload["rewrites"] = [step.as_payload() for step in rewrites]
                 if definition.approval_preview is not None:
                     preview = extract_diff_preview(call.arguments, spec=definition.approval_preview)
                     if preview is not None:
@@ -608,7 +632,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     checkpoint_bindings=(("approval_sequence", EventType.APPROVAL_REQUESTED),),
                 )
                 return self.result(execution, pending_approval=payload)
-            stopped = self._host.invoke(execution, call, effective)
+            stopped = self._host.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
             if stopped is not None:
                 return stopped
             if execution.accepted_yield_output is not None and cursor.batch_sequence is None and cursor.deferred_sequence is None:

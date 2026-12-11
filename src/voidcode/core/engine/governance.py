@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -16,9 +16,9 @@ from referencing import Registry
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ...sdk.codec import encode_tool_definition
-from ...sdk.hooks import RequestWindow, WindowSegment
+from ...sdk.hooks import RequestWindow, ToolOutputReplacement, ToolRewrite, WindowSegment
 from ...sdk.invocation import ToolContext
-from ...sdk.json_values import json_wire_object
+from ...sdk.json_values import json_wire_object, own_json_object
 from ...sdk.provider import ProviderAbortSignal, ProviderMessage
 from ...sdk.tools import (
     AttachmentOutput,
@@ -32,13 +32,14 @@ from ...sdk.tools import (
     ToolFailure,
     ToolOutput,
     ToolResult,
+    ToolSuccess,
     composite_ordered_text,
     denied_under_restriction,
     has_external_mutations,
 )
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..events import EventType
-from ..execution import _Execution
+from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool
 from ..plugins._dynamic import tool_binding_digest
 from ..storage.store import EventDraft, SqliteStore, canonical_json
@@ -99,6 +100,21 @@ def _lifecycle_hook_recorded(execution: _Execution, kind: str, owner: str) -> bo
         and event.payload.get("owner") == owner
         for event in execution.events
     )
+
+
+@dataclass(frozen=True, slots=True)
+class GateOutcome:
+    """Result of asking every matched pre-tool gate about one call.
+
+    ``call`` is the effective call: the original unless a mutating gate rewrote its
+    arguments (each rewrite in chain order in ``rewrites``). ``denial`` is set when the
+    call must not run; a denial discards any rewrites — the caller reports the original
+    call with the failure.
+    """
+
+    denial: str | None
+    call: ToolCall
+    rewrites: tuple[RewriteStep, ...] = ()
 
 
 def _hook_event(
@@ -492,13 +508,32 @@ class ToolGovernance:
         readonly: bool,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
-        """Ask every declared pre-tool gate; failure or a stated reason denies the call.
+        """Deny-only gate pass (post-approval resume): a rewrite attempt denies."""
+        return self.gate_decision(execution, snapshot, call, readonly=readonly, abort_signal=abort_signal, allow_rewrite=False).denial
 
-        Fail-closed by construction: a gate that errors, times out, or vanishes denies, because
-        a gate exists to refuse work and a broken gate must never be read as permission.
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> GateOutcome:
+        """Ask every declared pre-tool gate about one call, chaining rewrites in order.
+
+        Fail-closed by construction: a gate that errors, times out, or vanishes denies,
+        because a gate exists to refuse work and a broken gate must never be read as
+        permission. Only a mutating gate may return :class:`ToolRewrite`, and only when
+        ``allow_rewrite`` holds (never after approval); later gates observe the rewritten
+        arguments. The caller re-runs schema/policy/approval resolution on the returned
+        effective call before it may execute.
         """
         gates = self._matched_tool_hooks(execution, snapshot, call, kind="pre")
         effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
+        current = call
+        rewrites: list[RewriteStep] = []
         for owner, _match, mutating in gates:
             if mutating and readonly:
                 # A mutating gate is not asked under a restrictive stance. Record the skip
@@ -528,21 +563,65 @@ class ToolGovernance:
                     pass
                 continue
             try:
-                reason = snapshot.plugin_runtime.pre_tool(
+                decision = snapshot.plugin_runtime.pre_tool(
                     owner,
                     session_id=execution.session.session_id,
                     run_id=execution.run_id,
-                    tool_name=call.tool_name,
-                    tool_call_id=call.tool_call_id,
-                    arguments=call.arguments,
+                    tool_name=current.tool_name,
+                    tool_call_id=current.tool_call_id,
+                    arguments=current.arguments,
                     readonly=readonly,
                     logical_turn=execution.cursor.logical_turn,
                     abort_signal=effective_abort,
                 )
             except Exception as exc:
-                return f"pre-tool gate {owner} failed: {type(exc).__name__}: {exc}"
-            if reason:
-                return f"pre-tool gate {owner} denied the call: {reason}"
+                return GateOutcome(f"pre-tool gate {owner} failed: {type(exc).__name__}: {exc}", call)
+            if decision is None:
+                continue
+            if isinstance(decision, ToolRewrite):
+                rewritten = own_json_object(decision.arguments)
+                if rewritten == current.arguments:
+                    # Idempotent no-op (the gate re-derives the same arguments, e.g. when
+                    # re-asked after approval over the already-rewritten call): the call
+                    # does not change, so nothing needs recording or denying.
+                    continue
+                if not mutating:
+                    return GateOutcome(
+                        f"pre-tool gate {owner} attempted to rewrite arguments but is not a mutating gate",
+                        call,
+                    )
+                if not allow_rewrite:
+                    return GateOutcome(
+                        f"pre-tool gate {owner} attempted to rewrite the call after it was pinned",
+                        call,
+                    )
+                current = replace(current, arguments=rewritten)
+                rewrites.append(RewriteStep(owner=owner, arguments=rewritten))
+                continue
+            return GateOutcome(f"pre-tool gate {owner} denied the call: {decision}", call)
+        return GateOutcome(None, current, tuple(rewrites))
+
+    def _replacement_rejection(
+        self,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        result: ToolSuccess,
+        replacement: ToolOutput,
+    ) -> str | None:
+        """Why a hook replacement must not be applied, or None when it may.
+
+        The replacement type already cannot carry body/changes/coverage/reference; the
+        remaining audit facts are the output bounds (which identity the produced bytes)
+        and, when the tool declares one, the ``output_schema`` contract on the body.
+        """
+        if replacement.bounds != result.output.bounds:
+            return "output bounds differ from the produced result"
+        definition = snapshot.definition_of(call.tool_name)
+        if definition is not None and definition.output_schema is not None and isinstance(result, ToolSuccess) and result.body is not None:
+            try:
+                jsonschema.Draft202012Validator(json_wire_object(definition.output_schema)).validate(result.body.as_payload())
+            except jsonschema.ValidationError:
+                return "tool body does not satisfy its declared output_schema"
         return None
 
     def post_tool_hooks(
@@ -556,51 +635,68 @@ class ToolGovernance:
     ) -> ToolResult:
         """Run declared post-tool hooks inside this invocation, before its result is durable.
 
-        Only a successful result is offered: a hook observes what the tool actually did and
-        appends one note (a hook reporting what it observed), never a rewritten verdict.
-        A hook failure is recorded as a visible note on the same result, so a broken hook
-        cannot silently disappear from the record the model and the events both carry.
+        Only a successful result is offered: a hook observes what the tool actually did,
+        appends one note, or replaces the output the model will read. Hooks chain in
+        registration order — each observes the current (possibly replaced) output. A
+        rejected replacement or a hook failure is recorded as a visible note on the same
+        result and the produced output stands, so a broken hook cannot silently disappear
+        from the record both the model and the events carry. Body, coverage, changes,
+        steering context, and result_reference are never touched.
         """
         if isinstance(result, ToolFailure):
             return result
-        text = _hook_observation_text(result.output)
         candidates = self._matched_tool_hooks(execution, snapshot, call, kind="post")
         if not candidates:
             return result
         restricted = self.session_read_only(execution.session.session_id)
         effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
         notes: list[str] = []
+        transforms: list[dict[str, object]] = []
+        current_output: ToolOutput = result.output
         for owner, _match, mutating in candidates:
             if mutating and restricted:
                 # A mutating hook cannot run under a restrictive stance: formatting writes files.
                 notes.append(f"[hook {owner} skipped: read-only policy]")
                 continue
             try:
-                note = snapshot.plugin_runtime.post_tool(
+                decision = snapshot.plugin_runtime.post_tool(
                     owner,
                     session_id=execution.session.session_id,
                     run_id=execution.run_id,
                     tool_name=call.tool_name,
                     tool_call_id=call.tool_call_id,
                     status="ok",
-                    text=text,
+                    text=_hook_observation_text(current_output),
                     arguments=call.arguments,
                     readonly=restricted,
                     logical_turn=execution.cursor.logical_turn,
                     changes=result.changes,
+                    output=current_output,
                     abort_signal=effective_abort,
                 )
             except Exception as exc:
                 notes.append(f"[hook {owner} failed: {type(exc).__name__}: {exc}]")
                 continue
-            if note:
-                notes.append(note)
-        if not notes:
+            if decision is None:
+                continue
+            if isinstance(decision, ToolOutputReplacement):
+                rejection = self._replacement_rejection(snapshot, call, result, decision.output)
+                if rejection is not None:
+                    notes.append(f"[hook {owner} replacement rejected: {rejection}]")
+                    continue
+                current_output = decision.output
+                transforms.append({"owner": owner, "kind": "replace_output"})
+                if decision.note:
+                    notes.append(decision.note)
+                continue
+            notes.append(decision)
+        if transforms:
+            execution.hook_transforms = (*execution.hook_transforms, *transforms)
+        if not notes and current_output is result.output:
             return result
-        # The hook observes a settled result: its note is appended, never substituted. Keep
-        # the output type, all typed parts, bounds/references, body, coverage, changes,
-        # steering context, and result_reference exactly as the tool produced them.
-        return replace(result, output=_append_output_note(result.output, "\n\n".join(notes)))
+        if notes:
+            current_output = _append_output_note(current_output, "\n\n".join(notes))
+        return replace(result, output=current_output)
 
     def lifecycle_events(
         self,

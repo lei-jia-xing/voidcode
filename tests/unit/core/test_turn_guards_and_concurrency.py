@@ -35,6 +35,7 @@ from voidcode.core.engine._capability import _Snapshot
 from voidcode.core.engine._loop_guard import ToolCallLoopGuard
 from voidcode.core.engine._turn_contracts import TurnExecutionSnapshot
 from voidcode.core.engine.commit_pipeline import CheckpointBinding, RootBudgetGrant
+from voidcode.core.engine.governance import GateOutcome
 from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
@@ -246,6 +247,18 @@ class _TurnHost:
         _ = execution, snapshot, call, readonly
         return None
 
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+    ) -> GateOutcome:
+        _ = execution, snapshot, readonly, allow_rewrite
+        return GateOutcome(denial=None, call=call)
+
     def needs_approval(self, definition: ToolDefinition) -> bool:
         _ = definition
         return False
@@ -340,7 +353,16 @@ class _TurnHost:
         _ = session_id, run_id, dispatch_id, dispatch_sequence, channel, text_delta
         raise AssertionError("streaming is unsupported, so provider progress must not be reported")
 
-    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[object, ...] = (),
+    ) -> CoreResult | None:
+        _ = original_call, rewrites
         if self.invoke_impl is None:
             raise AssertionError("invoke must not be called before the loop-guard phase")
         return self.invoke_impl(execution, call, effective)
@@ -639,9 +661,16 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
 
             orig_invoke = driver._host.invoke
 
-            def _traced_single(exec_obj: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
+            def _traced_single(
+                exec_obj: _Execution,
+                call: ToolCall,
+                effective: EffectiveTool,
+                *,
+                original_call: ToolCall | None = None,
+                rewrites: tuple[object, ...] = (),
+            ) -> CoreResult | None:
                 timeline.append((f"single:{call.tool_call_id}", time.monotonic()))
-                return orig_invoke(exec_obj, call, effective)
+                return orig_invoke(exec_obj, call, effective, original_call=original_call, rewrites=rewrites)  # ty: ignore[invalid-argument-type]
 
             driver._host.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
             driver._host.invoke = _traced_single  # ty: ignore[invalid-assignment]

@@ -18,7 +18,7 @@ from ...sdk.services import PluginBudget, SessionUsageReport
 from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation
-from ..execution import _Execution
+from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool, PluginRuntime
 from ..storage.store import (
     CheckpointKind,
@@ -38,6 +38,7 @@ from ..storage.store import (
     StoredEvent,
 )
 from .commit_pipeline import CheckpointBinding, RootBudgetGrant
+from .governance import GateOutcome
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
 
@@ -120,6 +121,15 @@ class TurnExecutionHost(Protocol):
     ) -> tuple[ToolDefinition, ...]: ...
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
     def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None: ...
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+    ) -> GateOutcome: ...
     def needs_approval(self, definition: ToolDefinition) -> bool: ...
     def has_approval_policy(
         self,
@@ -172,7 +182,15 @@ class TurnExecutionHost(Protocol):
         channel: str,
         text_delta: str | None,
     ) -> None: ...
-    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None: ...
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
+    ) -> CoreResult | None: ...
     def invoke_readonly_batch(
         self,
         execution: _Execution,

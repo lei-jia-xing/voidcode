@@ -10,7 +10,16 @@ from .json_values import own_json_object
 from .provider import ProviderTokenUsage
 from .services import BudgetExhaustion
 from .services.common import ContributionCacheScope
-from .tools import Change, ReadObservation, ToolEffect
+from .tools import (
+    AttachmentOutput,
+    Change,
+    CompositeOutput,
+    EmptyOutput,
+    ReadObservation,
+    TextOutput,
+    ToolEffect,
+    ToolOutput,
+)
 
 ObservedFactKind = Literal[
     "usage", "invocation_finished", "run_finished", "run_requested", "approval_requested", "child_spawned", "context_projected", "wakeup_fired"
@@ -237,8 +246,11 @@ class FactPage:
 class ToolOutcome:
     """Result of one governed tool invocation, as seen by a post-tool hook.
 
-    Hooks are observers of an already-decided outcome: they can append one note to the
-    result the model reads, never rewrite the tool's own verdict or its recorded effects.
+    A hook may append one note to the result the model reads, or replace the result's
+    ``output`` value (see :class:`ToolOutputReplacement`). It can never change the
+    tool's own verdict or its recorded effects: ``changes``, ``coverage``,
+    ``result_reference``, the typed body, and the output bounds are audit facts the
+    chosen replacement type structurally cannot carry.
     """
 
     tool_name: str
@@ -247,6 +259,9 @@ class ToolOutcome:
     text: str
     arguments: Mapping[str, object]
     changes: tuple[Change, ...] = ()
+    #: The result output this hook observes (``None`` only for outcomes constructed
+    #: outside the governed invocation path, where no output was offered).
+    output: ToolOutput | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.tool_name, str) or not self.tool_name:
@@ -257,6 +272,34 @@ class ToolOutcome:
             raise ValueError("hook outcome text must be a string")
         if not isinstance(self.changes, tuple) or any(not isinstance(item, Change) for item in self.changes):
             raise ValueError("hook outcome changes must be a tuple of Change")
+        if self.output is not None and not isinstance(self.output, (TextOutput, EmptyOutput, AttachmentOutput, CompositeOutput)):
+            raise ValueError("hook outcome output must be a tool output or None")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutputReplacement:
+    """A post-tool hook's replacement of the result output the model will read.
+
+    Only ``output`` (and an optional appended ``note``) travels here: the tool's body,
+    ``changes``, ``coverage``, ``result_reference``, and output bounds stay exactly as
+    the tool produced them, so a replacement cannot falsify the audit record. The core
+    additionally requires the replacement's bounds to equal the produced bounds and,
+    when the tool declares an ``output_schema``, validates the (unchanged) body against
+    it; a replacement failing either check is rejected visibly and the produced output
+    stands. Hooks chain: a later hook observes the earlier replacement.
+    """
+
+    output: ToolOutput
+    note: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.output, (TextOutput, EmptyOutput, AttachmentOutput, CompositeOutput)):
+            raise ValueError("tool output replacement requires a tool output")
+        if self.note is not None and not isinstance(self.note, str):
+            raise ValueError("tool output replacement note must be a string or None")
+
+
+type PostToolDecision = str | None | ToolOutputReplacement
 
 
 def _measured_int(value: object, field: str) -> int:
@@ -412,11 +455,36 @@ class RequestWindow:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolRewrite:
+    """A mutating pre-tool gate's replacement arguments for the observed call.
+
+    Only the arguments may change — never the tool itself. The core re-runs schema
+    validation, read-only policy, and approval resolution on the rewritten call before
+    it may execute, and records the original call, the effective call, and the
+    rewriting owner in the durable intent event. A non-mutating gate returning this
+    type is a contract violation and denies the call fail-closed. Rewrites should be
+    idempotent: gates are re-asked deny-only after approval over the already-rewritten
+    call, where a rewrite returning the current arguments is a no-op but a different
+    result denies the call.
+    """
+
+    arguments: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "arguments", own_json_object(self.arguments))
+
+
+type PreToolDecision = str | None | ToolRewrite
+
+
+@dataclass(frozen=True, slots=True)
 class ToolIntent:
     """One tool call the core is about to execute, offered to a pre-tool gate.
 
-    A gate answers "may this run?". It observes the call only: it cannot rewrite the
-    arguments, the tool, or the verdict the core records.
+    A gate answers "may this run?" and, when declared mutating, may instead answer
+    "run this": a :class:`ToolRewrite` replaces the arguments (never the tool) and the
+    core re-governs the rewritten call. Returning a string denies the call with that
+    reason; returning ``None`` allows it unchanged.
     """
 
     tool_name: str

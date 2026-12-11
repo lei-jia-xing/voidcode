@@ -55,8 +55,14 @@ def report_tool_result(
     prefix_events: tuple[EventDraft, ...] = (),
     ask_answer_guard: str | None = None,
     elapsed_ms: int | None = None,
+    original_call: ToolCall | None = None,
 ) -> None:
-    """Report tool completion, observation merges, projection, and commit."""
+    """Report tool completion, observation merges, projection, and commit.
+
+    ``call`` is the effective call that ran (after any gate rewrite); the durable
+    payload's ``call`` stays the original request every batch validator matches, with
+    ``effective_call`` recorded alongside when they differ.
+    """
     result = merge_result_changes(result, staged_observations)
     if result.steering_context:
         execution.ephemeral_steering.append(result.steering_context)
@@ -142,14 +148,20 @@ def report_tool_result(
             cursor.batch_sequence = None
             cursor.next_call = 0
             cursor.abandon_batch = False
+    reported_call = original_call if original_call is not None else call
     payload: dict[str, object] = {
         "batch_sequence": batch_sequence,
-        "call": encode_tool_call(call),
+        "call": encode_tool_call(reported_call),
         "result": encode_tool_result(committed_result),
         "fact_metadata": metadata,
         "icon": declaration.get("icon") if intent is not None else ({"glyph": definition.icon.glyph} if definition and definition.icon else None),
         "logical_turn": execution.cursor.logical_turn,
     }
+    if reported_call != call:
+        payload["effective_call"] = encode_tool_call(call)
+    if execution.hook_transforms:
+        payload["hook_transforms"] = [dict(item) for item in execution.hook_transforms]
+        execution.hook_transforms = ()
     if deferred:
         assert request is not None
         payload["deferred"] = True

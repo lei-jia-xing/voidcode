@@ -17,7 +17,16 @@ if TYPE_CHECKING:
     from voidcode.sdk.client import IrreversibleEffectSummary
     from voidcode.sdk.commands import Command, CommandDescriptor
     from voidcode.sdk.foreground import ForegroundContext
-    from voidcode.sdk.hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
+    from voidcode.sdk.hooks import (
+        ContextContribution,
+        ObservedFactKind,
+        PluginFact,
+        PostToolDecision,
+        PreToolDecision,
+        RunLifecycle,
+        ToolIntent,
+        ToolOutcome,
+    )
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.plugin import Plugin, PluginQueryCaller, SessionForkContext, StateSchema, StateScope
     from voidcode.sdk.provider import ProviderAbortSignal, TurnProvider
@@ -106,10 +115,10 @@ class PluginRuntimeState:
     _views: dict[str, tuple[PluginView, str]]
     _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | None]]
     _post_tool_hooks: list[
-        tuple[Callable[[ToolOutcome, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
+        tuple[Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
     ]
     _pre_tool_hooks: list[
-        tuple[Callable[[ToolIntent, ToolContext, PluginServices], str | None], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
+        tuple[Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
     ]
     _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
     _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]

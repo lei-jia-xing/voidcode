@@ -17,7 +17,7 @@ from ...sdk.tools import Change, TextOutput, ToolCall, ToolFailure, ToolResult, 
 from ..activation_coordinator import ActivationFenced
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
 from ..log_context import bind_log_context
 from ..plugins import EffectiveTool, ToolInvocationOutcome, ToolSuspension
 from ..storage.store import (
@@ -82,9 +82,35 @@ class ToolExecutionManager:
         call: ToolCall,
         effective: EffectiveTool,
         invocation_id: str,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
     ) -> None:
-        """Persist the core tool-intent record before invoking or reporting a tool."""
+        """Persist the core tool-intent record before invoking or reporting a tool.
+
+        ``call`` is the effective call that will run; the durable ``call`` stays the
+        original request every batch validator matches, with ``effective_call`` and the
+        rewrite chain recorded alongside when a gate rewrote the arguments.
+        """
         cursor = execution.cursor
+        reported = original_call if original_call is not None else call
+        payload: dict[str, object] = {
+            "invocation_id": invocation_id,
+            "batch_sequence": cursor.deferred_sequence or cursor.batch_sequence,
+            "call": encode_tool_call(reported),
+            "owner": effective.owner,
+            "effects": sorted(effect.value for effect in effective.definition.effects),
+            "semantics": [],
+            "replay_policy": effective.definition.effective_replay_policy,
+            "icon": {"glyph": effective.definition.icon.glyph} if effective.definition.icon is not None else None,
+            "definition_digest": effective.digest,
+            "target_id": effective.target_id,
+            "logical_turn": execution.cursor.logical_turn,
+            "depth": cursor.deferred_depth,
+        }
+        if reported != call:
+            payload["effective_call"] = encode_tool_call(call)
+            payload["rewrites"] = [step.as_payload() for step in rewrites]
         self._host.commit(
             execution,
             SessionStatus.RUNNING,
@@ -93,26 +119,27 @@ class ToolExecutionManager:
                 EventType.TOOL_INTENT,
                 "core",
                 "plugin" if cursor.deferred_sequence is not None else "model",
-                {
-                    "invocation_id": invocation_id,
-                    "batch_sequence": cursor.deferred_sequence or cursor.batch_sequence,
-                    "call": encode_tool_call(call),
-                    "owner": effective.owner,
-                    "effects": sorted(effect.value for effect in effective.definition.effects),
-                    "semantics": [],
-                    "replay_policy": effective.definition.effective_replay_policy,
-                    "icon": {"glyph": effective.definition.icon.glyph} if effective.definition.icon is not None else None,
-                    "definition_digest": effective.digest,
-                    "target_id": effective.target_id,
-                    "logical_turn": execution.cursor.logical_turn,
-                    "depth": cursor.deferred_depth,
-                },
+                payload,
             ),
             checkpoint_bindings=(("intent_sequence", EventType.TOOL_INTENT),),
         )
 
-    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
-        """Invoke one pinned tool binding inside a snapshot dispatch."""
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
+    ) -> CoreResult | None:
+        """Invoke one pinned tool binding inside a snapshot dispatch.
+
+        ``call`` is the effective call (after any gate rewrite); ``original_call`` and
+        ``rewrites`` are the durable audit trail threaded into the intent and result
+        events. On an intent-resume the intent already carries both, so callers may
+        pass the pinned effective call with no original.
+        """
         with self._host.dispatch(f"tool:{call.tool_name}") as snapshot:
             cursor = execution.cursor
             session_abort = self._host.active_abort(execution.session.session_id)
@@ -122,7 +149,7 @@ class ToolExecutionManager:
                 return self._host.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
             if cursor.intent_sequence is None:
                 invocation_id = uuid4().hex
-                self._commit_tool_intent(execution, call, effective, invocation_id)
+                self._commit_tool_intent(execution, call, effective, invocation_id, original_call=original_call, rewrites=rewrites)
             else:
                 intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                 invocation_id = str(intent.payload["invocation_id"])
@@ -154,6 +181,7 @@ class ToolExecutionManager:
                             },
                         ),
                     ),
+                    original_call=original_call,
                 )
                 return None
             current_readonly = self._host.session_read_only(execution.session.session_id)
@@ -258,6 +286,7 @@ class ToolExecutionManager:
                         staged_wakeups=staged_wakeups,
                         staged_wakeup_cancels=staged_wakeup_cancels,
                         elapsed_ms=elapsed_ms,
+                        original_call=original_call,
                     )
                 return self._host.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
@@ -286,6 +315,7 @@ class ToolExecutionManager:
                 staged_wakeups=staged_wakeups,
                 staged_wakeup_cancels=staged_wakeup_cancels,
                 elapsed_ms=elapsed_ms,
+                original_call=original_call,
             )
             if child_pub is not None and child_pub.finish_run and not isinstance(result, ToolFailure):
                 execution.cursor.abandon_batch = True
@@ -517,6 +547,7 @@ class ToolExecutionManager:
         prefix_events: tuple[EventDraft, ...] = (),
         ask_answer_guard: str | None = None,
         elapsed_ms: int | None = None,
+        original_call: ToolCall | None = None,
     ) -> None:
         report_tool_result(
             self._host,
@@ -539,6 +570,7 @@ class ToolExecutionManager:
             prefix_events=prefix_events,
             ask_answer_guard=ask_answer_guard,
             elapsed_ms=elapsed_ms,
+            original_call=original_call,
         )
 
     def interrupt_batch(

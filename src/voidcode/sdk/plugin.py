@@ -19,7 +19,16 @@ import jsonschema
 
 from .commands import Command
 from .foreground import ForegroundContext
-from .hooks import ContextContribution, ObservedFactKind, PluginFact, RunLifecycle, ToolIntent, ToolOutcome
+from .hooks import (
+    ContextContribution,
+    ObservedFactKind,
+    PluginFact,
+    PostToolDecision,
+    PreToolDecision,
+    RunLifecycle,
+    ToolIntent,
+    ToolOutcome,
+)
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .provider import TurnProvider
@@ -151,10 +160,13 @@ class Plugin:
     session_start: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
     session_end: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
     #: Pre-tool gate: runs before the invocation is admitted. Returning a reason DENIES the
-    #: call, and so does a gate failure (fail-closed): a gate can only refuse, never widen.
-    #: A mutating gate is skipped under read-only/plan; that skip is recorded durably as
-    #: ``core.hook_skipped`` (best effort) and never denies the call.
-    pre_tool: Callable[[ToolIntent, ToolContext, PluginServices], str | None] | None = None
+    #: call, and so does a gate failure (fail-closed). A *mutating* gate may instead return
+    #: ``ToolRewrite`` to replace the call arguments; the core then re-runs schema, policy,
+    #: and approval resolution on the rewritten call and records original + effective +
+    #: rewriting owner durably. Only mutating gates may rewrite — a non-mutating gate
+    #: returning a rewrite denies the call. A mutating gate is skipped under read-only/plan;
+    #: that skip is recorded durably as ``core.hook_skipped`` (best effort) and never denies.
+    pre_tool: Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision] | None = None
     #: Tool names this gate matches; ignored when ``pre_tool`` is absent.
     pre_tool_match: tuple[str, ...] = ("*",)
     #: Optional effect filter: gate only fires for tools sharing at least one effect.
@@ -162,8 +174,10 @@ class Plugin:
     #: Whether the gate may mutate the workspace while deciding.
     pre_tool_mutating: bool = False
     #: Post-tool hook: runs inside the governed invocation after a successful tool result,
-    #: before that result becomes durable. Returns an optional note appended to the result.
-    post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], str | None] | None = None
+    #: before that result becomes durable. Returns an optional note appended to the result,
+    #: or a ``ToolOutputReplacement`` replacing the output the model reads (body, changes,
+    #: coverage, result_reference, and bounds are structurally untouchable). Hooks chain.
+    post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision] | None = None
     #: Tool names this hook matches; ignored when ``post_tool`` is absent.
     post_tool_match: tuple[str, ...] = ("*",)
     #: Optional effect filter: hook only fires for tools sharing at least one effect.

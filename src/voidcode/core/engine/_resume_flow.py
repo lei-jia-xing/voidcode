@@ -9,6 +9,7 @@ from typing import Literal
 from uuid import uuid4
 
 from ...sdk.client import ResumeSpec
+from ...sdk.codec import decode_tool_call
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
@@ -98,6 +99,11 @@ def _apply_resumed_approval(
     in_visible_scope = False
     static_denial: str | None = None
     gate_denial: str | None = None
+    # The approval payload's call is the effective call the user approved (after any
+    # gate rewrite); `call` here is the original batch call used for identity checks
+    # and for reporting failures. Gates are re-asked deny-only on the effective call:
+    # approval is not authority, and a post-approval rewrite attempt denies.
+    approved_call = decode_tool_call(approval_payload.encoded_call)
     if resumed_decision == "allow":
         effective = host.catalog_tool(execution, host.snapshot, call.tool_name)
         if effective is None:
@@ -108,10 +114,9 @@ def _apply_resumed_approval(
             visible = {tool.name for tool in host.visible_tools(execution, host.snapshot)}
             in_visible_scope = call.tool_name in visible
             if in_visible_scope:
-                static_denial = host.denial(call, effective.definition, read_only=resume_read_only)
+                static_denial = host.denial(approved_call, effective.definition, read_only=resume_read_only)
                 if static_denial is None:
-                    # Approval is not authority: the current tool gate is re-asked.
-                    gate_denial = host.gate_denial(execution, host.snapshot, call, readonly=resume_read_only)
+                    gate_denial = host.gate_denial(execution, host.snapshot, approved_call, readonly=resume_read_only)
     outcome_decision = decide_resumed_approval(
         decision=resumed_decision,
         reason=reason,
@@ -124,7 +129,7 @@ def _apply_resumed_approval(
         host.report(execution, call, ToolFailure(call.tool_name, outcome_decision.failure_message or "denied"))
         return None
     assert effective is not None
-    return host.invoke(execution, call, effective)
+    return host.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
 
 
 def _publish_resumed_child(host: RunCoordinatorHost, session: SessionRecord, result: CoreResult) -> tuple[str, str] | None:

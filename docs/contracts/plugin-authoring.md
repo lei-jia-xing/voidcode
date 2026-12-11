@@ -156,6 +156,33 @@ unknown stop cause. `ChildOutcome.budget_exhaustion` carries optional typed
 budget pause remains interrupted and is not a terminal child fact; consumers
 must not infer its fields from current counters or acknowledge it as completion.
 
+### Tool interception: pre-tool rewrite and post-tool replacement
+
+`Plugin.pre_tool` decides whether a call may run: return `None` to allow, a string to
+deny with that reason, or — only when the gate is declared `pre_tool_mutating` —
+`ToolRewrite(arguments)` to replace the call arguments (never the tool). Gates chain
+in registration order; later gates observe earlier rewrites. A rewritten call is
+re-governed before it may execute: input-schema validation, read-only policy, and
+approval resolution all run on the effective arguments, and the approval dialog asks
+about the effective call. The durable intent event records the original call, the
+effective call, and each rewriting owner; result events keep `call` as the original
+request (the identity batch validators match) with `effective_call` alongside.
+Rewrites must be idempotent: after approval the gate is re-asked deny-only over the
+already-rewritten call, where a rewrite returning the current arguments is a no-op
+and any different result denies the call. A non-mutating gate returning a rewrite, and
+any gate failure, denies fail-closed. Mutating gates are skipped under read-only/plan
+(recorded as `core.hook_skipped`).
+
+`Plugin.post_tool` observes a successful result before it becomes durable. Returning a
+string appends a note; returning `ToolOutputReplacement(output)` replaces the output
+the model reads. Hooks chain: each observes the current output, including earlier
+replacements. The replacement type structurally cannot carry the tool body, `changes`,
+`coverage`, `result_reference`, or output bounds — those audit fields stay exactly as
+produced — and the core additionally rejects a replacement whose bounds differ from the
+produced result or when the tool's declared `output_schema` does not hold for its body;
+a rejection is recorded as a visible note on the result and the produced output stands.
+Applied replacements are attributed durably in the result event's `hook_transforms`.
+
 
 ## 4. Commands: revision binding, busy gate
 

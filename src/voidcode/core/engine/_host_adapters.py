@@ -16,7 +16,7 @@ from ...sdk.provider import ProviderAbortSignal, ProviderMessage
 from ...sdk.services import PluginBudget, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
 from .._snapshot_contracts import ToolVisibilitySnapshot
-from ..execution import _Execution
+from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
     EventDraft,
@@ -29,7 +29,7 @@ from ..storage.store import (
     StagedWakeupCancel,
 )
 from ._lifecycle import CoreLifecycle
-from .governance import GovernanceSnapshot
+from .governance import GateOutcome, GovernanceSnapshot
 from .tool_execution import ToolExecutionSnapshot
 from .turn_execution import CoreResult
 
@@ -51,6 +51,17 @@ class CoreHostAdapters(CoreLifecycle):
 
     def gate_denial(self, execution: _Execution, snapshot: GovernanceSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
         return self._governance.gate_denial(execution, snapshot, call, readonly=readonly)
+
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+    ) -> GateOutcome:
+        return self._governance.gate_decision(execution, snapshot, call, readonly=readonly, allow_rewrite=allow_rewrite)
 
     def needs_approval(self, definition: ToolDefinition) -> bool:
         return self._governance.needs_approval(definition)
@@ -134,8 +145,16 @@ class CoreHostAdapters(CoreLifecycle):
     def drive(self, execution: _Execution) -> CoreResult:
         return self._turn_driver.drive(execution)
 
-    def invoke(self, execution: _Execution, call: ToolCall, effective: EffectiveTool) -> CoreResult | None:
-        return self._tool_execution.invoke(execution, call, effective)
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
+    ) -> CoreResult | None:
+        return self._tool_execution.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
 
     def invoke_readonly_batch(
         self,

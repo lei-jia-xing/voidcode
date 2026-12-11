@@ -39,6 +39,15 @@ from voidcode.sdk.tools import (
 PLUGIN_ID = "hook-output-fixture"
 NOTE = "post hook note"
 
+
+def _hook_text(output: object) -> str:
+    if isinstance(output, TextOutput):
+        return output.text
+    if isinstance(output, CompositeOutput):
+        return "\n".join(str(getattr(part, "text", getattr(part, "presentation", ""))) for part in output.parts)
+    return str(getattr(output, "presentation", "") or "")
+
+
 PLUGIN_SOURCE = '''"""Fixture: MCP, web-style, and text tool results with one post-tool note."""
 
 from __future__ import annotations
@@ -254,6 +263,7 @@ class _Runtime(PluginRuntime):
         readonly: bool,
         logical_turn: str = "",
         changes: tuple[Change, ...] = (),
+        output: object = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         _ = owner
@@ -354,6 +364,7 @@ def test_governance_preserves_every_success_field_and_reference(tmp_path: Path) 
         )
         updated = ToolGovernance(_Host()).post_tool_hooks(execution, _Snapshot(_Runtime()), call, original)
         assert updated.changes == changes
+        assert NOTE in _hook_text(updated.output)
         assert type(updated.output) is type(output)
         assert updated.output.bounds == output.bounds
         assert updated.body is original.body
