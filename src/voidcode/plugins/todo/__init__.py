@@ -5,26 +5,30 @@ from functools import partial
 
 from voidcode.sdk.plugin import Plugin, StateSchema
 
-from .todo_plugin import (
+from .commands import (
+    TodoAddCommand,
+    TodoClearCommand,
+    TodoEditCommand,
+    TodoStatusCommand,
+    TodoUpdateCommand,
+)
+from .context import (
+    prepare_todo_deactivation,
+    prepare_todo_fork,
+    todo_context,
+)
+from .limits import (
     MAX_TODO_BLOCKER_BYTES,
     MAX_TODO_PHASE_NAME_BYTES,
     MAX_TODO_PHASES,
     MAX_TODO_TASK_CONTENT_BYTES,
     MAX_TODO_TASKS_PER_PHASE,
-    SCHEMA_VERSION,
-    TODO_STATUSES,
-    TodoAddCommand,
-    TodoClearCommand,
-    TodoEditCommand,
-    TodoStatusCommand,
-    TodoTool,
-    TodoUpdateCommand,
-    parse_todo_config,
-    prepare_todo_deactivation,
-    prepare_todo_fork,
-    todo_context,
-    todo_observer,
 )
+from .models import TODO_STATUSES
+from .observer import todo_observer
+from .reminders import parse_todo_config
+from .state import SCHEMA_VERSION
+from .tool import TodoTool
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:

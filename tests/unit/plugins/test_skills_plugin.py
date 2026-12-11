@@ -13,27 +13,37 @@ from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.plugins.skills import create_plugin
-from voidcode.plugins.skills.skills_plugin import (
+from voidcode.plugins.skills.catalog import (
+    catalog_skill_context,
+    loaded_skill_names,
+)
+from voidcode.plugins.skills.commands import (
+    SkillsCommand,
+    SkillShowCommand,
+)
+from voidcode.plugins.skills.config import (
     DEFAULT_SKILL_SEARCH_PATHS,
+    SkillEnableRule,
+    SkillsConfig,
+    parse_skills_config,
+)
+from voidcode.plugins.skills.context import SkillsContextProvider
+from voidcode.plugins.skills.limits import (
     MAX_SKILL_BODY_BYTES,
     MAX_SKILL_CATALOG_BYTES,
     MAX_SKILL_DESCRIPTION_CHARS,
     MAX_SKILL_FILE_BYTES,
     MAX_SKILL_NAME_CHARS,
     MAX_SKILLS,
-    SkillEnableRule,
+)
+from voidcode.plugins.skills.manifest import (
     SkillManifestParseError,
-    SkillReader,
-    SkillRegistry,
-    SkillsCommand,
-    SkillsConfig,
-    SkillsContextProvider,
-    SkillShowCommand,
-    build_registry,
-    catalog_skill_context,
-    loaded_skill_names,
     parse_skill_manifest,
-    parse_skills_config,
+)
+from voidcode.plugins.skills.reader import SkillReader
+from voidcode.plugins.skills.registry import (
+    SkillRegistry,
+    build_registry,
 )
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext
@@ -478,7 +488,7 @@ def test_catalog_escapes_skill_metadata_in_xml(tmp_path: Path) -> None:
 def test_skill_browser_selects_disabled_metadata_and_pages_unicode_without_loss(tmp_path: Path) -> None:
     import json
 
-    from voidcode.plugins.skills.skills_plugin import SkillShowCommand
+    from voidcode.plugins.skills.commands import SkillShowCommand
     from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch
 
     body = "技能🙂" * 4000
@@ -501,7 +511,7 @@ def test_skill_browser_selects_disabled_metadata_and_pages_unicode_without_loss(
 
 
 def test_skill_browser_reports_empty_disabled_and_bad_offsets(tmp_path: Path) -> None:
-    from voidcode.plugins.skills.skills_plugin import SkillShowCommand
+    from voidcode.plugins.skills.commands import SkillShowCommand
 
     context = _context(tmp_path)
     assert _presentation(SkillsCommand(SkillsConfig()).invoke(CommandInvocation(context, "skills"), FakeServices())).view_type == "notice"
@@ -517,7 +527,7 @@ def test_skill_browser_reports_empty_disabled_and_bad_offsets(tmp_path: Path) ->
 
 
 def test_skill_browser_adapts_emoji_pages_to_serialized_view_limit(tmp_path: Path) -> None:
-    from voidcode.plugins.skills.skills_plugin import SkillShowCommand
+    from voidcode.plugins.skills.commands import SkillShowCommand
     from voidcode.sdk.views import MarkdownViewData
 
     _write_skill(tmp_path, name="emoji", description="Guide", body="🙂" * 9000)

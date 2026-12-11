@@ -6,19 +6,21 @@ from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS
 from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .agent_reader import AGENT_READER
+from .child_tools import subagents_tool_source
 from .constants import SCHEMA_VERSION
-from .monitor import MonitorCancelCommand, MonitorCommand, SubagentStatusView
-from .state import SUBAGENTS_STATE_SCHEMA
-from .subagents_plugin import (
-    TaskBatchTool,
-    TaskTool,
-    WaitTool,
-    agent_definition,
+from .lifecycle import (
     inspect_subagents_fork_effects,
     prepare_subagents_deactivation,
     prepare_subagents_fork,
     settle_subagents_fork_effects,
-    subagents_tool_source,
+)
+from .monitor import MonitorCancelCommand, MonitorCommand, SubagentStatusView
+from .profiles.resolution import agent_definition
+from .state import SUBAGENTS_STATE_SCHEMA
+from .tools import (
+    TaskBatchTool,
+    TaskTool,
+    WaitTool,
 )
 
 

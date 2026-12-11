@@ -9,17 +9,19 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.agent_queries import AgentDefinition
-from voidcode.plugins.workflows import workflows_plugin
-from voidcode.plugins.workflows.workflows_plugin import (
+from voidcode.plugins.workflows.nodes import (
     WorkflowContext,
-    WorkflowNode,
-    WorkflowRun,
     _CancelledNode,
     _FinishedNode,
     _FinishNode,
     _ParkedNode,
     _ParkNode,
 )
+from voidcode.plugins.workflows.state import (
+    WorkflowNode,
+    WorkflowRun,
+)
+from voidcode.plugins.workflows.state import _store as workflows_store
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import BudgetExhaustion, ChildOutcome, StateConflict
 
@@ -53,7 +55,7 @@ def _seed(
         notify_on_completion=notify_on_completion,
         nodes=nodes,
     )
-    _store = workflows_plugin._store(services)
+    _store = workflows_store(services)
     _state, _version = _store.load()
     _store.save(_state.with_run(run), _version)
     return run.run_id
@@ -128,7 +130,7 @@ def test_parallel_nodes_both_commit_without_losing_a_node() -> None:
         return first.result(), second.result()
 
     asyncio.run(both())
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     assert sorted(node.key for node in state.runs[run_id].nodes) == ["a", "b"]
     assert all(node.status == "completed" for node in state.runs[run_id].nodes)
 
@@ -141,7 +143,7 @@ def test_waiting_child_parks_and_cancelled_child_raises() -> None:
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     with pytest.raises(_ParkedNode):
         asyncio.run(driver.agent("review", "look", key="a"))
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     # Node-level park leaves the run row alone; drive_workflow_action marks it parked.
     assert state.runs[run_id].status == "running"
     assert state.runs[run_id].nodes[0].status == "waiting"
@@ -151,7 +153,7 @@ def test_waiting_child_parks_and_cancelled_child_raises() -> None:
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     with pytest.raises(_CancelledNode):
         asyncio.run(driver.agent("review", "look", key="a"))
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     assert state.runs[run_id].nodes[0].status == "cancelled"
 
 
@@ -184,7 +186,7 @@ def test_budget_interruption_parks_with_typed_stop_without_acknowledging() -> No
     with pytest.raises(_ParkedNode, match="interrupted"):
         asyncio.run(driver.agent("review", "look", key="a"))
 
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     run = state.runs[run_id]
     node = run.node("a")
     assert node is not None and node.status == "interrupted"
@@ -201,7 +203,7 @@ def test_budget_interruption_parks_with_typed_stop_without_acknowledging() -> No
     finished = driver.invoke(_FinishNode(run_id, "a", cancelled))
     assert isinstance(finished, _FinishedNode)
     assert finished.cancelled and finished.error is None and finished.text is None
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     cancelled_node = state.runs[run_id].node("a")
     assert cancelled_node is not None and cancelled_node.status == "cancelled"
     assert cancelled_node.budget_exhaustion is None
@@ -215,7 +217,7 @@ def test_large_outcome_spills_to_artifact_and_rereads() -> None:
     context = _context(services)
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     assert asyncio.run(driver.agent("review", "look", key="a")) == "x" * (9 * 1024)
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     node = state.runs[run_id].nodes[0]
     assert node.output is None and node.output_sha256 is not None
     assert asyncio.run(driver.agent("review", "look", key="a")) == "x" * (9 * 1024)
@@ -266,7 +268,7 @@ def test_large_multibyte_output_reads_whole_and_matches_cache() -> None:
     assert len(first.encode("utf-8")) == expected_size
     assert hashlib.sha256(first.encode("utf-8")).hexdigest() == expected_hash
     assert "preview" not in first
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     node = state.runs[run_id].nodes[0]
     assert node.output is None and node.output_sha256 == expected_hash
     # A fresh driver rereading the cached row must get the identical whole text.
@@ -277,7 +279,10 @@ def test_large_multibyte_output_reads_whole_and_matches_cache() -> None:
 
 
 def test_attach_spawns_instead_of_adopting_a_pristine_reservation() -> None:
-    from voidcode.plugins.workflows.workflows_plugin import _attach_node_child, _stage_pending_node
+    from voidcode.plugins.workflows.nodes import (
+        _attach_node_child,
+        _stage_pending_node,
+    )
 
     services = _agent_services()
     run_id = _seed(services)
@@ -302,7 +307,10 @@ def test_attach_spawns_instead_of_adopting_a_pristine_reservation() -> None:
 
 
 def test_attach_adopts_a_started_keyed_child_after_a_lost_save() -> None:
-    from voidcode.plugins.workflows.workflows_plugin import _attach_node_child, _stage_pending_node
+    from voidcode.plugins.workflows.nodes import (
+        _attach_node_child,
+        _stage_pending_node,
+    )
 
     services = _agent_services()
     run_id = _seed(services)
@@ -314,7 +322,7 @@ def test_attach_adopts_a_started_keyed_child_after_a_lost_save() -> None:
     planned = _attach_node_child(context, services, run_id, "a", staged.plan, "")
     assert services.spawn_calls == []
     assert planned.node.child_session_id == "orphan-child"
-    assert workflows_plugin._store(services).load()[0].runs[run_id].nodes[0].child_session_id == "orphan-child"
+    assert workflows_store(services).load()[0].runs[run_id].nodes[0].child_session_id == "orphan-child"
 
 
 def _stage_roster(services: FakeServices, outcome: ChildOutcome) -> None:
@@ -360,7 +368,7 @@ def test_preview_only_completed_fails_consumption_but_persists_capture_cause() -
     )
     with pytest.raises(ValueError, match="full output is unavailable.*run-cap-1.*RuntimeError: boom"):
         asyncio.run(driver.agent("review", "look", key="a"))
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     node = state.runs[run_id].node("a")
     assert node is not None and node.status == "completed"
     assert node.output is None and node.output_sha256 is None and node.output_bytes is None
@@ -401,7 +409,7 @@ def test_failed_child_returns_result_for_outside_lease_raise() -> None:
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     with pytest.raises(ValueError, match="node 'a' failed: child blew up"):
         asyncio.run(driver.agent("review", "look", key="a"))
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     node = state.runs[run_id].node("a")
     assert node is not None and node.status == "failed" and node.error == "child blew up"
     assert node.output == "" and node.output_error is None and node.history_error is None
@@ -416,13 +424,13 @@ def test_finish_callback_never_raises_after_staging_terminal_truth() -> None:
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     with pytest.raises(Exception, match="parked"):
         asyncio.run(driver.agent("review", "look", key="a"))
-    node = workflows_plugin._store(services).load()[0].runs[run_id].node("a")
+    node = workflows_store(services).load()[0].runs[run_id].node("a")
     assert node is not None and node.child_session_id is not None and node.run_id is not None
     failed = ChildOutcome(child_session_id=node.child_session_id, status="failed", error="boom", run_id=node.run_id)
     finished = driver.invoke(_FinishNode(run_id, "a", failed))
     assert isinstance(finished, _FinishedNode)
     assert finished.error == "node 'a' failed: boom" and finished.text is None and not finished.cancelled
-    persisted = workflows_plugin._store(services).load()[0].runs[run_id].node("a")
+    persisted = workflows_store(services).load()[0].runs[run_id].node("a")
     assert persisted is not None and persisted.status == "failed" and persisted.error == "boom"
 
 
@@ -433,7 +441,7 @@ def test_completed_without_any_output_persists_explicit_empty_string() -> None:
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id=run_id, task="t")
     _stage_roster(services, ChildOutcome(child_session_id="child-x", status="completed", run_id="run-empty-1"))
     assert asyncio.run(driver.agent("review", "look", key="a")) == ""
-    node = workflows_plugin._store(services).load()[0].runs[run_id].node("a")
+    node = workflows_store(services).load()[0].runs[run_id].node("a")
     assert node is not None and node.status == "completed" and node.output == ""
     assert node.output_error is None and node.history_error is None
 
@@ -454,7 +462,7 @@ def test_history_capture_error_does_not_fail_output_consumption() -> None:
         ),
     )
     assert asyncio.run(driver.agent("review", "look", key="a")) == "findings"
-    node = workflows_plugin._store(services).load()[0].runs[run_id].node("a")
+    node = workflows_store(services).load()[0].runs[run_id].node("a")
     assert node is not None and node.output == "findings"
     assert node.history_error == "RuntimeError: history boom" and node.output_error is None
 
@@ -498,14 +506,14 @@ def test_park_drops_prior_run_output_and_capture_data() -> None:
         input_sha256="c" * 64,
         nodes=(stale,),
     )
-    _store = workflows_plugin._store(services)
+    _store = workflows_store(services)
     _state, _version = _store.load()
     _store.save(_state.with_run(run), _version)
     context = _context(services)
     driver = WorkflowContext(invoke=lambda callback: callback(context, services), run_id="run-1", task="t")
     outcome = ChildOutcome(child_session_id="child-1", status="waiting", error="waiting on approval", run_id="run-new")
     driver.invoke(_ParkNode("run-1", "a", outcome))
-    node = workflows_plugin._store(services).load()[0].runs["run-1"].node("a")
+    node = workflows_store(services).load()[0].runs["run-1"].node("a")
     assert node is not None and node.status == "waiting" and node.run_id == "run-new"
     assert node.output is None and node.output_sha256 is None and node.output_bytes is None
     assert node.output_preview is None and node.output_error is None and node.history_error is None
@@ -530,12 +538,12 @@ def test_commit_retries_a_lost_state_cas_and_adopts_the_created_child() -> None:
     services.replace_state = flaky_replace_state  # type: ignore[method-assign]
     assert asyncio.run(driver.agent("review", "look", key="a")) == "adopted"
     assert len(services.spawn_calls) == 1, "the retry must adopt the keyed child, not spawn twice"
-    node = workflows_plugin._store(services).load()[0].runs[run_id].nodes[0]
+    node = workflows_store(services).load()[0].runs[run_id].nodes[0]
     assert node.child_session_id in services.roster
 
 
 def test_complete_run_fails_and_cancels_open_descendants() -> None:
-    from voidcode.plugins.workflows.workflows_plugin import _CompleteRun
+    from voidcode.plugins.workflows.driver import _CompleteRun
 
     services = _agent_services()
     services.roster["live-child"] = ChildOutcome(child_session_id="live-child", status="running", run_id="run-live")
@@ -550,14 +558,14 @@ def test_complete_run_fails_and_cancels_open_descendants() -> None:
     completed = _CompleteRun(run_id, "ignored")(_context(services), services)
     assert completed is not None and completed[0] == "failed"
     assert services.descendant_cancel_calls == [("live-child", "run-live", "workflow failure")]
-    run = workflows_plugin._store(services).load()[0].runs[run_id]
+    run = workflows_store(services).load()[0].runs[run_id]
     assert run.status == "failed"
     assert {node.key: node.status for node in run.nodes} == {"bad": "failed", "live": "cancelled"}
     assert any(payload["kind"] == "workflow_terminal" for payload, _key, _role in services.staged_continuations)
 
 
 def test_park_marks_notify_the_origin_once() -> None:
-    from voidcode.plugins.workflows.workflows_plugin import _mark_run
+    from voidcode.plugins.workflows.driver import _mark_run
 
     services = _agent_services()
     run_id = _seed(services, notify_on_completion=True)

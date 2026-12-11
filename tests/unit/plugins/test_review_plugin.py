@@ -1013,5 +1013,5 @@ def test_reviewer_focus_is_preserved_for_explicit_workspace_target(tmp_path: Pat
 
 def test_review_factory_rejects_unsupported_config() -> None:
     assert create_plugin({"providers": {}}).commands
-    with pytest.raises(ValueError, match="review config does not support field: max_steps"):
+    with pytest.raises(ValueError, match="plugin review config has unsupported keys"):
         create_plugin({"max_steps": 8})

@@ -24,8 +24,8 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import child_completion_notice_id
+from voidcode.plugins.subagents.constants import OUTPUT_PAGE_BYTES
 from voidcode.plugins.subagents.profiles.builtin import EXPLORE_AGENT
-from voidcode.plugins.subagents.subagents_plugin import OUTPUT_PAGE_BYTES
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.tools import ToolFailure
 

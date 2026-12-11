@@ -14,30 +14,45 @@ from jsonschema import Draft202012Validator
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, as_sequence, at_path
-from voidcode.plugins.todo import create_plugin, todo_plugin
+from voidcode.plugins.todo import create_plugin
 from voidcode.plugins.todo import limits as todo_limits
-from voidcode.plugins.todo.models import TodoPhase, TodoStatus
-from voidcode.plugins.todo.todo_plugin import (
-    DEFAULT_TODO_REMINDER_MAX_PER_CYCLE,
-    SCHEMA_VERSION,
+from voidcode.plugins.todo.commands import (
+    TodoClearCommand,
+    TodoStatusCommand,
+)
+from voidcode.plugins.todo.context import todo_context
+from voidcode.plugins.todo.limits import MAX_TODO_COMMAND_OUTPUT_BYTES
+from voidcode.plugins.todo.models import (
     TODO_MID_RUN_KIND,
-    TODO_MID_RUN_MAX_PER_CYCLE,
-    TODO_MID_RUN_MUTATION_THRESHOLD,
     TODO_REMINDER_KIND,
     ReminderPolicy,
-    TodoClearCommand,
+    TodoPhase,
+    TodoStatus,
+)
+from voidcode.plugins.todo.mutations import (
+    TodoMutationConflict,
+    TodoMutationConflictReason,
+    apply_and_store,
+)
+from voidcode.plugins.todo.observer import todo_observer
+from voidcode.plugins.todo.operations import parse_args
+from voidcode.plugins.todo.reminders import (
+    DEFAULT_TODO_REMINDER_MAX_PER_CYCLE,
+    TODO_MID_RUN_MAX_PER_CYCLE,
+    TODO_MID_RUN_MUTATION_THRESHOLD,
     TodoRemindersConfig,
-    TodoState,
-    TodoStatusCommand,
-    TodoTool,
     decide_reminder,
     incomplete_todo_phases,
     parse_todo_config,
     reminder_text,
-    render_phases,
-    todo_context,
-    todo_observer,
 )
+from voidcode.plugins.todo.rendering import render_phases
+from voidcode.plugins.todo.state import (
+    SCHEMA_VERSION,
+    TodoState,
+    _store,
+)
+from voidcode.plugins.todo.tool import TodoTool
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
 from voidcode.sdk.invocation import ToolContext
@@ -127,11 +142,11 @@ def _loaded(payload: Mapping[str, object] | None) -> TodoState:
     services = FakeServices()
     if payload is not None:
         services.seed_state(payload)
-    return todo_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _stored(services: FakeServices) -> TodoState:
-    return todo_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _presentation(result: CommandResult) -> CommandPresentation:
@@ -543,11 +558,11 @@ def test_mutation_retries_observer_bookkeeping_cas_churn(tmp_path: Path, monkeyp
 def test_mutations_report_stale_revision_and_exhausted_cas_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
-    args = todo_plugin.parse_args({"op": "append", "phase": "Tasks", "items": ["two"]})
+    args = parse_args({"op": "append", "phase": "Tasks", "items": ["two"]})
 
-    stale = todo_plugin.apply_and_store(args, services, expected_revision=0)
-    assert isinstance(stale, todo_plugin.TodoMutationConflict)
-    assert stale.reason is todo_plugin.TodoMutationConflictReason.STALE_REVISION
+    stale = apply_and_store(args, services, expected_revision=0)
+    assert isinstance(stale, TodoMutationConflict)
+    assert stale.reason is TodoMutationConflictReason.STALE_REVISION
     assert stale.message == "Todo list changed while this editor was open; reopen /todo before updating"
 
     before = services.get_state()
@@ -557,9 +572,9 @@ def test_mutations_report_stale_revision_and_exhausted_cas_results(tmp_path: Pat
         raise StateConflict("persistent contention")
 
     monkeypatch.setattr(services, "replace_state", conflict.__get__(services, FakeServices))
-    exhausted = todo_plugin.apply_and_store(args, services)
-    assert isinstance(exhausted, todo_plugin.TodoMutationConflict)
-    assert exhausted.reason is todo_plugin.TodoMutationConflictReason.CAS_EXHAUSTED
+    exhausted = apply_and_store(args, services)
+    assert isinstance(exhausted, TodoMutationConflict)
+    assert exhausted.reason is TodoMutationConflictReason.CAS_EXHAUSTED
     assert exhausted.message == "Todo state changed concurrently; retry the operation"
     assert services.get_state() == before
     assert services.staged_events == events
@@ -1176,7 +1191,11 @@ def test_unknown_effect_is_not_silently_discarded_as_read_only(tmp_path: Path) -
 
 
 def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale_editor(tmp_path: Path) -> None:
-    from voidcode.plugins.todo.todo_plugin import TodoAddCommand, TodoEditCommand, TodoUpdateCommand
+    from voidcode.plugins.todo.commands import (
+        TodoAddCommand,
+        TodoEditCommand,
+        TodoUpdateCommand,
+    )
     from voidcode.sdk.views import FormViewData, MarkdownViewData, validate_form_submission
 
     services = FakeServices()
@@ -1210,7 +1229,10 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
 
 
 def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: Path) -> None:
-    from voidcode.plugins.todo.todo_plugin import TodoEditCommand, TodoUpdateCommand
+    from voidcode.plugins.todo.commands import (
+        TodoEditCommand,
+        TodoUpdateCommand,
+    )
     from voidcode.sdk.views import FormViewData, validate_form_submission
 
     services = FakeServices()
@@ -1286,7 +1308,7 @@ def test_todo_presentation_is_paged_and_keeps_large_task_ids_bounded(tmp_path: P
     assert len(second_page) == 10
     assert str(second_page[0]["content"]).startswith("10:")
     assert len(json.dumps(_presentation(result).as_payload(), ensure_ascii=False).encode()) < 64 * 1024
-    assert len((result.output or "").encode("utf-8")) <= todo_plugin.MAX_TODO_COMMAND_OUTPUT_BYTES
+    assert len((result.output or "").encode("utf-8")) <= MAX_TODO_COMMAND_OUTPUT_BYTES
 
 
 def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:

@@ -11,17 +11,19 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.agent_queries import AgentDefinition
-from voidcode.plugins.workflows import workflows_plugin
-from voidcode.plugins.workflows.workflows_plugin import (
+from voidcode.plugins.workflows.nodes import (
     WorkflowContext,
-    WorkflowNode,
-    WorkflowRun,
-    _digest,
     _FinishNode,
     _ParkNode,
     _resolve_effective_plan,
     _stage_pending_node,
 )
+from voidcode.plugins.workflows.state import (
+    WorkflowNode,
+    WorkflowRun,
+    _digest,
+)
+from voidcode.plugins.workflows.state import _store as workflows_store
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ChildOutcome, StructuredQueryParseError
 
@@ -58,7 +60,7 @@ def _seed(
         task=task,
         input_sha256=input_sha256,
     )
-    _store = workflows_plugin._store(services)
+    _store = workflows_store(services)
     _state, _version = _store.load()
     _store.save(_state.with_run(run), _version)
     return run.run_id
@@ -94,7 +96,7 @@ def _driver(services: FakeServices, run_id: str) -> tuple[WorkflowContext, ToolC
 
 
 def _node_of(services: FakeServices, run_id: str, key: str) -> WorkflowNode:
-    state = workflows_plugin._store(services).load()[0]
+    state = workflows_store(services).load()[0]
     node = state.runs[run_id].node(key)
     assert node is not None
     return node
@@ -201,7 +203,7 @@ def test_preview_only_structured_fails_visibly() -> None:
     driver, context = _driver(services, run_id)
     staged = _stage_pending_node(context, services, run_id, "a", (), "review", "look", None, None, result_schema=dict(_SCHEMA))
     assert staged.plan is not None and staged.node is not None
-    from voidcode.plugins.workflows.workflows_plugin import _attach_node_child
+    from voidcode.plugins.workflows.nodes import _attach_node_child
 
     planned = _attach_node_child(context, services, run_id, "a", staged.plan, "")
     assert planned.node.child_session_id is not None

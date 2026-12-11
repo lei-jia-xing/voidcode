@@ -10,6 +10,8 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.skills import create_plugin
+from voidcode.plugins.skills.config import SkillsConfig
+from voidcode.plugins.skills.context import SkillsContextProvider
 from voidcode.plugins.skills.rules import (
     DEFAULT_RULE_LIMITS,
     LOCAL_RULE_FILE_NAME,
@@ -24,11 +26,9 @@ from voidcode.plugins.skills.rules import (
     rulebook_prompt_context,
     runtime_file_rule_result,
 )
-from voidcode.plugins.skills.skills_plugin import (
+from voidcode.plugins.skills.state import (
     TOUCHED_PATHS_LIMIT,
     RulesState,
-    SkillsConfig,
-    SkillsContextProvider,
     skills_observer,
 )
 from voidcode.sdk.hooks import InvocationFinishedFact, UsageFact

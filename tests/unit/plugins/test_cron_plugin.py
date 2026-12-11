@@ -13,23 +13,28 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, at_path
 from voidcode.core.activation import validate_state_payload
-from voidcode.plugins.cron import create_plugin, cron_plugin, runtime
-from voidcode.plugins.cron.cron_plugin import (
+from voidcode.plugins.cron import create_plugin, runtime
+from voidcode.plugins.cron.commands import CronLoopCommand
+from voidcode.plugins.cron.loop_command import DEFAULT_INTERVAL, USAGE_MESSAGE, loop_confirmation_message
+from voidcode.plugins.cron.observer import cron_observer
+from voidcode.plugins.cron.runtime import (
     DEFAULT_RECURRING_EXPIRY_SECONDS,
     DELETE_IN_FLIGHT_NOTE,
     MAX_SCHEDULES_PER_SESSION,
+)
+from voidcode.plugins.cron.schedule_expr import next_fire_after, parse_schedule
+from voidcode.plugins.cron.state import (
     SCHEMA_VERSION,
-    CronCreateTool,
-    CronDeleteTool,
-    CronListTool,
-    CronLoopCommand,
     CronState,
     PendingFire,
     ScheduleEntry,
-    cron_observer,
+    _store,
 )
-from voidcode.plugins.cron.loop_command import DEFAULT_INTERVAL, USAGE_MESSAGE, loop_confirmation_message
-from voidcode.plugins.cron.schedule_expr import next_fire_after, parse_schedule
+from voidcode.plugins.cron.tools import (
+    CronCreateTool,
+    CronDeleteTool,
+    CronListTool,
+)
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, PluginFact, RunFinishedFact, RunRequestedFact, WakeupFiredFact
 from voidcode.sdk.invocation import ToolContext
@@ -78,7 +83,7 @@ def _create(services: FakeServices, tmp_path: Path, schedule: str, prompt: str =
 
 
 def _stored(services: FakeServices) -> CronState:
-    return cron_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _seed(payload: Mapping[str, object], *, version: int = 1) -> FakeServices:
@@ -1060,7 +1065,7 @@ def test_loop_preparation_does_not_schedule_and_shows_default_interval(services:
 
 
 def test_loop_receipt_can_cancel_its_schedule_and_return_empty_browser(services: FakeServices, tmp_path: Path) -> None:
-    from voidcode.plugins.cron.cron_plugin import CronDeleteCommand
+    from voidcode.plugins.cron.commands import CronDeleteCommand
     from voidcode.sdk.views import MarkdownViewData
 
     created = _invoke_loop(services, tmp_path, {"input": "5m check deployment"})
@@ -1081,7 +1086,7 @@ def test_loop_receipt_can_cancel_its_schedule_and_return_empty_browser(services:
 
 
 def test_loop_browser_pages_without_mutation(services: FakeServices, tmp_path: Path) -> None:
-    from voidcode.plugins.cron.cron_plugin import CronListCommand
+    from voidcode.plugins.cron.commands import CronListCommand
     from voidcode.sdk.views import MarkdownViewData
 
     for index in range(12):
@@ -1222,9 +1227,9 @@ def test_state_document_is_strict() -> None:
     assert parsed.schedules["sched-1"].pending == pending
 
     with pytest.raises(ValueError, match="field 'bogus' is not supported"):
-        cron_plugin._store(_seed({"bogus": 1})).load()
+        _store(_seed({"bogus": 1})).load()
     with pytest.raises(ValueError, match="missing field"):
-        cron_plugin._store(_seed({"schema_version": SCHEMA_VERSION})).load()
+        _store(_seed({"schema_version": SCHEMA_VERSION})).load()
     with pytest.raises(ValueError, match=f"schema_version must be {SCHEMA_VERSION}"):
         CronState.from_payload({"schema_version": 1, "schedules": {}, "last_finished_sequence": 0})
     with pytest.raises(ValueError, match="last_finished_sequence must be a non-negative integer"):
@@ -1316,7 +1321,7 @@ def test_plugin_registers_tools_commands_and_catch_up_fact_subscriptions() -> No
 
 def test_cron_factory_and_state_reject_coercion() -> None:
     assert create_plugin({"providers": {}}).commands
-    with pytest.raises(ValueError, match="cron config does not support field: enabled"):
+    with pytest.raises(ValueError, match="plugin cron config has unsupported keys"):
         create_plugin({"enabled": True})
     for version in (True, 1.0, "1"):
         with pytest.raises(ValueError, match="schema_version"):

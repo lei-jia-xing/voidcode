@@ -9,20 +9,26 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import at_path
-from voidcode.plugins.workflows.workflows_plugin import (
-    RunStatus,
+from voidcode.plugins.workflows.config import parse_workflows_config
+from voidcode.plugins.workflows.constants import RunStatus
+from voidcode.plugins.workflows.driver import (
+    _encode_result,
+    _split_group,
+)
+from voidcode.plugins.workflows.lifecycle import prepare_workflows_deactivation
+from voidcode.plugins.workflows.nodes import (
+    _CancelledNode,
+    _ParkedNode,
+    _PausedRun,
+)
+from voidcode.plugins.workflows.source import (
+    load_workflow_script,
+    snapshot_workflow_source,
+)
+from voidcode.plugins.workflows.state import (
     WorkflowNode,
     WorkflowRun,
     WorkflowState,
-    _CancelledNode,
-    _encode_result,
-    _ParkedNode,
-    _PausedRun,
-    _split_group,
-    load_workflow_script,
-    parse_workflows_config,
-    prepare_workflows_deactivation,
-    snapshot_workflow_source,
 )
 from voidcode.sdk.commands import CommandPresentation, CommandResult
 
@@ -119,7 +125,12 @@ def test_deactivation_parks_live_runs_and_keeps_terminal_ones() -> None:
 
 
 def test_prepare_workflows_fork_rebinds_session_clears_pruned_and_interrupts_live_nodes() -> None:
-    from voidcode.plugins.workflows.workflows_plugin import WorkflowNode, WorkflowRun, WorkflowState, prepare_workflows_fork
+    from voidcode.plugins.workflows.lifecycle import prepare_workflows_fork
+    from voidcode.plugins.workflows.state import (
+        WorkflowNode,
+        WorkflowRun,
+        WorkflowState,
+    )
     from voidcode.sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkContext
 
     live_run = WorkflowRun(
@@ -183,7 +194,7 @@ def test_encode_result_distinguishes_null_empty_and_rejects_other_objects() -> N
 
 
 def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
-    from voidcode.plugins.workflows.workflows_plugin import WorkflowRunCommand
+    from voidcode.plugins.workflows.commands import WorkflowRunCommand
     from voidcode.sdk.commands import CommandInvocation, SlashEntry
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import FormViewData, validate_form_submission
@@ -201,7 +212,7 @@ def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
 
 
 def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
-    from voidcode.plugins.workflows.workflows_plugin import (
+    from voidcode.plugins.workflows.commands import (
         WorkflowCancelCommand,
         WorkflowPauseCommand,
         WorkflowResumeCommand,
@@ -242,7 +253,7 @@ def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
 
 @pytest.mark.parametrize("status", ["running", "paused", "completed"])
 def test_workflow_details_page_nodes_and_utf8_results_without_mutation(tmp_path, status):
-    from voidcode.plugins.workflows.workflows_plugin import WorkflowStatusCommand
+    from voidcode.plugins.workflows.commands import WorkflowStatusCommand
     from voidcode.sdk.commands import CommandInvocation
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import MarkdownViewData
@@ -296,7 +307,8 @@ def test_workflow_details_page_nodes_and_utf8_results_without_mutation(tmp_path,
 
 def test_cancel_command_cancels_the_descendant_subtree_and_notifies(tmp_path: Path) -> None:
     from tests.fixtures.fake_services import FakeServices
-    from voidcode.plugins.workflows.workflows_plugin import WorkflowCancelCommand, _store
+    from voidcode.plugins.workflows.commands import WorkflowCancelCommand
+    from voidcode.plugins.workflows.state import _store
     from voidcode.sdk.commands import CommandInvocation
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.services import ChildOutcome
@@ -330,7 +342,7 @@ def test_declared_state_schema_matches_payload_and_refuses_a_version_bump() -> N
     import jsonschema
 
     from voidcode.plugins.workflows import create_plugin
-    from voidcode.plugins.workflows.workflows_plugin import SCHEMA_VERSION
+    from voidcode.plugins.workflows.constants import SCHEMA_VERSION
 
     plugin = create_plugin({})
     assert plugin.state.version == SCHEMA_VERSION

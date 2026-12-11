@@ -13,29 +13,39 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.activation import plan_state_copies, validate_state_payload
 from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
-from voidcode.plugins.goal import create_plugin, goal_plugin
-from voidcode.plugins.goal.goal_plugin import (
-    SCHEMA_VERSION,
-    ActiveWindow,
-    CreateGoalTool,
-    GetGoalTool,
+from voidcode.plugins.goal import create_plugin
+from voidcode.plugins.goal.commands import (
     GoalClearCommand,
     GoalCommand,
-    GoalDetailsView,
     GoalEditCommand,
     GoalLoadObjectiveCommand,
     GoalPauseCommand,
     GoalResumeCommand,
     GoalSetCommand,
-    GoalState,
-    GoalStatus,
-    UpdateGoalTool,
-    goal_observer,
-    prepare_goal_deactivation,
+)
+from voidcode.plugins.goal.context import render_context_prompt
+from voidcode.plugins.goal.continuations import _enqueue_pursuit
+from voidcode.plugins.goal.lifecycle import prepare_goal_deactivation
+from voidcode.plugins.goal.objective import (
     read_full_objective,
-    render_context_prompt,
     spill_objective_if_needed,
 )
+from voidcode.plugins.goal.observer import goal_observer
+from voidcode.plugins.goal.state import (
+    SCHEMA_VERSION,
+    ActiveWindow,
+    GoalState,
+    GoalStatus,
+    _parse_goal_windows,
+    _store,
+    unbound_run_id,
+)
+from voidcode.plugins.goal.tool import (
+    CreateGoalTool,
+    GetGoalTool,
+    UpdateGoalTool,
+)
+from voidcode.plugins.goal.views import GoalDetailsView
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, SlashEntry
 from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, StopCause, UsageFact
 from voidcode.sdk.invocation import ToolContext
@@ -60,7 +70,7 @@ def _loaded(payload: dict[str, object] | None) -> GoalState | None:
     services = FakeServices()
     if payload is not None:
         services.seed_state(payload)
-    return goal_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _make_context(workspace: Path, *, actor: str = "client", logical_turn: str = "turn-1") -> ToolContext:
@@ -1093,7 +1103,7 @@ def test_consumer_edit_flow_preserves_identity_and_usage(tmp_path: Path) -> None
     created_at = created_goal["created_at"]
 
     # Seed the counters an already-charged goal would carry after its first turn.
-    state, _ = goal_plugin._store(services).load()
+    state, _ = _store(services).load()
     assert state is not None
     charged = replace(
         state,
@@ -1383,7 +1393,7 @@ def test_usage_window_updates_share_truthful_lifetime_metrics(
     ],
 )
 def test_goal_details_offer_applicable_actions_without_mutation(tmp_path: Path, status: GoalStatus, expected: set[str]):
-    from voidcode.plugins.goal.goal_plugin import GoalCommand
+    from voidcode.plugins.goal.commands import GoalCommand
     from voidcode.sdk.views import MarkdownViewData
 
     services = FakeServices()
@@ -1745,14 +1755,14 @@ def test_active_window_requires_complete_non_negative_ordered_bounds(window: dic
 
 def test_parse_goal_windows_enforces_order_single_open_and_no_overlap() -> None:
     with pytest.raises(ValueError, match="ascending start_sequence"):
-        goal_plugin._parse_goal_windows([{"start_sequence": 10, "end_sequence": 20}, {"start_sequence": 5, "end_sequence": 6}])
+        _parse_goal_windows([{"start_sequence": 10, "end_sequence": 20}, {"start_sequence": 5, "end_sequence": 6}])
     with pytest.raises(ValueError, match="overlap"):
-        goal_plugin._parse_goal_windows([{"start_sequence": 0, "end_sequence": 10}, {"start_sequence": 5, "end_sequence": 20}])
+        _parse_goal_windows([{"start_sequence": 0, "end_sequence": 10}, {"start_sequence": 5, "end_sequence": 20}])
     with pytest.raises(ValueError, match="at most one open window"):
-        goal_plugin._parse_goal_windows([{"start_sequence": 0, "end_sequence": None}, {"start_sequence": 5, "end_sequence": None}])
+        _parse_goal_windows([{"start_sequence": 0, "end_sequence": None}, {"start_sequence": 5, "end_sequence": None}])
     with pytest.raises(ValueError, match="at most one open window"):
-        goal_plugin._parse_goal_windows([{"start_sequence": 0, "end_sequence": None}, {"start_sequence": 5, "end_sequence": 10}])
-    assert goal_plugin._parse_goal_windows(
+        _parse_goal_windows([{"start_sequence": 0, "end_sequence": None}, {"start_sequence": 5, "end_sequence": 10}])
+    assert _parse_goal_windows(
         [
             {"start_sequence": 0, "end_sequence": 5},
             {"start_sequence": 5, "end_sequence": 10},
@@ -1760,7 +1770,7 @@ def test_parse_goal_windows_enforces_order_single_open_and_no_overlap() -> None:
         ]
     ) == (ActiveWindow(0, 5), ActiveWindow(5, 10), ActiveWindow(10))
     # A zero-length window and a re-open at the same tip are the pause/resume boundary.
-    assert goal_plugin._parse_goal_windows([{"start_sequence": 5, "end_sequence": 5}, {"start_sequence": 5, "end_sequence": None}]) == (
+    assert _parse_goal_windows([{"start_sequence": 5, "end_sequence": 5}, {"start_sequence": 5, "end_sequence": None}]) == (
         ActiveWindow(5, 5),
         ActiveWindow(5),
     )
@@ -2133,7 +2143,7 @@ def test_model_query_usage_fact_does_not_double_count_closed_window_spend(tmp_pa
 def test_goal_plugin_rejects_unknown_config_but_accepts_injected_providers() -> None:
     plugin = create_plugin({"providers": {"endpoint": {}}})
     assert plugin.state.version == SCHEMA_VERSION
-    with pytest.raises(ValueError, match="does not support field"):
+    with pytest.raises(ValueError, match="plugin goal config has unsupported keys"):
         create_plugin({"endpoint": {}})
 
 
@@ -2340,7 +2350,7 @@ def test_replacement_confirmation_survives_usage_but_refuses_identity_or_status_
     set_cmd = GoalSetCommand()
 
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), services).status == "ok"
-    goal, _ = goal_plugin._store(services).load()
+    goal, _ = _store(services).load()
     assert goal is not None and goal.active_run_id is not None
     pending = set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "second"}), services)
     assert pending.status == "pending_confirmation" and pending.confirmation is not None
@@ -2390,7 +2400,7 @@ def test_replacement_confirmation_survives_usage_but_refuses_identity_or_status_
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), identity_services).status == "ok"
     pending_identity = set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "second"}), identity_services)
     assert pending_identity.confirmation is not None
-    current_goal, version = goal_plugin._store(identity_services).load()
+    current_goal, version = _store(identity_services).load()
     assert current_goal is not None
     replacement = replace(current_goal, goal_id="different-goal")
     identity_services.replace_state(replacement.to_dict(), expected_version=version)
@@ -2406,12 +2416,12 @@ def test_replacement_retires_the_previous_pursuing_run(tmp_path: Path) -> None:
     user = _make_context(tmp_path, actor="user")
     set_cmd = GoalSetCommand()
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), services).status == "ok"
-    goal, version = goal_plugin._store(services).load()
+    goal, version = _store(services).load()
     assert goal is not None
     services.replace_state(replace(goal, active_run_id="old-pursuit-run").to_dict(), expected_version=version)
     replaced = set_cmd.invoke(CommandInvocation(context=user, name="goal.set", arguments={"objective": "second"}), services)
     assert replaced.status == "ok", replaced.error
-    new_goal, _ = goal_plugin._store(services).load()
+    new_goal, _ = _store(services).load()
     assert new_goal is not None and new_goal.retired_run_id == "old-pursuit-run"
 
 
@@ -2456,7 +2466,7 @@ def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> N
         GoalSetCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.set", arguments={"objective": "Task"}), services).status
         == "ok"
     )
-    goal, version = goal_plugin._store(services).load()
+    goal, version = _store(services).load()
     assert goal is not None
     pause_args = actions_for(services)["goal.pause"]
     assert pause_args == {"expected_goal_id": goal.goal_id, "expected_goal_status": "active", "expected_state_version": version}
@@ -2465,7 +2475,7 @@ def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> N
     assert stale_pause.status == "error" and "state changed" in (stale_pause.error or "")
     assert GoalPauseCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services).status == "ok"
 
-    paused, paused_version = goal_plugin._store(services).load()
+    paused, paused_version = _store(services).load()
     assert paused is not None and paused.status == "paused"
     resume_args = actions_for(services)["goal.resume"]
     services.replace_state(replace(paused, tokens_used=9).to_dict(), expected_version=paused_version)
@@ -2473,13 +2483,13 @@ def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> N
     assert stale_resume.status == "error" and "state changed" in (stale_resume.error or "")
     assert GoalResumeCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.resume"), services).status == "ok"
 
-    active, active_version = goal_plugin._store(services).load()
+    active, active_version = _store(services).load()
     assert active is not None and active.status == "active"
     clear_args = actions_for(services)["goal.clear"]
     services.replace_state(replace(active, tokens_used=11).to_dict(), expected_version=active_version)
     stale_clear = GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear", arguments=clear_args), services)
     assert stale_clear.status == "error" and "state changed" in (stale_clear.error or "")
-    assert goal_plugin._store(services).load()[0] is not None
+    assert _store(services).load()[0] is not None
     assert GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services).status == "ok"
 
 
@@ -2502,7 +2512,7 @@ def test_run_requested_binds_and_stale_terminal_fact_is_ignored(tmp_path: Path, 
         updated_at=1,
         token_budget=1000,
         window_allowance=1000,
-        active_run_id=goal_plugin.unbound_run_id("g1"),
+        active_run_id=unbound_run_id("g1"),
         retired_run_id="run-old",
         active_windows=(ActiveWindow(10),),
     )
@@ -2579,7 +2589,7 @@ def test_retired_run_model_query_spend_counts_but_terminal_fact_is_ignored(tmp_p
         updated_at=1,
         token_budget=100,
         window_allowance=100,
-        active_run_id=goal_plugin.unbound_run_id("g1"),
+        active_run_id=unbound_run_id("g1"),
         retired_run_id="old-run",
         active_windows=(ActiveWindow(10),),
     )
@@ -2603,7 +2613,7 @@ def test_retired_run_model_query_spend_counts_but_terminal_fact_is_ignored(tmp_p
     )
     state, _ = services.get_state("session")
     assert state is not None and state["tokens_used"] == 25
-    assert state["active_run_id"] == goal_plugin.unbound_run_id("g1")
+    assert state["active_run_id"] == unbound_run_id("g1")
 
     before = services.get_state()
     goal_observer(
@@ -2626,7 +2636,7 @@ def test_enqueue_pursuit_replaces_owned_queue_and_yields_one_pending(tmp_path: P
     services = _QueueServices(through_sequence=5)
     services.enqueue_continuation({"action": "old"}, idempotency_key="old")
     assert len(services.pending_pursuits) == 1
-    goal_plugin._enqueue_pursuit(services, goal_id="g1", trigger="test")
+    _enqueue_pursuit(services, goal_id="g1", trigger="test")
     assert services.cancelled_continuations[-1] is None
     assert len(services.pending_pursuits) == 1
     payload, _role = next(iter(services.pending_pursuits.values()))

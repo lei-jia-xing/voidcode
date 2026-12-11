@@ -5,13 +5,15 @@ from collections.abc import Mapping
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.resources import ResourceReader
 
-from .skills_plugin import (
-    TOUCHED_PATHS_LIMIT,
-    SkillReader,
+from .commands import (
     SkillsCommand,
-    SkillsContextProvider,
     SkillShowCommand,
-    parse_skills_config,
+)
+from .config import parse_skills_config
+from .context import SkillsContextProvider
+from .reader import SkillReader
+from .state import (
+    TOUCHED_PATHS_LIMIT,
     prepare_skills_deactivation,
     skills_observer,
 )

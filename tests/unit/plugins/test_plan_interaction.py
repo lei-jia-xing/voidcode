@@ -154,5 +154,5 @@ def test_plan_factory_declares_schema_deactivation_and_no_plan_status(tmp_path: 
     assert [view.name for view in plugin.views] == ["status", "draft"]
     assert plugin.prepare_deactivate is not None
     assert prepare_plan_deactivation({}, "session", "s", None) == {}
-    with pytest.raises(ValueError, match="plan config does not support field: enabled"):
+    with pytest.raises(ValueError, match="plugin plan config has unsupported keys"):
         create_plugin({"enabled": True})

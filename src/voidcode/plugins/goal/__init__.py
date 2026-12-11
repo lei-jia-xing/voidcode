@@ -4,26 +4,34 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
-from .goal_plugin import (
-    GOAL_STATE_SCHEMA,
-    SCHEMA_VERSION,
-    CreateGoalTool,
-    GetGoalTool,
+from .commands import (
     GoalClearCommand,
     GoalCommand,
-    GoalDetailsView,
     GoalEditCommand,
-    GoalFormView,
     GoalLoadObjectiveCommand,
     GoalPauseCommand,
     GoalResumeCommand,
     GoalSetCommand,
-    GoalStatusView,
-    UpdateGoalTool,
-    goal_context,
-    goal_observer,
+)
+from .context import goal_context
+from .lifecycle import (
     prepare_goal_deactivation,
     prepare_goal_fork,
+)
+from .observer import goal_observer
+from .state import (
+    GOAL_STATE_SCHEMA,
+    SCHEMA_VERSION,
+)
+from .tool import (
+    CreateGoalTool,
+    GetGoalTool,
+    UpdateGoalTool,
+)
+from .views import (
+    GoalDetailsView,
+    GoalFormView,
+    GoalStatusView,
 )
 
 

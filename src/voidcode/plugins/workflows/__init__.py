@@ -5,21 +5,27 @@ from functools import partial
 
 from voidcode.sdk.plugin import Plugin, StateSchema
 
-from .workflows_plugin import (
-    SCHEMA_VERSION,
-    WORKFLOW_STATE_SCHEMA,
+from .commands import (
     WorkflowCancelCommand,
     WorkflowPauseCommand,
     WorkflowResumeCommand,
     WorkflowRunCommand,
-    WorkflowRunFormView,
-    WorkflowRunTool,
     WorkflowStatusCommand,
-    WorkflowStatusView,
-    drive_workflow_action,
-    parse_workflows_config,
+)
+from .config import parse_workflows_config
+from .constants import (
+    SCHEMA_VERSION,
+    WORKFLOW_STATE_SCHEMA,
+)
+from .driver import drive_workflow_action
+from .lifecycle import (
     prepare_workflows_deactivation,
     prepare_workflows_fork,
+)
+from .tool import WorkflowRunTool
+from .views import (
+    WorkflowRunFormView,
+    WorkflowStatusView,
 )
 
 

@@ -11,9 +11,17 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.plugins.subagents.subagents_plugin import ChildRecord, DelegationState, TaskTool
-from voidcode.plugins.workflows import workflows_plugin
-from voidcode.plugins.workflows.workflows_plugin import WorkflowNode, WorkflowRun, _FinishNode
+from voidcode.plugins.subagents.state import (
+    ChildRecord,
+    DelegationState,
+)
+from voidcode.plugins.subagents.tools import TaskTool
+from voidcode.plugins.workflows.nodes import _FinishNode
+from voidcode.plugins.workflows.state import (
+    WorkflowNode,
+    WorkflowRun,
+    _store,
+)
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolCall
 
@@ -110,7 +118,7 @@ def test_task_and_workflow_read_one_real_fact_identically(tmp_path: Path) -> Non
         input_sha256="c" * 64,
         nodes=(node,),
     )
-    _flow_store = workflows_plugin._store(flow_services)
+    _flow_store = _store(flow_services)
     _flow_state, _flow_version = _flow_store.load()
     _flow_store.save(_flow_state.with_run(run), _flow_version)
     flow_context = ToolContext(workspace=Path("/workspace"), session_id="s1", run_id="r1", invocation_id="i1", revision_id="rev", actor="model")
@@ -120,7 +128,7 @@ def test_task_and_workflow_read_one_real_fact_identically(tmp_path: Path) -> Non
     assert finished.structured.data is not None and finished.structured.as_payload()["data"] == expected
     assert finished.structured.raw_text == _DELIVERY
 
-    flow_state = workflows_plugin._store(flow_services).load()[0]
+    flow_state = _store(flow_services).load()[0]
     stored = flow_state.runs["run-1"].node("a")
     assert stored is not None and stored.data is not None
     assert stored.to_payload()["data"] == dict(task_payload["data"])  # type: ignore[arg-type]

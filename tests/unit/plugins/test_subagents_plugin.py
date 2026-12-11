@@ -14,19 +14,30 @@ from tests.fixtures.fake_services import FakeServices
 from voidcode.core.activation import plan_state_copies, validate_state_payload
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
-from voidcode.plugins.subagents import create_plugin, subagents_plugin
+from voidcode.plugins.subagents import create_plugin
 from voidcode.plugins.subagents import output as subagents_output
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
-from voidcode.plugins.subagents.profiles.registry import load_agent_registry
-from voidcode.plugins.subagents.subagents_plugin import (
+from voidcode.plugins.subagents.args import _merge_batch_prompt
+from voidcode.plugins.subagents.constants import (
     CANCEL_REASON,
     MAX_BATCH_SIZE,
     SCHEMA_VERSION,
+)
+from voidcode.plugins.subagents.profiles.registry import load_agent_registry
+from voidcode.plugins.subagents.rendering import (
+    _pending_entries,
+    _pending_text,
+)
+from voidcode.plugins.subagents.state import (
     ChildRecord,
     DelegationState,
+    _store,
+)
+from voidcode.plugins.subagents.tools import (
+    TASK_BATCH_DESCRIPTION,
+    TASK_DESCRIPTION,
     TaskBatchTool,
     TaskTool,
-    _merge_batch_prompt,
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
@@ -143,11 +154,11 @@ def _loaded(payload: Mapping[str, object] | None) -> DelegationState:
     services = FakeServices()
     if payload is not None:
         services.seed_state(payload)
-    return subagents_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _stored(services: FakeServices) -> DelegationState:
-    return subagents_plugin._store(services).load()[0]
+    return _store(services).load()[0]
 
 
 def _builtin_body(workspace: Path, profile_id: str) -> str:
@@ -1681,8 +1692,8 @@ def test_task_surfaces_max_steps_as_a_per_run_cap() -> None:
     item_steps = str(_at(TaskBatchTool.definition.input_schema, "properties", "tasks", "items", "properties", "max_steps")["description"]).lower()
     assert "initial run" in task_steps and "send" in task_steps
     assert "initial run" in item_steps
-    task_description = subagents_plugin.TASK_DESCRIPTION.lower()
-    batch_description = subagents_plugin.TASK_BATCH_DESCRIPTION.lower()
+    task_description = TASK_DESCRIPTION.lower()
+    batch_description = TASK_BATCH_DESCRIPTION.lower()
     assert "initial run" in task_description and "lifetime" in task_description
     assert "initial run" in batch_description and "lifetime" in batch_description
 
@@ -1832,8 +1843,8 @@ def test_pending_text_marks_a_parked_followup_but_keeps_an_ordinary_queue_waitab
             has_queued_followup=True,
         ),
     )
-    entries = subagents_plugin._pending_entries(state, descendants, {"parked", "running"})
-    lines = subagents_plugin._pending_text(entries)
+    entries = _pending_entries(state, descendants, {"parked", "running"})
+    lines = _pending_text(entries)
 
     assert entries[0]["parked_followup"] is True
     assert "parked follow-up; resume or cancel the child" in lines[0]
