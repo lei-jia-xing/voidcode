@@ -186,17 +186,6 @@ def validate_root_action_budget(budget: int | None) -> None:
         raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER")
 
 
-def validate_root_action_extension(amount: int | None, grant_id: str | None) -> None:
-    if amount is None:
-        if grant_id is not None:
-            raise ValueError("root_action_grant_id requires extend_root_actions")
-        return
-    if type(amount) is not int or amount < 1:
-        raise ValueError("extend_root_actions must be a positive integer")
-    if not isinstance(grant_id, str) or not grant_id or len(grant_id) > 128 or "\0" in grant_id:
-        raise ValueError("root_action_grant_id must be nonempty text within 128 characters")
-
-
 class GovernanceSnapshot(ToolVisibilitySnapshot, Protocol):
     """The capability snapshot tool governance operations inspect."""
 

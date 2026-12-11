@@ -10,9 +10,18 @@ from __future__ import annotations
 import os
 import time
 
-from voidcode.auth_store import OAuthCredential
-
-from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, error_detail, http_form, poll_device_flow, trusted_http_url
+from .credentials import OAuthCredential
+from .oauth_common import (
+    AuthInteraction,
+    LoginOptions,
+    OAuthFlowDef,
+    OAuthLoginError,
+    _now_ms,
+    error_detail,
+    http_form,
+    poll_device_flow,
+    trusted_http_url,
+)
 
 _CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098"
 _DEFAULT_OAUTH_HOST = "https://auth.kimi.com"
@@ -20,10 +29,6 @@ _DEFAULT_POLL_INTERVAL = 5.0
 _DEFAULT_EXPIRES_IN = 900.0
 _REQUEST_TIMEOUT = 30.0
 _REFRESH_MAX_RETRIES = 3
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _oauth_host() -> str:

@@ -93,7 +93,7 @@ def test_oauth_login_stores_credential_without_printing_token(
     seen: dict[str, object] = {}
 
     def fake_login(interaction: object, options: object) -> object:
-        from voidcode.auth_store import OAuthCredential
+        from voidcode.capabilities.providers.native.credentials import OAuthCredential
 
         seen["interaction"] = type(interaction).__name__
         seen["options"] = options
@@ -140,8 +140,8 @@ def test_api_key_flag_bypasses_oauth_flow(tmp_path: Path, monkeypatch: pytest.Mo
 def test_check_refreshes_expired_oauth_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     import time as time_module
 
-    from voidcode.auth_store import OAuthCredential
     from voidcode.capabilities.providers.native import oauth_xai
+    from voidcode.capabilities.providers.native.credentials import OAuthCredential
 
     workspace = tmp_path / "ws"
     workspace.mkdir()

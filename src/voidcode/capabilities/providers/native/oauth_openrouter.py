@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import urllib.parse
 
-from voidcode.auth_store import OAuthCredential
-
+from .credentials import OAuthCredential
 from .oauth_common import (
     AuthInteraction,
     LoginOptions,

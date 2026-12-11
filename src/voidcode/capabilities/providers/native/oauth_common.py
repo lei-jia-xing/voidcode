@@ -27,7 +27,12 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Protocol, cast
 
-from voidcode.auth_store import OAuthCredential
+from .credentials import OAuthCredential
+
+
+def _now_ms() -> int:
+    """Wall clock in milliseconds, the unit OAuth expiry math uses."""
+    return int(time.time() * 1000)
 
 
 class OAuthLoginError(RuntimeError):

@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.narrowing import as_mapping, at_path
-from voidcode.auth_store import ApiKeyCredential, AuthStore, AuthStoreError, OAuthCredential, auth_path
+from voidcode.auth_store import AuthStore, auth_path
+from voidcode.capabilities.providers.native.credentials import ApiKeyCredential, AuthStoreError, OAuthCredential
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import parse_config, resolve_providers
 

@@ -102,14 +102,6 @@ class PublicStagedBatch:
     initial_root_budget: int | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class CommitResult:
-    """Outcome of a durable atomic staged commit."""
-
-    new_events: tuple[StoredEvent, ...]
-    session: SessionRecord
-
-
 class CommitHost(Protocol):
     """Host requirements for committing staged batches and facts."""
 

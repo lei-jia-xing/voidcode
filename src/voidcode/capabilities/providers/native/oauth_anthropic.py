@@ -7,17 +7,16 @@ is decided by Anthropic's plan terms, not by this flow.
 
 from __future__ import annotations
 
-import time
 import urllib.parse
 
-from voidcode.auth_store import OAuthCredential
-
+from .credentials import OAuthCredential
 from .oauth_common import (
     AuthInteraction,
     LoginOptions,
     OAuthCallbackServer,
     OAuthFlowDef,
     OAuthLoginError,
+    _now_ms,
     callback_host,
     generate_pkce,
     http_json,
@@ -35,10 +34,6 @@ _SCOPES = "org:create_api_key user:profile user:inference user:sessions:claude_c
 _SKEW_MS = 5 * 60 * 1000
 _BROWSER_METHOD = "browser"
 _COPY_CODE_METHOD = "copy_code"
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _token_credential(body: dict[str, object], operation: str) -> OAuthCredential:

@@ -330,7 +330,7 @@ def _auth_store() -> AuthStore:
 
 
 def _auth_provider_id(provider: str) -> str:
-    from .auth_store import canonical_provider_id
+    from .capabilities.providers.native.credentials import canonical_provider_id
 
     return canonical_provider_id(provider)
 
@@ -422,7 +422,7 @@ def _open_browser(url: str) -> None:
 
 def _auth_login(workspace: Path, provider: str, *, use_api_key: bool = False, browser: bool = True) -> int:
     """Store one provider credential: account sign-in where offered, else an API key. Never prints the key."""
-    from .auth_store import ApiKeyCredential
+    from .capabilities.providers.native.credentials import ApiKeyCredential
     from .capabilities.providers.native.oauth_flows import get_flow
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
 
@@ -499,7 +499,7 @@ def _auth_logout(provider: str) -> int:
 
 def _auth_check(workspace: Path, provider: str) -> int:
     """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
-    from .auth_store import AuthStoreError, OAuthCredential, credential_type
+    from .capabilities.providers.native.credentials import AuthStoreError, OAuthCredential, credential_type
     from .capabilities.providers.native.oauth_common import OAuthLoginError
     from .capabilities.providers.native.oauth_flows import oauth_expired
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID

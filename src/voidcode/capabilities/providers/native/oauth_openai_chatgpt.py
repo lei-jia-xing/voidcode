@@ -11,17 +11,16 @@ when the file does not say otherwise).
 from __future__ import annotations
 
 import re
-import time
 import urllib.parse
 
-from voidcode.auth_store import OAuthCredential
-
+from .credentials import OAuthCredential
 from .oauth_common import (
     AuthInteraction,
     LoginOptions,
     OAuthCallbackServer,
     OAuthFlowDef,
     OAuthLoginError,
+    _now_ms,
     callback_host,
     generate_pkce,
     http_form,
@@ -39,10 +38,6 @@ _CALLBACK_PORT = 1455
 _CALLBACK_PATH = "/auth/callback"
 _SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 _EXPIRY_MARGIN_MS = 3 * 60 * 1000
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _agent_host_id(device_id: str | None) -> str:

@@ -74,6 +74,12 @@ class FieldsViewData:
 class ChoiceOption:
     id: str
     label: str
+    #: At most one option per question may be recommended; UIs preselect it.
+    recommended: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.recommended) is not bool:
+            raise ValueError("choice option recommended must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +90,10 @@ class ChoicesViewData:
     style: ComponentStyle | None = None
     #: True routes a selection to command.input (read-only); False invokes the action.
     prepare_input: bool = False
+
+    def __post_init__(self) -> None:
+        if sum(option.recommended for option in self.options) > 1:
+            raise ValueError("choices options allow at most one recommended option")
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ChoicesViewData:
@@ -120,6 +130,8 @@ class FormField:
             ids = [option.id for option in self.options]
             if self.field_type != "text" or any(not identifier for identifier in ids) or len(set(ids)) != len(ids):
                 raise ValueError("form options require a text field with unique non-empty ids")
+            if sum(option.recommended for option in self.options) > 1:
+                raise ValueError("form options allow at most one recommended option")
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,8 +15,7 @@ import re
 import time
 import urllib.parse
 
-from voidcode.auth_store import OAuthCredential
-
+from .credentials import OAuthCredential
 from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, http_form, http_get_json, poll_device_flow, trusted_http_url
 
 _CLIENT_ID = "Iv1.b507a08c87ecfe98"

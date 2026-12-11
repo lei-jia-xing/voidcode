@@ -57,6 +57,43 @@ def test_multi_select_round_trip() -> None:
     assert AskMultiSelect.from_payload(bare.as_payload()) == bare
 
 
+def test_recommended_option_round_trips_and_is_unique() -> None:
+    multi = AskMultiSelect(
+        name="tags",
+        label="Tags",
+        options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
+    )
+    assert AskMultiSelect.from_payload(multi.as_payload()) == multi
+    with pytest.raises(ValueError, match="at most one recommended"):
+        AskMultiSelect(
+            name="tags",
+            label="Tags",
+            options=(ChoiceOption(id="a", label="A", recommended=True), ChoiceOption(id="b", label="B", recommended=True)),
+        )
+    with pytest.raises(ValueError, match="at most one recommended"):
+        FormField(
+            name="pick",
+            label="Pick",
+            options=(ChoiceOption(id="a", label="A", recommended=True), ChoiceOption(id="b", label="B", recommended=True)),
+        )
+    with pytest.raises(ValueError, match="recommended must be a boolean"):
+        ChoiceOption(id="a", label="A", recommended="yes")  # ty: ignore[invalid-argument-type]
+
+
+def test_field_question_recommended_round_trips_through_draft() -> None:
+    draft = AskRequestDraft(
+        title="Title",
+        questions=(
+            FormField(
+                name="pick",
+                label="Pick",
+                options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
+            ),
+        ),
+    )
+    assert AskRequestDraft.from_payload(draft.as_payload()) == draft
+
+
 @pytest.mark.parametrize(
     ("name", "label", "options", "required", "min_selections", "max_selections", "context"),
     [

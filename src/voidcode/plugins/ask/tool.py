@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, model_validator
 
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.ask import AskContextBlock, AskContextKind, AskMultiSelect, AskQuestion, AskRequestDraft
@@ -18,6 +18,15 @@ from voidcode.sdk.views import ChoiceOption, FormField, FormFieldType
 class _AskChoice(Arguments):
     id: str
     label: str
+    recommended: bool = Field(
+        default=False,
+        description="Mark at most one option per question as the recommended preselected choice.",
+    )
+
+
+def _single_recommended(options: list[_AskChoice] | None) -> None:
+    if options is not None and sum(option.recommended for option in options) > 1:
+        raise ValueError("at most one option per question may be recommended")
 
 
 class _AskFieldQuestion(Arguments):
@@ -27,6 +36,11 @@ class _AskFieldQuestion(Arguments):
     field_type: FormFieldType = "text"
     required: bool = True
     options: list[_AskChoice] | None = None
+
+    @model_validator(mode="after")
+    def _check_recommended(self) -> _AskFieldQuestion:
+        _single_recommended(self.options)
+        return self
 
 
 class _AskMultiSelect(Arguments):
@@ -38,6 +52,11 @@ class _AskMultiSelect(Arguments):
     min_selections: int = 0
     max_selections: int | None = None
     context: str | None = None
+
+    @model_validator(mode="after")
+    def _check_recommended(self) -> _AskMultiSelect:
+        _single_recommended(self.options)
+        return self
 
 
 _AskQuestionArgs = Annotated[_AskFieldQuestion | _AskMultiSelect, Field(discriminator="kind")]
@@ -75,7 +94,7 @@ _ASK_OUTPUT_SCHEMA: Mapping[str, object] = {
 
 
 def _choice(option: _AskChoice) -> ChoiceOption:
-    return ChoiceOption(id=option.id, label=option.label)
+    return ChoiceOption(id=option.id, label=option.label, recommended=option.recommended)
 
 
 def _question(question: _AskFieldQuestion | _AskMultiSelect) -> AskQuestion:

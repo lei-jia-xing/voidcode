@@ -1,8 +1,7 @@
 """Shared cron runtime knobs and the wall-clock seam used by every module.
 
-The facade forwards monkeypatches of ``cron_plugin._clock_ms`` and
-``cron_plugin.MAX_SCHEDULES_PER_SESSION`` here; consumers must resolve these
-names through this module at call time rather than importing the values.
+Consumers resolve the clock and limit knobs through this module at call time
+(``runtime._clock_ms()``), so tests pin them here directly.
 """
 
 from __future__ import annotations

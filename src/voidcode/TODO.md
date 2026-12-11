@@ -148,3 +148,20 @@
 - [x] **方向 5：次大核心 / Provider 模块结构收敛（按需推进，详情见 [SDK](sdk/TODO.md) TODO）。**
   - `[x]` 拆分 `sdk/tools.py` 的输出、效应和诊断契约，以及 `sdk/ui.py` 的节点和主题契约，保留现有 SDK 导入入口。
   - `[x]` 拆分次大模块并保留外观入口导出：`anthropic_native.py`（794 → 589 + `_anthropic_wire.py` 226）、`google_native.py`（770 → 564 + `_google_messages.py` 117 + `_google_wire.py` 112）、`compaction/context_stats.py`（784 → 461 + `context_commands.py` 95 + `context_render.py` 242）与 `tui/terminal_app.py`（777 → 389 + `entrypoint.py` 96）。
+
+## OMP 借鉴（收敛版：只做短期项，其余明确不做）
+
+> 基线：oh-my-pi（can1357/oh-my-pi）。已有等价实现不重复造：eval 工具桥、task worktree+类型化 yield、shell 自动后台、roles 基础路由、WS RPC/CLI/TUI 入口。无触发条件不重启被否决项。
+
+- [x] **结构债第一批（已完成）**：删 6 处死代码；`MAX_RESOURCE_PAGE_BYTES` 与四份 `_now_ms` 去重；删 background/cron 两处 `ModuleType` monkeypatch 假面具（测试改指真模块）；`providers/native/config.py` 851 行拆为 `_config_payloads/_config_domain/_config_parse` facade；凭证类型下沉 `capabilities/providers/native/credentials.py`，capability 不再 import 外层 `auth_store`（store 留产品层，flows 改依赖 `CredentialStore` Protocol）。续批见 [Core](core/TODO.md) 与 [SDK](sdk/TODO.md)「结构债务第二批」。
+- [x] **ask 推荐选项（已完成）**：`ChoiceOption.recommended`（每题至多一个，SDK 三处模型校验）+ ask 插件参数透传与双推荐拒绝 + TUI 三处预选（Choices 索引、Ask 单选值、多选种子与焦点）。超时仍为到期失效，不自动提交。
+- [x] **provider 配置三表合一（已完成）**：六形状合并为 pydantic dataclass（payload 即领域类型，`replace()` 兼容），删平行 `ProviderConfigs` 87 字段类与逐字段解析器，`ProviderConfigs` 改为 entries dict 持有者；Google/Copilot 跨字段规则留在解析层保错误文案。`config.py` 851 行单文件 → `_config_payloads` 444 + `_config_parse` 134 + facade 56。`registry.py` 数据表保留不拆。
+
+### 短期明确不做（附重启触发条件）
+
+- **TTSR 流规则**：需改 core 流式管线（中断/注入/重试语义），与 provider turn 风险面叠加。触发：出现可复现的规则注入场景且现有 `_loop_guard` + hooks 规则不足以覆盖。
+- **Hashline 编辑**：read/grep/edit 三面改造，OMP 收益为自报且第三方复现结论不一。触发：离线回放测评证明行级锚点优于现 `expectedHash`（整文件）方案。
+- **DAP 调试器**：新协议客户端 + 适配器矩阵，与编码主循环无关、成本高。触发：真实调试（断点/单步）成为高频诉求。
+- **跨会话 memory**：脱敏、注入与 prompt-cache 前缀面大；会话内已有 compaction。触发：出现明确的跨会话复用诉求。
+- **LSP format-on-write**：独立 formatter 插件曾被主动删除（见 CHANGELOG），无新证据不回滚；`willRenameFiles` 自动接线同理，仅在真实误改案例出现后再议。
+- **ACP / stdio NDJSON RPC**：WS RPC + `SessionClient` 已覆盖程序化接入，现无编辑器集成诉求。触发：出现确定的编辑器宿主需求。

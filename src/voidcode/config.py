@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .auth_store import ApiKeyCredential, Credential, OAuthCredential
+from .capabilities.providers.native.credentials import ApiKeyCredential, Credential, OAuthCredential
 from .capabilities.providers.registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
 from .sdk.commands import normalize_default_shortcut
 from .sdk.json_values import own_json_object

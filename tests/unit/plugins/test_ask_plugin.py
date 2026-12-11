@@ -142,6 +142,53 @@ def test_ask_tool_rejects_malformed_args_before_media_read_or_suspend(tmp_path: 
     assert services.operations == []
 
 
+def test_ask_tool_maps_recommended_option_into_draft(tmp_path: Path) -> None:
+    artifact = ArtifactReference(sha256="a" * 64, bytes=1, media_type="image/png")
+    services = _AskServices(artifact)
+    arguments = {
+        "title": "T",
+        "questions": [
+            {
+                "kind": "multi",
+                "name": "features",
+                "label": "Which features?",
+                "options": [{"id": "fast", "label": "Fast"}, {"id": "safe", "label": "Safe", "recommended": True}],
+            }
+        ],
+    }
+
+    with pytest.raises(SuspendAsk) as suspended:
+        AskTool().invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
+
+    multi = suspended.value.draft.questions[0]
+    assert isinstance(multi, AskMultiSelect)
+    assert [option.recommended for option in multi.options] == [False, True]
+
+
+def test_ask_tool_rejects_two_recommended_options(tmp_path: Path) -> None:
+    services = _AskServices(ArtifactReference(sha256="a" * 64, bytes=1, media_type="image/png"))
+    arguments = {
+        "title": "T",
+        "questions": [
+            {
+                "kind": "multi",
+                "name": "features",
+                "label": "Which features?",
+                "options": [
+                    {"id": "fast", "label": "Fast", "recommended": True},
+                    {"id": "safe", "label": "Safe", "recommended": True},
+                ],
+            }
+        ],
+    }
+
+    result = AskTool().invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
+
+    assert isinstance(result, ToolFailure)
+    assert "recommended" in (result.error or "")
+    assert services.operations == []
+
+
 def test_missing_ask_media_stops_before_suspension(tmp_path: Path) -> None:
     artifact = ArtifactReference(sha256="c" * 64, bytes=1, media_type="image/png")
     services = _MissingArtifactServices(artifact)

@@ -13,13 +13,10 @@ import codecs
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
 
-from voidcode.sdk.resources import ResourcePage, ResourceReadCaller
+from voidcode.sdk.resources import MAX_RESOURCE_PAGE_BYTES, ResourcePage, ResourceReadCaller
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.services import ArtifactPageReader as ArtifactPageReader
-from voidcode.sdk.tools import RASTER_IMAGE_MIMES, TOOL_OUTPUT_BYTES, AttachmentOutput, OutputBounds, TextOutput
-
-#: One bounded page stays below the model projection so result metadata fits.
-MAX_RESOURCE_PAGE_BYTES = TOOL_OUTPUT_BYTES - 4096
+from voidcode.sdk.tools import RASTER_IMAGE_MIMES, AttachmentOutput, OutputBounds, TextOutput
 
 
 def format_resource_text(

@@ -2,7 +2,7 @@
 
 Login entry points stay in the product CLI; this module owns which providers
 have an OAuth flow and the locked refresh of an expired stored credential
-(double-checked inside ``AuthStore.modify``, so concurrent processes refresh
+(double-checked inside the store's ``modify``, so concurrent processes refresh
 at most once and a rotated refresh token is never discarded).
 """
 
@@ -11,8 +11,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 
-from voidcode.auth_store import AuthStore, Credential, OAuthCredential
-
+from .credentials import Credential, CredentialStore, OAuthCredential
 from .oauth_anthropic import FLOW as _ANTHROPIC_FLOW
 from .oauth_common import OAuthFlowDef
 from .oauth_copilot import FLOW as _COPILOT_FLOW
@@ -39,7 +38,7 @@ def oauth_expired(credential: OAuthCredential, *, now_ms: int | None = None, mar
     return current + margin_ms >= credential.expires
 
 
-def refresh_credential(store: AuthStore, provider_id: str, *, now_ms: int | None = None) -> Credential | None:
+def refresh_credential(store: CredentialStore, provider_id: str, *, now_ms: int | None = None) -> Credential | None:
     """Refresh one expired stored OAuth credential under the store lock.
 
     Returns the post-refresh credential, the unchanged credential when it was
@@ -58,7 +57,7 @@ def refresh_credential(store: AuthStore, provider_id: str, *, now_ms: int | None
     return store.modify(provider_id, _maybe_refresh)
 
 
-def refresh_stored_credentials(store: AuthStore, stored: Mapping[str, Credential], *, now_ms: int | None = None) -> dict[str, Credential]:
+def refresh_stored_credentials(store: CredentialStore, stored: Mapping[str, Credential], *, now_ms: int | None = None) -> dict[str, Credential]:
     """Refresh every expired stored OAuth credential that has a flow; returns the updated map."""
     current = int(time.time() * 1000) if now_ms is None else now_ms
     result = dict(stored)

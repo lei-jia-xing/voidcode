@@ -19,7 +19,8 @@ from voidcode.sdk.resources import (
 from voidcode.sdk.services import EvictedJob, ProcessOutput, ProcessStream
 from voidcode.sdk.tools import OutputBounds, TextOutput
 
-from .background_process import MAX_PROCESS_ROWS, ProcessLiveness, _ProcessRecord, _read_records
+from .background_limits import MAX_PROCESS_ROWS
+from .background_process import ProcessLiveness, _ProcessRecord, _read_records
 from .background_scan import detect_restart_orphan
 from .background_state import _evicted_jobs_map
 

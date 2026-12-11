@@ -13,7 +13,7 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, at_path
 from voidcode.core.activation import validate_state_payload
-from voidcode.plugins.cron import create_plugin, cron_plugin
+from voidcode.plugins.cron import create_plugin, cron_plugin, runtime
 from voidcode.plugins.cron.cron_plugin import (
     DEFAULT_RECURRING_EXPIRY_SECONDS,
     DELETE_IN_FLIGHT_NOTE,
@@ -46,7 +46,7 @@ DEFAULT_EXPIRY = NOW_MS + DEFAULT_RECURRING_EXPIRY_SECONDS * 1000
 
 @pytest.fixture(autouse=True)
 def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cron_plugin, "_clock_ms", lambda: NOW_MS)
+    monkeypatch.setattr(runtime, "_clock_ms", lambda: NOW_MS)
 
 
 @pytest.fixture
@@ -1100,7 +1100,7 @@ def test_loop_browser_pages_without_mutation(services: FakeServices, tmp_path: P
 
 
 def test_loop_and_tool_share_schedule_capacity_guard(services: FakeServices, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cron_plugin, "MAX_SCHEDULES_PER_SESSION", 1)
+    monkeypatch.setattr(runtime, "MAX_SCHEDULES_PER_SESSION", 1)
     assert _invoke_loop(services, tmp_path, {"input": "5m first"}).status == "ok"
     before = services.get_state("session")
     staged = len(services.staged_wakeups)

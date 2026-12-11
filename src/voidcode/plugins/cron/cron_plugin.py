@@ -9,16 +9,13 @@ settlement and durable facts catch-up), and ``lifecycle`` (deactivation).
 Modules depend only downward, and this module is the single import surface for
 the plugin factory, tests, and historical callers. No behavior lives here; the
 pre-split private names remain importable because the existing suites exercise
-them directly and monkeypatch ``_clock_ms`` / ``MAX_SCHEDULES_PER_SESSION``.
+them directly. Tests patch the clock/limit knobs on ``runtime`` directly
+(consumers resolve them through that module at call time).
 """
 
 from __future__ import annotations
 
-import sys
-import types
-
 # ruff: noqa: F401 - compatibility re-exports are the point of this facade.
-from . import runtime as _runtime
 from .commands import (
     CronDeleteCommand,
     CronListCommand,
@@ -130,18 +127,3 @@ __all__.extend(
         "_validate_recurring_policy",
     ]
 )
-
-#: Names whose historical facade patch path must stay authoritative for consumers.
-_PATCH_NAMES = frozenset({"_clock_ms", "MAX_SCHEDULES_PER_SESSION"})
-
-
-class _CronFacade(types.ModuleType):
-    """Forward clock/limit monkeypatches to the shared runtime module."""
-
-    def __setattr__(self, name: str, value: object) -> None:
-        if name in _PATCH_NAMES:
-            setattr(_runtime, name, value)
-        super().__setattr__(name, value)
-
-
-sys.modules[__name__].__class__ = _CronFacade

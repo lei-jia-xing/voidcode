@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from voidcode.sdk.ask import AskRequest
+from voidcode.sdk.ask import AskMultiSelect, AskRequest
 from voidcode.sdk.tools import ToolCall
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData, ConfirmationViewData, FormField
 from voidcode.tui.events import LiveInput
@@ -137,3 +137,41 @@ def test_approval_masks_a_new_confirmation_and_reset_keeps_it() -> None:
     stack.reset_session()
     assert stack.active is None
     assert stack.queued_confirmation_ids == ()
+
+
+def test_choices_and_ask_preselect_recommended_option() -> None:
+    choices = InteractiveChoices(
+        ChoicesViewData(
+            options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
+            action="pick",
+        )
+    )
+    assert choices.selected_id == "b"
+
+    ask = InteractiveAsk(
+        AskRequest(
+            request_id="ask-1",
+            session_id="s1",
+            revision_id="rev-1",
+            owner="test",
+            title="Prompt",
+            questions=(
+                FormField(
+                    name="pick",
+                    label="Pick",
+                    options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
+                ),
+                AskMultiSelect(
+                    name="tags",
+                    label="Tags",
+                    options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
+                ),
+            ),
+            context=(),
+            media=(),
+            timeout_ms=None,
+        )
+    )
+    assert ask.values["pick"] == "b"
+    assert ask.values["tags"] == ["b"]
+    assert ask.multiselect_focused_opt["tags"] == 1

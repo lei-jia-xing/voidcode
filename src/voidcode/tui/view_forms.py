@@ -252,8 +252,13 @@ class InteractiveAsk:
 
         for q in self.questions:
             if isinstance(q, AskMultiSelect):
-                self.values[q.name] = []
-                self.multiselect_focused_opt[q.name] = 0
+                recommended_index = next((index for index, option in enumerate(q.options) if option.recommended), None)
+                self.values[q.name] = [q.options[recommended_index].id] if recommended_index is not None else []
+                self.multiselect_focused_opt[q.name] = recommended_index if recommended_index is not None else 0
+            elif q.options:
+                recommended = next((option for option in q.options if option.recommended), None)
+                if recommended is not None:
+                    self.values[q.name] = recommended.id
 
     def _selections(self, name: str) -> list[str]:
         """The current multi-select ids; a malformed draft degrades to none."""

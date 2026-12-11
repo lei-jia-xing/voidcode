@@ -205,7 +205,7 @@ class InteractiveChoices:
         self.revision_id = revision_id
         #: Substring filter; printable keys append, Backspace edits, Esc clears first.
         self.filter = ""
-        self.selected_index = 0
+        self.selected_index = next((index for index, option in enumerate(data.options) if option.recommended), 0)
         self._clamp_selection()
 
     @property

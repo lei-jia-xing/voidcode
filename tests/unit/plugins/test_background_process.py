@@ -19,9 +19,8 @@ import jsonschema
 import pytest
 
 from tests.fixtures.narrowing import as_mapping
+from voidcode.capabilities.exec.background_limits import MAX_PROCESS_ROWS, MAX_SEND_BYTES
 from voidcode.capabilities.exec.background_process import (
-    MAX_PROCESS_ROWS,
-    MAX_SEND_BYTES,
     BackgroundProcessExternalBody,
     BackgroundProcessListBody,
     BackgroundProcessLogsBody,
@@ -341,7 +340,7 @@ def _invoke(arguments: Mapping[str, object], tmp_path: Path, services: _FakeServ
 
 
 def _freeze_wait_clock(monkeypatch, *, poll_seconds: float) -> None:
-    from voidcode.capabilities.exec import background_process, background_scan
+    from voidcode.capabilities.exec import background_limits, background_scan
 
     current = 0.0
 
@@ -352,7 +351,7 @@ def _freeze_wait_clock(monkeypatch, *, poll_seconds: float) -> None:
         nonlocal current
         current += seconds
 
-    monkeypatch.setattr(background_process, "_PROCESS_POLL_SECONDS", poll_seconds)
+    monkeypatch.setattr(background_limits, "_PROCESS_POLL_SECONDS", poll_seconds)
     monkeypatch.setattr(background_scan.time, "monotonic", monotonic)
     monkeypatch.setattr(background_scan.time, "sleep", sleep)
 
@@ -964,7 +963,7 @@ def test_a_foreign_process_id_is_indistinguishable_from_unknown(tmp_path: Path, 
 
 
 def test_ps_text_is_line_and_budget_bounded(tmp_path: Path) -> None:
-    from voidcode.capabilities.exec import background_process
+    from voidcode.capabilities.exec import background_limits
 
     command = "x" * 5000
     description = "d" * 5000
@@ -978,7 +977,7 @@ def test_ps_text_is_line_and_budget_bounded(tmp_path: Path) -> None:
 
     assert isinstance(result, ToolSuccess)
     text = result.output.text
-    assert len(text.encode("utf-8")) <= background_process._LOG_RENDER_BYTES
+    assert len(text.encode("utf-8")) <= background_limits._LOG_RENDER_BYTES
     assert "... (line truncated to 2000 chars)" in text
     assert "omitted from the model text by the render budget; the typed body retains them" in text
     body = result.body
@@ -1086,9 +1085,9 @@ def test_logs_of_an_exited_process_reads_the_final_snapshot(tmp_path: Path) -> N
 
 
 def test_logs_scan_cap_guides_proc_byte_paging_without_spool_paths(tmp_path, monkeypatch):
-    from voidcode.capabilities.exec import background_process
+    from voidcode.capabilities.exec import background_limits
 
-    monkeypatch.setattr(background_process, "_LOG_SCAN_BYTES", 4)
+    monkeypatch.setattr(background_limits, "_LOG_SCAN_BYTES", 4)
     handle = _handle("proc-cap", pid=10, running=False, exit_code=0)
     services = _FakeServices(handles=[handle], logs={("proc-cap", "stdout"): b"one\ntwo\nthree\n"}, state=_state(_persisted(handle, state="exited")))
 
@@ -1104,9 +1103,9 @@ def test_logs_scan_cap_guides_proc_byte_paging_without_spool_paths(tmp_path, mon
 
 
 def test_logs_render_budget_advances_the_cursor_instead_of_overflowing_projection(tmp_path, monkeypatch):
-    from voidcode.capabilities.exec import background_process
+    from voidcode.capabilities.exec import background_limits
 
-    monkeypatch.setattr(background_process, "_LOG_RENDER_BYTES", 10)
+    monkeypatch.setattr(background_limits, "_LOG_RENDER_BYTES", 10)
     handle = _handle("proc-budget", pid=11, running=False, exit_code=0)
     services = _FakeServices(
         handles=[handle],
@@ -1454,9 +1453,9 @@ def test_corrupt_process_state_is_not_an_empty_or_fabricated_inventory(tmp_path:
 
 
 def test_log_pages_preserve_utf8_and_crlf_across_byte_boundaries(tmp_path, monkeypatch):
-    from voidcode.capabilities.exec import background_process
+    from voidcode.capabilities.exec import background_limits
 
-    monkeypatch.setattr(background_process, "_LOG_PAGE_BYTES", 2)
+    monkeypatch.setattr(background_limits, "_LOG_PAGE_BYTES", 2)
     handle = _handle("proc-split", pid=7, running=False, exit_code=0)
     services = _FakeServices(
         handles=[handle], logs={("proc-split", "stdout"): "甲\r\n乙\r\n".encode()}, state=_state(_persisted(handle, state="exited"))
@@ -1470,10 +1469,10 @@ def test_log_pages_preserve_utf8_and_crlf_across_byte_boundaries(tmp_path, monke
 
 @pytest.mark.parametrize("running", [False, True])
 def test_readiness_finds_utf8_pattern_after_multiple_byte_pages(tmp_path, monkeypatch, running):
-    from voidcode.capabilities.exec import background_process
+    from voidcode.capabilities.exec import background_limits
 
-    monkeypatch.setattr(background_process, "_LOG_PAGE_BYTES", 2)
-    monkeypatch.setattr(background_process, "_PROCESS_POLL_SECONDS", 0)
+    monkeypatch.setattr(background_limits, "_LOG_PAGE_BYTES", 2)
+    monkeypatch.setattr(background_limits, "_PROCESS_POLL_SECONDS", 0)
     services = _FakeServices(logs={"stdout": "boot\n就绪\n".encode()}, spawn_running=running, spawn_exit_code=None if running else 0)
     result = _invoke({"op": "start", "command": "serve", "ready_pattern": "就绪", "ready_timeout": 1}, tmp_path, services)
     assert result.body.ready is True

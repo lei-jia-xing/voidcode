@@ -108,3 +108,10 @@
   - `[x]` 状态目录级共享及独占租约覆盖 Core 和离线写入。Schema v11 持久化会话、续跑入队顺序及剪枝收据，`state-compact` 在独占租约内回收 SQLite 空闲页。
   - `[x]` `prune SESSION --confirm` 在离线独占事务内复核阻塞项、删除归档分支并保留不可复用的 ID。RPC、TUI 可读取同一份计划。
   - `[x]` `state-gc` 标记持久事件、插件状态与 artifact 依赖；仅回收无引用 CAS 文件。按显式 spool 时限删除孤儿进程输出，并保护活跃句柄持有的文件。
+
+## 结构债务第二批（无 release 包袱，大胆重构）
+
+- [x] **删除已验证死代码。** `staged_failure_kwargs`（`engine/_tool_contracts.py`）、`CommitResult`（`engine/commit_pipeline.py`）、`validate_root_action_extension`（`engine/governance.py`）全仓仅定义处出现，已删。
+- [ ] **拆分 `CoreSessions` god-mixin（`engine/_sessions.py`，48 方法/11 职责）。** 按 run/resume、rewind、reads、follow-ups、approvals 切为五个 mixin（`_children.py` 模式），`Core` 组合与公开签名不变；难点是跨 mixin 的 `self.*` host 依赖，逐簇验证。
+- [ ] **拆分 `CoreBackground`（`engine/_background.py`）。** foreground-composition settlement 与 deferred-request cancellation 互不相关，切为 `_foreground_composition.py` + `_deferred_cancellation.py`；结算路径行为须逐字节不变。
+- [ ] **（远期）mixin 迁移到显式 manager。** `Core` 9-mixin 共享可变 `self` + 280 行 `_LifecycleContracts` ABC 使单 mixin 不可测；方向是把 mixin 体迁入已有的 `CommitPipeline`/`ToolGovernance` 式显式 manager 并注入依赖。增量推进，不大爆炸。

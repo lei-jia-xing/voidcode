@@ -52,3 +52,10 @@
 - [x] **Secondary SDK module size trimming (Roadmap Direction 5).**
   - `[x]` Split `sdk/tools.py` into smaller modules for outputs, effects, and diagnostics. Preserve the public imports from `sdk.tools` and `sdk`.
   - `[x]` Move declarative UI nodes and theme contracts into separate modules. `sdk/ui.py` retains the public builders and exports.
+
+## 结构债务第二批（无 release 包袱，大胆重构）
+
+- [ ] **统一 payload codec 机制。** 63 个 `from_payload` 中手写者重复 `__post_init__` 校验（ask/client/foreground/suspend/observed_effects/hooks），与 `_client_common` 的 TypeAdapter 机制并存；另有五处逐字相同的 `_decode`（`_client_common.py`、`codec.py`、`commands.py`、`transcript.py`、`views.py`）。收敛为 `sdk/codec.py` 中一个 `decode_payload`，手写模型迁 TypeAdapter，删重复的 unknown-field 检查。风险：错误文案变化。
+- [ ] **收敛常量与校验重复。** SQLite 上界字面量 `9_223_372_036_854_775_807` 散布 11 处 → `sdk/services/common.py` 单一 `SQLITE_INT_MAX`；SHA-256 模式重复编译 ≥7 处 → `sdk/services/artifacts.py` 旁单一 `SHA256_PATTERN`/`is_sha256()`；int 区间校验惯用法 → 一个 helper。
+- [ ] **拆薄 `sdk/client.py` 双 facade 并删 Wire 孪生。** 36 个单名 import 转发 `_client_models` 中间层；frames/protocol/cancellation 分文件，`client.py` 目标 <80 行；进而删除与领域 dataclass 同形的 Wire 模型、由 dataclass 生成 schema（注意 OpenAPI 形状）。
+- [ ] **拆分 `sdk/ask.py`（660 行）。** models+codecs → `_ask_models.py`，answer validator → `_ask_validation.py`，`ask.py` 保留 facade（懒导出表按模块名 `"ask"` 索引）。

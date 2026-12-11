@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from voidcode.auth_store import AuthStore, OAuthCredential
+from voidcode.auth_store import AuthStore
 from voidcode.capabilities.providers.native import oauth_anthropic, oauth_copilot, oauth_kimi, oauth_openai_chatgpt, oauth_openrouter, oauth_xai
+from voidcode.capabilities.providers.native.credentials import OAuthCredential
 from voidcode.capabilities.providers.native.oauth_common import (
     LoginOptions,
     OAuthCallbackServer,

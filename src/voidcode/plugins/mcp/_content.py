@@ -13,7 +13,7 @@ from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
 
 from ._validation import mime_type as _mime_type
 from ._validation import resource_uri
-from .types import McpPromptDescriptor, McpResourceDescriptor, McpResourceTemplateDescriptor, McpTextResourceContents
+from .types import McpResourceDescriptor, McpResourceTemplateDescriptor, McpTextResourceContents
 
 _MAX_MCP_BINARY_BYTES = 50 * 1024 * 1024
 _RESOURCE_LIST_PREVIEW_BYTES = 32 * 1024
@@ -91,35 +91,6 @@ def _resource_template_list_preview(templates: tuple[McpResourceTemplateDescript
     truncated = shown < len(templates)
     if truncated:
         lines.append(f"[showing {shown}/{len(templates)} resource templates; read the full result artifact for the complete list]")
-    return "\n".join(lines), truncated
-
-
-def _prompt_list_preview(prompts: tuple[McpPromptDescriptor, ...]) -> tuple[str, bool]:
-    lines: list[str] = []
-    used = 0
-    shown = 0
-    for prompt in prompts:
-        if shown >= _MAX_RESOURCE_PREVIEWS:
-            break
-        fields = [prompt.name]
-        title = _single_line(prompt.title)
-        if title:
-            fields.append(f"title={title!r}")
-        if prompt.arguments is not None:
-            arguments = ", ".join(argument.name + ("*" if argument.required is True else "") for argument in prompt.arguments)
-            fields.append(f"arguments={arguments[:256]}")
-        line = "- " + " | ".join(fields)
-        encoded = line.encode("utf-8")
-        if lines and used + len(encoded) + 1 > _RESOURCE_LIST_PREVIEW_BYTES:
-            break
-        lines.append(line)
-        used += len(encoded) + 1
-        shown += 1
-    if not prompts:
-        return "[no prompts]", False
-    truncated = shown < len(prompts)
-    if truncated:
-        lines.append(f"[showing {shown}/{len(prompts)} prompts; read the full result artifact for the complete list]")
     return "\n".join(lines), truncated
 
 

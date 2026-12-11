@@ -19,7 +19,6 @@ from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Execution
 from ..plugins import EffectiveTool, PluginRuntime
-from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -230,18 +229,3 @@ def effective_workspace(execution: _Execution, host_workspace: Path) -> tuple[Pa
             path = Path(override)
             return path, path
     return host_workspace, None
-
-
-def staged_failure_kwargs(staged: FrozenStaged) -> dict[str, object]:
-    """Shared unpacked staged side effects when a suspended tool terminates in failure."""
-    return {
-        "staged_state": staged.staged_state,
-        "staged_events": staged.staged_events,
-        "staged_conts": staged.staged_continuations,
-        "staged_cancels": staged.staged_cancellations,
-        "staged_budget": staged.staged_budget,
-        "staged_receipts": staged.staged_observer_receipts,
-        "staged_wakeups": staged.staged_wakeups,
-        "staged_wakeup_cancels": staged.staged_wakeup_cancels,
-        "staged_observations": staged.staged_observations,
-    }

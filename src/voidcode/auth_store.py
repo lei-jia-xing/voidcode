@@ -14,24 +14,30 @@ file, and every mutation is a read-modify-write under that lock
 refresh token. ``modify`` returning ``None`` leaves the entry unchanged;
 ``delete`` is the only removal path. The core never sees this module: the
 product layer resolves stored credentials into the recorded snapshot at
-admission, exactly like environment credentials.
+admission, exactly like environment credentials. Credential types and
+validation live in ``capabilities.providers.native.credentials``.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
-import re
 import threading
 import uuid
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 from ._paths import state_root
+from .capabilities.providers.native.credentials import (
+    ApiKeyCredential,
+    AuthStoreError,
+    Credential,
+    CredentialInfo,
+    OAuthCredential,
+    canonical_provider_id,
+    credential_type,
+)
 from .sdk.json_values import own_json_object
 
 try:
@@ -42,77 +48,11 @@ except ImportError:  # pragma: no cover - non-POSIX platforms fall back to the t
 AUTH_FILENAME = "auth.json"
 _LOCK_FILENAME = "auth.json.lock"
 _MAX_STORE_BYTES = 1024 * 1024
-_PROVIDER_ID = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 def auth_path() -> Path:
     """The machine-global auth store, shared across workspaces (``--state-dir`` does not move it)."""
     return state_root() / AUTH_FILENAME
-
-
-class AuthStoreError(ValueError):
-    """The stored credential file exists but is not a valid credential store."""
-
-
-@dataclass(frozen=True, slots=True)
-class ApiKeyCredential:
-    """A stored API key, optionally carrying provider-scoped env values."""
-
-    key: str | None = field(default=None, repr=False)
-    env: Mapping[str, str] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if self.key is not None and not isinstance(self.key, str):
-            raise AuthStoreError("api_key credential 'key' must be a string")
-        for name, value in self.env.items():
-            if not isinstance(name, str) or not name or not isinstance(value, str):
-                raise AuthStoreError("api_key credential 'env' must map non-empty names to strings")
-        object.__setattr__(self, "env", dict(self.env))
-
-
-@dataclass(frozen=True, slots=True)
-class OAuthCredential:
-    """A stored OAuth token set. ``extra`` preserves provider-specific fields."""
-
-    access: str = field(repr=False)
-    refresh: str = field(repr=False)
-    expires: int | float = 0
-    extra: Mapping[str, object] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.access, str) or not self.access:
-            raise AuthStoreError("oauth credential 'access' must be a non-empty string")
-        if not isinstance(self.refresh, str):
-            raise AuthStoreError("oauth credential 'refresh' must be a string")
-        if isinstance(self.expires, bool) or not isinstance(self.expires, (int, float)):
-            raise AuthStoreError("oauth credential 'expires' must be a number")
-        if isinstance(self.expires, float) and not math.isfinite(self.expires):
-            raise AuthStoreError("oauth credential 'expires' must be finite")
-        object.__setattr__(self, "extra", own_json_object(self.extra))
-
-
-type Credential = ApiKeyCredential | OAuthCredential
-type CredentialType = Literal["api_key", "oauth"]
-
-
-@dataclass(frozen=True, slots=True)
-class CredentialInfo:
-    """Non-secret credential metadata for status enumeration."""
-
-    provider_id: str
-    type: CredentialType
-
-
-def credential_type(credential: Credential) -> CredentialType:
-    return "api_key" if isinstance(credential, ApiKeyCredential) else "oauth"
-
-
-def canonical_provider_id(provider_id: str) -> str:
-    """The stored provider id: trimmed, lowercase, pattern-checked."""
-    canonical = provider_id.strip().lower()
-    if _PROVIDER_ID.fullmatch(canonical) is None:
-        raise AuthStoreError(f"invalid provider id {provider_id!r}: expected [a-z][a-z0-9_-]*")
-    return canonical
 
 
 def _parse_credential(provider_id: str, raw: object) -> Credential:
@@ -278,14 +218,6 @@ class AuthStore:
 
 __all__ = [
     "AUTH_FILENAME",
-    "ApiKeyCredential",
     "AuthStore",
-    "AuthStoreError",
-    "Credential",
-    "CredentialInfo",
-    "CredentialType",
-    "OAuthCredential",
     "auth_path",
-    "canonical_provider_id",
-    "credential_type",
 ]

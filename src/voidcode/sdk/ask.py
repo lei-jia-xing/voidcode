@@ -64,6 +64,8 @@ class AskMultiSelect:
             raise ValueError("ask multi-select options require unique non-empty ids")
         if any(not isinstance(option.label, str) for option in options):
             raise ValueError("ask multi-select option labels must be text")
+        if sum(option.recommended for option in options) > 1:
+            raise ValueError("ask multi-select options allow at most one recommended option")
         if type(self.required) is not bool:
             raise ValueError("ask multi-select required must be a boolean")
         if type(self.min_selections) is not int or self.min_selections < 0:
@@ -77,7 +79,7 @@ class AskMultiSelect:
         return {
             "name": self.name,
             "label": self.label,
-            "options": [{"id": option.id, "label": option.label} for option in self.options],
+            "options": [{"id": option.id, "label": option.label} | ({"recommended": True} if option.recommended else {}) for option in self.options],
             "required": self.required,
             "min_selections": self.min_selections,
             "max_selections": self.max_selections,
@@ -105,12 +107,15 @@ class AskMultiSelect:
             raise ValueError("ask multi-select requires at least one option")
         options: list[ChoiceOption] = []
         for raw in raw_options:
-            if not isinstance(raw, Mapping) or set(raw) != {"id", "label"}:
+            if not isinstance(raw, Mapping) or not {"id", "label"} <= set(raw) <= {"id", "label", "recommended"}:
                 raise ValueError("ask multi-select options must be {id, label} objects")
             option_id, option_label = raw["id"], raw["label"]
+            recommended = raw.get("recommended", False)
             if not isinstance(option_id, str) or not option_id or not isinstance(option_label, str):
                 raise ValueError("ask multi-select options require unique non-empty ids")
-            options.append(ChoiceOption(id=option_id, label=option_label))
+            if type(recommended) is not bool:
+                raise ValueError("ask multi-select option recommended must be a boolean")
+            options.append(ChoiceOption(id=option_id, label=option_label, recommended=recommended))
         required = payload.get("required", True)
         min_selections = payload.get("min_selections", 0)
         max_selections = payload.get("max_selections")
@@ -202,7 +207,9 @@ def _question_as_payload(question: AskQuestion) -> dict[str, object]:
         "label": question.label,
         "field_type": question.field_type,
         "required": question.required,
-        "options": None if options is None else [{"id": option.id, "label": option.label} for option in options],
+        "options": None
+        if options is None
+        else [{"id": option.id, "label": option.label} | ({"recommended": True} if option.recommended else {}) for option in options],
     }
 
 
@@ -239,12 +246,15 @@ def _question_from_payload(payload: Mapping[str, object]) -> AskQuestion:
         elif isinstance(raw_options, (list, tuple)):
             parsed: list[ChoiceOption] = []
             for raw in raw_options:
-                if not isinstance(raw, Mapping) or set(raw) != {"id", "label"}:
+                if not isinstance(raw, Mapping) or not {"id", "label"} <= set(raw) <= {"id", "label", "recommended"}:
                     raise ValueError("ask question options must be {id, label} objects")
                 option_id, option_label = raw["id"], raw["label"]
+                recommended = raw.get("recommended", False)
                 if not isinstance(option_id, str) or not isinstance(option_label, str):
                     raise ValueError("ask question options must be {id, label} objects")
-                parsed.append(ChoiceOption(id=option_id, label=option_label))
+                if type(recommended) is not bool:
+                    raise ValueError("ask question option recommended must be a boolean")
+                parsed.append(ChoiceOption(id=option_id, label=option_label, recommended=recommended))
             options = tuple(parsed)
         else:
             raise ValueError("ask question options must be a list of options or null")

@@ -215,11 +215,6 @@ def _pending_text(entries: Sequence[Mapping[str, object]]) -> list[str]:
     return lines
 
 
-def _budget_exhaustion_payload(outcome: ChildOutcome) -> dict[str, object] | None:
-    """Serialize the SDK's typed exhaustion without inferring it from stop_cause."""
-    return None if outcome.budget_exhaustion is None else outcome.budget_exhaustion.as_payload()
-
-
 def _batch_text(group_id: str, created: Sequence[_BatchChild], failed: Sequence[tuple[int, str]]) -> str:
     total = len(created) + len(failed)
     if failed:

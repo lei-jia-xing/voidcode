@@ -65,13 +65,13 @@ def test_unimplemented_token_refresh_configuration_is_rejected(field):
 
 
 def test_copilot_auth_requires_a_token_from_the_admitted_config():
-    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
+    from voidcode.capabilities.providers.native.config import CopilotProviderConfig, parse_provider_configs_payload
 
     with pytest.raises(ValueError, match="requires token"):
         parse_provider_configs_payload({"github-copilot": {"auth": {"method": "token"}}}, source="test")
     configs = _configs({"github-copilot": {"auth": {"method": "token", "token": "test-token"}}})
-    copilot = configs.github_copilot
-    assert copilot is not None and copilot.auth is not None
+    copilot = configs.entry("github-copilot")
+    assert isinstance(copilot, CopilotProviderConfig) and copilot.auth is not None
     assert copilot.auth.token == "test-token"
 
 
@@ -87,7 +87,7 @@ def test_provider_timeout_requires_a_finite_positive_number(value):
 def test_provider_timeout_accepts_null_and_positive_numbers(value):
 
     configs = _configs({"openai": {"timeout_seconds": value}})
-    openai = configs.openai
+    openai = configs.entry("openai")
     assert openai is not None
     assert openai.timeout_seconds == value
 
@@ -132,10 +132,13 @@ def test_provider_config_representations_omit_credentials():
     configs = _configs(raw)
     assert secret not in repr(payload)
     assert secret not in repr(configs)
-    openai = configs.openai
-    google = configs.google
-    copilot = configs.github_copilot
-    assert openai is not None and google is not None and google.auth is not None and copilot is not None and copilot.auth is not None
+    from voidcode.capabilities.providers.native.config import CopilotProviderConfig, GoogleProviderConfig, OpenAIProviderConfig
+
+    openai = configs.entry("openai")
+    google = configs.entry("google")
+    copilot = configs.entry("github-copilot")
+    assert isinstance(openai, OpenAIProviderConfig) and isinstance(google, GoogleProviderConfig) and isinstance(copilot, CopilotProviderConfig)
+    assert google.auth is not None and copilot.auth is not None
     assert openai.api_key == secret
     assert google.auth.access_token == secret
     assert copilot.auth.token == secret
@@ -229,19 +232,24 @@ def test_provider_collection_and_literal_constraints_reject_invalid_values(provi
 
 
 def test_provider_collection_nulls_and_valid_values_have_one_typed_result():
+    from voidcode.capabilities.providers.native.config import AnthropicProviderConfig, ProviderEndpointConfig
 
     empty = _configs({"anthropic": {"beta_headers": None}, "endpoint": {"model_map": None, "auth_scheme": None}})
-    assert empty.anthropic is not None and empty.endpoint is not None
-    assert empty.anthropic.beta_headers == ()
-    assert empty.endpoint.model_map == {}
-    assert empty.endpoint.auth_scheme == "bearer"
+    empty_anthropic = empty.entry("anthropic")
+    empty_endpoint = empty.entry("endpoint")
+    assert isinstance(empty_anthropic, AnthropicProviderConfig) and isinstance(empty_endpoint, ProviderEndpointConfig)
+    assert empty_anthropic.beta_headers == ()
+    assert empty_endpoint.model_map == {}
+    assert empty_endpoint.auth_scheme == "bearer"
     configured = _configs(
         {"anthropic": {"beta_headers": ["feature-v1"]}, "endpoint": {"model_map": {"alias": "Case-Preserved"}, "auth_scheme": "none"}}
     )
-    assert configured.anthropic is not None and configured.endpoint is not None
-    assert configured.anthropic.beta_headers == ("feature-v1",)
-    assert configured.endpoint.model_map == {"alias": "Case-Preserved"}
-    assert configured.endpoint.auth_scheme == "none"
+    configured_anthropic = configured.entry("anthropic")
+    configured_endpoint = configured.entry("endpoint")
+    assert isinstance(configured_anthropic, AnthropicProviderConfig) and isinstance(configured_endpoint, ProviderEndpointConfig)
+    assert configured_anthropic.beta_headers == ("feature-v1",)
+    assert configured_endpoint.model_map == {"alias": "Case-Preserved"}
+    assert configured_endpoint.auth_scheme == "none"
 
 
 @pytest.mark.parametrize(
@@ -256,7 +264,12 @@ def test_google_auth_requires_exactly_the_selected_credential(method, required):
     with pytest.raises(ValueError, match=f"{required}.*must be provided"):
         parse({"method": method})
     parsed = parse({"method": method, required: "configured-value"})
-    assert getattr(parsed.google.auth, required) == "configured-value"
+
+    from voidcode.capabilities.providers.native.config import GoogleProviderConfig
+
+    google = parsed.entry("google") if parsed is not None else None
+    assert isinstance(google, GoogleProviderConfig) and google.auth is not None
+    assert getattr(google.auth, required) == "configured-value"
     for other in {"api_key", "access_token", "service_account_json_path"} - {required}:
         with pytest.raises(ValueError, match=f"{other}.*must not be set"):
             parse({"method": method, required: "configured-value", other: "conflicting-value"})

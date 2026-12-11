@@ -24,20 +24,6 @@ def provider_label(provider_name: str) -> str:
     return PROVIDER_LABELS.get(canonical, canonical)
 
 
-def split_provider_model_reference(raw_model: str) -> tuple[str, str]:
-    """Split ``provider/model`` into the canonical provider id and the model id.
-
-    The provider segment is trimmed and lowercased; the model segment is only
-    trimmed, because the wire keeps the vendor's own casing.
-    """
-    provider_segment, separator, model_segment = raw_model.partition("/")
-    provider_name = canonical_provider_id(provider_segment)
-    model_name = model_segment.strip()
-    if separator != "/" or not provider_name or not model_name:
-        raise ValueError("model must use provider/model format")
-    return provider_name, model_name
-
-
 def unknown_provider_id_message(provider_name: str) -> str:
     """Loud, actionable message for a provider id nothing declares."""
     canonical = canonical_provider_id(provider_name)
@@ -65,6 +51,5 @@ __all__ = [
     "UnknownProviderIdError",
     "canonical_provider_id",
     "provider_label",
-    "split_provider_model_reference",
     "unknown_provider_id_message",
 ]

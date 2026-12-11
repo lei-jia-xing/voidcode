@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
-from voidcode.auth_store import OAuthCredential
-
-from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, http_form, poll_device_flow, trusted_http_url
+from .credentials import OAuthCredential
+from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, _now_ms, http_form, poll_device_flow, trusted_http_url
 
 _CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 _SCOPE = "openid profile email offline_access grok-cli:access api:access"
@@ -14,10 +11,6 @@ _DEVICE_CODE_URL = "https://auth.x.ai/oauth2/device/code"
 _TOKEN_URL = "https://auth.x.ai/oauth2/token"
 _REFRESH_SKEW_MS = 5 * 60 * 1000
 _DEFAULT_LIFETIME_SECONDS = 3600
-
-
-def _now_ms() -> int:
-    return int(time.time() * 1000)
 
 
 def _required_string(body: dict[str, object], field: str) -> str:
