@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import NoArguments
-from ...sdk.command_help import grouped_help_entries
+from ...sdk.command_help import command_detail_lines, grouped_help_entries
 from ...sdk.commands import (
     CommandCatalog,
     CommandDescriptor,
@@ -61,7 +61,7 @@ from ..storage.store import (
     StaleRevision,
     StoreConflict,
 )
-from ._arguments import ResumeCommandArgs
+from ._arguments import HelpCommandArgs, ResumeCommandArgs
 from ._capability import RELOAD_COMMAND_NAME
 
 if TYPE_CHECKING:
@@ -428,8 +428,8 @@ class CommandRuntime:
                     resume_args = ResumeCommandArgs.model_validate(json_wire_object(plan.arguments))
                     return CommandOutcome(core_command_result(self._host.resume(plan.session.session_id, resume_args.to_spec())))
                 case "help":
-                    NoArguments.model_validate(json_wire_object(plan.arguments))
-                    return CommandOutcome(self.command_help())
+                    help_args = HelpCommandArgs.model_validate(json_wire_object(plan.arguments))
+                    return CommandOutcome(self.command_help(help_args.name))
                 case name:
                     raise ValueError(f"Unknown core command: {name}")
         except ValidationError as exc:
@@ -602,9 +602,27 @@ class CommandRuntime:
             plugins=_plugin_catalog_entries(snapshot),
         )
 
-    def command_help(self) -> CommandResult:
-        """Reserved help command: the attached revision's command catalog with usage."""
+    def command_help(self, name: str | None = None) -> CommandResult:
+        """Reserved help command: the attached revision's command catalog with usage.
+
+        With a canonical ``name``, the single matching descriptor's detail projection.
+        """
         catalog = self.command_catalog()
+        if name is not None:
+            descriptor = next((entry for entry in catalog.commands if entry.name == name), None)
+            if descriptor is None:
+                suggestions = sorted(entry.name for entry in catalog.commands if name.casefold() in entry.name.casefold())[:5]
+                hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+                return CommandResult(
+                    status="error",
+                    error=f"Unknown command '{name}'.{hint}",
+                    data={"revision_id": catalog.revision_id},
+                )
+            return CommandResult(
+                status="ok",
+                output="\n".join(command_detail_lines(descriptor)),
+                data={"revision_id": catalog.revision_id, "command": descriptor.as_payload()},
+            )
         lines = ["Available commands:"]
         for group, entries in grouped_help_entries(catalog.commands):
             lines.append("")

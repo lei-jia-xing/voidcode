@@ -362,6 +362,9 @@ never reconstruct a cursor from trimmed display text.
   `services.tool_definition_status(name)` classifies one name as
   `"visible"` / `"invisible"` (admitted but scope- or stance-hidden) /
   `"unknown"` (not admitted) under the same predicate as `tool_definition`;
+  `services.tool_owner(name)` returns the admitting plugin id (`"core"` for
+  reserved native tools) for static/native tools, `None` for unknown or
+  dynamically contributed names — identity only, never a visibility claim;
   `list_commands()` / `list_providers()` / `list_views()` / `list_queries()`
   enumerate the remaining admitted surfaces without rendering or invoking
   anything. `services.trace()` returns the calling session's span projection

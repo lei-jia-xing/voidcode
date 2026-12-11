@@ -72,6 +72,7 @@ class SessionReadManager:
             providers=runtime.providers,
             views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
             queries=runtime.query_names(),
+            tool_owners=tuple((definition.name, snapshot.owner_of(definition.name)) for definition in snapshot.tools),
         )
 
     def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:

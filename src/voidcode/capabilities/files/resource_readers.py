@@ -114,14 +114,16 @@ def _reject_byte_args(request: ResourceReadRequest, *, scheme_label: str) -> Non
         raise ValueError(f"byte_offset and byte_limit are not supported for {scheme_label} URIs")
 
 
-def _tool_documentation_content(definition: ToolDefinition) -> tuple[str, str, dict[str, object], list[str], bool]:
+def _tool_documentation_content(definition: ToolDefinition, owner: str | None) -> tuple[str, str, dict[str, object], list[str], bool]:
     guidance = definition.description
     schema = json_wire_object(definition.input_schema)
     effects = sorted(effect.value for effect in definition.effects)
     read_only = is_read_tier(definition.effects)
-    content = "\n\n".join(
+    parts = [f"# Tool: {definition.name}"]
+    if owner is not None:
+        parts.append(f"owner: {owner}")
+    parts.extend(
         (
-            f"# Tool: {definition.name}",
             guidance,
             "JSON input schema (input_schema):",
             json.dumps(schema, indent=2),
@@ -129,7 +131,7 @@ def _tool_documentation_content(definition: ToolDefinition) -> tuple[str, str, d
             f"read_only: {str(read_only).lower()}",
         )
     )
-    return content, guidance, schema, effects, read_only
+    return "\n\n".join(parts), guidance, schema, effects, read_only
 
 
 def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
@@ -145,13 +147,15 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
     definition = services.tool_definition(tool_name)
     if definition is None:
         return None
-    content, guidance, schema, effects, read_only = _tool_documentation_content(definition)
+    owner = services.tool_owner(definition.name)
+    content, guidance, schema, effects, read_only = _tool_documentation_content(definition, owner)
     return ResourcePage(
         output=format_resource_text(f"Read documentation for tool {tool_name}.", raw_content=content),
         body={
             "path": request.uri,
             "type": TOOL_DOCUMENTATION_BODY_TYPE,
             "tool_name": definition.name,
+            "owner": owner,
             "effects": effects,
             "read_only": read_only,
             "guidance": guidance,
@@ -222,7 +226,8 @@ def search_tool_resource(request: ResourceSearchRequest, caller: ResourceReadCal
 
     def named_matches(definition: ToolDefinition) -> Iterator[ResourceSearchMatch]:
         uri = f"tool://{definition.name}"
-        for line_number, text in enumerate(_tool_documentation_content(definition)[0].splitlines(), start=1):
+        content = _tool_documentation_content(definition, services.tool_owner(definition.name))[0]
+        for line_number, text in enumerate(content.splitlines(), start=1):
             raise_if_cancelled(caller)
             if expression.search(text):
                 yield ResourceSearchMatch(uri, text, line=line_number)
@@ -231,7 +236,9 @@ def search_tool_resource(request: ResourceSearchRequest, caller: ResourceReadCal
         for definition in services.list_tools():
             raise_if_cancelled(caller)
             uri = f"tool://{definition.name}"
-            for text in (definition.name, *definition.description.splitlines()):
+            owner = services.tool_owner(definition.name)
+            lines = (definition.name, *definition.description.splitlines(), *((owner,) if owner is not None else ()))
+            for text in lines:
                 if expression.search(text):
                     yield ResourceSearchMatch(uri, text)
 
@@ -429,7 +436,8 @@ durably with blockers recorded. Read-only and hook leases cannot stage it.
 
 Introspection from inside a tool: services.list_tools(), list_commands(),
 list_providers(), list_views(), list_queries(), tool_definition_status(name)
-(visible/invisible/unknown), tool_definition(name), query(name, arguments),
+(visible/invisible/unknown), tool_owner(name) (admitting plugin id or None),
+tool_definition(name), query(name, arguments),
 trace() for the calling session's span projection.
 """
 
@@ -452,7 +460,9 @@ def _docs_tools_page(services: ResourceReaderServices) -> str:
     for definition in services.list_tools():
         description = definition.description.splitlines()[0][:120] if definition.description else ""
         effects = ", ".join(sorted(effect.value for effect in definition.effects))
-        line = f"- {definition.name} — {description} [{effects}]"
+        owner = services.tool_owner(definition.name)
+        owner_label = f" (owner: {owner})" if owner is not None else ""
+        line = f"- {definition.name}{owner_label} — {description} [{effects}]"
         total += len(line.encode("utf-8")) + 1
         if total > MAX_RESOURCE_PAGE_BYTES:
             lines.append("- (truncated: more tools exist)")

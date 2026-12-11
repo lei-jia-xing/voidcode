@@ -47,6 +47,9 @@ class ResourceReaderServicesView:
     def list_tools(self) -> tuple[ToolDefinition, ...]:
         return self._services.list_tools()
 
+    def tool_owner(self, name: str) -> str | None:
+        return self._services.tool_owner(name)
+
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPage:
         return self._services.read_session_history(session_id, after_sequence=after_sequence, offset=offset, limit=limit)
 

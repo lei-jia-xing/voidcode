@@ -8,6 +8,7 @@ import pytest
 
 from voidcode.sdk.command_help import (
     command_argument_hints,
+    command_detail_lines,
     command_label,
     command_usage,
     grouped_help_entries,
@@ -15,6 +16,7 @@ from voidcode.sdk.command_help import (
     public_command_parts,
 )
 from voidcode.sdk.commands import CommandCatalog, CommandDefinition, CommandDescriptor, PrefixEntry, SlashEntry
+from voidcode.sdk.tools import ToolEffect
 
 _DEFAULT_ARGUMENT_SCHEMA: Mapping[str, object] = {}
 _DEFAULT_ENTRY: SlashEntry | PrefixEntry | None = SlashEntry()
@@ -197,3 +199,38 @@ def test_command_definition_uses_entry_instead_of_help_metadata() -> None:
     entry = PrefixEntry(prefix="!", argument="command", label="Shell command")
     definition = CommandDefinition(name="shell", description="Run a shell command.", entry=entry)
     assert definition.entry == entry
+
+
+def test_command_detail_lines_project_descriptor_facts() -> None:
+    descriptor = _descriptor(
+        "goal.set",
+        "goal",
+        "Set a goal.",
+        argument_schema={
+            "type": "object",
+            "properties": {"objective": {"type": "string"}, "token_budget": {"type": "integer"}},
+            "required": ["objective"],
+        },
+    )
+    lines = command_detail_lines(descriptor)
+    assert lines[0] == "goal.set"
+    assert "  owner: goal" in lines
+    assert "  invocation: /goal set <objective> [token_budget]" in lines
+    assert "  arguments: <objective> [token_budget]" in lines
+    assert "  busy gate: runs alongside a turn" in lines
+
+    bare = CommandDescriptor(
+        name="help",
+        owner="core",
+        description="Show commands.",
+        entry=None,
+        effects=(ToolEffect.READ,),
+        busy_gate=True,
+        default_shortcut="ctrl+o",
+    )
+    bare_lines = command_detail_lines(bare)
+    assert "  invocation: canonical id `help` only (no slash entry)" in bare_lines
+    assert "  effects: read" in bare_lines
+    assert "  busy gate: requires an idle session" in bare_lines
+    assert "  shortcut: ctrl+o" in bare_lines
+    assert "  arguments: (none)" in bare_lines

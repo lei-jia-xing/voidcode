@@ -986,9 +986,9 @@ class Core(
         """Command catalog captured together with the revision that admits it."""
         return self._command_runtime.command_catalog()
 
-    def command_help(self) -> CommandResult:
+    def command_help(self, name: str | None = None) -> CommandResult:
         """Reserved help command: the attached revision's command catalog with usage."""
-        return self._command_runtime.command_help()
+        return self._command_runtime.command_help(name)
 
     def owner_cancel_claimed_work(
         self,

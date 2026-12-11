@@ -73,10 +73,19 @@ class InvocationServices(ServiceLease):
 
     def _catalog(self) -> CatalogSnapshot:
         lease = self._active_lease()
+        if self._catalog_cache is not None:
+            return self._catalog_cache
         callback = self._runtime.catalog_callback
         if callback is None:
             raise RuntimeError("catalog service is unavailable in this runtime")
-        return callback(lease.identity.session_id)
+        self._catalog_cache = callback(lease.identity.session_id)
+        return self._catalog_cache
+
+    def tool_owner(self, name: str) -> str | None:
+        _lease = self._active_lease()
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("tool_owner requires a non-empty name")
+        return dict(self._catalog().tool_owners).get(name.strip())
 
     def tool_definition_status(self, name: str) -> ToolVisibility:
         lease = self._active_lease()

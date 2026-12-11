@@ -169,6 +169,9 @@ class CatalogSnapshot:
     providers: tuple[str, ...]
     views: tuple[ViewCatalogEntry, ...]
     queries: tuple[str, ...]
+    #: ``(tool name, owner plugin id)`` for every static/native tool above; ``"core"`` for
+    #: reserved native tools. Dynamically contributed tools are not in this snapshot.
+    tool_owners: tuple[tuple[str, str], ...] = ()
 
 
 @runtime_checkable
@@ -200,6 +203,16 @@ class ToolServices(Protocol):
 
         The model-facing set (profile scope and read-only stance applied), but with real
         definitions — deferred tools appear in full here, not as model-facing stubs.
+        """
+        ...
+
+    def tool_owner(self, name: str) -> str | None:
+        """The plugin id that admitted ``name`` (``"core"`` for reserved native tools).
+
+        Covers the static/native catalog only: ``None`` for unknown names and for
+        dynamically contributed tools, whose ownership is a dispatch-time binding fact.
+        Identity metadata only — it does not imply the tool is visible to this session;
+        use ``tool_definition_status`` for standing.
         """
         ...
 

@@ -1144,10 +1144,12 @@ class _UriServices:
         events: tuple[EventView, ...] = (),
         child_events: tuple[EventView, ...] = (),
         refuse_child: Exception | None = None,
+        owners: dict[str, str] | None = None,
     ) -> None:
         from voidcode.capabilities.files.resource_readers import create_resource_readers
 
         self._definitions = definitions or {}
+        self._owners = owners or {}
         self._events = events
         self._child_events = child_events
         self._refuse_child = refuse_child
@@ -1167,6 +1169,9 @@ class _UriServices:
 
     def list_tools(self) -> tuple[ToolDefinition, ...]:
         return tuple(self._definitions.values())
+
+    def tool_owner(self, name: str) -> str | None:
+        return self._owners.get(name)
 
     def read_session_history(
         self,
@@ -1227,11 +1232,13 @@ def test_read_tool_documentation_renders_visible_definition_and_refuses_hidden(t
     visible = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tool://read"}),
         context=_context(tmp_path),
-        services=_UriServices(definitions={"read": definition}),
+        services=_UriServices(definitions={"read": definition}, owners={"read": "files"}),
     )
     assert isinstance(visible, ToolSuccess)
     assert "Read a file." in visible.output.text  # type: ignore[union-attr]
+    assert "owner: files" in visible.output.text  # type: ignore[union-attr]
     assert visible.body.as_payload()["tool_name"] == "read"  # type: ignore[union-attr]
+    assert visible.body.as_payload()["owner"] == "files"  # type: ignore[union-attr]
 
     hidden = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tool://write"}),
@@ -1401,7 +1408,7 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
 
     readers = {reader.scheme: reader for reader in create_resource_readers()}
-    services = _UriServices(definitions=_tool_definitions())
+    services = _UriServices(definitions=_tool_definitions(), owners={"read": "files", "write": "files", "grep": "find"})
     caller = _resource_caller()
     enumerate_handler = readers["tool"].enumerate
     search_handler = readers["tool"].search
@@ -1415,9 +1422,12 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     assert [entry.uri for entry in rest.entries] == ["tool://grep"]
     assert enumerate_handler(ResourceEnumRequest("tool://missing"), caller, services) is None
 
-    by_description = search_handler(ResourceSearchRequest("tool://", pattern="files"), caller, services)
+    by_description = search_handler(ResourceSearchRequest("tool://", pattern="Second line"), caller, services)
     assert by_description is not None
-    assert {match.uri for match in by_description.matches} == {"tool://write", "tool://grep"}
+    assert {match.uri for match in by_description.matches} == {"tool://write"}
+    by_owner = search_handler(ResourceSearchRequest("tool://", pattern="find"), caller, services)
+    assert by_owner is not None
+    assert {match.uri for match in by_owner.matches} == {"tool://grep"}
     by_name = search_handler(ResourceSearchRequest("tool://", pattern="WRITE", ignore_case=True), caller, services)
     assert by_name is not None and by_name.matches[0].uri == "tool://write"
     by_regex = search_handler(ResourceSearchRequest("tool://", pattern="wr.te", regex=True), caller, services)
@@ -1426,7 +1436,18 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     named = search_handler(ResourceSearchRequest("tool://read", pattern="input_schema"), caller, services)
     assert named is not None and named.matches and named.matches[0].uri == "tool://read"
     assert named.matches[0].line is not None and named.matches[0].line >= 1
+    named_owner = search_handler(ResourceSearchRequest("tool://read", pattern="owner: files"), caller, services)
+    assert named_owner is not None and named_owner.matches and named_owner.matches[0].text == "owner: files"
     assert search_handler(ResourceSearchRequest("tool://missing", pattern="x"), caller, services) is None
+
+    docs_tools = readers["docs"].handler(
+        ResourceReadRequest("docs://tools"),
+        caller,
+        services,
+    )
+    assert docs_tools is not None
+    assert "(owner: files)" in str(docs_tools.body["raw_content"])
+    assert "(owner: find)" in str(docs_tools.body["raw_content"])
 
     first = search_handler(ResourceSearchRequest("tool://", pattern="e", limit=2), caller, services)
     assert first is not None and first.truncated and first.next_offset == 3

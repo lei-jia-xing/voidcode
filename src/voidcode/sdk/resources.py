@@ -376,6 +376,11 @@ class ResourceReaderServices(Protocol):
         """Every admitted tool definition visible to the bound session, in catalog order."""
         ...
 
+    def tool_owner(self, name: str) -> str | None:
+        """The plugin id that admitted ``name`` (``"core"`` for reserved native tools), or
+        ``None`` for unknown names and dynamically contributed tools."""
+        ...
+
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
         """Render one bounded Markdown transcript page for the bound session or an owned child."""
         ...

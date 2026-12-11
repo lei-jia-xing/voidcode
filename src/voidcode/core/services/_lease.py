@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from voidcode.sdk.services._read_protocols import CatalogSnapshot
+
     from ..plugins import LeaseContext, PluginRuntime
 
 #: Methods a hook lease may call: hooks observe, they do not stage state or start work.
@@ -38,6 +40,9 @@ class ServiceLease:
     def __init__(self, runtime: PluginRuntime, lease: LeaseContext) -> None:
         self._runtime = runtime
         self._lease = lease
+        #: Catalog snapshot for this single-callback lease, built at most once (see
+        #: ``InvocationServices._catalog``); instances never outlive their callback.
+        self._catalog_cache: CatalogSnapshot | None = None
 
     @property
     def owner(self) -> str:

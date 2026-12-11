@@ -13,6 +13,7 @@ from .commands import CommandDescriptor, PrefixEntry, SlashEntry
 __all__ = [
     "CommandHelpEntry",
     "command_argument_hints",
+    "command_detail_lines",
     "command_label",
     "command_usage",
     "grouped_help_entries",
@@ -90,6 +91,31 @@ def command_usage(descriptor: CommandDescriptor) -> str:
     if descriptor.has_input or (descriptor.argument_schema and not isinstance(descriptor.argument_schema.get("properties"), Mapping)):
         return f"{usage} …"
     return usage
+
+
+def command_detail_lines(descriptor: CommandDescriptor) -> tuple[str, ...]:
+    """Where-is detail for one command: every catalog fact projected in one place."""
+    properties = descriptor.argument_schema.get("properties")
+    property_names = tuple(name for name in properties if isinstance(name, str) and name) if isinstance(properties, Mapping) else ()
+    raw_required = descriptor.argument_schema.get("required")
+    required = {name for name in raw_required if isinstance(name, str)} if isinstance(raw_required, (list, tuple, set, frozenset)) else set()
+    arguments = " ".join(f"<{name}>" if name in required else f"[{name}]" for name in property_names) or "(none)"
+    effects = ", ".join(sorted(effect.value for effect in descriptor.effects)) or "(none)"
+    if descriptor.entry is None:
+        invocation = f"canonical id `{descriptor.name}` only (no slash entry)"
+    else:
+        invocation = command_usage(descriptor)
+    return (
+        descriptor.name,
+        f"  {descriptor.description}",
+        f"  owner: {descriptor.owner}",
+        f"  invocation: {invocation}",
+        f"  effects: {effects}",
+        f"  busy gate: {'requires an idle session' if descriptor.busy_gate else 'runs alongside a turn'}",
+        f"  shortcut: {descriptor.default_shortcut or '(none)'}",
+        f"  input form: {'yes' if descriptor.has_input else 'no'}",
+        f"  arguments: {arguments}",
+    )
 
 
 def _help_group(descriptor: CommandDescriptor) -> str:

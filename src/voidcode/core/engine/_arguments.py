@@ -28,4 +28,10 @@ class ReloadToolArgs(Arguments):
     reason: str | None = Field(default=None, max_length=500)
 
 
-__all__ = ["NoArguments", "ReloadToolArgs", "ResumeCommandArgs"]
+class HelpCommandArgs(Arguments):
+    """Reserved help: no name lists the catalog; a canonical name gives its detail."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+__all__ = ["HelpCommandArgs", "NoArguments", "ReloadToolArgs", "ResumeCommandArgs"]

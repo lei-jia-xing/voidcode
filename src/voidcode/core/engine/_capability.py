@@ -20,7 +20,7 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolDefinition, ToolEffect
 from ..activation import Admission, ExecutionConfig
 from ..plugins import PluginRuntime
-from ._arguments import NoArguments, ReloadToolArgs, ResumeCommandArgs
+from ._arguments import HelpCommandArgs, NoArguments, ReloadToolArgs, ResumeCommandArgs
 
 _CORE_COMMAND_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffect, ...], bool], ...] = (
     (
@@ -30,7 +30,13 @@ _CORE_COMMAND_SPECS: tuple[tuple[str, str, Mapping[str, object], tuple[ToolEffec
         (ToolEffect.EXECUTE, ToolEffect.READ, ToolEffect.WRITE),
         True,
     ),
-    ("help", "Show available commands and documentation", NoArguments.model_json_schema(), (ToolEffect.READ,), False),
+    (
+        "help",
+        "Show available commands, or detail for one command by canonical name",
+        HelpCommandArgs.model_json_schema(),
+        (ToolEffect.READ,),
+        False,
+    ),
 )
 
 #: Tools the core itself dispatches. A plugin can never shadow these names.
