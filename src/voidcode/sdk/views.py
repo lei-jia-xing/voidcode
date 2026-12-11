@@ -299,10 +299,13 @@ def validate_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]
     if not isinstance(data, Mapping):
         raise ValueError(f"View data for {view_type} must be an object")
     raw_json = json.dumps(json_wire_object(data), allow_nan=False)
-    if len(raw_json.encode("utf-8")) > MAX_VIEW_DATA_BYTES:
-        raise ValueError(f"View data exceeds {MAX_VIEW_DATA_BYTES} bytes limit")
     parsed = adapter.validate_json(raw_json, strict=True, extra="forbid")
     canonical = asdict(parsed)
+    # The limit applies to the canonical (stored) form: defaults materialized by
+    # validation (e.g. a choice option's recommended flag) are part of the payload
+    # every consumer receives, so a raw-only check could store oversize data.
+    if len(json.dumps(canonical, allow_nan=False).encode("utf-8")) > MAX_VIEW_DATA_BYTES:
+        raise ValueError(f"View data exceeds {MAX_VIEW_DATA_BYTES} bytes limit")
     return own_json_object(canonical)
 
 

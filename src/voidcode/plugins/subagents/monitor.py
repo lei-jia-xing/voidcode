@@ -172,19 +172,22 @@ def _roster(nodes: tuple[DescendantNode, ...], *, offset: int = 0) -> CommandPre
 
     options: list[dict[str, object]] = []
     if offset:
-        options.append({"id": _ChoiceId(roster_offset=0).encode(), "label": "Back to first roster page"})
+        options.append({"id": _ChoiceId(roster_offset=0).encode(), "label": "Back to first roster page", "recommended": False})
 
     def _data(rows: list[dict[str, object]]) -> dict[str, object]:
         return {"options": rows, "action": MONITOR_COMMAND, "argument_name": "selection", "prepare_input": True, "style": None}
 
     def _next(index: int) -> list[dict[str, object]]:
-        return [{"id": _ChoiceId(roster_offset=index).encode(), "label": "Next roster page"}] if index < len(ordered) else []
+        return [{"id": _ChoiceId(roster_offset=index).encode(), "label": "Next roster page", "recommended": False}] if index < len(ordered) else []
 
     for index in range(offset, len(ordered)):
         node, level = ordered[index]
+        # Options carry "recommended" explicitly: validation materializes the
+        # default, and _view_bytes must measure the stored (canonical) form.
         row: dict[str, object] = {
             "id": _ChoiceId(roster_offset=offset, target_session_id=node.session_id).encode(),
             "label": _node_label(node, indent="  " * level),
+            "recommended": False,
         }
         following = _next(index + 1)
         if _view_bytes(_data([*options, row, *following])) > MAX_VIEW_DATA_BYTES:

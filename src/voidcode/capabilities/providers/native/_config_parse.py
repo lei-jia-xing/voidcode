@@ -11,6 +11,8 @@ from collections.abc import Mapping
 
 from pydantic import ValidationError
 
+from voidcode.sdk.json_values import json_wire_object
+
 from ._config_payloads import (
     PROVIDER_WIRES,
     CopilotProviderConfig,
@@ -109,6 +111,11 @@ def parse_provider_configs_payload(
 ) -> ProviderConfigs | None:
     if raw_providers is None:
         return None
+    # Snapshot/factory payloads arrive as frozen owned mappings; project to plain
+    # wire dicts once at this ingress so strict payload models see real dicts at
+    # every nesting level (a mappingproxy auth block is not a dict to pydantic).
+    if isinstance(raw_providers, Mapping):
+        raw_providers = json_wire_object(raw_providers)
     try:
         payload = ProviderConfigsPayload.model_validate(_canonicalize_provider_config_payload_keys(raw_providers, field_path=source))
     except ValidationError as exc:
