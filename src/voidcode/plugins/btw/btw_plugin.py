@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
 from typing import ClassVar, Final
 
@@ -12,7 +11,6 @@ from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
 from voidcode.sdk.services import (
     ModelQueryBudgetExhausted,
@@ -181,7 +179,3 @@ class BtwCommand(PydanticCommand[_BtwArgs]):
             output=clipped,
             data={"question": question, "truncated": truncated},
         )
-
-
-def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
-    return Plugin(commands=(BtwCommand(),))

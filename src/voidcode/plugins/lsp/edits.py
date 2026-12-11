@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.capabilities.atomic_file import replace_file
-from voidcode.capabilities.files._common import is_default_ignored, line_ending_kinds, normalize_line_endings, to_display_path
+from voidcode.capabilities.files.paths import is_default_ignored, line_ending_kinds, normalize_line_endings, to_display_path
 from voidcode.capabilities.files.range_edit import position_to_offset
 from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.tools import Change

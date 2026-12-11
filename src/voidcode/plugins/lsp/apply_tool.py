@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 
 from pydantic import Field
 
-from voidcode.capabilities.files._common import to_display_path
+from voidcode.capabilities.files.paths import to_display_path
 from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon

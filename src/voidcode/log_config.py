@@ -54,7 +54,8 @@ _AUTH_HEADER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}")
 _URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@:]+:[^\s/@]*@)")
 _SECRET_KV_RE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|credential|auth(?:orization)?|token)"
-    r"""(\s*[=:]\s*)(?!\[REDACTED\]|(?:Bearer|Basic)\s+\[REDACTED\])(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&"'`,;)}\]]+)"""
+    # Optional closing quote covers JSON-shaped logs: `"api_key": "sk-..."`.
+    r"""(\s*["']?\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic)\s+\[REDACTED\])(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&"'`,;)}\]]+)"""
 )
 
 

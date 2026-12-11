@@ -26,8 +26,8 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from ._common import MAX_RESULT_LIMIT, full_match_path, has_hidden_component, is_default_ignored, resolve_workspace_path
 from .gitignore import GitIgnoreMatcher
+from .paths import MAX_RESULT_LIMIT, full_match_path, has_hidden_component, is_default_ignored, resolve_workspace_path
 
 LIMIT = 100
 

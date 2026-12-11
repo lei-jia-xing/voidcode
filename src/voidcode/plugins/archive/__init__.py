@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
-from voidcode.capabilities.files._common import resolve_workspace_path
+from voidcode.capabilities.files.paths import resolve_workspace_path
 from voidcode.capabilities.resource_pages import raise_if_cancelled, render_text_resource_page
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.resources import (

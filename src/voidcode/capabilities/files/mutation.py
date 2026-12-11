@@ -15,7 +15,7 @@ from pathlib import Path
 from voidcode.sdk.tools import TextOutput, ToolDiagnostics, ToolFailure
 
 from ..tool_errors import raise_tool_diagnostic
-from ._common import MAX_MUTATION_CONTENT_BYTES, line_ending_kinds
+from .paths import MAX_MUTATION_CONTENT_BYTES, line_ending_kinds
 
 
 @dataclass(frozen=True, slots=True)

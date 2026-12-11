@@ -18,13 +18,6 @@ from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import CONFIRMED_CANCELLED_STOP, Change, TextOutput, ToolResult, ToolSuccess
 
 from ..tool_errors import raise_tool_diagnostic
-from ._common import (
-    PathEscapesWorkspaceError,
-    encode_line_endings,
-    normalize_line_endings,
-    resolve_workspace_path,
-    summarize_diff,
-)
 from .mutation import (
     check_expected_hash,
     enforce_content_bound,
@@ -34,6 +27,13 @@ from .mutation import (
     outside_workspace_failure,
     raise_symlink_target,
     uniform_line_ending,
+)
+from .paths import (
+    PathEscapesWorkspaceError,
+    encode_line_endings,
+    normalize_line_endings,
+    resolve_workspace_path,
+    summarize_diff,
 )
 from .syntax_check import tree_sitter_warnings
 

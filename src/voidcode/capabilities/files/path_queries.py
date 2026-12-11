@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Literal, Protocol, Self
 
-from voidcode.capabilities.files._common import DEFAULT_IGNORE_PATTERNS, is_default_ignored
 from voidcode.capabilities.files.gitignore import GitIgnoreMatcher
+from voidcode.capabilities.files.paths import DEFAULT_IGNORE_PATTERNS, is_default_ignored
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import QueryContractError
 

@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from voidcode._cli_commands import _resolve_command_name
 from voidcode.bootstrap import state_directory
-from voidcode.cli import _resolve_command_name, main
+from voidcode.cli import main
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
@@ -238,6 +239,15 @@ def test_bad_wait_timeout_rejected_before_any_state_exists(tmp_path: Path, raw: 
     assert not state_dir.exists(), "a rejected timeout must not create state or run anything"
 
 
+def test_tui_style_choices_match_config_literal() -> None:
+    from typing import get_args
+
+    from voidcode._cli_parser import _TUI_STYLE_CHOICES
+    from voidcode.config import TuiStyleName
+
+    assert _TUI_STYLE_CHOICES == get_args(TuiStyleName)
+
+
 def test_tui_prefs_read_the_workspace_file(tmp_path: Path) -> None:
     from argparse import Namespace
 
@@ -250,7 +260,7 @@ def test_tui_prefs_read_the_workspace_file(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     prefs = _tui_prefs(Namespace(server=None, no_border=False, footer=None, show_session=False), workspace=workspace)
-    assert (prefs["border"], prefs["footer"], prefs["show_session"]) == ("box", "compact", True)
+    assert (prefs.border, prefs.footer, prefs.show_session) == ("box", "compact", True)
 
 
 def test_tui_prefs_fail_visibly_on_a_malformed_file(tmp_path: Path) -> None:

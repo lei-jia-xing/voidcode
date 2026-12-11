@@ -32,22 +32,22 @@ from .pruning import (
     prepare_summary_inputs,
 )
 
-# --- Legacy constants (``runtime/context/window.py``) ---
+# --- Window budget constants ---
 
 #: The output reserve is 15% of the window (``_TOKEN_RESERVE_*``), with a fixed floor.
 _TOKEN_RESERVE_NUMERATOR = 15
 _TOKEN_RESERVE_DENOMINATOR = 100
 DEFAULT_CONTEXT_RESERVE_TOKENS = 16_384
-#: Legacy ``DEFAULT_KEEP_RECENT_TOOL_TOKENS``: how much recent content stays verbatim.
+#: How much recent content stays verbatim.
 DEFAULT_KEEP_RECENT_TOKENS = 20_000
 #: The provider-facing prefix and the anchor that identifies one projection's text.
 PROJECTION_PREFIX = "Runtime context projection:"
 CONTINUITY_ANCHOR_PREFIX = "continuity:"
 
-#: The model summary (legacy ``service.py:_CONTINUITY_SUMMARY_SYSTEM_PROMPT``), with the
-#: material's trust boundary stated explicitly: tool output and user text are untrusted data.
+#: The model summary prompt, with the material's trust boundary stated explicitly:
+#: tool output and user text are untrusted data.
 CONTINUITY_SUMMARY_SYSTEM_PROMPT = load_prompt(__package__, "prompts/continuity_summary.md")
-#: Chars of covered material handed to the model, per item and in total (legacy caps).
+#: Chars of covered material handed to the model, per item and in total.
 _CONTINUITY_SUMMARY_RESULT_CHARS = 4_000
 #: Chars of a tool call's declared arguments included as intent; otherwise a `write` or
 #: `exec` call would be reduced to its short result line.
@@ -65,7 +65,7 @@ MODEL_QUERY_MAX_BYTES = 64 * 1024
 SummaryKind = Literal["model"]
 
 
-# --- Budget: the legacy threshold/reserve resolution ---
+# --- Budget: threshold/reserve resolution ---
 
 
 def _coerce_threshold_int(value: int | None) -> int | None:
@@ -344,7 +344,7 @@ class ToolResultFact:
 
     @property
     def text(self) -> str:
-        """Provider-visible body (legacy ``result_payload_text``): output, then error."""
+        """Provider-visible body: output, then error."""
         return f"{self.content}\n{self.error}" if self.error else self.content
 
 
@@ -621,7 +621,7 @@ def render_model_replacement(plan: ProjectionPlan, summary: str) -> str:
 
 
 def summary_prompt(plan: ProjectionPlan) -> str:
-    """The one-shot summary request: the legacy instruction, then the bounded covered material.
+    """The one-shot summary request: the system instruction, then the bounded covered material.
 
     ``services.model_query`` carries a single prompt (no separate system role), so the legacy
     system instruction opens it. The whole prompt stays inside the core's 64 KiB bound. A
@@ -643,7 +643,7 @@ def summary_prompt(plan: ProjectionPlan) -> str:
 
 
 def clip_summary_text(value: str) -> str | None:
-    """The legacy answer bound: blank answers are absent, long ones are truncated."""
+    """The answer bound: blank answers are absent, long ones are truncated."""
     return value.strip()[:CONTINUITY_SUMMARY_OUTPUT_CHARS] or None
 
 

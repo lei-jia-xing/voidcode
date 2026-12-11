@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -250,3 +251,22 @@ def test_live_admission_captures_stored_key_but_recorded_admission_ignores_it(tm
     recorded = admit_live(config, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-recorded", use_environment=False)
     recorded_snapshot = as_mapping(at_path(recorded.private_snapshot, "providers", "anthropic"), what="recorded anthropic snapshot")
     assert recorded_snapshot["api_key"] is None
+
+
+def test_provider_env_vars_excludes_endpoint_base_url() -> None:
+    from voidcode.config import provider_env_vars
+
+    # ENDPOINT_BASE_URL names a base URL, never a credential source.
+    assert "ENDPOINT_BASE_URL" not in provider_env_vars("endpoint")
+    assert provider_env_vars("endpoint")
+    assert provider_env_vars("no-such-provider") == ()
+
+
+def test_auth_check_endpoint_base_url_alone_is_not_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from voidcode._cli_commands import _auth_check
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("ENDPOINT_BASE_URL", "http://127.0.0.1:9999/v1")
+    monkeypatch.delenv("ENDPOINT_API_KEY", raising=False)
+    assert _auth_check(tmp_path, "endpoint") == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "not_ready"

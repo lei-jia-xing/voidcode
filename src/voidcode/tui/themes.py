@@ -11,8 +11,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from voidcode.config import THEME_NAME_PATTERN
 from voidcode.sdk.ui import (
     ColorRef,
     HighlightGroup,
@@ -80,13 +81,21 @@ class _ThemeFileRule(BaseModel):
     reverse: bool | None = None
     link: HighlightGroup | None = None
 
+    @model_validator(mode="after")
+    def _validate_link_exclusivity(self) -> _ThemeFileRule:
+        if self.link is not None and any(
+            getattr(self, attr) is not None for attr in ("fg", "bg", "bold", "italic", "underline", "dim", "strike", "reverse")
+        ):
+            raise ValueError("highlight 'link' cannot be combined with fg, bg, or style attributes")
+        return self
+
 
 class _ThemeFileSchema(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    name: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    name: str | None = Field(default=None, min_length=1, max_length=64, pattern=THEME_NAME_PATTERN)
     background: ThemeBackground = "dark"
-    base: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    base: str | None = Field(default=None, min_length=1, max_length=64, pattern=THEME_NAME_PATTERN)
     palette: Mapping[str, StyleColor] = Field(default_factory=dict)
     highlights: Mapping[HighlightGroup, _ThemeFileRule] = Field(default_factory=dict)
 

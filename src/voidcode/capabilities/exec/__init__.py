@@ -9,7 +9,7 @@ later host can report them honestly instead of guessing.
 
 from collections.abc import Mapping
 
-from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
 from .background_process import BackgroundProcessTool, prepare_exec_deactivation
 from .background_tool import exec_context_contributor
@@ -17,7 +17,8 @@ from .process_reader import PROC_READER
 from .shell_exec import ShellExecTool
 
 
-def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
+def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
+    strict_plugin_config(config, "exec")
     return Plugin(
         tools=(ShellExecTool(), BackgroundProcessTool()),
         resource_readers=(PROC_READER,),

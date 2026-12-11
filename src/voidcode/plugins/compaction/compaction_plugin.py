@@ -225,9 +225,6 @@ def parse_compaction_config(config: Mapping[str, object] | None) -> CompactionCo
     return CompactionConfig.model_validate(raw)
 
 
-# --- The projection itself ---
-
-
 @dataclass(frozen=True, slots=True)
 class ProjectionOutcome:
     """Result of one projection attempt, reported in the core's own terms."""

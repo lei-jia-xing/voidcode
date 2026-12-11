@@ -160,6 +160,7 @@ from .plugin import (
     PluginQueryCaller as PluginQueryCaller,
     SessionForkContext as SessionForkContext,
     StateSchema as StateSchema,
+    strict_plugin_config as strict_plugin_config,
     StateScope as StateScope,
 )
 from .provider import (

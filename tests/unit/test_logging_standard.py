@@ -144,6 +144,14 @@ def test_redact_log_text_and_web_fetch_safe_url() -> None:
     assert _safe_log_url("https://user:pass@example.com:8443/v1/docs?token=secret#frag") == "https://example.com:8443/v1/docs"
     assert _safe_log_url("http://[::1") == "<invalid-url>"
 
+    # JSON-shaped logs: quoted keys must redact exactly like kv pairs.
+    jsonish = '{"api_key": "sk-json-secret", "nested": {"access_token": "tok-json"}, "plain": "ok"}'
+    cleaned_json = redact_log_text(jsonish)
+    assert "sk-json-secret" not in cleaned_json
+    assert "tok-json" not in cleaned_json
+    assert '"api_key": [REDACTED]' in cleaned_json
+    assert '"plain": "ok"' in cleaned_json
+
 
 def test_text_and_json_log_formatters_include_context_and_redact() -> None:
     filt = LogContextFilter()

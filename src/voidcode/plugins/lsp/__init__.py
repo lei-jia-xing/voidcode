@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
-from voidcode.capabilities.files._common import to_display_path
+from voidcode.capabilities.files.paths import to_display_path
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest
 from voidcode.sdk.hooks import ToolOutcome
 from voidcode.sdk.invocation import ToolContext

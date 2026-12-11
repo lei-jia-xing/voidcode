@@ -2384,7 +2384,7 @@ def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_pat
 
 
 def test_shared_primitives_path_and_diff(tmp_path: Path) -> None:
-    from voidcode.capabilities.files._common import (
+    from voidcode.capabilities.files.paths import (
         encode_line_endings,
         line_ending_kinds,
         normalize_line_endings,

@@ -159,7 +159,6 @@ STATE_SCHEMA: Mapping[str, object] = {
 class SnapshotsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    providers: dict[str, object] | None = None
     max_file_bytes: int = Field(default=DEFAULT_MAX_FILE_BYTES, ge=1024, le=20 * 1024 * 1024)
     max_entries: int = Field(default=DEFAULT_MAX_ENTRIES, ge=10, le=5000)
 
@@ -169,7 +168,8 @@ def parse_config(raw: Mapping[str, object] | None) -> SnapshotsConfig:
         return SnapshotsConfig()
     if not isinstance(raw, Mapping):
         raise ValueError("snapshots plugin config must be a mapping")
-    return SnapshotsConfig.model_validate(dict(raw))
+    # The injected reserved providers key is stripped, never a declared field.
+    return SnapshotsConfig.model_validate({k: v for k, v in raw.items() if k != "providers"})
 
 
 def sha256_bytes(data: bytes) -> str:

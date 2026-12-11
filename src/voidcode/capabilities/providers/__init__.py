@@ -14,7 +14,7 @@ from voidcode.capabilities.model_roles import (
     ModelRoleName,
     ModelRoleRequest,
 )
-from voidcode.sdk.plugin import Plugin, PluginQueryCaller
+from voidcode.sdk.plugin import Plugin, PluginQueryCaller, strict_plugin_config
 
 
 def _parse_model_roles(config: Mapping[str, object] | None) -> dict[ModelRoleName, str]:
@@ -40,6 +40,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     from .dispatch import build_registered_providers
     from .panels import ModelCommand, ModelView, ProviderFacts, ProvidersCommand, ProvidersView
 
+    config = strict_plugin_config(config, "providers", keep_injected=("providers", "model_roles"))
     providers = build_registered_providers(dict(config or {}))
     facts = ProviderFacts.from_config(config)
     roles = _parse_model_roles(config)

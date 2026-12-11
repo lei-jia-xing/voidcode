@@ -6,7 +6,7 @@ import difflib
 from pathlib import Path
 from typing import Any, ClassVar
 
-from voidcode.capabilities.files._common import MAX_MUTATION_CONTENT_BYTES
+from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES
 from voidcode.capabilities.files.syntax_check import tree_sitter_warnings
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon

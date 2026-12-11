@@ -22,7 +22,6 @@ from voidcode.sdk.tools import (
 
 from ..images import ImageSafetyError, check_raster_file_size, validate_raster_stream
 from ..tool_errors import raise_tool_diagnostic
-from ._common import resolve_workspace_path
 from ._read_paging import (
     _READ_CHUNK_BYTES,
     BINARY_SNIFF_BYTES,
@@ -38,6 +37,7 @@ from ._read_paging import (
     _scan_normal_page,
     _spill_verified,
 )
+from .paths import resolve_workspace_path
 
 
 def _resolve_read_path(workspace: Path, raw_path: str) -> tuple[Path, str]:

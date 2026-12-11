@@ -28,7 +28,6 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from ._common import validate_non_empty
 from ._read_io import (
     _hash_regular_file,
     _read_failure,
@@ -50,6 +49,7 @@ from ._read_paging import (
     _ReadCancelled,
     _ReadOutcome,
 )
+from .paths import validate_non_empty
 
 __all__ = [
     "BINARY_SNIFF_BYTES",

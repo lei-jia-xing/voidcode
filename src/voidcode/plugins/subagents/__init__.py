@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 
 from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .agent_reader import AGENT_READER
 from .constants import SCHEMA_VERSION
@@ -22,7 +22,8 @@ from .subagents_plugin import (
 )
 
 
-def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
+def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
+    strict_plugin_config(config, "subagents")
     return Plugin(
         tools=(TaskTool(), TaskBatchTool(), WaitTool()),
         tool_source=subagents_tool_source,

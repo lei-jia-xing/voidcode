@@ -6,7 +6,7 @@ from typing import Final, Literal
 
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
-from voidcode.capabilities.files._common import MAX_RESULT_LIMIT, validate_glob_patterns
+from voidcode.capabilities.files.paths import MAX_RESULT_LIMIT, validate_glob_patterns
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.services.common import SHA256_PATTERN
 

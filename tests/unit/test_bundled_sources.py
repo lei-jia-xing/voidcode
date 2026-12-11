@@ -8,7 +8,13 @@ from pathlib import Path
 
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import open_core
+from voidcode.bootstrap import (
+    _REVISION_DEPENDENCY_DISTRIBUTIONS,
+    BUNDLED_PLUGIN_IDS,
+    OPTIONAL_BUNDLED_PLUGIN_IDS,
+    bundled_sources,
+    open_core,
+)
 from voidcode.config import dumps_toml
 from voidcode.core.coverage import read_artifact_content
 from voidcode.sdk.codec import decode_tool_result
@@ -55,6 +61,28 @@ def _workspace(tmp_path: Path, server: OpenAILoopbackServer | None) -> Path:
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
     return workspace
+
+
+def test_bundled_registry_matches_shipped_plugin_directories() -> None:
+    """Every shipped plugin directory is registered, and every registered id ships.
+
+    Without this parity a plugin directory added under ``plugins/`` would silently
+    never be admitted (the id tuples are hand-maintained).
+    """
+    sources = bundled_sources()
+    assert set(sources) == set(BUNDLED_PLUGIN_IDS) | set(OPTIONAL_BUNDLED_PLUGIN_IDS)
+    for plugin_id, root in sources.items():
+        assert root.is_dir(), f"bundled plugin {plugin_id} missing at {root}"
+        assert (root / "__init__.py").is_file(), f"bundled plugin {plugin_id} has no __init__.py"
+
+
+def test_revision_dependency_list_matches_pyproject() -> None:
+    import re
+    import tomllib
+
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = {re.split(r"[<>=!~ \[;]", dep, maxsplit=1)[0].strip().lower() for dep in pyproject["project"]["dependencies"]}
+    assert set(_REVISION_DEPENDENCY_DISTRIBUTIONS) == declared
 
 
 def test_bundle_dispatches_one_tool_per_tool_plugin(tmp_path: Path) -> None:

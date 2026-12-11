@@ -33,13 +33,6 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, raise_tool_diagnostic
-from ._common import (
-    PathEscapesWorkspaceError,
-    encode_line_endings,
-    normalize_line_endings,
-    resolve_workspace_path,
-    summarize_diff,
-)
 from .mutation import (
     TextFileState,
     check_expected_hash,
@@ -52,6 +45,13 @@ from .mutation import (
     uniform_line_ending,
 )
 from .notebook import NotebookEditResultBody, _NotebookCellEdit, _NotebookEditArgs, apply_notebook_edits
+from .paths import (
+    PathEscapesWorkspaceError,
+    encode_line_endings,
+    normalize_line_endings,
+    resolve_workspace_path,
+    summarize_diff,
+)
 from .syntax_check import tree_sitter_warnings
 
 _TOOL_NAME = "edit"

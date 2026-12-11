@@ -36,7 +36,8 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from ._common import (
+from .gitignore import GitIgnoreMatcher
+from .paths import (
     MAX_RESULT_LIMIT,
     full_match_path,
     has_hidden_component,
@@ -45,7 +46,6 @@ from ._common import (
     validate_glob_patterns,
     validate_non_empty,
 )
-from .gitignore import GitIgnoreMatcher
 
 MAX_MATCHES = 200
 _MAX_LINE_CHARS = 64 * 1024

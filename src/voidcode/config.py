@@ -8,10 +8,11 @@ import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .capabilities.model_roles import VALID_MODEL_ROLES, ModelRoleName
 from .capabilities.providers.native.credentials import ApiKeyCredential, Credential, OAuthCredential
 from .capabilities.providers.registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
 from .sdk.commands import normalize_default_shortcut
@@ -100,8 +101,7 @@ def dumps_toml(payload: Mapping[str, object]) -> str:
 
 ReasoningEffort = ProviderReasoningEffort
 
-type ModelRole = Literal["smol", "slow", "plan", "compaction", "judge"]
-VALID_MODEL_ROLES: tuple[ModelRole, ...] = ("smol", "slow", "plan", "compaction", "judge")
+type ModelRole = ModelRoleName
 
 
 def _validate_provider_model_target(value: str | None, *, field_name: str) -> str | None:
@@ -185,7 +185,10 @@ class BannerConfig(BaseModel):
 TuiStyleName = Literal["classic", "boxed", "minimal", "zen", "rail", "dense"]
 TuiBorderName = Literal["lines", "box", "borderless", "rail", "rule", "band", "pi", "field"]
 TuiSurfacesMode = Literal["transparent", "outputs", "tinted"]
-_THEME_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
+#: Theme-name pattern shared by voidcode.toml themes and theme files.
+THEME_NAME_PATTERN: Final = r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+
+_THEME_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=THEME_NAME_PATTERN)]
 _PALETTE_KEY_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
 _SEGMENT_NAME_FIELD = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")]
 _NON_REMAPPABLE_EDITOR_KEYS = frozenset(
@@ -433,6 +436,10 @@ class PluginEntry(BaseModel):
         return own_json_object(v)
 
 
+#: The one plugin/provider id pattern, shared by config validation and discovery.
+PLUGIN_ID_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
 
@@ -441,11 +448,11 @@ class Config(BaseModel):
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     sandbox: SandboxConfig | None = None
     providers: Mapping[
-        Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]*$")],
+        Annotated[str, Field(pattern=PLUGIN_ID_PATTERN.pattern)],
         ProviderEntry,
     ] = Field(default_factory=dict)
     plugins: Mapping[
-        Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]*$")],
+        Annotated[str, Field(pattern=PLUGIN_ID_PATTERN.pattern)],
         PluginEntry,
     ] = Field(default_factory=dict)
     tui: TuiConfig = Field(default_factory=TuiConfig)
@@ -526,9 +533,20 @@ def _stored_oauth_resolution(
     )
 
 
-def _stored_env_key(name: str, env: Mapping[str, str]) -> str | None:
+def provider_env_vars(name: str) -> tuple[str, ...]:
+    """Credential env vars for one provider, in precedence order.
+
+    The endpoint row's second var (``ENDPOINT_BASE_URL``) names a base URL, not a
+    credential, so endpoint contributes only its first var here.
+    """
     row = PROVIDER_TABLE_BY_ID.get(name)
-    variables = (() if row is None else row.env_vars) + (f"{name.upper().replace('-', '_')}_API_KEY",)
+    if row is None:
+        return ()
+    return row.env_vars[:1] if row.id == "endpoint" else row.env_vars
+
+
+def _stored_env_key(name: str, env: Mapping[str, str]) -> str | None:
+    variables = provider_env_vars(name) + (f"{name.upper().replace('-', '_')}_API_KEY",)
     for variable in variables:
         value = env.get(variable)
         if value is not None and value.strip():
@@ -556,7 +574,7 @@ def resolve_providers(
         for row in PROVIDER_TABLE:
             if not discover and row.id not in config.providers:
                 continue
-            variables = row.env_vars[:1] if row.id == "endpoint" else row.env_vars
+            variables = provider_env_vars(row.id)
             for variable in variables:
                 key = os.environ.get(variable)
                 if key and key.strip():

@@ -30,13 +30,13 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from ._common import (
+from .mutation import enforce_content_bound, invalid_path_failure, literal_target, outside_workspace_failure, raise_symlink_target
+from .paths import (
     MAX_MUTATION_CONTENT_BYTES,
     PathEscapesWorkspaceError,
     resolve_workspace_path,
     summarize_diff,
 )
-from .mutation import enforce_content_bound, invalid_path_failure, literal_target, outside_workspace_failure, raise_symlink_target
 
 
 @dataclass(frozen=True, slots=True)

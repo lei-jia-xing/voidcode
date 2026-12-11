@@ -24,22 +24,17 @@ from ._cli_commands import (  # noqa: F401
     _list_sessions,
     _prune_branch,
     _prune_plan,
-    _resolve_command_name,
     _resolve_run_prompt,
-    _run_stream_jsonl,
     _show,
     _state_compact,
     _state_gc,
     _state_usage,
-    _waited_background,
 )
 from ._cli_parser import (  # noqa: F401
-    _DEFAULT_WAIT_TIMEOUT,
     _check_wait_timeout,
     _parse_arguments,
     _root_parser,
     _tui_prefs,
-    _TuiPrefs,
     build_cli_parser,
 )
 from ._paths import state_directory

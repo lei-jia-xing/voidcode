@@ -502,8 +502,7 @@ def _auth_check(workspace: Path, provider: str) -> int:
     from .capabilities.providers.native.credentials import AuthStoreError, OAuthCredential, credential_type
     from .capabilities.providers.native.oauth_common import OAuthLoginError
     from .capabilities.providers.native.oauth_flows import oauth_expired
-    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
-    from .config import load_config
+    from .config import load_config, provider_env_vars
 
     canonical = _auth_provider_id(provider)
     store = _auth_store()
@@ -564,8 +563,7 @@ def _auth_check(workspace: Path, provider: str) -> int:
             )
         )
         return 0
-    row = PROVIDER_TABLE_BY_ID.get(canonical)
-    variables = (() if row is None else row.env_vars) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
+    variables = provider_env_vars(canonical) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
     for variable in variables:
         value = os.environ.get(variable)
         if value is not None and value.strip():
@@ -686,6 +684,8 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 expected_revision=catalog_snapshot.revision_id,
             )
             if restore_res.status == "pending_confirmation" and restore_res.confirmation is not None:
+                # --restore-files is the consent; still surface what is about to happen.
+                print(json.dumps(restore_res.confirmation.as_payload(), ensure_ascii=False, allow_nan=False), file=sys.stderr)
                 restore_res = core.confirm_action(
                     receipt.session.session_id,
                     restore_res.confirmation.request_id,

@@ -7,12 +7,12 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from voidcode.capabilities.files._common import (
+from voidcode.capabilities.files.mutation import literal_target, raise_symlink_target
+from voidcode.capabilities.files.paths import (
     MAX_MUTATION_CONTENT_BYTES,
     PathEscapesWorkspaceError,
     resolve_workspace_path,
 )
-from voidcode.capabilities.files.mutation import literal_target, raise_symlink_target
 from voidcode.capabilities.tool_errors import raise_tool_diagnostic
 
 

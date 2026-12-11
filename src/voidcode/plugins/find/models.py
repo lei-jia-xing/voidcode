@@ -7,7 +7,7 @@ from typing import Literal, Required, TypedDict
 
 from pydantic import Field, field_validator
 
-from voidcode.capabilities.files._common import validate_glob_patterns, validate_non_empty
+from voidcode.capabilities.files.paths import validate_glob_patterns, validate_non_empty
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.tools import ToolDiagnosticKind
 

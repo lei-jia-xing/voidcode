@@ -25,13 +25,6 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import ToolDiagnosticError, expected_failures, raise_tool_diagnostic
-from ._common import (
-    PathEscapesWorkspaceError,
-    encode_line_endings,
-    normalize_line_endings,
-    resolve_workspace_path,
-    summarize_diff,
-)
 from .mutation import (
     check_expected_hash,
     enforce_content_bound,
@@ -41,6 +34,13 @@ from .mutation import (
     outside_workspace_failure,
     raise_symlink_target,
     uniform_line_ending,
+)
+from .paths import (
+    PathEscapesWorkspaceError,
+    encode_line_endings,
+    normalize_line_endings,
+    resolve_workspace_path,
+    summarize_diff,
 )
 from .range_edit import NotebookEditResultBody, RangeEditResultBody, _NotebookEditArgs, _RangeEditArgs, apply_notebook_edits, apply_range_edits
 from .syntax_check import tree_sitter_warnings

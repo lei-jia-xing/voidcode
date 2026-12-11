@@ -65,6 +65,29 @@ def _validated_match(match: tuple[str, ...], *, field_name: str) -> tuple[str, .
     return patterns
 
 
+def strict_plugin_config(
+    config: Mapping[str, object] | None,
+    plugin_id: str,
+    *,
+    keep_injected: Sequence[str] = (),
+) -> dict[str, object]:
+    """Validate one factory config strictly; return the plugin's own config.
+
+    Injected ``providers``/``model_roles`` keys are stripped (unless named in
+    ``keep_injected`` for the providers plugin itself); any other key is a visible
+    refusal, so a typo'd or stale ``[plugins.<id>.config]`` entry fails at admission
+    instead of being silently recorded.
+    """
+    if config is None:
+        return {}
+    injected = {"providers", "model_roles"}
+    unknown = sorted(set(config) - injected)
+    if unknown:
+        raise ValueError(f"plugin {plugin_id} config has unsupported keys: {unknown}")
+    keep = injected & set(keep_injected)
+    return {key: value for key, value in config.items() if key not in injected or key in keep}
+
+
 def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: str) -> tuple[ToolEffect, ...] | None:
     if effects is None:
         return None

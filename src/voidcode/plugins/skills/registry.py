@@ -138,7 +138,7 @@ class SkillRegistry:
 
 
 def build_registry(*, workspace: Path, config: SkillsConfig) -> SkillRegistry:
-    """Rebuild the registry for this call, exactly like the legacy runtime (no cache)."""
+    """Rebuild the registry for this call (no cache)."""
     if not config.enabled:
         return SkillRegistry.from_skills(())
     registry = SkillRegistry.discover(workspace=workspace, search_paths=config.paths)

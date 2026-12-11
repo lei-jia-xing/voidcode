@@ -5,11 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
@@ -18,6 +17,7 @@ from ._paths import state_directory as state_directory
 from .auth_store import AuthStore, auth_path
 from .config import (
     CONFIG_FILE_NAME,
+    PLUGIN_ID_PATTERN,
     Config,
     PluginEntry,
     load_config,
@@ -88,6 +88,46 @@ OPTIONAL_BUNDLED_PLUGIN_IDS = (
     "sqlite",
 )
 
+#: Runtime distributions recorded in every revision payload. A sync test pins this
+#: tuple to ``pyproject.toml``'s project dependencies so revision identity cannot
+#: silently drift from what this build actually runs on.
+_REVISION_DEPENDENCY_DISTRIBUTIONS = (
+    "anthropic",
+    "croniter",
+    "fastapi",
+    "google-auth",
+    "google-genai",
+    "httpx",
+    "httpx2",
+    "jsonschema",
+    "lsprotocol",
+    "markdown-it-py",
+    "markdownify",
+    "mcp",
+    "openai",
+    "pathspec",
+    "pillow",
+    "psutil",
+    "pydantic",
+    "pyyaml",
+    "referencing",
+    "regex",
+    "rich",
+    "typing-extensions",
+    "uvicorn",
+    "websockets",
+)
+
+
+def _revision_dependencies() -> dict[str, str]:
+    dependencies: dict[str, str] = {}
+    for name in _REVISION_DEPENDENCY_DISTRIBUTIONS:
+        try:
+            dependencies[name] = version(name)
+        except PackageNotFoundError as exc:
+            raise ValueError(f"runtime dependency {name!r} is not installed in this environment; cannot admit a revision") from exc
+    return dependencies
+
 
 def bundled_sources(package_root: Path | None = None) -> dict[str, Path]:
     """The plugin sources shipped with one installation: id -> source directory."""
@@ -98,8 +138,6 @@ def bundled_sources(package_root: Path | None = None) -> dict[str, Path]:
 
 #: Workspace-local plugin discovery root, relative to the workspace.
 DISCOVERY_PLUGINS_DIR = Path(".voidcode") / "plugins"
-
-_PLUGIN_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
@@ -115,8 +153,8 @@ def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
     for child in sorted(base.iterdir()):
         if not child.is_dir() or not (child / "__init__.py").is_file():
             continue
-        if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
-            raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
+        if PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
+            raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected {PLUGIN_ID_PATTERN.pattern})")
         entries[child.name] = PluginEntry(enabled=True, path=f"{DISCOVERY_PLUGINS_DIR.as_posix()}/{child.name}")
     return entries
 
@@ -334,7 +372,7 @@ def admit_live(
     )
     payload: dict[str, object] = {
         "python": sys.implementation.cache_tag,
-        "dependencies": {name: version(name) for name in ("openai", "pydantic", "jsonschema")},
+        "dependencies": _revision_dependencies(),
         "model": model,
         "policy": policy,
         "plugins": sorted(plugin.plugin_id for plugin in inputs.plugins),
@@ -647,6 +685,19 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                 fact_observers = dict(candidate_runtime.observer_owners)
                 session_ids = [record.session_id for record in store.sessions(workspace=str(workspace), limit=None)]
                 states = candidate_runtime.state_metadata()
+                # A plugin this build no longer admits cannot be deactivated here (its
+                # real prepare_deactivate lives in the old build): refuse visibly before
+                # any write instead of silently orphaning its stored state. Disabling it
+                # via reload on the previous build is the supported path.
+                stored_owners = {row.owner for sid in session_ids for row in store.plugin_state_rows("session", sid)} | {
+                    row.owner for row in store.plugin_state_rows("workspace", str(workspace))
+                }
+                dropped_owners = sorted(stored_owners - set(states))
+                if dropped_owners:
+                    raise ValueError(
+                        f"plugin(s) {dropped_owners} own stored state but are not admitted by this build; "
+                        "disable them via reload on the previous build before upgrading"
+                    )
                 plan = plan_state_copies(
                     store=store,
                     workspace=str(workspace),
@@ -672,11 +723,16 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
             status: SessionStatus | None = None
             if session is not None:
                 drafts: list[EventDraft] = []
+                # A RUNNING session's owning process is gone (adoption proved quiescence):
+                # settle it interrupted at its last committed boundary. Parked/idle
+                # sessions keep status and checkpoint; the adoption is audit-only.
                 if session.status is SessionStatus.RUNNING:
                     if checkpoint_payload is not None:
                         checkpoint_kind = CheckpointKind.INTERRUPTED
                     raw_turn = None if checkpoint_payload is None else checkpoint_payload.get("logical_turn")
-                    logical_turn = raw_turn if isinstance(raw_turn, str) else ""
+                    if raw_turn is not None and not isinstance(raw_turn, str):
+                        raise ValueError(f"checkpoint logical_turn for session {session_id!r} is malformed")
+                    logical_turn = raw_turn or ""
                     drafts.append(
                         EventDraft(
                             EventType.RUN_INTERRUPTED,

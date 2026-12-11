@@ -25,9 +25,9 @@ from .hook_executor import (
 
 logger = logging.getLogger(__name__)
 
-#: Legacy argv-hook recursion guard; set on every hook command's environment.
+#: Recursion guard set on every hook command's environment.
 RECURSION_ENV_VAR = "VOIDCODE_RUNNING_TOOL_HOOK"
-#: Default per-command timeout, matching the legacy ``hooks.timeout_seconds`` default.
+#: Default per-command timeout.
 DEFAULT_TIMEOUT_SECONDS = 30.0
 #: Bound on hook text handed back to the core.
 MAX_NOTE_CHARACTERS = 2000
@@ -163,7 +163,7 @@ def _rule_list(value: object, *, field: str) -> tuple[HookToolRule, ...]:
 
 
 def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfig:
-    """Build the ported argv-hook config for the available surfaces, rejecting everything else."""
+    """Build the argv-hook config for the available surfaces, rejecting everything else."""
     if config is None:
         return RuntimeHooksConfig()
     unknown = sorted(str(key) for key in config if key not in _CONFIG_KEYS)

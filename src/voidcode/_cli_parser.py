@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 _DEFAULT_WAIT_TIMEOUT = 300.0
 
+#: Mirror of config.TuiStyleName values. Kept local because the light CLI paths
+#: must not import voidcode.config; a sync test pins this to the config Literal.
+_TUI_STYLE_CHOICES = ("classic", "boxed", "minimal", "zen", "rail", "dense")
+
 
 def _parse_arguments(raw: str, *, field_name: str = "arguments") -> dict[str, object]:
     try:
@@ -73,7 +77,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     client.add_argument(
         "--style",
-        choices=("classic", "boxed", "minimal", "zen", "rail", "dense"),
+        choices=_TUI_STYLE_CHOICES,
         default=None,
         help="Chrome style preset (classic, boxed, minimal, zen, rail, dense)",
     )
@@ -381,11 +385,6 @@ class _TuiPrefs:
     style: TuiStyleName
     tui_config: TuiConfig
     config_dir: Path
-
-    def __getitem__(self, item: str) -> object:
-        if hasattr(self, item):
-            return getattr(self, item)
-        raise KeyError(item)
 
 
 def _tui_prefs(args: argparse.Namespace, *, workspace: Path) -> _TuiPrefs:

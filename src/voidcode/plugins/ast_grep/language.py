@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from voidcode.capabilities.files._common import (
+from voidcode.capabilities.files.paths import (
     DEFAULT_IGNORE_PATTERNS,
     full_match_path,
     has_hidden_component,

@@ -144,6 +144,7 @@ _EXPORTS = {
     "PluginQueryCaller": "plugin",
     "SessionForkContext": "plugin",
     "StateSchema": "plugin",
+    "strict_plugin_config": "plugin",
     "StateScope": "plugin",
     "ImageAttachment": "provider",
     "ModelContextLimits": "provider",
