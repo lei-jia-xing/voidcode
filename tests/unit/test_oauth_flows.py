@@ -21,6 +21,9 @@ from voidcode.capabilities.providers.native.oauth_common import (
     LoginOptions,
     OAuthCallbackServer,
     OAuthLoginError,
+    PollComplete,
+    PollPending,
+    PollSlowDown,
     generate_pkce,
     poll_device_flow,
 )
@@ -89,7 +92,7 @@ def test_pkce_challenge_matches_verifier() -> None:
 
 
 def test_device_poller_pending_slow_down_then_complete() -> None:
-    outcomes: list[tuple[str, object]] = [("pending", None), ("slow_down", None), ("complete", "done")]
+    outcomes = [PollPending(), PollSlowDown(None), PollComplete("done")]
     sleeps: list[float] = []
     result = poll_device_flow(
         interval_seconds=0.01, expires_in_seconds=600, wait_before_first_poll=True, poll=lambda: outcomes.pop(0), sleep=sleeps.append
@@ -100,9 +103,7 @@ def test_device_poller_pending_slow_down_then_complete() -> None:
 
 def test_device_poller_times_out() -> None:
     with pytest.raises(OAuthLoginError, match="timed out"):
-        poll_device_flow(
-            interval_seconds=1, expires_in_seconds=0.05, wait_before_first_poll=False, poll=lambda: ("pending", None), sleep=lambda _s: None
-        )
+        poll_device_flow(interval_seconds=1, expires_in_seconds=0.05, wait_before_first_poll=False, poll=lambda: PollPending(), sleep=lambda _s: None)
 
 
 def test_callback_server_accepts_only_matching_state_and_serves_html_pages() -> None:

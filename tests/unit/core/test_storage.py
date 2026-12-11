@@ -246,7 +246,7 @@ def test_commit_atomic_cas_and_stale_writer_protection(tmp_path: Path) -> None:
         store.create_session("sess-cas", "/ws", rev_id)
 
         # 1. First valid commit
-        draft_1 = EventDraft("core.turn_start", "core", "user", {"turn": 1})
+        draft_1 = EventDraft("core.user_message", "core", "user", {"turn": 1})
         draft_2 = EventDraft("tool.call", "core", "model", {"tool": "read"})
         session = store.commit(
             "sess-cas",
@@ -271,7 +271,7 @@ def test_commit_atomic_cas_and_stale_writer_protection(tmp_path: Path) -> None:
         assert isinstance(events[0], StoredEvent)
         assert events[0].sequence == 1
         assert events[0].run_id == "run-1"
-        assert events[0].event_type == "core.turn_start"
+        assert events[0].event_type == "core.user_message"
         assert events[1].sequence == 2
 
         cp = store.checkpoint("sess-cas")
@@ -592,7 +592,7 @@ def test_commit_staged_rejects_oversized_event_payload_atomically(tmp_path: Path
             "sess-guard",
             run_id="run-1",
             revision_id=rev_id,
-            events=(EventDraft("core.turn_start", "core", "user", {"turn": 1}),),
+            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
             status=SessionStatus.RUNNING,
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"call_index": 0},
@@ -678,7 +678,7 @@ def test_commit_staged_rejects_oversized_staged_continuation_atomically(tmp_path
             "sess-staged",
             run_id="run-1",
             revision_id=rev_id,
-            events=(EventDraft("core.turn_start", "core", "user", {"turn": 1}),),
+            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
             status=SessionStatus.RUNNING,
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"call_index": 0},
@@ -717,7 +717,7 @@ def test_commit_staged_accepts_staged_continuation_at_bound(tmp_path: Path) -> N
             "sess-staged",
             run_id="run-1",
             revision_id=rev_id,
-            events=(EventDraft("core.turn_start", "core", "user", {"turn": 1}),),
+            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
             status=SessionStatus.RUNNING,
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"call_index": 0},
@@ -771,7 +771,7 @@ def test_commit_staged_rejects_oversized_staged_wakeup_atomically(tmp_path: Path
             "sess-wake",
             run_id="run-1",
             revision_id=rev_id,
-            events=(EventDraft("core.turn_start", "core", "user", {"turn": 1}),),
+            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
             status=SessionStatus.RUNNING,
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"call_index": 0},
@@ -810,7 +810,7 @@ def test_commit_staged_accepts_staged_wakeup_at_bound(tmp_path: Path) -> None:
             "sess-wake",
             run_id="run-1",
             revision_id=rev_id,
-            events=(EventDraft("core.turn_start", "core", "user", {"turn": 1}),),
+            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
             status=SessionStatus.RUNNING,
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"call_index": 0},

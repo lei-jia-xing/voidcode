@@ -16,6 +16,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent, WakeupRecord
 from voidcode.sdk.client import ResumeSpec
@@ -172,8 +173,8 @@ def _wakeup(core: Core, wakeup_id: str) -> WakeupRecord:
 def _pin_ticker(core: Core):
     real_tick = core.tick
 
-    def _idle(now_ms: int | None = None, **_kwargs: object) -> dict[str, object]:
-        return {"fired": None}
+    def _idle(now_ms: int | None = None, **_kwargs: object) -> WakeupTickOutcome:
+        return WakeupTickOutcome(fired=None)
 
     core.tick = _idle  # type: ignore[method-assign]
     return real_tick
