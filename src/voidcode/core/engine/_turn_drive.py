@@ -544,8 +544,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
             effective_read_only = self._host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
             original_call = call
             rewrites: tuple[RewriteStep, ...] = ()
-            # An intent-resume replays the call exactly as pinned durably: the effective
-            # arguments and rewrite chain come from the intent event, never re-derived.
+            # Intent-resume replays the durable effective call; never re-derive it.
             pinned = cursor.intent_sequence is not None
             if pinned:
                 intent_payload = ToolIntentPayload.from_event(committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT))
@@ -560,9 +559,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     call = gate.call
                     if gate.rewrites:
                         rewrites = gate.rewrites
-                        # Re-govern the rewritten call before it may execute: schema and
-                        # read-only resolution run again on the effective arguments (tool
-                        # identity — hence effects — is unchanged by a rewrite).
+                        # Re-govern the rewritten call (tool identity unchanged).
                         denial = self._host.denial(call, definition, read_only=effective_read_only)
                 late_abort = self.abort_stop(execution, session_abort)
                 if late_abort is not None:
@@ -600,8 +597,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                 )
                 continue
             if approval_action is ToolApprovalAction.REQUEST:
-                # The user approves the effective call; original_call + rewrites keep the
-                # resume-time batch identity and audit chain attached.
+                # User approves the effective call; original+rewrites keep resume identity.
                 payload = {
                     "request_id": uuid4().hex,
                     "batch_sequence": batch.sequence,

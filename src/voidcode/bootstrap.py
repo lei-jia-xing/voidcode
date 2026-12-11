@@ -102,31 +102,21 @@ DISCOVERY_PLUGINS_DIR = Path(".voidcode") / "plugins"
 _PLUGIN_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
-def _discovered_child_dirs(workspace: Path) -> list[Path]:
+def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
+    """Enabled entries for ``.voidcode/plugins/<id>/`` dirs holding ``__init__.py``.
+
+    Explicit ``voidcode.toml`` entries always override discovery. A candidate
+    directory with an invalid plugin id is a visible error, never a silent skip.
+    """
     base = Path(workspace) / DISCOVERY_PLUGINS_DIR
     if not base.is_dir():
-        return []
-    return [child for child in sorted(base.iterdir()) if child.is_dir()]
-
-
-def _check_discovered_id(child: Path) -> None:
-    if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
-        raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
-
-
-def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
-    """Workspace-local code plugins under ``.voidcode/plugins/<id>/`` (with ``__init__.py``).
-
-    Discovery only ever *adds* enabled entries: an explicit ``voidcode.toml`` entry
-    for the same id (including ``enabled = false``) always overrides the discovered
-    one. A candidate directory (one holding ``__init__.py``) whose name is not a
-    valid plugin id is a visible error, never a silent skip.
-    """
+        return {}
     entries: dict[str, PluginEntry] = {}
-    for child in _discovered_child_dirs(workspace):
-        if not (child / "__init__.py").is_file():
+    for child in sorted(base.iterdir()):
+        if not child.is_dir() or not (child / "__init__.py").is_file():
             continue
-        _check_discovered_id(child)
+        if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
+            raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
         entries[child.name] = PluginEntry(enabled=True, path=f"{DISCOVERY_PLUGINS_DIR.as_posix()}/{child.name}")
     return entries
 

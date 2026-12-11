@@ -128,9 +128,7 @@ class ContextProjector:
                 )
                 for segment in static_segments:
                     static_contributions.append(_segment_message(segment, "static"))
-                # Transforms see only the dynamic window: the static prefix above is
-                # unreachable by construction, so prompt-cache stability cannot regress.
-                # A failure falls back to the untransformed window, recorded durably.
+                # Only the dynamic window is transformable; static (above) is unreachable.
                 try:
                     dynamic_segments = snapshot.plugin_runtime.transform_context(
                         dynamic_segments,
@@ -293,27 +291,19 @@ class ContextProjector:
         return tuple(messages)
 
     def _record_context_transform_failure(self, execution: _Execution, exc: ContextTransformFailed) -> None:
-        """Record one transform fallback durably (once per owner per logical turn).
+        """Steering-note the fallback; record it durably once per owner per logical turn.
 
-        The untransformed window is what the model receives; the durable hook event and
-        the ephemeral steering note both say so, attributed to the failing owner.
-        Dedupe seeds from committed events (survives restart mid-turn) and the
-        in-memory key is marked only after a successful commit, so a transient
-        commit failure retries on the next projection instead of losing the record.
+        Dedupe reads committed events (survives restart mid-turn); a failed commit
+        retries on the next projection.
         """
         execution.ephemeral_steering.append(f"[context transform by {exc.owner} failed; dynamic context sent untransformed]")
-        key = f"{exc.owner}\0{execution.cursor.logical_turn}"
-        if key in execution.context_transform_failures:
-            return
-        already_recorded = any(
+        if any(
             event.event_type == EventType.HOOK_INVOKED
             and event.payload.get("kind") == "context_transform"
             and event.payload.get("owner") == exc.owner
             and event.payload.get("logical_turn") == execution.cursor.logical_turn
             for event in execution.events
-        )
-        if already_recorded:
-            execution.context_transform_failures.add(key)
+        ):
             return
         failure, truncated = bounded_hook_text(str(exc))
         payload: dict[str, object] = {
@@ -328,10 +318,7 @@ class ContextProjector:
         try:
             self._host.commit_hook_events(execution, (EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload),))
         except Exception:
-            # The steering note above still makes the fallback visible to the model;
-            # the key stays unmarked so the next projection retries the record.
-            return
-        execution.context_transform_failures.add(key)
+            pass  # Steering already made the fallback visible; retry next projection.
 
     def _apply_projection_allocation(
         self,

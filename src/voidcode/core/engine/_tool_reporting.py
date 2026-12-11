@@ -58,12 +58,7 @@ def report_tool_result(
     original_call: ToolCall | None = None,
     rewrites: tuple[RewriteStep, ...] = (),
 ) -> None:
-    """Report tool completion, observation merges, projection, and commit.
-
-    ``call`` is the effective call that ran (after any gate rewrite); the durable
-    payload's ``call`` stays the original request every batch validator matches, with
-    ``effective_call`` recorded alongside when they differ.
-    """
+    """Report tool completion and commit. Durable ``call`` is the original request."""
     result = merge_result_changes(result, staged_observations)
     if result.steering_context:
         execution.ephemeral_steering.append(result.steering_context)

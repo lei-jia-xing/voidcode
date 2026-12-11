@@ -99,10 +99,8 @@ def _apply_resumed_approval(
     in_visible_scope = False
     static_denial: str | None = None
     gate_denial: str | None = None
-    # The approval payload's call is the effective call the user approved (after any
-    # gate rewrite); `call` here is the original batch call used for identity checks
-    # and for reporting failures. Gates are re-asked deny-only on the effective call:
-    # approval is not authority, and a post-approval rewrite attempt denies.
+    # approved_call: the effective call the user approved. `call`: the original, for
+    # identity checks and failure reports. Gates re-ask deny-only on the effective call.
     approved_call = decode_tool_call(approval_payload.encoded_call)
     if resumed_decision == "allow":
         effective = host.catalog_tool(execution, host.snapshot, call.tool_name)

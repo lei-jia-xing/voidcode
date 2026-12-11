@@ -80,12 +80,7 @@ def _append_output_note(output: ToolOutput, note: str) -> ToolOutput:
 
 
 def _deferred_stub(definition: ToolDefinition) -> ToolDefinition:
-    """Index-only advertisement of a deferred tool the model has not loaded yet.
-
-    The full definition is one standard documentation read away (the ``tool://``
-    resource named here); the stub carries everything else verbatim so a direct
-    call still governs under the real effects/schema.
-    """
+    """Index-only advertisement of a not-yet-loaded deferred tool."""
     return replace(
         definition,
         description=f"{definition.description}\nDeferred tool: read its full documentation at `tool://{definition.name}` before calling it.",
@@ -119,13 +114,7 @@ def _lifecycle_hook_recorded(execution: _Execution, kind: str, owner: str) -> bo
 
 @dataclass(frozen=True, slots=True)
 class GateOutcome:
-    """Result of asking every matched pre-tool gate about one call.
-
-    ``call`` is the effective call: the original unless a mutating gate rewrote its
-    arguments (each rewrite in chain order in ``rewrites``). ``denial`` is set when the
-    call must not run; a denial discards any rewrites — the caller reports the original
-    call with the failure.
-    """
+    """Gate verdict: ``call`` is the effective call; a denial discards rewrites."""
 
     denial: str | None
     call: ToolCall
@@ -385,19 +374,12 @@ class ToolGovernance:
         *,
         refresh: bool = False,
     ) -> tuple[ToolDefinition, ...]:
-        """The exact effective catalog advertised for this provider dispatch.
-
-        A deferred tool whose documentation the model has not read yet is advertised
-        as an index stub only; once a ``tool://`` documentation read for it is
-        committed, the full definition joins the advertisement. Loading goes through
-        the existing read-URI mechanism — no meta-tool exists to drift from it.
-        """
+        """Effective catalog for this dispatch; unloaded deferred tools appear as stubs."""
         tools = self.effective_tools(execution, snapshot, refresh=refresh)
         if not any(tool.definition.deferred for tool in tools):
             return tuple(tool.definition for tool in tools)
-        # Stubbing presumes the tool:// documentation resource is admitted: without
-        # a reader for the scheme the model could never load the definition, so the
-        # full definition is advertised instead of a dead-end stub.
+        # Without an admitted tool:// reader the model could never load the
+        # definition; advertise it in full instead of a dead-end stub.
         if "tool" not in snapshot.plugin_runtime.resource_schemes:
             return tuple(tool.definition for tool in tools)
         documented = self._documented_tools(execution)
@@ -408,13 +390,7 @@ class ToolGovernance:
 
     @staticmethod
     def _documented_tools(execution: _Execution) -> frozenset[str]:
-        """Deferred tools whose ``tool://`` documentation was successfully read.
-
-        Keyed on the SDK-owned documentation body contract
-        (:func:`documented_tool_name`), not on any tool's name or a capability's
-        internals, and derived from committed events so the loaded set survives
-        restart without new state.
-        """
+        """Tools whose ``tool://`` documentation was read (SDK body contract, committed events)."""
         documented: set[str] = set()
         for event in execution.events:
             if event.event_type != EventType.TOOL_COMPLETED:
@@ -579,14 +555,10 @@ class ToolGovernance:
         allow_rewrite: bool,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> GateOutcome:
-        """Ask every declared pre-tool gate about one call, chaining rewrites in order.
+        """Ask every pre-tool gate, chaining rewrites. Fail-closed: any gate error denies.
 
-        Fail-closed by construction: a gate that errors, times out, or vanishes denies,
-        because a gate exists to refuse work and a broken gate must never be read as
-        permission. Only a mutating gate may return :class:`ToolRewrite`, and only when
-        ``allow_rewrite`` holds (never after approval); later gates observe the rewritten
-        arguments. The caller re-runs schema/policy/approval resolution on the returned
-        effective call before it may execute.
+        Only mutating gates may rewrite, and only when ``allow_rewrite`` holds. The
+        caller re-governs the returned effective call before executing it.
         """
         gates = self._matched_tool_hooks(execution, snapshot, call, kind="pre")
         effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
@@ -644,10 +616,7 @@ class ToolGovernance:
                     )
                 rewritten = own_json_object(decision.arguments)
                 if rewritten == current.arguments:
-                    # Idempotent no-op (the gate re-derives the same arguments, e.g. when
-                    # re-asked after approval over the already-rewritten call): the call
-                    # does not change, so nothing needs recording or denying.
-                    continue
+                    continue  # Idempotent re-derivation (e.g. post-approval re-ask): no-op.
                 if not allow_rewrite:
                     return GateOutcome(
                         f"pre-tool gate {owner} attempted to rewrite the call after it was pinned",
@@ -661,14 +630,7 @@ class ToolGovernance:
 
     @staticmethod
     def _replacement_rejection(produced_bounds: OutputBounds, replacement: ToolOutput) -> str | None:
-        """Why a hook replacement must not be applied, or None when it may.
-
-        The replacement type already cannot carry body/changes/reference, and the
-        tool's ``output_schema`` governs that untouchable body — validating it here
-        could only punish the producer's pre-existing state. The one audit fact a
-        replacement *does* control is the output bounds (which identity the produced
-        bytes), so those must survive verbatim.
-        """
+        """Why a replacement must not apply: bounds are the one audit fact it controls."""
         if replacement.bounds != produced_bounds:
             return "output bounds differ from the produced result"
         return None
@@ -684,15 +646,10 @@ class ToolGovernance:
     ) -> ToolResult:
         """Run declared post-tool hooks inside this invocation, before its result is durable.
 
-        Only a successful result is offered: a hook observes what the tool actually did,
-        appends one note, or replaces the output the model will read. Hooks chain in
-        registration order — each observes the current (possibly replaced) output. A
-        rejected replacement or a hook failure is recorded as a visible note on the same
-        result and the produced output stands, so a broken hook cannot silently disappear
-        from the record both the model and the events carry. Body, changes, steering
-        context, and result_reference are never touched; coverage is marked clipped
-        whenever a replacement was applied, because coverage claims model visibility
-        of bytes a replacement may have withheld.
+        Only a successful result is offered. Hooks chain in registration order, each
+        observing the current output; failures and rejected replacements become visible
+        notes and the produced output stands. Applied replacements clip coverage
+        (a visibility claim a replacement may have falsified).
         """
         if isinstance(result, ToolFailure):
             return result
@@ -736,7 +693,7 @@ class ToolGovernance:
                     notes.append(f"[hook {owner} replacement rejected: {rejection}]")
                     continue
                 current_output = decision.output
-                transforms.append(HookTransform(owner=owner, kind="replace_output"))
+                transforms.append(HookTransform(owner=owner))
                 if decision.note:
                     notes.append(decision.note)
                 continue
@@ -749,9 +706,6 @@ class ToolGovernance:
             current_output = _append_output_note(current_output, "\n\n".join(notes))
         updated = replace(result, output=current_output)
         if transforms:
-            # Coverage is a model-visibility claim, not a production audit field: a
-            # replacement may have withheld the observed bytes, so every observation
-            # is marked clipped (grants nothing) rather than left falsely precise.
             updated = replace(updated, coverage=tuple(replace(item, clipped=True) for item in result.coverage))
         return updated
 

@@ -86,12 +86,8 @@ class ToolExecutionManager:
         original_call: ToolCall | None = None,
         rewrites: tuple[RewriteStep, ...] = (),
     ) -> None:
-        """Persist the core tool-intent record before invoking or reporting a tool.
-
-        ``call`` is the effective call that will run; the durable ``call`` stays the
-        original request every batch validator matches, with ``effective_call`` and the
-        rewrite chain recorded alongside when a gate rewrote the arguments.
-        """
+        """Persist the tool-intent record. Durable ``call`` is the original request;
+        the effective call and rewrite chain ride alongside when rewritten."""
         cursor = execution.cursor
         reported = original_call if original_call is not None else call
         payload: dict[str, object] = {
@@ -134,13 +130,7 @@ class ToolExecutionManager:
         original_call: ToolCall | None = None,
         rewrites: tuple[RewriteStep, ...] = (),
     ) -> CoreResult | None:
-        """Invoke one pinned tool binding inside a snapshot dispatch.
-
-        ``call`` is the effective call (after any gate rewrite); ``original_call`` and
-        ``rewrites`` are the durable audit trail threaded into the intent and result
-        events. On an intent-resume the intent already carries both, so callers may
-        pass the pinned effective call with no original.
-        """
+        """Invoke one pinned tool binding. ``call`` is effective; original/rewrites audit."""
         with self._host.dispatch(f"tool:{call.tool_name}") as snapshot:
             cursor = execution.cursor
             session_abort = self._host.active_abort(execution.session.session_id)

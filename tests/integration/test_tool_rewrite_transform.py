@@ -217,7 +217,7 @@ def test_post_tool_replacement_preserves_audit_fields(tmp_path: Path) -> None:
         assert outcome.output.bounds.reference is not None
         # The replacement is durably attributed to the rewriting hook owner.
         transforms = as_sequence(payload["hook_transforms"], what="hook_transforms")
-        assert [dict(item) for item in transforms] == [{"owner": PLUGIN_ID, "kind": "replace_output"}]
+        assert [dict(item) for item in transforms] == [{"owner": PLUGIN_ID}]
         # And it is what the model actually read.
         assert any("REDACTED" in content and "echo:original" not in content for content in _tool_message_texts(server))
 

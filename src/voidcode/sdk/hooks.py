@@ -70,14 +70,7 @@ class ContextContribution:
 
 @dataclass(frozen=True, slots=True)
 class DynamicContextSegment:
-    """One dynamic-scope contributed context segment offered to a context transform.
-
-    Segments are the per-turn projections plugins contributed through ``Plugin.context``
-    with ``cache_scope="dynamic"`` — never durable history and never the static system
-    prefix, which transforms cannot reach by construction. A transform returns a
-    replacement tuple of segments (drop, add, reorder, rewrite); the core wraps them
-    exactly like contributions. ``owner`` is attribution only.
-    """
+    """One dynamic-scope segment offered to a context transform (never static/history)."""
 
     owner: str
     content: str
@@ -268,13 +261,10 @@ class FactPage:
 
 @dataclass(frozen=True, slots=True)
 class ToolOutcome:
-    """Result of one governed tool invocation, as seen by a post-tool hook.
+    """Result of one governed invocation, as seen by a post-tool hook.
 
-    A hook may append one note to the result the model reads, or replace the result's
-    ``output`` value (see :class:`ToolOutputReplacement`). It can never change the
-    tool's own verdict or its recorded effects: ``changes``, ``coverage``,
-    ``result_reference``, the typed body, and the output bounds are audit facts the
-    chosen replacement type structurally cannot carry.
+    Hooks append a note or replace ``output``; verdict, body, changes, reference, and
+    bounds are audit facts no hook decision can carry.
     """
 
     tool_name: str
@@ -302,16 +292,10 @@ class ToolOutcome:
 
 @dataclass(frozen=True, slots=True)
 class ToolOutputReplacement:
-    """A post-tool hook's replacement of the result output the model will read.
+    """Post-tool replacement of the output the model reads (plus optional note).
 
-    Only ``output`` (and an optional appended ``note``) travels here: the tool's body,
-    ``changes``, ``result_reference``, and output bounds stay exactly as the tool
-    produced them, so a replacement cannot falsify the audit record. The core
-    additionally requires the replacement's bounds to equal the produced bounds; a
-    replacement failing that check is rejected visibly and the produced output stands.
-    When a replacement is applied, ``coverage`` is marked clipped — it claims the
-    model saw those bytes, which a replacement may have withheld. Hooks chain: a
-    later hook observes the earlier replacement.
+    Body/changes/reference/bounds cannot travel here; core requires bounds to equal
+    the produced ones and clips coverage when a replacement applies. Hooks chain.
     """
 
     output: ToolOutput
@@ -481,16 +465,11 @@ class RequestWindow:
 
 @dataclass(frozen=True, slots=True)
 class ToolRewrite:
-    """A mutating pre-tool gate's replacement arguments for the observed call.
+    """A mutating gate's replacement arguments (never the tool).
 
-    Only the arguments may change — never the tool itself. The core re-runs schema
-    validation, read-only policy, and approval resolution on the rewritten call before
-    it may execute, and records the original call, the effective call, and the
-    rewriting owner in the durable intent event. A non-mutating gate returning this
-    type is a contract violation and denies the call fail-closed. Rewrites should be
-    idempotent: gates are re-asked deny-only after approval over the already-rewritten
-    call, where a rewrite returning the current arguments is a no-op but a different
-    result denies the call.
+    Core re-governs the rewritten call and records original+effective+owner durably.
+    Non-mutating gates may not return this. Rewrites should be idempotent: after
+    approval, gates are re-asked deny-only (equal rewrite = no-op, different denies).
     """
 
     arguments: Mapping[str, object]

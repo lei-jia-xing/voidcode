@@ -111,9 +111,7 @@ def parse_provider_configs_payload(
 ) -> ProviderConfigs | None:
     if raw_providers is None:
         return None
-    # Snapshot/factory payloads arrive as frozen owned mappings; project to plain
-    # wire dicts once at this ingress so strict payload models see real dicts at
-    # every nesting level (a mappingproxy auth block is not a dict to pydantic).
+    # Project frozen snapshot mappings to wire dicts: strict models reject nested mappingproxies.
     if isinstance(raw_providers, Mapping):
         raw_providers = json_wire_object(raw_providers)
     try:

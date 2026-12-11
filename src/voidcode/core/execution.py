@@ -67,16 +67,13 @@ class HookTransform:
     """One post-tool output replacement applied inside a governed invocation."""
 
     owner: str
-    kind: str
 
     def __post_init__(self) -> None:
         if not isinstance(self.owner, str) or not self.owner:
             raise ValueError("hook transform owner must be a non-empty string")
-        if not isinstance(self.kind, str) or not self.kind:
-            raise ValueError("hook transform kind must be a non-empty string")
 
     def as_payload(self) -> dict[str, object]:
-        return {"owner": self.owner, "kind": self.kind}
+        return {"owner": self.owner}
 
 
 def _rewrite_steps(payload: Mapping[str, object]) -> tuple[RewriteStep, ...]:
@@ -169,9 +166,6 @@ class _Execution:
     #: Post-tool output replacements applied to the result currently being reported
     #: (governance-staged, consumed and cleared by result reporting).
     hook_transforms: tuple[HookTransform, ...] = ()
-    #: Context-transform failures already recorded this drive, keyed by
-    #: owner+logical_turn so repeated projections of one dispatch record once.
-    context_transform_failures: set[str] = field(default_factory=set)
     #: Child await request ids already reminded once in this drive to prevent turn loops.
     reminded_parent_awaits: set[str] = field(default_factory=set)
 

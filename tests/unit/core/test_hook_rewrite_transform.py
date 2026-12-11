@@ -237,8 +237,8 @@ def test_post_replacements_chain_and_observe_predecessor(tmp_path: Path) -> None
     assert updated.changes == result.changes
     assert runtime.post_observed_texts == ["zero", "one"]
     assert execution.hook_transforms == (
-        HookTransform(owner="alpha", kind="replace_output"),
-        HookTransform(owner="beta", kind="replace_output"),
+        HookTransform(owner="alpha"),
+        HookTransform(owner="beta"),
     )
 
 

@@ -181,9 +181,7 @@ def _park_foreground_composition(
     }
     if idempotency_key is not None:
         envelope["idempotency_key"] = idempotency_key
-    # The action's call is the identity binding the background driver validates
-    # against the tool intent's original call; the executed (possibly rewritten)
-    # call travels alongside as audit, never as the binding.
+    # action.call is the identity binding; the effective call is audit only.
     action = {
         "kind": "foreground_composition",
         "composition_id": composition_id,

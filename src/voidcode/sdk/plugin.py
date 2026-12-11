@@ -147,10 +147,8 @@ class Plugin:
     queries: tuple[PluginQuery, ...] = ()
     resource_readers: tuple[ResourceReader, ...] = ()
     context: Callable[[ToolContext, PluginServices], ContextContribution | None] | None = None
-    #: Dynamic-context transform: receives the dynamic-scope contributed segments (static
-    #: system prefix unreachable) and returns their replacement tuple, or None to leave
-    #: them unchanged. Transforms chain in registration order. A failure falls back to
-    #: the untransformed window and is recorded durably.
+    #: Dynamic-context transform: replacement for the dynamic segments (static prefix
+    #: unreachable), or None unchanged. Failure falls back untransformed, recorded.
     context_transform: Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None] | None = (
         None
     )
@@ -167,13 +165,9 @@ class Plugin:
     #: call's note or failure is durable as ``core.hook_invoked``.
     session_start: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
     session_end: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
-    #: Pre-tool gate: runs before the invocation is admitted. Returning a reason DENIES the
-    #: call, and so does a gate failure (fail-closed). A *mutating* gate may instead return
-    #: ``ToolRewrite`` to replace the call arguments; the core then re-runs schema, policy,
-    #: and approval resolution on the rewritten call and records original + effective +
-    #: rewriting owner durably. Only mutating gates may rewrite — a non-mutating gate
-    #: returning a rewrite denies the call. A mutating gate is skipped under read-only/plan;
-    #: that skip is recorded durably as ``core.hook_skipped`` (best effort) and never denies.
+    #: Pre-tool gate: str denies, failure denies (fail-closed); a *mutating* gate may
+    #: return ``ToolRewrite`` (core re-governs it and records the chain durably).
+    #: Mutating gates are skipped under read-only/plan (``core.hook_skipped``).
     pre_tool: Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision] | None = None
     #: Tool names this gate matches; ignored when ``pre_tool`` is absent.
     pre_tool_match: tuple[str, ...] = ("*",)
@@ -181,10 +175,7 @@ class Plugin:
     pre_tool_effects: tuple[ToolEffect, ...] | None = None
     #: Whether the gate may mutate the workspace while deciding.
     pre_tool_mutating: bool = False
-    #: Post-tool hook: runs inside the governed invocation after a successful tool result,
-    #: before that result becomes durable. Returns an optional note appended to the result,
-    #: or a ``ToolOutputReplacement`` replacing the output the model reads (body, changes,
-    #: coverage, result_reference, and bounds are structurally untouchable). Hooks chain.
+    #: Post-tool hook (successful results, pre-commit): note, or ``ToolOutputReplacement``.
     post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision] | None = None
     #: Tool names this hook matches; ignored when ``post_tool`` is absent.
     post_tool_match: tuple[str, ...] = ("*",)
@@ -194,11 +185,8 @@ class Plugin:
     post_tool_mutating: bool = False
     #: Owner-state schema the deactivation operator below assumes.
     state: StateSchema = StateSchema()
-    #: Optional JSON Schema (Draft 2020-12) for this plugin's own configuration. When
-    #: declared, admission validates the plugin config against it (the injected
-    #: ``providers``/``model_roles`` keys excluded) and refuses the generation on
-    #: mismatch — visible at admission, not mid-run. ``None`` means the factory's own
-    #: parsing is the only contract, as before.
+    #: Optional JSON Schema for this plugin's config; admission validates against it
+    #: (injected providers/model_roles excluded) and refuses on mismatch.
     config_schema: Mapping[str, object] | None = None
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
