@@ -199,6 +199,7 @@ class ActivationManager:
             progress_callback=host.commit_pipeline.report_progress,
             tool_definition_callback=host.governance.visible_tool_definition,
             catalog_callback=host.session_reads.catalog_snapshot,
+            config_summary_callback=host.session_reads.config_summary,
             activation_request_callback=self.enqueue_activation_request,
             trace_callback=lambda sid, since, until, inc: host.session_reads.trace(
                 sid, since_sequence=since, until_sequence=until, include_children=inc

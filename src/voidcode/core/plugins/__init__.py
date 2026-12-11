@@ -25,7 +25,7 @@ from voidcode.sdk.services import (
     SessionUsageReport,
     StructuredModelResult,
 )
-from voidcode.sdk.services._read_protocols import CatalogSnapshot
+from voidcode.sdk.services._read_protocols import CatalogSnapshot, ConfigSummary
 from voidcode.sdk.trace import SessionTraceReport
 
 from ..artifacts import ArtifactStore
@@ -103,6 +103,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
         catalog_callback: Callable[[str], CatalogSnapshot] | None = None,
+        config_summary_callback: Callable[[], ConfigSummary] | None = None,
         activation_request_callback: Callable[[LeaseIdentity, str], None] | None = None,
         trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
@@ -138,6 +139,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.progress_callback = progress_callback
         self.tool_definition_callback = tool_definition_callback
         self.catalog_callback = catalog_callback
+        self.config_summary_callback = config_summary_callback
         self.activation_request_callback = activation_request_callback
         self.trace_callback = trace_callback
         self.session_read_only_callback = session_read_only_callback

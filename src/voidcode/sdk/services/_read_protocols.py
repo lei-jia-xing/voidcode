@@ -170,6 +170,32 @@ class HookCatalogEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ConfigPluginEntry:
+    """One admitted plugin source in the effective execution configuration."""
+
+    id: str
+    root: str
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigSummary:
+    """The revision's effective execution configuration, secrets excluded by construction.
+
+    Prepared by the core from its neutral execution config and admission: model target,
+    reasoning effort, policy, spawn quota, and admitted plugin sources. Provider
+    credentials and product-layer settings (sandbox, TUI) are not execution
+    configuration and never appear here.
+    """
+
+    model: str | None
+    reasoning_effort: str | None
+    approval_mode: str
+    read_only: bool
+    max_root_children: int
+    plugins: tuple[ConfigPluginEntry, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogSnapshot:
     """One session's admitted catalog as bound for a lease: every admitted tool with the
     visible subset marked, plus the admitted commands, provider ids, views, and query names.
@@ -232,6 +258,10 @@ class ToolServices(Protocol):
         Identity metadata only — it does not imply the tool is visible to this session;
         use ``tool_definition_status`` for standing.
         """
+        ...
+
+    def config_summary(self) -> ConfigSummary:
+        """The active revision's effective execution configuration (secrets excluded)."""
         ...
 
     def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:

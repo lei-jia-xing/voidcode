@@ -15,7 +15,7 @@ from ...sdk.hooks import ObservedFactKind
 from ...sdk.json_values import json_wire_object
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.services import SessionUsageReport
-from ...sdk.services._read_protocols import CatalogSnapshot, HookCatalogEntry, ObserverCatalogEntry
+from ...sdk.services._read_protocols import CatalogSnapshot, ConfigPluginEntry, ConfigSummary, HookCatalogEntry, ObserverCatalogEntry
 from ...sdk.trace import SessionTraceReport, compute_output_tps
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewCatalogEntry
@@ -100,6 +100,22 @@ class SessionReadManager:
         self._host = host
         self._usage = UsageProjector(host.store)
         self._trace = TraceProjector(host.store)
+
+    def config_summary(self) -> ConfigSummary:
+        """The active revision's effective execution configuration (secrets excluded)."""
+        snapshot = self._host.snapshot
+        config = snapshot.config
+        admission = snapshot.admission
+        return ConfigSummary(
+            model=config.model,
+            reasoning_effort=None if config.reasoning_effort is None else str(config.reasoning_effort),
+            approval_mode=config.policy.approval_mode,
+            read_only=config.policy.read_only,
+            max_root_children=config.max_root_children,
+            plugins=(
+                tuple(ConfigPluginEntry(id=source.plugin_id, root=str(source.root)) for source in admission.plugins) if admission is not None else ()
+            ),
+        )
 
     def catalog_snapshot(self, session_id: str) -> CatalogSnapshot:
         """The admitted catalog for one session: all tools with the visible subset marked."""

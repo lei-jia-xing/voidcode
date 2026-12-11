@@ -107,6 +107,11 @@ def test_catalog_enumeration_includes_subscription_introspection(tmp_path: Path)
     hooks = {entry["owner"]: entry["hooks"] for entry in catalog["hooks"]}
     assert {"session_start", "session_end"} <= set(hooks[PLUGIN_ID])
     assert "pre_tool" not in hooks[PLUGIN_ID]
+    config = catalog["config"]
+    assert config["model"] == "endpoint/exact-model"
+    assert config["approval_mode"] == "yolo"
+    assert config["read_only"] is False
+    assert PLUGIN_ID in config["plugins"]
 
 
 def test_scoped_child_hides_admitted_tools_as_invisible(tmp_path: Path) -> None:

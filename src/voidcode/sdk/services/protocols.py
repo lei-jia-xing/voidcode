@@ -13,6 +13,8 @@ from ._exec_protocols import ProcessServices, SuspendServices
 from ._read_protocols import (
     ArtifactServices,
     BudgetServices,
+    ConfigPluginEntry,
+    ConfigSummary,
     HistoryPageView,
     HistoryServices,
     HookCatalogEntry,
@@ -32,6 +34,8 @@ __all__ = [
     "BackgroundContext",
     "BudgetServices",
     "ChildServices",
+    "ConfigPluginEntry",
+    "ConfigSummary",
     "HistoryPageView",
     "HistoryServices",
     "HookCatalogEntry",

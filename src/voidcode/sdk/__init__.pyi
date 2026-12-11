@@ -237,6 +237,8 @@ from .services import (
     ChildSessionSnapshot as ChildSessionSnapshot,
     ChildSpawnIncomplete as ChildSpawnIncomplete,
     ChildStatus as ChildStatus,
+    ConfigPluginEntry as ConfigPluginEntry,
+    ConfigSummary as ConfigSummary,
     ContextContributionFailed as ContextContributionFailed,
     ContextTransformFailed as ContextTransformFailed,
     ContinuationResult as ContinuationResult,

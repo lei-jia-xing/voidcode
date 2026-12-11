@@ -369,9 +369,11 @@ never reconstruct a cursor from trimmed display text.
   enumerate the remaining admitted surfaces without rendering or invoking
   anything; `list_observers()` / `list_hooks()` enumerate admitted fact
   subscriptions and hook declarations by owner (generation-static — there is
-  no dynamic subscribe/unsubscribe surface). `services.trace()` returns the
-  calling session's span projection
-  (the same shape the client trace surface renders).
+  no dynamic subscribe/unsubscribe surface); `config_summary()` returns the
+  revision's effective execution configuration (model/policy/quota/admitted
+  plugin sources) with secrets excluded by construction. `services.trace()`
+  returns the calling session's span projection (the same shape the client
+  trace surface renders).
 - Self-bootstrap staging: `services.request_activation(reason)` queues a
   capability activation for this session at the next safe turn boundary (the
   same staged path as the reserved `reload` tool, one atomic generation swap,

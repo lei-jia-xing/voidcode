@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.foreground import CompositionDraft, CompositionReceipt
     from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
-    from voidcode.sdk.services._read_protocols import CatalogSnapshot, HookCatalogEntry, ObserverCatalogEntry
+    from voidcode.sdk.services._read_protocols import CatalogSnapshot, ConfigSummary, HookCatalogEntry, ObserverCatalogEntry
     from voidcode.sdk.tools import ToolDefinition, ToolVisibility
     from voidcode.sdk.views import ViewCatalogEntry
 
@@ -115,6 +115,13 @@ class InvocationServices(ServiceLease):
 
     def list_queries(self) -> tuple[str, ...]:
         return self._catalog().queries
+
+    def config_summary(self) -> ConfigSummary:
+        _lease = self._active_lease()
+        callback = self._runtime.config_summary_callback
+        if callback is None:
+            raise RuntimeError("config summary is unavailable in this runtime")
+        return callback()
 
     def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
         return self._catalog().observers

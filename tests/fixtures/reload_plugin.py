@@ -241,6 +241,7 @@ class ServicesProbe:
             names = [str(n) for n in call.arguments.get("names", []) if isinstance(n, str)]
             tools = services.list_tools()
             trace = services.trace()
+            summary = services.config_summary()
             return ToolSuccess(
                 call.tool_name,
                 TextOutput(
@@ -255,6 +256,12 @@ class ServicesProbe:
                             "tool_owners": {{name: services.tool_owner(name) for name in names}},
                             "observers": [{{"owner": entry.owner, "kinds": list(entry.kinds)}} for entry in services.list_observers()],
                             "hooks": [{{"owner": entry.owner, "hooks": list(entry.hooks)}} for entry in services.list_hooks()],
+                            "config": {{
+                                "model": summary.model,
+                                "approval_mode": summary.approval_mode,
+                                "read_only": summary.read_only,
+                                "plugins": [entry.id for entry in summary.plugins],
+                            }},
                             "trace_session": trace.session_id,
                             "trace_spans": trace.span_count,
                         }},

@@ -38,6 +38,8 @@ from voidcode.sdk.services import (
     ArtifactPage,
     ArtifactReference,
     ChildSessionSnapshot,
+    ConfigPluginEntry,
+    ConfigSummary,
     EventView,
     EvictedJob,
     HistoryPageView,
@@ -1154,6 +1156,7 @@ class _UriServices:
         owners: dict[str, str] | None = None,
         commands: tuple[CommandDescriptor, ...] = (),
         scheme_caps: tuple[ResourceSchemeCaps, ...] = (),
+        summary: ConfigSummary | None = None,
     ) -> None:
         from voidcode.capabilities.files.resource_readers import create_resource_readers
 
@@ -1161,6 +1164,9 @@ class _UriServices:
         self._owners = owners or {}
         self._commands = commands
         self._scheme_caps = scheme_caps
+        self._summary = summary or ConfigSummary(
+            model=None, reasoning_effort=None, approval_mode="ask", read_only=False, max_root_children=4, plugins=()
+        )
         self._events = events
         self._child_events = child_events
         self._refuse_child = refuse_child
@@ -1189,6 +1195,9 @@ class _UriServices:
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
         return self._scheme_caps
+
+    def config_summary(self) -> ConfigSummary:
+        return self._summary
 
     def read_session_history(
         self,
@@ -1485,12 +1494,13 @@ def test_docs_resource_enumerate_and_search_scopes() -> None:
     assert enumerate_handler is not None and search_handler is not None
 
     page = enumerate_handler(ResourceEnumRequest("docs://"), caller, services)
-    assert page is not None and page.total_count == 7 and page.next_offset is None
+    assert page is not None and page.total_count == 8 and page.next_offset is None
     assert [entry.uri for entry in page.entries] == [
         "docs://index",
         "docs://tools",
         "docs://commands",
         "docs://resources",
+        "docs://config",
         "docs://services",
         "docs://plugin-authoring",
         "docs://eval",
@@ -1514,6 +1524,17 @@ def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
 
     readers = {reader.scheme: reader for reader in create_resource_readers()}
     services = _UriServices(
+        summary=ConfigSummary(
+            model="endpoint/test-model",
+            reasoning_effort=None,
+            approval_mode="ask",
+            read_only=False,
+            max_root_children=7,
+            plugins=(
+                ConfigPluginEntry(id="files", root="src/voidcode/plugins/files"),
+                ConfigPluginEntry(id="hello-counter", root=".voidcode/plugins/hello-counter"),
+            ),
+        ),
         commands=(
             CommandDescriptor(
                 name="goal.set",
@@ -1557,10 +1578,23 @@ def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
     assert "inventory: tool://" in resources_text
     assert "omitted from this list" in resources_text
 
+    config_page = handler(ResourceReadRequest("docs://config"), caller, services)
+    assert config_page is not None
+    config_text = str(config_page.body["raw_content"])
+    assert "model: endpoint/test-model" in config_text
+    assert "reasoning_effort: (default)" in config_text
+    assert "approval_mode: ask" in config_text and "read_only: false" in config_text
+    assert "max_root_children: 7" in config_text
+    assert "- files (src/voidcode/plugins/files)" in config_text
+    assert "- hello-counter (.voidcode/plugins/hello-counter)" in config_text
+    assert "never rendered here" in config_text
+
     search_handler = readers["docs"].search
     assert search_handler is not None
     found = search_handler(ResourceSearchRequest("docs://", pattern="no slash entry"), caller, services)
     assert found is not None and {match.uri for match in found.matches} == {"docs://commands"}
+    found_config = search_handler(ResourceSearchRequest("docs://", pattern="max_root_children"), caller, services)
+    assert found_config is not None and {match.uri for match in found_config.matches} == {"docs://config"}
 
 
 class _VersionServices(FakeServices):

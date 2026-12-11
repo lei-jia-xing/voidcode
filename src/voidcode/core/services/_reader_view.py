@@ -13,6 +13,7 @@ from ..history_renderer import HistoryPage
 if TYPE_CHECKING:
     from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.resources import ResourceSchemeCaps
+    from voidcode.sdk.services._read_protocols import ConfigSummary
     from voidcode.sdk.tools import ToolDefinition
 
     from ..plugins import LeaseContext, PluginRuntime
@@ -54,6 +55,9 @@ class ResourceReaderServicesView:
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         return self._services.list_commands()
+
+    def config_summary(self) -> ConfigSummary:
+        return self._services.config_summary()
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
         return self._services.resource_capabilities()

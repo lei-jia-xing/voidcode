@@ -15,7 +15,7 @@ from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOut
 if TYPE_CHECKING:
     from .commands import CommandDescriptor
     from .provider import ProviderAbortSignal
-    from .services import ArtifactPage, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
+    from .services import ArtifactPage, ChildSessionSnapshot, ConfigSummary, EvictedJob, HistoryPageView, ProcessOutput
     from .tools import ToolDefinition
 
 
@@ -384,6 +384,10 @@ class ResourceReaderServices(Protocol):
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         """Every admitted command descriptor in catalog order (reserved core included)."""
+        ...
+
+    def config_summary(self) -> ConfigSummary:
+        """The active revision's effective execution configuration (secrets excluded)."""
         ...
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:

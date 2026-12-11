@@ -201,6 +201,8 @@ _EXPORTS = {
     "ChildSessionSnapshot": "services",
     "ChildSpawnIncomplete": "services",
     "ChildStatus": "services",
+    "ConfigPluginEntry": "services",
+    "ConfigSummary": "services",
     "ContextContributionFailed": "services",
     "ContextTransformFailed": "services",
     "ContinuationResult": "services",

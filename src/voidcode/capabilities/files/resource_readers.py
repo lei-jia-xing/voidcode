@@ -385,6 +385,8 @@ _DOCS_INDEX_TEXT = """Available documentation pages (read with the read tool, e.
   where it has one, description.
 - docs://resources — admitted resource schemes with their declared capabilities
   (enumerable/searchable/paging and inventory URI where declared).
+- docs://config — the active revision's effective execution configuration:
+  model, reasoning effort, policy, spawn quota, admitted plugin sources.
 - docs://services — the plugin-services surface grouped by protocol, generated
   live from the SDK protocols so names cannot drift.
 - docs://plugin-authoring — how to write a plugin: create_plugin, the Plugin
@@ -520,6 +522,32 @@ def _docs_resources_page(services: ResourceReaderServices) -> str:
     return rendered + "\n\nSchemes without a capabilities declaration are omitted from this list."
 
 
+def _docs_config_page(services: ResourceReaderServices) -> str:
+    summary = services.config_summary()
+    lines = [
+        "# Effective execution configuration (this revision)",
+        "",
+        f"model: {summary.model if summary.model is not None else '(none configured)'}",
+        f"reasoning_effort: {summary.reasoning_effort if summary.reasoning_effort is not None else '(default)'}",
+        f"approval_mode: {summary.approval_mode}",
+        f"read_only: {str(summary.read_only).lower()}",
+        f"max_root_children: {summary.max_root_children}",
+        "",
+        f"## Admitted plugins ({len(summary.plugins)})",
+        "",
+    ]
+    lines.extend(f"- {plugin.id} ({plugin.root})" for plugin in summary.plugins)
+    lines.extend(
+        (
+            "",
+            "Values come from voidcode.toml through admission; edit the file and reload to change them.",
+            "Provider credentials and product-layer settings (sandbox, TUI) are not execution",
+            "configuration and are never rendered here; use `auth check` for credential readiness.",
+        )
+    )
+    return "\n".join(lines)
+
+
 def _docs_services_page() -> str:
     import inspect
 
@@ -574,6 +602,9 @@ def read_docs_page(request: ResourceReadRequest, caller: ResourceReadCaller, ser
     elif page == "resources":
         content = _docs_resources_page(services)
         page_name = page
+    elif page == "config":
+        content = _docs_config_page(services)
+        page_name = page
     elif page == "services":
         content = _docs_services_page()
         page_name = page
@@ -597,6 +628,7 @@ def _docs_pages(services: ResourceReaderServices) -> tuple[tuple[str, str], ...]
         ("tools", _docs_tools_page(services)),
         ("commands", _docs_commands_page(services)),
         ("resources", _docs_resources_page(services)),
+        ("config", _docs_config_page(services)),
         ("services", _docs_services_page()),
         ("plugin-authoring", _PLUGIN_AUTHORING_TEXT),
         ("eval", _EVAL_TEXT),
