@@ -122,11 +122,15 @@ class _DelegationControls(_DelegationWait):
                 current = self.core.store.session(physical_child_id)
                 if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
                     delivery = "parked"
-                elif self.core.store.continuation_status(message_id) not in (
+                elif (status_now := self.core.store.continuation_status(message_id)) not in (
                     ContinuationStatus.PENDING,
                     ContinuationStatus.CLAIMED,
+                    # The winning run may already have merged this message at its
+                    # batch boundary and settled it completed; that is delivered,
+                    # not lost, so the queued receipt stays honest.
+                    ContinuationStatus.COMPLETED,
                 ):
-                    raise StoreConflict(f"follow-up {message_id!r} is no longer durably claimable") from exc
+                    raise StoreConflict(f"follow-up {message_id!r} is no longer durably claimable (status {status_now})") from exc
             else:
                 # The receipt names the run the store actually claimed, never an unused token.
                 delivery, started_run = "started", claimed.run_id
@@ -247,11 +251,12 @@ class _DelegationControls(_DelegationWait):
                     current = self.core.store.session(parent_id)
                     if current.status is SessionStatus.INTERRUPTED and not self.core.admits_fresh_work(current):
                         delivery = "parked"
-                    elif self.core.store.continuation_status(message_id) not in (
+                    elif (status_now := self.core.store.continuation_status(message_id)) not in (
                         ContinuationStatus.PENDING,
                         ContinuationStatus.CLAIMED,
+                        ContinuationStatus.COMPLETED,  # merged by the winning run; delivered, not lost
                     ):
-                        raise StoreConflict(f"parent message {message_id!r} is no longer durably claimable") from exc
+                        raise StoreConflict(f"parent message {message_id!r} is no longer durably claimable (status {status_now})") from exc
                 else:
                     delivery, started_run = "started", claimed.run_id
                     self._driver_executor.submit(self._deliver_child_messages, parent_id, message_id)
