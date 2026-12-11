@@ -766,12 +766,12 @@ def test_delayed_tool_request_keeps_original_root_budget(tmp_path: Path) -> None
                 root_id=original_root,
                 root_action_budget=1,
                 authority={
-                    "visible_tools": list(core.visible_tool_names_for_session("parent", core._snapshot)),
+                    "visible_tools": list(core.visible_tool_names_for_session("parent", core.snapshot)),
                     "readonly": False,
                     "revision_id": core.revision_id,
                 },
             )
-            core._background.notify()
+            core.background.notify()
             _wait_for(lambda: started.exists(), what="delayed driver gate")
             second = core.run("new unlimited root", session_id="parent")
             assert second.status == "completed", second.error
@@ -814,7 +814,7 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
         _configure(tmp_path, server)
         with _open(tmp_path) as core:
             core.create_session("parent")
-            visible = list(core.visible_tool_names_for_session("parent", core._snapshot))
+            visible = list(core.visible_tool_names_for_session("parent", core.snapshot))
             visible.remove("root_probe")
             core.store.enqueue_background_action(
                 "hidden-tool-wait",
@@ -830,7 +830,7 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
                     "revision_id": core.revision_id,
                 },
             )
-            core._background.notify()
+            core.background.notify()
             _wait_for(
                 lambda: (record := core.store.background_action("hidden-tool-wait")) is not None and record.status == "completed",
                 what="hidden tool refusal",
@@ -858,7 +858,7 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
                 root_id="legacy-root",
                 root_action_budget=None,
             )
-            core._background.notify()
+            core.background.notify()
             _wait_for(
                 lambda: (record := core.store.background_action("legacy-missing-authority")) is not None and record.status == "completed",
                 what="legacy missing authority refusal",

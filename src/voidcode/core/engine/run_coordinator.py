@@ -66,7 +66,7 @@ class RunCoordinator:
         images: tuple[ImageAttachment, ...] = (),
         interaction: Literal["interactive", "unattended"] | None = None,
     ) -> CoreResult:
-        return self._run(
+        return self.run_internal(
             prompt,
             session_id=session_id,
             max_steps=max_steps,
@@ -116,7 +116,7 @@ class RunCoordinator:
         birth_model = raw_birth_model if isinstance(raw_birth_model, str) and raw_birth_model else None
         return root_id, birth_budget, birth_model
 
-    def _run(
+    def run_internal(
         self,
         prompt: str,
         *,

@@ -215,11 +215,11 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
 
             deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
-                live = core._process_host.list_background(owner="exec", session_id="s-steer")
+                live = core.process_host.list_background(owner="exec", session_id="s-steer")
                 if live:
                     break
                 time.sleep(0.02)
-            assert core._process_host.list_background(owner="exec", session_id="s-steer"), "shell_exec never started"
+            assert core.process_host.list_background(owner="exec", session_id="s-steer"), "shell_exec never started"
             time.sleep(0.15)
             core.cancel_session("s-steer", "user steered")
             worker.join(timeout=10.0)
@@ -246,7 +246,7 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
 
             # Clear ProcessHost._jobs before closing so core.close() does NOT reap the live child,
             # simulating a crash/unclean restart where VOIDCODE_SESSION_EXEC process survived on disk.
-            core._process_host._jobs.clear()
+            core.process_host._jobs.clear()
             discard_core(core)
             core.close()
 

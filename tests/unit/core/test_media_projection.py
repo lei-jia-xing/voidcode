@@ -715,7 +715,7 @@ def test_missing_image_page_fails_durably_without_dispatching_a_text_only_fallba
             def missing(digest: str) -> Path:
                 raise ArtifactNotFoundError(f"missing image artifact: {digest}")
 
-            monkeypatch.setattr(core._artifacts, "resolve", missing)
+            monkeypatch.setattr(core.artifacts, "resolve", missing)
             result = core.run("Read the screenshot.")
             error = result.error
             assert result.status == "failed" and error is not None and "artifact is not stored" in error

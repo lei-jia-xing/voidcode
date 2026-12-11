@@ -52,7 +52,7 @@ def _core(tmp_path: Path, *, sandbox: dict | None, extra: dict | None = None) ->
 
 
 def _services(core: Core) -> RuntimeServices:
-    runtime = core._snapshot.plugin_runtime
+    runtime = core.plugin_runtime
     lease = LeaseContext(
         LeaseIdentity(
             token="test",
@@ -166,7 +166,7 @@ def test_danger_mode_labels_observation_best_effort(tmp_path: Path) -> None:
 
 def test_absent_section_preserves_host_behavior(tmp_path: Path) -> None:
     core = _core(tmp_path, sandbox=None)
-    assert core._snapshot.plugin_runtime.sandbox_backend is None
+    assert core.plugin_runtime.sandbox_backend is None
     services = _services(core)
     result = services.run_process(["/bin/sh", "-c", "echo HOST"], cwd=core.workspace, timeout_seconds=30)
     assert result.exit_code == 0

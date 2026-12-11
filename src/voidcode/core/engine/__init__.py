@@ -929,7 +929,7 @@ class Core(
             interaction=interaction,
         )
 
-    def _run(
+    def run_internal(
         self,
         prompt: str,
         *,
@@ -942,7 +942,7 @@ class Core(
         _refuse_reserved_cancelled: bool = False,
         interaction: Literal["interactive", "unattended"] | None = None,
     ) -> CoreResult:
-        return self._run_coordinator._run(
+        return self._run_coordinator.run_internal(
             prompt,
             session_id=session_id,
             max_steps=max_steps,

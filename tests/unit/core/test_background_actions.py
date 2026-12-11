@@ -273,7 +273,7 @@ def test_stale_claim_reports_interrupted_and_blocks_nothing(tmp_path: Path) -> N
                 (json.dumps({"pid": 99999999, "core": "dead"}), doomed),
             )
             core.store._connection.commit()
-        abort = core._background.abort_event(doomed)
+        abort = core.background.abort_event(doomed)
         if abort is not None:
             abort.set()
         wait_for(
@@ -343,7 +343,7 @@ def test_delayed_background_spawn_keeps_its_original_root_authorization(tmp_path
             root_id=original_root_id,
             root_action_budget=1,
         )
-        core._background.notify()  # noqa: SLF001 - seed the durable queue directly to isolate recovery.
+        core.background.notify()  # noqa: SLF001 - seed the durable queue directly to isolate recovery.
         wait_for(lambda: "first:spawn-after-delay" in _marks(core, "parent"), what="background delay point")
 
         second = core.run("new root", session_id="parent")
@@ -471,7 +471,7 @@ def test_base_exception_driver_exit_settles_and_clears_liveness(tmp_path: Path) 
             core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20)
         assert "SystemExit: base exit from driver" in str(excinfo.value)
         assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "failed", "error": "SystemExit: base exit from driver"}
-        assert not core._background.is_live(action_id)
+        assert not core.background.is_live(action_id)
 
 
 def test_business_error_field_is_never_misread_as_execution_error(tmp_path: Path) -> None:

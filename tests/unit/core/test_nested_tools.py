@@ -214,7 +214,7 @@ def test_deferred_target_keeps_scope_stance_gate_and_schema(tmp_path: Path, deni
             if session_id is None:
                 result = core.run("Request the governed target.")
             else:
-                result = core._run(
+                result = core.run_internal(
                     "Request the governed target.",
                     session_id=session_id,
                     prompt_max_bytes=CLIENT_PROMPT_MAX_BYTES,

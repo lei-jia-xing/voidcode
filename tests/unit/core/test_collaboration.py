@@ -2246,7 +2246,7 @@ def test_join_after_restart_returns_the_durable_outcome_without_rerunning(tmp_pa
 def _history_text(core: Core, fact: dict[str, object]) -> str:
     history = fact["history"]
     assert isinstance(history, Mapping) and isinstance(history.get("sha256"), str)
-    data, _total, _eof, _media = core._artifacts.read(str(history["sha256"]), offset=0, limit=256 * 1024)
+    data, _total, _eof, _media = core.artifacts.read(str(history["sha256"]), offset=0, limit=256 * 1024)
     return data.decode("utf-8", errors="replace")
 
 
@@ -2684,7 +2684,7 @@ def test_child_driver_failure_before_run_identity_publishes_a_failed_fact(tmp_pa
             def fail_run(*args: object, **kwargs: object) -> object:
                 raise RuntimeError("driver exploded before the run committed")
 
-            monkeypatch.setattr(core, "_run", fail_run)
+            monkeypatch.setattr(core, "run_internal", fail_run)
             child = core.spawn_child(parent, "never starts", notify_on_completion=True)
 
             _wait_for(lambda: bool(_child_facts(core, parent)), what="the failed child fact")

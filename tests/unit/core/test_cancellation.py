@@ -209,7 +209,7 @@ def test_cancel_session_current_and_bound_run_identities(tmp_path: Path) -> None
     with open_core_for_test(tmp_path) as core:
         core.create_session("s")
         reserved = Cancellation()
-        core._cancellations.register_run("s", None, reserved)
+        core.cancellations.register_run("s", None, reserved)
         # A fresh session is durably bound to the reserved, never-started slot.
         assert core.cancel_session("s", target=RUN_BOUND("run-1")) is False
         assert reserved.cancelled is False
@@ -220,7 +220,7 @@ def test_cancel_session_current_and_bound_run_identities(tmp_path: Path) -> None
         core.create_session("s")
         _commit_live_run(core, "s", "run-1")
         live = Cancellation()
-        core._cancellations.register_run("s", "run-1", live)
+        core.cancellations.register_run("s", "run-1", live)
         # Each binding names its own slot, never whichever entry is live.
         assert core.cancel_session("s", target=RUN_BOUND(None)) is False
         assert live.cancelled is False
@@ -233,8 +233,8 @@ def test_stale_bound_cancel_touches_no_signal(tmp_path: Path) -> None:
         core.create_session("s")
         stale = Cancellation()
         command = Cancellation()
-        core._cancellations.register_run("s", "retired-run", stale)
-        core._cancellations.register_command("s", "live-command", command)
+        core.cancellations.register_run("s", "retired-run", stale)
+        core.cancellations.register_command("s", "live-command", command)
         # The durable session never reached "retired-run": the stale request
         # refuses before touching the stale run entry or the live command.
         assert core.cancel_session("s", target=RUN_BOUND("retired-run")) is False
@@ -247,8 +247,8 @@ def test_close_signals_every_live_run_and_command_abort(tmp_path: Path) -> None:
     core.create_session("s")
     run = Cancellation()
     command = Cancellation()
-    core._cancellations.register_run("s", "run-1", run)
-    core._cancellations.register_command("s", "invocation", command)
+    core.cancellations.register_run("s", "run-1", run)
+    core.cancellations.register_command("s", "invocation", command)
     core.close()
     assert run.cancelled is True and run.stop_cause == "shutdown"
     assert command.cancelled is True and command.stop_cause == "shutdown"

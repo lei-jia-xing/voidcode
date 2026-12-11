@@ -16,6 +16,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.core.fact_delivery import FactDelivery
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent, WakeupRecord
 from voidcode.sdk._client_run_models import ResumeSpec
@@ -445,7 +446,7 @@ def test_fact_delivery_failure_abandons_the_claim_and_leaves_no_running_session(
         def _boom(*_args, **_kwargs) -> None:
             raise RuntimeError("fact delivery exploded")
 
-        monkeypatch.setattr(core._fact_delivery, "deliver", _boom)
+        monkeypatch.setattr(FactDelivery, "deliver", _boom)
         core._wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED
@@ -476,7 +477,7 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path) 
             started.append(wakeup.wakeup_id)
             worker = threading.Thread(target=lambda: release.wait(10.0), daemon=True)
             worker.start()
-            with core._session_locks_guard:
+            with core.session_locks_guard:
                 core._wakeups._workers.append(worker)
 
         core._wakeups._launch_claimed_wakeup = _fake_launch  # type: ignore[method-assign]

@@ -646,7 +646,7 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
         with open_core(ws, state_dir=tmp_path / "state") as core:
             # Verify prefix detection directly on TurnDriver against the live runtime
             driver = core._turn_driver
-            snap = core._snapshot
+            snap = core.snapshot
             sess = core.create_session("sess-mixed")
             ex = _Execution(session=sess, cursor=_Cursor(), events=[], run_id="r0")
             parsed_calls = tuple(_parsed_call(c) for c in calls)
@@ -655,13 +655,13 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
 
             # Execute real run through open_core with concurrent prefix timing observation
             timeline: list[tuple[str, float]] = []
-            orig_batch = driver._host.invoke_readonly_batch
+            orig_batch = core.invoke_readonly_batch
 
             def _traced_batch(exec_obj: _Execution, batch_calls: tuple[ToolCall, ...], bindings: tuple[EffectiveTool, ...]) -> CoreResult | None:
                 timeline.append((f"batch:{','.join(c.tool_call_id or '' for c in batch_calls)}", time.monotonic()))
                 return orig_batch(exec_obj, batch_calls, bindings)
 
-            orig_invoke = driver._host.invoke
+            orig_invoke = core.invoke
 
             def _traced_single(
                 exec_obj: _Execution,
@@ -674,8 +674,8 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
                 timeline.append((f"single:{call.tool_call_id}", time.monotonic()))
                 return orig_invoke(exec_obj, call, effective, original_call=original_call, rewrites=rewrites)  # ty: ignore[invalid-argument-type]
 
-            driver._host.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
-            driver._host.invoke = _traced_single  # ty: ignore[invalid-assignment]
+            core.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
+            core.invoke = _traced_single  # ty: ignore[invalid-assignment]
             result = core.run("run mixed", session_id=sess.session_id)
             assert result.status == SessionStatus.COMPLETED
             assert result.output == "mixed done"

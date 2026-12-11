@@ -345,9 +345,9 @@ class CoreLifecycle(_LifecycleContracts):
         target: CancelTarget = CURRENT,
     ) -> bool:
         """Signal the currently executing run and command invocations of one session."""
-        return self._cancel_session_run(session_id, reason, cause=cause, target=target)
+        return self.cancel_session_run(session_id, reason, cause=cause, target=target)
 
-    def _cancel_session_run(self, session_id: str, reason: str, *, cause: StopCause, target: CancelTarget) -> bool:
+    def cancel_session_run(self, session_id: str, reason: str, *, cause: StopCause, target: CancelTarget) -> bool:
         return cancel_session_run(self, session_id, reason, cause=cause, target=target)
 
     def _settle_parked_cancel(

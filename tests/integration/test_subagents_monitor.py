@@ -369,7 +369,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             # fenced send would be refused here, which is a separate invariant.
             at_signal = threading.Event()
             sweep_release = threading.Event()
-            original_bound = core._delegation.core._cancel_session_run
+            original_bound = core._delegation.core.cancel_session_run
 
             def _gated_bound(session_id: str, reason: str, **kwargs: object) -> bool:
                 if session_id == child and not at_signal.is_set():
@@ -377,7 +377,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                     assert sweep_release.wait(timeout=30), "race test never released the sweep gate"
                 return original_bound(session_id, reason, **kwargs)  # ty: ignore[invalid-argument-type]
 
-            core._delegation.core._cancel_session_run = _gated_bound  # type: ignore[method-assign]
+            core._delegation.core.cancel_session_run = _gated_bound  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
@@ -405,7 +405,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                             # signal, so a fenced send would be refused; drive the racing
                             # run through the internal run surface with the parent's captured
                             # birth authorization, exactly as the child driver does.
-                            runner["result"] = core._run(
+                            runner["result"] = core.run_internal(
                                 "real newer run RACE-NEWER after census",
                                 session_id=child,
                                 prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,
@@ -438,7 +438,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             finally:
                 sweep_release.set()
                 release.set()
-                core._delegation.core._cancel_session_run = original_bound  # type: ignore[method-assign]
+                core._delegation.core.cancel_session_run = original_bound  # type: ignore[method-assign]
                 worker.join(timeout=30)
 
 
@@ -478,18 +478,18 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
             core.auto_drain = False
             core.create_session("root")
             rev = core.command_catalog().revision_id
-            # Hold the real driver thread before it enters Core._run: the node
+            # Hold the real driver thread before it enters Core.run_internal: the node
             # is genuinely reserved (idle, no run) while we store the request.
             driver_gate = threading.Event()
             driver_release = threading.Event()
-            original_run = core._run
+            original_run = core.run_internal
 
             def _gated_run(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
                 driver_gate.set()
                 assert driver_release.wait(timeout=30), "driver gate never released"
                 return original_run(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-            core._run = _gated_run  # type: ignore[method-assign]
+            core.run_internal = _gated_run  # type: ignore[method-assign]
             try:
                 child = core.spawn_child("root", "first run RESERVED-FIRST", notify_on_completion=False)
                 assert driver_gate.wait(timeout=30), "driver never reached Core._run gate"
@@ -545,7 +545,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
                     worker.join(timeout=30)
             finally:
                 driver_release.set()
-                core._run = original_run  # type: ignore[method-assign]
+                core.run_internal = original_run  # type: ignore[method-assign]
 
 
 def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> None:
@@ -649,7 +649,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                         # boundary, so a fenced send would be refused; drive the racing
                         # run through the internal run surface with the parent's captured
                         # birth authorization, exactly as the child driver does.
-                        runner["result"] = core._run(
+                        runner["result"] = core.run_internal(
                             "real newer run PARKED-NEWER",
                             session_id=child,
                             prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,
@@ -912,7 +912,7 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
                 # fenced send would be refused; drive the racing run through the
                 # internal run surface with the parent's captured birth authorization,
                 # exactly as the child driver does.
-                outcome["run"] = core._run(
+                outcome["run"] = core.run_internal(
                     "explicit newer turn",
                     session_id=child,
                     prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,

@@ -57,7 +57,7 @@ def _tool_payloads(server: OpenAILoopbackServer, index: int = 1) -> list[dict[st
 
 
 def _revision_id(core: Core) -> str:
-    admission = core._snapshot.admission
+    admission = core.admission
     assert admission is not None
     return admission.revision_id
 
@@ -482,7 +482,7 @@ def test_host_close_reaps_live_process_groups(tmp_path: Path) -> None:
 
 def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tmp_path: Path) -> None:
     core = open_core_for_test(tmp_path)
-    runtime = core._snapshot.plugin_runtime
+    runtime = core.plugin_runtime
 
     ro_lease = LeaseContext(
         LeaseIdentity(
@@ -529,7 +529,7 @@ def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tm
 
 def test_run_query_process_enforces_read_only_sandbox_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     core = open_core_for_test(tmp_path)
-    runtime = core._snapshot.plugin_runtime
+    runtime = core.plugin_runtime
     ro_lease = LeaseContext(
         LeaseIdentity(
             token="ro-token-sb",
@@ -570,7 +570,7 @@ def test_run_query_process_enforces_read_only_sandbox_profile(tmp_path: Path, mo
 
 def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolation(tmp_path: Path) -> None:
     core = open_core_for_test(tmp_path)
-    runtime = core._snapshot.plugin_runtime
+    runtime = core.plugin_runtime
 
     rw_lease = LeaseContext(
         LeaseIdentity(
@@ -667,7 +667,7 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
 
 def test_spawn_query_service_process_enforces_read_only_sandbox_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     core = open_core_for_test(tmp_path)
-    runtime = core._snapshot.plugin_runtime
+    runtime = core.plugin_runtime
     ro_lease = LeaseContext(
         LeaseIdentity(
             token="ro-svc-sb",
