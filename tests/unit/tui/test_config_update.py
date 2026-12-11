@@ -39,6 +39,41 @@ def test_invalid_values_leave_the_file_byte_identical(tmp_path: Path) -> None:
     assert (tmp_path / "voidcode.toml").read_bytes() == before
 
 
+def test_surgical_update_preserves_comments_and_formatting(tmp_path: Path) -> None:
+    original = (
+        "# my workspace config\nschema_version = 1\n\n[model]\n# primary model\n"
+        'model = "old/model"  # switch me\nreasoning_effort = "low"\n\n[policy]\napproval_mode = "write"  # keep\n'
+    )
+    _write_config(tmp_path, original)
+    config = update_model_section(tmp_path, "model", "new/model")
+    assert config.model.model == "new/model"
+    stored = (tmp_path / "voidcode.toml").read_text(encoding="utf-8")
+    assert "# my workspace config" in stored
+    assert "# primary model" in stored
+    assert 'model = "new/model"' in stored
+    assert 'reasoning_effort = "low"' in stored
+    assert "# keep" in stored
+    assert load_config(tmp_path).policy.approval_mode == "write"
+
+
+def test_surgical_update_inserts_missing_field_and_section(tmp_path: Path) -> None:
+    _write_config(tmp_path, 'schema_version = 1\n\n[model]\nmodel = "old/model"\n\n[policy]\napproval_mode = "write"\n')
+    update_model_section(tmp_path, "reasoning_effort", 4)
+    stored = (tmp_path / "voidcode.toml").read_text(encoding="utf-8")
+    assert "reasoning_effort = 4" in stored
+    assert "[policy]" in stored and 'approval_mode = "write"' in stored
+    update_model_section(tmp_path, "model", "new/model")
+    assert load_config(tmp_path).model.model == "new/model"
+
+
+def test_inline_section_shape_is_refused_without_touching_the_file(tmp_path: Path) -> None:
+    original = 'schema_version = 1\nmodel = { model = "old/model" }\n'
+    _write_config(tmp_path, original)
+    with pytest.raises(ValueError, match="not written as a table"):
+        update_model_section(tmp_path, "model", "new/model")
+    assert (tmp_path / "voidcode.toml").read_text(encoding="utf-8") == original
+
+
 def test_already_invalid_config_is_refused_before_any_write(tmp_path: Path) -> None:
     original = "schema_version = 1\nmodel = []\nunknown = true\n"
     _write_config(tmp_path, original)

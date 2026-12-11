@@ -642,8 +642,59 @@ type ModelField = Literal["model", "reasoning_effort"]
 type TuiField = Literal["theme", "style", "border", "footer", "show_session"]
 
 
+def _surgical_section_update(text: str, *, section_name: str, field: str, value: object, section_present: bool, field_present: bool) -> str:
+    """Rewrite one ``section.field`` assignment in TOML text, preserving everything else.
+
+    Only the canonical table shape (``[section]`` header, bare/quoted ``field =``
+    line) is edited. A section/field that exists in the parsed payload but not in
+    that shape (inline table, dotted keys) is refused visibly rather than mangled;
+    the caller re-parses the result and refuses unless it equals the intended
+    payload exactly, so an unhandled shape can never silently corrupt the file.
+    """
+    rendered = _toml_value(value)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    header_re = re.compile(rf"^\s*\[\s*(?:\"{re.escape(section_name)}\"|'{re.escape(section_name)}'|{re.escape(section_name)})\s*\]\s*(?:#.*)?$")
+    any_header_re = re.compile(r"^\s*\[")
+    field_re = re.compile(rf"^(\s*)(?:\"{re.escape(field)}\"|'{re.escape(field)}'|{re.escape(field)})\s*=")
+    header_idx = next((i for i, line in enumerate(lines) if header_re.match(line)), None)
+    assignment = f"{_toml_key(field)} = {rendered}"
+    if header_idx is None:
+        if section_present:
+            raise ValueError(f"[{section_name}] is not written as a table; convert it to table form before switching it from the TUI")
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append(f"[{section_name}]")
+        lines.append(assignment)
+    else:
+        span_end = next((i for i in range(header_idx + 1, len(lines)) if any_header_re.match(lines[i])), len(lines))
+        target = next((i for i in range(header_idx + 1, span_end) if field_re.match(lines[i])), None)
+        if target is not None:
+            match = field_re.match(lines[target])
+            assert match is not None
+            lines[target] = f"{match.group(1)}{assignment}"
+        elif field_present:
+            raise ValueError(
+                f"[{section_name}] field {field!r} is not written as a plain assignment; convert it to table form before switching it from the TUI"
+            )
+        else:
+            insert_at = span_end
+            while insert_at > header_idx + 1 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            lines.insert(insert_at, assignment)
+    result = newline.join(lines)
+    return result + newline if text.endswith(("\n", "\r")) else result
+
+
 def _update_config_section(workspace: Path, section_name: str, field: str, value: object) -> Config:
-    """Validate and atomically rewrite one field in ``voidcode.toml``."""
+    """Validate and atomically rewrite one field in ``voidcode.toml``.
+
+    The edit is surgical: only the target assignment line changes, so comments
+    and formatting elsewhere survive. The mutated payload is validated first
+    (an invalid value leaves the file untouched), the edited text is re-parsed
+    and must equal that payload exactly, and only then is the compare-and-swap
+    replace attempted.
+    """
     path = workspace / CONFIG_FILE_NAME
     payload: dict[str, object]
     if path.exists():
@@ -667,10 +718,29 @@ def _update_config_section(workspace: Path, section_name: str, field: str, value
         section = dict(raw_section)
     else:
         raise ValueError(f"{section_name} section must be a table")
+    field_present = isinstance(raw_section, dict) and field in raw_section
+    section_present = raw_section is not None
     section[field] = value
     payload[section_name] = section
     config = parse_config(payload)
-    content = dumps_toml(payload).encode("utf-8")
+    if expected is None:
+        content = dumps_toml(payload).encode("utf-8")
+    else:
+        new_text = _surgical_section_update(
+            expected.decode("utf-8"),
+            section_name=section_name,
+            field=field,
+            value=value,
+            section_present=section_present,
+            field_present=field_present,
+        )
+        try:
+            reparsed = tomllib.loads(new_text)
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"surgical TOML update produced invalid TOML: {error}") from error
+        if reparsed != payload:
+            raise ValueError("surgical TOML update would alter other values; refusing to rewrite voidcode.toml")
+        content = new_text.encode("utf-8")
     from .capabilities.atomic_file import replace_file
 
     replace_file(path, content, expected_content=expected)
