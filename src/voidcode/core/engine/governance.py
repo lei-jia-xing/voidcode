@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
@@ -15,6 +16,7 @@ from referencing import Registry
 
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
+from ...sdk._client_run_models import ApprovalPolicyRule
 from ...sdk.codec import encode_tool_definition
 from ...sdk.hooks import RequestWindow, ToolOutputReplacement, ToolRewrite, WindowSegment
 from ...sdk.invocation import ToolContext
@@ -43,7 +45,7 @@ from ..events import EventType
 from ..execution import HookTransform, RewriteStep, _Execution
 from ..plugins import EffectiveTool
 from ..plugins._dynamic import tool_binding_digest
-from ..storage.store import EventDraft, SqliteStore, canonical_json
+from ..storage.store import EventDraft, SessionRecord, SqliteStore, canonical_json
 
 #: A hook note/failure is durable evidence, not a result body: bound it so a broken or
 #: verbose hook cannot grow an event without limit. The plugin's own 2000-character
@@ -238,6 +240,15 @@ class GovernanceHost(Protocol):
     def default_abort(self) -> ProviderAbortSignal | None: ...
 
     def active_abort(self, session_id: str) -> ProviderAbortSignal | None: ...
+
+    @property
+    def revision_id(self) -> str: ...
+
+    def session(self, session_id: str) -> SessionRecord: ...
+
+    def session_lock(self, session_id: str) -> AbstractContextManager[None]: ...
+
+    def notify_commit(self) -> None: ...
 
     def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
         """Commit hook bookkeeping events without advancing the checkpoint.
@@ -486,6 +497,55 @@ class ToolGovernance:
         if mode == "yolo":
             return False
         return not (mode == "write" and effects and effects <= {ToolEffect.READ, ToolEffect.WRITE})
+
+    def has_approval_policy(
+        self,
+        session_id: str,
+        tool_name: str,
+        arguments: Mapping[str, object],
+        *,
+        definition_digest: str = "",
+        target_id: str = "",
+    ) -> bool:
+        for policy in self._host.store.approval_policies(session_id):
+            if policy.tool_name not in ("*", tool_name):
+                continue
+            if policy.definition_digest and policy.definition_digest != definition_digest:
+                continue
+            if policy.target_id and policy.target_id != target_id:
+                continue
+            if policy.pattern is None:
+                return True
+            path = arguments.get("path")
+            if isinstance(path, str) and (path.startswith(policy.pattern) or path == policy.pattern):
+                return True
+            command = arguments.get("command")
+            if isinstance(command, str) and (command.startswith(policy.pattern) or command == policy.pattern):
+                return True
+            for val in arguments.values():
+                if isinstance(val, str) and (val.startswith(policy.pattern) or val == policy.pattern):
+                    return True
+        return False
+
+    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+        self._host.session(session_id)
+        return [
+            ApprovalPolicyRule(
+                rule_id=record.rule_id,
+                tool_name=record.tool_name,
+                pattern=record.pattern,
+                created_at=record.created_at,
+            )
+            for record in self._host.store.approval_policies(session_id)
+        ]
+
+    def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
+        with self._host.session_lock(session_id):
+            self._host.session(session_id).require_unarchived()
+            revoked = self._host.store.revoke_approval_policy(session_id, rule_id, revision_id=self._host.revision_id)
+            if revoked:
+                self._host.notify_commit()
+            return revoked
 
     def _hook_abort_signal(
         self,

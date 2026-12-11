@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
 
+from ...sdk._client_run_models import ApprovalPolicyRule
 from ...sdk.hooks import StopCause
+from ...sdk.services import ArtifactPage, PluginBudget
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
 from ..artifacts import ArtifactStore
@@ -33,7 +35,7 @@ from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_lock import state_directory_lease
-from ..storage.store import DATABASE_FILENAME, ContinuationRecord, SqliteStore
+from ..storage.store import DATABASE_FILENAME, ContinuationRecord, SessionRecord, SqliteStore
 from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ..workspace_lock import acquire_workspace_lock
@@ -50,7 +52,6 @@ from ._session_followups import CoreSessionFollowups
 from ._session_reads import CoreSessionReads
 from ._session_rewind import CoreSessionRewind
 from ._session_run import CoreSessionRun
-from ._sessions import CoreSessions
 from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CommitPipeline
@@ -80,7 +81,6 @@ class Core(
     CoreSessionRewind,
     CoreSessionReads,
     CoreSessionFollowups,
-    CoreSessions,
     CoreChildren,
     CoreWakeups,
     CoreForegroundComposition,
@@ -266,3 +266,35 @@ class Core(
 
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
         self._run_coordinator.drive_pending(session_id, limit=limit)
+
+    # Approval-policy and session-store facade: policy logic lives in
+    # ToolGovernance; the rest delegates straight to the store/projection.
+
+    def has_approval_policy(
+        self,
+        session_id: str,
+        tool_name: str,
+        arguments: Mapping[str, object],
+        *,
+        definition_digest: str = "",
+        target_id: str = "",
+    ) -> bool:
+        return self._governance.has_approval_policy(session_id, tool_name, arguments, definition_digest=definition_digest, target_id=target_id)
+
+    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+        return self._governance.list_approval_policies(session_id)
+
+    def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
+        return self._governance.revoke_approval_policy(session_id, rule_id)
+
+    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]:
+        return self.store.session_budgets(session_id)
+
+    def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
+        self.store.cancel_pending_continuations(session_id, reason)
+
+    def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
+        return self._projection.page(digest, offset, limit)
+
+    def create_session_row(self, session_id: str) -> SessionRecord:
+        return self._create_session_row(session_id)
