@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, get_args
 
 if TYPE_CHECKING:
-    from ._client_models import IrreversibleEffectSummary
+    from ._client_rewind_models import IrreversibleEffectSummary
 
 import jsonschema
 

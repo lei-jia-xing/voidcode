@@ -57,5 +57,6 @@
 
 - [ ] **统一 payload codec 机制。** 63 个 `from_payload` 中手写者重复 `__post_init__` 校验（ask/client/foreground/suspend/observed_effects/hooks），与 `_client_common` 的 TypeAdapter 机制并存；另有五处逐字相同的 `_decode`（`_client_common.py`、`codec.py`、`commands.py`、`transcript.py`、`views.py`）。收敛为 `sdk/codec.py` 中一个 `decode_payload`，手写模型迁 TypeAdapter，删重复的 unknown-field 检查。风险：错误文案变化。
 - [x] **收敛常量与校验重复（已完成）**。SQLite 上界字面量 → `sdk/services/common.py` 单一 `SQLITE_INT_MAX`（`MAX_SQLITE_INTEGER` 保留为其别名）；SHA-256 编译模式 → 同文件 `SHA256_PATTERN`/`is_sha256()`，八处编译站点与两处手写循环已收敛（JSON schema 内的 pattern 字符串属另一机制，保持原样）；`MAX_RESOURCE_PAGE_BYTES` 此前已单源。
-- [ ] **拆薄 `sdk/client.py` 双 facade 并删 Wire 孪生。** 36 个单名 import 转发 `_client_models` 中间层；frames/protocol/cancellation 分文件，`client.py` 目标 <80 行；进而删除与领域 dataclass 同形的 Wire 模型、由 dataclass 生成 schema（注意 OpenAPI 形状）。
+- [x] **拆薄 `sdk/client.py` 双 facade（已完成，第一阶段）**。删除 `_client_models` 中间层：frames+Wire → `_client_frames.py`，`StreamCancellation` → `_client_stream.py`，capabilities+`SessionClient` → `_client_protocol.py`，`client.py` 收敛为 134 行分组 facade，`__all__` 与转引面（commands/services/trace/transcript/views 等旧顶层导入名）保持不变。
+- [ ] **删除 Wire 孪生模型（第二阶段）**。`_client_frames.py` 中领域帧与 pydantic Wire 帧同形并存（`HeadFrame`/`HeadFrameWire` 等）；删除 Wire 层、由领域 dataclass 生成 schema。注意 OpenAPI 形状与 transport 消费方（`SessionFrameWire` 是唯一外部使用者）。
 - [x] **拆分 `sdk/ask.py`（已完成，667 → facade 48 + `_ask_models` 412 + `_ask_validation` 236）。** models+codecs → `_ask_models.py`，answer validator → `_ask_validation.py`，`ask.py` 保留 facade（懒导出表按模块名 `"ask"` 索引，`__all__` 未变）。
