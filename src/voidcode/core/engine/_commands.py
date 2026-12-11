@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from ...sdk.arguments import NoArguments
 from ...sdk.command_help import grouped_help_entries
-from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
+from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult, PluginCatalogEntry
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.services import ContinuationResult
@@ -24,9 +24,38 @@ from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from ..cancellation import Cancellation
 from ..log_context import bind_log_context
 from ..storage.store import SessionStatus, StagedCancellation, StaleRevision
-from ._capability import RELOAD_COMMAND_NAME
+from ._capability import RELOAD_COMMAND_NAME, _Snapshot
 from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandPlan
+
+
+def _plugin_catalog_entries(snapshot: _Snapshot) -> tuple[PluginCatalogEntry, ...]:
+    """Catalog display entries from the snapshot's recorded plugin source records."""
+    recorded: Mapping[str, object] = {}
+    admission = snapshot.admission
+    if admission is not None:
+        raw = admission.revision_payload.get("plugin_sources")
+        if isinstance(raw, Mapping):
+            recorded = raw
+
+    def _text(record: Mapping[str, object], key: str) -> str | None:
+        value = record.get(key)
+        return value if isinstance(value, str) else None
+
+    entries: list[PluginCatalogEntry] = []
+    for plugin_id in snapshot.plugin_runtime.plugin_ids:
+        raw_record = recorded.get(plugin_id)
+        record = raw_record if isinstance(raw_record, Mapping) else {}
+        entries.append(
+            PluginCatalogEntry(
+                id=plugin_id,
+                name=_text(record, "name"),
+                version=_text(record, "version"),
+                description=_text(record, "description"),
+                source_sha256=_text(record, "sha256"),
+            )
+        )
+    return tuple(entries)
 
 
 class CoreCommands(CoreLifecycle):
@@ -40,7 +69,11 @@ class CoreCommands(CoreLifecycle):
         """
         self.ensure_open()
         snapshot = self._snapshot
-        return CommandCatalog(revision_id=snapshot.revision_id, commands=snapshot.commands)
+        return CommandCatalog(
+            revision_id=snapshot.revision_id,
+            commands=snapshot.commands,
+            plugins=_plugin_catalog_entries(snapshot),
+        )
 
     def command_help(self) -> CommandResult:
         """Reserved help command: the attached revision's command catalog with usage."""

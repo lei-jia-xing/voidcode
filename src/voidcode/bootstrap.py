@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -94,12 +96,80 @@ def bundled_sources(package_root: Path | None = None) -> dict[str, Path]:
     return {plugin_id: bundled / plugin_id.replace("-", "_") for plugin_id in (*BUNDLED_PLUGIN_IDS, *OPTIONAL_BUNDLED_PLUGIN_IDS)}
 
 
-def merged_entries(config: Config, bundled_sources_: Mapping[str, Path]) -> dict[str, PluginEntry]:
-    """Every configured entry: the shipped bundled defaults first, the user's entries on top."""
+#: Workspace-local plugin discovery root, relative to the workspace.
+DISCOVERY_PLUGINS_DIR = Path(".voidcode") / "plugins"
+
+_PLUGIN_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
+    """Workspace-local plugins under ``.voidcode/plugins/<id>/`` (with ``__init__.py``).
+
+    Discovery only ever *adds* enabled entries: an explicit ``voidcode.toml`` entry
+    for the same id (including ``enabled = false``) always overrides the discovered
+    one. A candidate directory whose name is not a valid plugin id is a visible
+    error, never a silent skip — it sits in the plugin namespace by intent.
+    """
+    base = Path(workspace) / DISCOVERY_PLUGINS_DIR
+    if not base.is_dir():
+        return {}
+    entries: dict[str, PluginEntry] = {}
+    for child in sorted(base.iterdir()):
+        if not child.is_dir() or not (child / "__init__.py").is_file():
+            continue
+        if _PLUGIN_ID_PATTERN.fullmatch(child.name) is None:
+            raise ValueError(f"discovered plugin directory {child} is not a valid plugin id (expected ^[a-z][a-z0-9_-]*$)")
+        entries[child.name] = PluginEntry(enabled=True, path=f"{DISCOVERY_PLUGINS_DIR.as_posix()}/{child.name}")
+    return entries
+
+
+def merged_entries(
+    config: Config,
+    bundled_sources_: Mapping[str, Path],
+    discovered: Mapping[str, PluginEntry] | None = None,
+) -> dict[str, PluginEntry]:
+    """Every configured entry: bundled defaults, then discovered, then the user's entries on top."""
     optional = frozenset(OPTIONAL_BUNDLED_PLUGIN_IDS)
     entries = {plugin_id: config.plugins.get(plugin_id, PluginEntry(enabled=plugin_id not in optional)) for plugin_id in bundled_sources_}
+    if discovered:
+        entries.update(discovered)
     entries.update(config.plugins)
     return entries
+
+
+def _source_digest(root: Path) -> str:
+    """Deterministic sha256 over one plugin source tree (path + bytes, caches excluded)."""
+    digest = hashlib.sha256()
+    for path in sorted(
+        candidate for candidate in root.rglob("*") if candidate.is_file() and "__pycache__" not in candidate.parts and candidate.suffix != ".pyc"
+    ):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _plugin_metadata(root: Path, plugin_id: str) -> dict[str, str]:
+    """Display-only ``plugin.json`` metadata (name/version/description); never trust input."""
+    manifest = root / "plugin.json"
+    if not manifest.is_file():
+        return {}
+    try:
+        raw = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"plugin {plugin_id} has an unreadable plugin.json: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"plugin {plugin_id} plugin.json must be a JSON object")
+    metadata: dict[str, str] = {}
+    for key in ("name", "version", "description"):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"plugin {plugin_id} plugin.json field {key!r} must be a string")
+        metadata[key] = value
+    return metadata
 
 
 def _plugin_root(
@@ -130,6 +200,9 @@ class _PluginInputs(NamedTuple):
     providers: Mapping[str, object]
     plugins: tuple[PluginSource, ...]
     snapshot_plugins: dict[str, object]
+    #: Per-plugin source records for the public revision payload: sha256 of the source
+    #: tree plus display metadata. Credential-free by construction.
+    plugin_sources: dict[str, dict[str, object]]
 
 
 def _factory_config(plugin_config: Mapping[str, object], providers: Mapping[str, object]) -> dict[str, object]:
@@ -153,7 +226,7 @@ def _plugin_inputs(
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
-    entries = merged_entries(config, bundled_sources)
+    entries = merged_entries(config, bundled_sources, discover_plugin_entries(workspace))
     provider_entry = entries.get("providers")
     # Stored logins are live credentials like environment keys: a recorded
     # admission (use_environment=False) never reads them, and the resolved
@@ -176,6 +249,7 @@ def _plugin_inputs(
     model_roles = config.model.roles.as_mapping()
     plugins: list[PluginSource] = []
     snapshot_plugins: dict[str, object] = {}
+    plugin_sources: dict[str, dict[str, object]] = {}
     for plugin_id, entry in sorted(entries.items()):
         snapshot_plugins[plugin_id] = {
             "enabled": entry.enabled,
@@ -185,6 +259,7 @@ def _plugin_inputs(
         if not entry.enabled:
             continue
         root = _plugin_root(workspace, bundled_sources, plugin_id, entry)
+        plugin_sources[plugin_id] = {"sha256": _source_digest(root), **_plugin_metadata(root, plugin_id)}
         if "providers" in entry.config:
             raise ValueError(f"plugin {plugin_id} must configure provider credentials in the root providers section")
         if "model_roles" in entry.config:
@@ -193,7 +268,12 @@ def _plugin_inputs(
         if plugin_id == "providers" and model_roles:
             plugin_cfg["model_roles"] = dict(model_roles)
         plugins.append(PluginSource(root=root, plugin_id=plugin_id, config=plugin_cfg))
-    return _PluginInputs(providers=providers, plugins=tuple(plugins), snapshot_plugins=snapshot_plugins)
+    return _PluginInputs(
+        providers=providers,
+        plugins=tuple(plugins),
+        snapshot_plugins=snapshot_plugins,
+        plugin_sources=plugin_sources,
+    )
 
 
 def _execution_config(config: Config) -> ExecutionConfig:
@@ -271,6 +351,7 @@ def admit_live(
         "model": model,
         "policy": policy,
         "plugins": sorted(plugin.plugin_id for plugin in inputs.plugins),
+        "plugin_sources": inputs.plugin_sources,
         "private_config_sha256": hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest(),
     }
     return _build_admission(
@@ -325,7 +406,42 @@ def restore_admission(
         raise ValueError("revision payload has no plugin composition")
     if set(recorded) != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
+    _verify_user_plugin_digests(payload, inputs, bundled_sources)
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
+
+
+def _verify_user_plugin_digests(
+    payload: Mapping[str, object],
+    inputs: _PluginInputs,
+    bundled_sources: Mapping[str, Path],
+) -> None:
+    """Refuse a restart whose user plugin sources drifted from the recorded revision.
+
+    Only non-bundled plugins are pinned: bundled sources move with the product
+    build and ride the normal upgrade path, while a path-configured or discovered
+    plugin changing under a recorded revision would otherwise take effect silently
+    — the same invisible-drift the recorded-configuration rule exists to prevent.
+    Adoption (``voidcode adopt``) or an in-session ``reload`` re-records digests.
+    """
+    recorded = payload.get("plugin_sources")
+    if not isinstance(recorded, Mapping):
+        return
+    for plugin in inputs.plugins:
+        if plugin.plugin_id in bundled_sources:
+            continue
+        entry = recorded.get(plugin.plugin_id)
+        if not isinstance(entry, Mapping):
+            continue
+        expected = entry.get("sha256")
+        if not isinstance(expected, str) or not expected:
+            continue
+        actual = _source_digest(plugin.root)
+        if actual != expected:
+            raise ValueError(
+                f"plugin {plugin.plugin_id} source changed since this revision was admitted "
+                f"(sha256 {expected[:12]}… → {actual[:12]}…); revert the change, run `reload` "
+                "in-session, or adopt the current source with `voidcode adopt`"
+            )
 
 
 def _deactivation_unavailable(

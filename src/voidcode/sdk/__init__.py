@@ -73,6 +73,7 @@ _EXPORTS = {
     "encode_tool_result": "codec",
     "Command": "commands",
     "CommandCatalog": "commands",
+    "PluginCatalogEntry": "commands",
     "CommandDefinition": "commands",
     "CommandDescriptor": "commands",
     "CommandEntry": "commands",

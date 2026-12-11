@@ -217,6 +217,39 @@ class CommandDescriptor:
 
 
 @dataclass(frozen=True, slots=True)
+class PluginCatalogEntry:
+    """One admitted plugin as displayed by the catalog: identity and source record.
+
+    ``name``/``version``/``description`` come from the plugin's optional display-only
+    ``plugin.json``; ``source_sha256`` is the recorded source-tree digest. None means
+    "not declared/recorded", never a guess.
+    """
+
+    id: str
+    name: str | None = None
+    version: str | None = None
+    description: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("plugin catalog entry requires a plugin id")
+        for field_name in ("name", "version", "description", "source_sha256"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"plugin catalog entry {field_name} must be a string or None")
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "source_sha256": self.source_sha256,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CommandCatalog:
     """Command descriptors together with the capability revision they were captured from.
 
@@ -226,16 +259,19 @@ class CommandCatalog:
 
     revision_id: str
     commands: tuple[CommandDescriptor, ...]
+    plugins: tuple[PluginCatalogEntry, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.revision_id, str) or not self.revision_id:
             raise ValueError("command catalog requires the capability revision it was captured from")
         object.__setattr__(self, "commands", tuple(self.commands))
+        object.__setattr__(self, "plugins", tuple(self.plugins))
 
     def as_payload(self) -> dict[str, object]:
         return {
             "revision_id": self.revision_id,
             "commands": [command.as_payload() for command in self.commands],
+            "plugins": [plugin.as_payload() for plugin in self.plugins],
         }
 
     @staticmethod

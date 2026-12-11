@@ -18,9 +18,18 @@ of the code.
 
 A plugin is a Python package directory whose `__init__.py` exports
 `create_plugin(config) -> Plugin`. The runtime loads it as `{id, root, config}`:
-no manifest, no entrypoint string, no hash pinning, no trust flag. Plugins
-are trusted code equal to the application — not sandboxed. Bundled plugins load
-by default; anything else loads because the user configured it.
+no manifest, no entrypoint string, no trust flag. Plugins are trusted code equal
+to the application — not sandboxed. Bundled plugins load by default; anything
+else loads because the user configured it or because it is discovered under
+`.voidcode/plugins/<id>/` in the workspace (an explicit config entry, including
+`enabled = false`, always overrides discovery).
+
+An optional `plugin.json` next to `__init__.py` may carry display-only metadata
+(`name`/`version`/`description`); it is recorded in the revision and shown by
+`catalog`, and never participates in trust or admission decisions. The revision
+also records a sha256 of each plugin's source tree; a restart refuses when a
+*user* plugin's (path-configured or discovered) source has drifted from the
+recorded digest — bundled sources ride the product build and are not pinned.
 
 The returned `Plugin` is the single truth about what the plugin registers:
 tools, session-scoped `tool_source`, commands, providers, views, queries,

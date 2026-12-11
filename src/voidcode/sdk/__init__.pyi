@@ -79,6 +79,7 @@ from .codec import (
 from .commands import (
     Command as Command,
     CommandCatalog as CommandCatalog,
+    PluginCatalogEntry as PluginCatalogEntry,
     CommandDefinition as CommandDefinition,
     CommandDescriptor as CommandDescriptor,
     CommandEntry as CommandEntry,
