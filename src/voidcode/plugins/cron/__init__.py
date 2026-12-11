@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .cron_plugin import (
     MAX_SCHEDULES_PER_SESSION,
@@ -20,9 +20,7 @@ from .cron_plugin import (
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    unknown = sorted(set(config or {}) - {"providers"})
-    if unknown:
-        raise ValueError(f"cron config does not support field: {unknown[0]}")
+    strict_plugin_config(config, "cron")
     return Plugin(
         tools=(CronCreateTool(), CronDeleteTool(), CronListTool()),
         commands=(CronLoopCommand(), CronListCommand(), CronDeleteCommand()),

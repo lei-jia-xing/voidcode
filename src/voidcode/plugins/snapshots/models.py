@@ -13,6 +13,7 @@ from urllib.request import url2pathname
 from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.capabilities.plugin_state import require_keys
+from voidcode.sdk.plugin import strict_plugin_config
 from voidcode.sdk.services import ArtifactReference, StateServices
 
 SCHEMA_VERSION = 1
@@ -168,8 +169,7 @@ def parse_config(raw: Mapping[str, object] | None) -> SnapshotsConfig:
         return SnapshotsConfig()
     if not isinstance(raw, Mapping):
         raise ValueError("snapshots plugin config must be a mapping")
-    # The injected reserved providers key is stripped, never a declared field.
-    return SnapshotsConfig.model_validate({k: v for k, v in raw.items() if k != "providers"})
+    return SnapshotsConfig.model_validate(strict_plugin_config(raw, "snapshots", allowed=tuple(SnapshotsConfig.model_fields)))
 
 
 def sha256_bytes(data: bytes) -> str:

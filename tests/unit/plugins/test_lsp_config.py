@@ -24,7 +24,7 @@ from voidcode.plugins.lsp.registry import resolve_lsp_server_configs
     ],
 )
 def test_invalid_configuration_is_not_silently_discarded(config: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises((ValidationError, ValueError)):
         lsp_config_from_mapping(config)
 
 

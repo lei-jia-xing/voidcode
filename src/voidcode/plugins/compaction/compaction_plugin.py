@@ -15,7 +15,7 @@ from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import SessionForkContext
+from voidcode.sdk.plugin import SessionForkContext, strict_plugin_config
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.transcript import ContextRecord
@@ -220,8 +220,7 @@ class CompactionConfig(BaseModel):
 
 def parse_compaction_config(config: Mapping[str, object] | None) -> CompactionConfig:
     """Validate one plugin configuration block; an unknown key is an error, never ignored."""
-    # Reserved config key: the core injects its resolved providers map into every factory.
-    raw = {key: value for key, value in (config or {}).items() if key != "providers"}
+    raw = strict_plugin_config(config, "compaction", allowed=tuple(CompactionConfig.model_fields))
     return CompactionConfig.model_validate(raw)
 
 

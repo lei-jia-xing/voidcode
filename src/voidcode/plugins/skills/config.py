@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from voidcode.sdk.plugin import strict_plugin_config
+
 DEFAULT_SKILL_SEARCH_PATHS: tuple[str, ...] = (".voidcode/skills",)
 
 
@@ -48,11 +50,9 @@ def _config_bool(value: object, *, field_name: str, default: bool) -> bool:
 
 
 def parse_skills_config(config: Mapping[str, object] | None) -> SkillsConfig:
-    if config is None:
+    config = strict_plugin_config(config, "skills", allowed=("enabled", "paths", "config"))
+    if not config:
         return SkillsConfig()
-    unknown = sorted(str(key) for key in config if key not in {"enabled", "paths", "config", "providers"})
-    if unknown:
-        raise ValueError(f"skills config field '{unknown[0]}' is not supported")
     enabled = _config_bool(config.get("enabled"), field_name="enabled", default=False)
 
     raw_paths = config.get("paths")

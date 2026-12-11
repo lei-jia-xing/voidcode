@@ -8,7 +8,7 @@ from typing import Any, Final
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 from voidcode.sdk.services import PluginServices
 
 from ._elicitation import make_mcp_foreground_driver
@@ -57,7 +57,7 @@ def prepare_mcp_deactivation(
 
 
 def _mcp_config(config: Mapping[str, object] | None) -> McpConfig:
-    raw = {key: value for key, value in (config or {}).items() if key != "providers"}
+    raw = strict_plugin_config(config, "mcp", allowed=tuple(McpConfig.model_fields))
     return McpConfig.model_validate(json_wire_object(raw))
 
 

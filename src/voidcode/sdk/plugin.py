@@ -69,19 +69,23 @@ def strict_plugin_config(
     config: Mapping[str, object] | None,
     plugin_id: str,
     *,
+    allowed: Sequence[str] = (),
     keep_injected: Sequence[str] = (),
 ) -> dict[str, object]:
     """Validate one factory config strictly; return the plugin's own config.
 
     Injected ``providers``/``model_roles`` keys are stripped (unless named in
-    ``keep_injected`` for the providers plugin itself); any other key is a visible
-    refusal, so a typo'd or stale ``[plugins.<id>.config]`` entry fails at admission
-    instead of being silently recorded.
+    ``keep_injected`` for the providers plugin itself). Any key outside the
+    injected set and ``allowed`` is a visible refusal, so a typo'd or stale
+    ``[plugins.<id>.config]`` entry fails at admission instead of being silently
+    recorded. ``allowed`` defaults to empty for factories that take no config;
+    parser-backed factories pass their own field names (for a pydantic model,
+    ``set(Model.model_fields)`` keeps the list single-sourced).
     """
     if config is None:
         return {}
     injected = {"providers", "model_roles"}
-    unknown = sorted(set(config) - injected)
+    unknown = sorted(set(config) - injected - set(allowed))
     if unknown:
         raise ValueError(f"plugin {plugin_id} config has unsupported keys: {unknown}")
     keep = injected & set(keep_injected)

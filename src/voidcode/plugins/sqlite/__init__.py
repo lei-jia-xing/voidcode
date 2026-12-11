@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 from voidcode.capabilities.files.paths import resolve_workspace_path
 from voidcode.capabilities.resource_pages import raise_if_cancelled, render_text_resource_page
-from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.plugin import Plugin, strict_plugin_config
 from voidcode.sdk.resources import (
     ResourcePage,
     ResourceReadCaller,
@@ -141,7 +141,5 @@ SQLITE_READER = ResourceReader(
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    unknown = sorted(set(config or {}) - {"providers"})
-    if unknown:
-        raise ValueError(f"sqlite config does not support field: {unknown[0]}")
+    strict_plugin_config(config, "sqlite")
     return Plugin(resource_readers=(SQLITE_READER,))

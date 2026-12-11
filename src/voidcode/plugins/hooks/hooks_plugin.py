@@ -10,6 +10,7 @@ from typing import Literal
 
 from voidcode.sdk.hooks import RunLifecycle, ToolIntent, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.plugin import strict_plugin_config
 from voidcode.sdk.services import PluginServices
 
 from .hook_config import MAX_TIMEOUT_SECONDS, HookToolRule, RuntimeHooksConfig
@@ -44,8 +45,6 @@ _CONFIG_KEYS: frozenset[str] = frozenset(
         "post_tool_rules",
         "session_start",
         "session_end",
-        # The core injects the resolved providers map every factory receives; it is not ours.
-        "providers",
     }
 )
 _RULE_KEYS: frozenset[str] = frozenset({"tools", "paths", "arguments", "commands"})
@@ -164,11 +163,9 @@ def _rule_list(value: object, *, field: str) -> tuple[HookToolRule, ...]:
 
 def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfig:
     """Build the argv-hook config for the available surfaces, rejecting everything else."""
-    if config is None:
+    config = strict_plugin_config(config, "hooks", allowed=tuple(sorted(_CONFIG_KEYS)))
+    if not config:
         return RuntimeHooksConfig()
-    unknown = sorted(str(key) for key in config if key not in _CONFIG_KEYS)
-    if unknown:
-        raise ValueError(f"hooks config field '{unknown[0]}' is not supported")
     return RuntimeHooksConfig(
         enabled=_optional_bool(config, "enabled", default=True),
         timeout_seconds=_timeout_seconds(config),

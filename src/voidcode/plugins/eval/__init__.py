@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import Plugin, SessionForkContext, StateSchema
+from voidcode.sdk.plugin import Plugin, SessionForkContext, StateSchema, strict_plugin_config
 from voidcode.sdk.services import (
     PluginServices,
     ProcessAlreadyRunningError,
@@ -433,8 +433,7 @@ def prepare_eval_fork(
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    if config is not None and any(key != "providers" for key in config):
-        raise ValueError("eval plugin accepts no configuration options")
+    strict_plugin_config(config, "eval")
     return Plugin(
         tools=(_EvalTool(),),
         foreground_composition=_foreground_driver,

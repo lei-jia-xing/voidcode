@@ -45,7 +45,7 @@ from voidcode.plugins.mcp import _mcp_config
     ],
 )
 def test_invalid_configuration_is_not_silently_discarded(config: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises((ValidationError, ValueError)):
         _mcp_config(config)
 
 

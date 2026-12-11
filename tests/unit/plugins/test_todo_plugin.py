@@ -903,7 +903,7 @@ def test_todo_config_defaults_and_validation() -> None:
     assert parse_todo_config(None) == TodoRemindersConfig(enabled=True, max_per_cycle=3)
     parsed = parse_todo_config({"reminders": {"enabled": False, "todo": {"max_per_cycle": 5}}})
     assert parsed == TodoRemindersConfig(enabled=False, max_per_cycle=5)
-    with pytest.raises(ValueError, match="field 'other' is not supported"):
+    with pytest.raises(ValueError, match="plugin todo config has unsupported keys"):
         parse_todo_config({"other": 1})
     with pytest.raises(ValueError, match="reminders.enabled must be a boolean"):
         parse_todo_config({"reminders": {"enabled": "yes"}})

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.plugin import strict_plugin_config
 
 from .contracts import LspServerConfigOverride
 
@@ -80,5 +81,5 @@ class RuntimeLspConfig(BaseModel):
 
 
 def lsp_config_from_mapping(config: Mapping[str, object] | None) -> RuntimeLspConfig:
-    raw = {key: value for key, value in (config or {}).items() if key != "providers"}
+    raw = strict_plugin_config(config, "lsp", allowed=tuple(RuntimeLspConfig.model_fields))
     return RuntimeLspConfig.model_validate(json_wire_object(raw))

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .plan_plugin import (
     PLAN_STATE_SCHEMA,
@@ -21,9 +21,7 @@ from .plan_plugin import (
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    unknown = sorted(set(config or {}) - {"providers"})
-    if unknown:
-        raise ValueError(f"plan config does not support field: {unknown[0]}")
+    strict_plugin_config(config, "plan")
     return Plugin(
         tools=(PlanDraftTool(),),
         commands=(PlanCommand(), PlanApproveCommand(), PlanOffCommand()),

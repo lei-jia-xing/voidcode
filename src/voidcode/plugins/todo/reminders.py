@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from voidcode.sdk.plugin import strict_plugin_config
+
 from . import limits, text
 from .models import (
     INCOMPLETE_STATUSES,
@@ -140,11 +142,9 @@ class TodoRemindersConfig:
 
 
 def parse_todo_config(config: Mapping[str, object] | None) -> TodoRemindersConfig:
-    if config is None:
+    config = strict_plugin_config(config, "todo", allowed=("reminders",))
+    if not config:
         return TodoRemindersConfig()
-    unknown = sorted(str(key) for key in config if key not in {"reminders", "providers"})
-    if unknown:
-        raise ValueError(f"todo config field '{unknown[0]}' is not supported")
     raw_reminders = config.get("reminders")
     if raw_reminders is None:
         return TodoRemindersConfig()

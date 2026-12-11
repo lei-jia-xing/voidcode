@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .goal_plugin import (
     GOAL_STATE_SCHEMA,
@@ -28,9 +28,7 @@ from .goal_plugin import (
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    unknown = sorted(set(config or {}) - {"providers"})
-    if unknown:
-        raise ValueError(f"goal config does not support field: {unknown[0]}")
+    strict_plugin_config(config, "goal")
     tools = (
         GetGoalTool(),
         CreateGoalTool(),

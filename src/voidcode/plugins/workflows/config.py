@@ -6,14 +6,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from voidcode.sdk.plugin import strict_plugin_config
+
 
 def parse_workflows_config(config: Mapping[str, object] | None) -> Mapping[str, str]:
     """Configured workflow scripts: {name: workspace-relative .py path}."""
-    if config is None:
+    config = strict_plugin_config(config, "workflows", allowed=("workflows",))
+    if not config:
         return MappingProxyType({})
-    unknown = sorted(str(key) for key in config if key not in ("workflows", "providers"))
-    if unknown:
-        raise ValueError(f"workflows config field '{unknown[0]}' is not supported")
     raw = config.get("workflows", {})
     if not isinstance(raw, Mapping):
         raise ValueError("workflows config 'workflows' must be an object")

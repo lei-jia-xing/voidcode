@@ -139,7 +139,7 @@ def test_config_parses_the_legacy_argv_shape_and_rejects_the_rest() -> None:
     assert parsed.post_tool == (("note",),)
     assert parsed.post_tool_match == ("write",)
 
-    with pytest.raises(ValueError, match="field 'failure_mode' is not supported"):
+    with pytest.raises(ValueError, match="plugin hooks config has unsupported keys"):
         parse_hooks_config({"failure_mode": "fail"})
     with pytest.raises(ValueError, match="field 'enabled' must be a boolean"):
         parse_hooks_config({"enabled": "yes"})

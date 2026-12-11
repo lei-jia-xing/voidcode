@@ -40,9 +40,9 @@ def _presentation(result: CommandResult) -> CommandPresentation:
 def test_config_accepts_workflows_and_reserved_providers_only() -> None:
     assert dict(parse_workflows_config(None)) == {}
     assert dict(parse_workflows_config({"workflows": {"review": "flows/review.py"}, "providers": {}})) == {"review": "flows/review.py"}
-    with pytest.raises(ValueError, match="not supported"):
+    with pytest.raises(ValueError, match="plugin workflows config has unsupported keys"):
         parse_workflows_config({"workflows": {}, "inline": "run()"})
-    with pytest.raises(ValueError, match="not supported"):
+    with pytest.raises(ValueError, match="plugin workflows config has unsupported keys"):
         parse_workflows_config({"workflows": {}, "join_slice_seconds": 5})
     for bad in ("../escape.py", "/abs.py", "flows/review.txt"):
         with pytest.raises(ValueError, match="workspace-relative .py"):

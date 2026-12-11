@@ -284,7 +284,7 @@ def test_skills_config_defaults_and_validation() -> None:
         SkillEnableRule(name=None, path=".voidcode/skills/beta", enabled=True),
     )
 
-    with pytest.raises(ValueError, match="field 'unknown' is not supported"):
+    with pytest.raises(ValueError, match="plugin skills config has unsupported keys"):
         parse_skills_config({"unknown": 1})
     with pytest.raises(ValueError, match="field 'paths' must be an array"):
         parse_skills_config({"paths": "skills"})
