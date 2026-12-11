@@ -14,6 +14,7 @@ from ...sdk.services import (
     BudgetExhaustion,
     ChildSpawnIncomplete,
 )
+from ..child_contracts import ChildSpawnRequest
 from ..events import EventType
 from ..storage.store import (
     MAX_CHILD_LABEL_BYTES,
@@ -67,6 +68,48 @@ def _build_spawned_payload(
 class _DelegationSpawn(_DelegationPublication):
     """Spawn authorization, idempotent child creation, and the initial child driver."""
 
+    def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]:
+        """Capture the current invocation's root, or inherit an immutable child birth."""
+        if session.parent_session_id is not None:
+            birth = self._birth_record(session.session_id)
+            if birth is None or "root_action_budget" not in birth:
+                raise StoreConflict(f"child session {session.session_id!r} has no captured root authorization")
+            root_id = birth.get("root_id")
+            root_budget = birth.get("root_action_budget")
+        elif session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
+            checkpoint = self.core.store.checkpoint(session.session_id)
+            payload = checkpoint.payload if checkpoint is not None and isinstance(checkpoint.payload, Mapping) else {}
+            if "initial_root_budget" not in payload:
+                raise StoreConflict(f"active session {session.session_id!r} has no captured root budget")
+            root_id = payload.get("root_id")
+            root_budget = payload.get("initial_root_budget")
+        else:
+            return uuid4().hex, None
+        if not isinstance(root_id, str) or not root_id or "\0" in root_id:
+            raise StoreConflict(f"session {session.session_id!r} has no valid captured root action identity")
+        if root_budget is not None and (type(root_budget) is not int or root_budget < 0):
+            raise StoreConflict(f"session {session.session_id!r} has an invalid captured root budget")
+        return root_id, root_budget
+
+    def spawn_child_from_request(self, request: ChildSpawnRequest) -> str:
+        return self.spawn_child(
+            request.parent_session_id,
+            request.prompt,
+            label=request.label,
+            tool_allowlist=request.tool_allowlist,
+            max_steps=request.max_steps,
+            readonly=request.readonly,
+            notify_on_completion=request.notify_on_completion,
+            owner=request.owner,
+            idempotency_key=request.idempotency_key,
+            root_action_id=request.root_action_id,
+            initial_root_budget=request.initial_root_budget,
+            admission_guard=request.admission_guard,
+            result_schema=request.result_schema,
+            model=request.model,
+            workspace_override=request.workspace_override,
+        )
+
     def spawn_child(
         self,
         parent_session_id: str,
@@ -87,6 +130,42 @@ class _DelegationSpawn(_DelegationPublication):
         workspace_override: str | None = None,
     ) -> str:
         """Create and start a delegated child session under `parent_session_id`."""
+        if root_action_id is None:
+            if initial_root_budget is not None:
+                raise ValueError("a finite child budget requires its captured root action identity")
+            if idempotency_key is not None:
+                retry_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+                retry_birth = self._birth_record(retry_id)
+                if retry_birth is not None:
+                    if "root_action_budget" not in retry_birth:
+                        raise StoreConflict(f"keyed child {retry_id!r} has no captured root budget")
+                    candidate_root_id = retry_birth.get("root_id")
+                    if not isinstance(candidate_root_id, str) or not candidate_root_id:
+                        raise StoreConflict(f"keyed child {retry_id!r} has no captured root action identity")
+                    root_action_id = candidate_root_id
+                    candidate_budget = retry_birth.get("root_action_budget")
+                    if candidate_budget is None:
+                        initial_root_budget = None
+                    elif type(candidate_budget) is int and candidate_budget >= 0:
+                        initial_root_budget = candidate_budget
+                    else:
+                        raise StoreConflict(f"keyed child {retry_id!r} has an invalid captured root budget")
+            if root_action_id is None:
+                parent_sess = self.core.store.session(parent_session_id)
+                if (
+                    idempotency_key is not None
+                    and parent_sess.parent_session_id is None
+                    and parent_sess.status
+                    not in (
+                        SessionStatus.RUNNING,
+                        SessionStatus.WAITING,
+                    )
+                ):
+                    retry_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+                    root_action_id = hashlib.sha256(f"root:{retry_id}".encode()).hexdigest()
+                    initial_root_budget = None
+                else:
+                    root_action_id, initial_root_budget = self.capture_root_authorization(parent_sess)
         canonical_schema: dict[str, object] | None = None
         if result_schema is not None:
             if not isinstance(result_schema, Mapping):

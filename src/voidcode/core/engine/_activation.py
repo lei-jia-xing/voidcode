@@ -86,14 +86,14 @@ class CoreActivation(CoreLifecycle):
             store=self.store,
             usage_callback=self._session_reads.get_session_usage,
             budget_callback=self.store.owner_budget,
-            spawn_child_callback=self._spawn_child_callback,
+            spawn_child_callback=self._delegation.spawn_child_from_request,
             find_child_callback=self._delegation.find_keyed_child,
-            join_child_callback=lambda parent, child, timeout: self.join_child(parent, child, timeout_seconds=timeout),
+            join_child_callback=lambda parent, child, timeout: self._delegation.join_child(parent, child, timeout_seconds=timeout),
             wait_children_callback=lambda _owner, parent, children, guard: self._delegation.wait_children(parent, children, admission_guard=guard),
             acknowledge_child_completion_callback=lambda _owner, parent, child, run: self._delegation.acknowledge_child_completion(
                 parent, child, run
             ),
-            send_child_callback=lambda parent, child, prompt, label, notify, guard: self.send_child(
+            send_child_callback=lambda parent, child, prompt, label, notify, guard: self._delegation.send_child(
                 parent,
                 child,
                 prompt,
@@ -108,10 +108,10 @@ class CoreActivation(CoreLifecycle):
                 await_reply=await_reply,
                 admission_guard=guard,
             ),
-            cancel_child_callback=self.cancel_child,
-            list_descendants_callback=self.list_descendants,
+            cancel_child_callback=self._delegation.cancel_child,
+            list_descendants_callback=self._delegation.list_descendants,
             read_child_snapshot_callback=self._delegation.read_child_snapshot,
-            cancel_subtree_callback=lambda bound, target, run, reason: self.cancel_descendant_subtree(
+            cancel_subtree_callback=lambda bound, target, run, reason: self._delegation.cancel_descendant_subtree(
                 bound, target, expected_run_id=run, reason=reason
             ),
             cancel_background_action_callback=self._background.cancel_action,

@@ -129,8 +129,8 @@ class CoreForegroundComposition(CoreLifecycle):
                 result_after = self._turn_driver.drive(execution)
                 if session.parent_session_id is not None and _terminal_run_result(result_after):
                     child_now = self.store.session(record.session_id)
-                    notify = self.notify_requested(child_now, self.store.events(record.session_id))
-                    self.publish_child_terminal(
+                    notify = self._delegation._notify_requested(child_now, self.store.events(record.session_id))
+                    self._delegation._publish_child_terminal(
                         session.parent_session_id,
                         record.session_id,
                         run_id=result_after.run_id,
@@ -155,12 +155,12 @@ class CoreForegroundComposition(CoreLifecycle):
             finally:
                 self._cancellations.unregister_run(record.session_id)
         if resumed_notice is not None:
-            self.deliver_child_notice(*resumed_notice)
+            self._delegation._deliver_child_notice(*resumed_notice)
         self._continuation_scheduler.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id)
         self._background_execution.drain_pending(record.session_id)
         self._run_coordinator.drive_pending(record.session_id)
         if session.parent_session_id is not None:
-            self.notify_child_state_changed()
+            self._delegation.notify_child_state_changed()
 
     def recover_foreground_compositions(self) -> None:
         """Exhaustively recover parked compositions in bounded session-id pages."""

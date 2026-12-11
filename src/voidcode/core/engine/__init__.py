@@ -25,7 +25,19 @@ from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
-from ...sdk.services import ArtifactPage, BudgetExhaustion, ContinuationResult, PluginBudget, SessionUsageReport, StructuredModelResult
+from ...sdk.services import (
+    ArtifactPage,
+    BudgetExhaustion,
+    CancelSubtreeReceipt,
+    ChildOutcome,
+    ChildSendReceipt,
+    ContinuationResult,
+    DescendantNode,
+    ParentSendReceipt,
+    PluginBudget,
+    SessionUsageReport,
+    StructuredModelResult,
+)
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
 from ...sdk.trace import SessionTraceReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
@@ -37,12 +49,13 @@ from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
+from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..clock import SYSTEM_CLOCK, Clock
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..events import EventType
 from ..execution import RewriteStep, _Cursor, _Execution
-from ..fact_delivery import FactDelivery
+from ..fact_delivery import BirthAuthorization, FactDelivery
 from ..output_projection import ResultProjector
 from ..plugins import EffectiveTool, PluginSource
 from ..processes import ProcessHost
@@ -71,7 +84,6 @@ from ..storage.store import (
 from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._capability import _Snapshot
-from ._children import CoreChildren
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle
@@ -101,7 +113,6 @@ __all__ = (
 
 
 class Core(
-    CoreChildren,
     CoreForegroundComposition,
     CoreDeferredCancellation,
     CoreActivation,
@@ -1115,3 +1126,172 @@ class Core(
             continuation_id=continuation_id,
             automatic=_automatic,
         )
+
+    # Delegated-child facade: durable mechanics live in DelegationManager.
+
+    def _spawn_child_callback(self, request: ChildSpawnRequest) -> str:
+        return self._delegation.spawn_child_from_request(request)
+
+    def birth_record(self, session_id: str) -> BirthAuthorization | None:
+        """Decode one child's durable birth into its captured root authorization."""
+        return self._delegation.birth_record(session_id)
+
+    def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]:
+        """Capture the current invocation's root, or inherit an immutable child birth."""
+        return self._delegation.capture_root_authorization(session)
+
+    def spawn_child(
+        self,
+        parent_session_id: str,
+        prompt: str,
+        *,
+        label: str = "",
+        tool_allowlist: tuple[str, ...] | None = None,
+        max_steps: int | None = None,
+        readonly: bool = False,
+        notify_on_completion: bool = False,
+        owner: str = "",
+        idempotency_key: str | None = None,
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+        admission_guard: Callable[[], bool] | None = None,
+        result_schema: Mapping[str, object] | None = None,
+        model: str | None = None,
+        workspace_override: str | None = None,
+    ) -> str:
+        return self._delegation.spawn_child(
+            parent_session_id,
+            prompt,
+            label=label,
+            tool_allowlist=tool_allowlist,
+            max_steps=max_steps,
+            readonly=readonly,
+            notify_on_completion=notify_on_completion,
+            owner=owner,
+            idempotency_key=idempotency_key,
+            root_action_id=root_action_id,
+            initial_root_budget=initial_root_budget,
+            admission_guard=admission_guard,
+            result_schema=result_schema,
+            model=model,
+            workspace_override=workspace_override,
+        )
+
+    def find_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:
+        """The child one parent spawned under one owner key; a read-only mapping lookup."""
+        return self._delegation.find_keyed_child(parent_session_id, owner, idempotency_key)
+
+    def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
+        return self._delegation.join_child(parent_session_id, child_id, timeout_seconds=timeout_seconds)
+
+    def send_child(
+        self,
+        parent_session_id: str,
+        child_id: str,
+        prompt: str,
+        *,
+        label: str = "",
+        notify_on_completion: bool = True,
+        admission_guard: Callable[[], bool] | None = None,
+    ) -> ChildSendReceipt:
+        return self._delegation.send_child(
+            parent_session_id,
+            child_id,
+            prompt,
+            label=label,
+            notify_on_completion=notify_on_completion,
+            admission_guard=admission_guard,
+        )
+
+    def send_parent(
+        self,
+        child_session_id: str,
+        prompt: str,
+        *,
+        progress: bool = False,
+        await_reply: bool = False,
+        admission_guard: Callable[[], bool] | None = None,
+    ) -> ParentSendReceipt:
+        return self._delegation.send_parent(
+            child_session_id,
+            prompt,
+            progress=progress,
+            await_reply=await_reply,
+            admission_guard=admission_guard,
+        )
+
+    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
+        return self._delegation.unresolved_parent_awaits(parent_session_id)
+
+    def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool:
+        return self._delegation.cancel_child(parent_session_id, child_id, reason=reason)
+
+    def list_descendants(self, session_id: str) -> tuple[DescendantNode, ...]:
+        return self._delegation.list_descendants(session_id)
+
+    def cancel_descendant_subtree(
+        self, bound_session_id: str, target_session_id: str, *, expected_run_id: str | None, reason: str = "owner cancellation"
+    ) -> CancelSubtreeReceipt:
+        return self._delegation.cancel_descendant_subtree(bound_session_id, target_session_id, expected_run_id=expected_run_id, reason=reason)
+
+    def child_captured_root_id(self, child_session_id: str) -> str:
+        return self._delegation._captured_child_root_id(child_session_id)
+
+    def captured_child_root_id(self, session_id: str) -> str:
+        return self._delegation._captured_child_root_id(session_id)
+
+    def raw_birth_record(self, session_id: str) -> Mapping[str, object] | None:
+        return self._delegation._birth_record(session_id)
+
+    def recover_unstarted_child_drivers(self) -> list[tuple[str, str]]:
+        return self._delegation._recover_unstarted_child_drivers()
+
+    def recover_child_publications(self) -> list[tuple[str, str]]:
+        return self._delegation._recover_child_publications()
+
+    def first_child_message(self, session_id: str) -> ContinuationRecord | None:
+        return self._delegation._first_child_message(session_id)
+
+    def merge_child_messages(self, execution: _Execution) -> None:
+        self._delegation._merge_child_messages(execution)
+
+    def chain_of(self, session_id: str) -> frozenset[str]:
+        return self._delegation._chain_of(session_id)
+
+    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool:
+        return self._delegation._notify_requested(child_session, events)
+
+    def publish_child_terminal(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        *,
+        run_id: str,
+        status: ChildRunStatus,
+        output: str | None,
+        error: str | None,
+        stop_cause: StopCause | None,
+        label: str,
+        notify: bool,
+        deliver: bool,
+        budget_exhaustion: BudgetExhaustion | None,
+    ) -> None:
+        self._delegation._publish_child_terminal(
+            parent_session_id,
+            child_session_id,
+            run_id=run_id,
+            status=status,
+            output=output,
+            error=error,
+            stop_cause=stop_cause,
+            label=label,
+            notify=notify,
+            deliver=deliver,
+            budget_exhaustion=budget_exhaustion,
+        )
+
+    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None:
+        self._delegation._deliver_child_notice(parent_session_id, notice_id)
+
+    def notify_child_state_changed(self) -> None:
+        self._delegation.notify_child_state_changed()

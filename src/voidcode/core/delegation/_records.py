@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..events import EventType
+from ..fact_delivery import BirthAuthorization
 from ..storage.store import (
     SessionRecord,
     SqliteStore,
@@ -22,6 +23,19 @@ class _DelegationRecords(DelegationBase):
             if event.event_type == EventType.CHILD_SPAWNED and event.payload.get("child_session_id") in (child_id, logical_id):
                 return dict(event.payload)
         return None
+
+    def birth_record(self, session_id: str) -> BirthAuthorization | None:
+        """Decode one child's durable birth into its captured root authorization."""
+        birth = self._birth_record(session_id)
+        if birth is None or "root_action_budget" not in birth:
+            return None
+        root_id = birth.get("root_id")
+        budget = birth.get("root_action_budget")
+        if not isinstance(root_id, str) or not root_id or "\0" in root_id:
+            return None
+        if budget is not None and (type(budget) is not int or budget < 0):
+            return None
+        return BirthAuthorization(root_id=root_id, root_action_budget=budget)
 
     def _birth_record(self, child_id: str) -> dict[str, object] | None:
         """The child's own atomic birth record (sequence 1), or None when it is missing.

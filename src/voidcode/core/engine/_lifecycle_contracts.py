@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -12,13 +12,8 @@ if TYPE_CHECKING:
 from ...sdk.hooks import StopCause
 from ...sdk.services import (
     BudgetExhaustion,
-    CancelSubtreeReceipt,
-    ChildOutcome,
-    ChildSendReceipt,
-    DescendantNode,
 )
 from ...sdk.tools import ToolCall
-from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..execution import _Execution
 from ..plugins import PluginRuntime, PluginSource
 from ..sandbox import SandboxBackend
@@ -42,61 +37,6 @@ from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 
 class _LifecycleContracts(ABC):
     """Abstract collaborator surface implemented across specialized Core engine mixins."""
-
-    @abstractmethod
-    def _spawn_child_callback(self, request: ChildSpawnRequest) -> str: ...
-
-    @abstractmethod
-    def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome: ...
-
-    @abstractmethod
-    def send_child(
-        self,
-        parent_session_id: str,
-        child_id: str,
-        prompt: str,
-        *,
-        label: str = "",
-        notify_on_completion: bool = True,
-        admission_guard: Callable[[], bool] | None = None,
-    ) -> ChildSendReceipt: ...
-
-    @abstractmethod
-    def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool: ...
-
-    @abstractmethod
-    def list_descendants(self, session_id: str) -> tuple[DescendantNode, ...]: ...
-
-    @abstractmethod
-    def cancel_descendant_subtree(
-        self, bound_session_id: str, target_session_id: str, *, expected_run_id: str | None, reason: str = "owner cancellation"
-    ) -> CancelSubtreeReceipt: ...
-
-    @abstractmethod
-    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
-
-    @abstractmethod
-    def publish_child_terminal(
-        self,
-        parent_session_id: str,
-        child_session_id: str,
-        *,
-        run_id: str,
-        status: ChildRunStatus,
-        output: str | None,
-        error: str | None,
-        stop_cause: StopCause | None,
-        label: str,
-        notify: bool,
-        deliver: bool,
-        budget_exhaustion: BudgetExhaustion | None,
-    ) -> None: ...
-
-    @abstractmethod
-    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
-
-    @abstractmethod
-    def notify_child_state_changed(self) -> None: ...
 
     @abstractmethod
     def _commit_tool_wait_events(
@@ -167,9 +107,6 @@ class _LifecycleContracts(ABC):
         stop_cause: StopCause | None,
         reason: str,
     ) -> None: ...
-
-    @abstractmethod
-    def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]: ...
 
     @abstractmethod
     def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime: ...
