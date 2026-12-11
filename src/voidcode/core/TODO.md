@@ -124,4 +124,4 @@
 - [x] **结果变换链与审计边界（已完成）。** 替换在 durable commit 前应用并链式传递；bounds 变更时该插件本次变换失效并以可见 note 记录（整调用不失败）；应用归属入 `hook_transforms` 可回放。`changes/result_reference`/body 由替换类型结构性排除；`coverage` 在替换应用时标记 clipped（可见性主张不可伪造）。
 - [x] **context 变换的缓存护栏（已完成）。** 投影阶段对 dynamic 段链式执行变换，static 前缀独立组装、字节级不变（prompt-cache 稳定性测试为护栏）；失败 fail-closed 回退未变换窗口，按 owner+logical_turn 去重记录 `core.hook_invoked`（kind=`context_transform`）并附 steering 说明。
 - [x] **延迟工具目录组合（经既有 read-uri 机制加载，已完成）。** deferred 工具广告为索引 stub（描述指向 `read(path="tool://<name>")`）；模型读完 `tool://` 文档后全定义进入广告，加载集从 SDK 拥有的 `tool_documentation` 结果体契约派生（重启可恢复、无元工具）。deferred 是定义作者的显式 opt-in，不按工具数量自动触发。
-- [x] **生成准入的源码 digest（已完成，仅记录不拦截）。** revision payload 的 `plugin_sources` 记录每个启用插件的源码树 sha256 + plugin.json 元数据，catalog 可见。原案「漂移拒绝重启」与既有「重启导入当前源码」语义冲突（多项既有测试编码该语义），故 digest 只作身份记录，随 reload/adoption 刷新，不作门禁。
+- [x] **生成准入的源码 digest——收敛撤销。** 曾记录源码 sha256（先拦截、后仅记录），最终删除：无消费者、每次准入全量哈希、与「重启导入当前源码」语义相抵。plugin.json 元数据（name/version/description）保留进 revision payload 供 catalog 展示。

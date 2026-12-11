@@ -172,4 +172,4 @@
 
 - [x] **插件目录自动发现（已完成）。** workspace `.voidcode/plugins/<id>/`（含 `__init__.py`）自动发现并启用；`voidcode.toml` 显式条目覆盖/禁用发现结果；非法 id 目录可见报错。无发现时逐字保持 bundled+显式语义。
 - [x] **插件元数据清单（仅展示，已完成）。** 可选 `plugin.json`（name/version/description）记入 revision，`catalog`（CommandCatalog.plugins）展示名称/版本/描述与源码 sha256；不参与信任决策。
-- [x] **声明式 bundle 组装（零代码插件包，已完成）。** `bundle.json`（plugins 启用+config 覆盖 / disable / skills / agents 目录）经 bootstrap 合成 PluginEntry 集，显式配置优先（skills/agents 目录为追加合并）；发现（`.voidcode/plugins/<id>/`）与显式 path 均可登记，目录本身无 Python 代码。subagents 新增 `agent_dirs` 配置承接 agents 目录。远程分发不在此项（本地路径/发现即可）。
+- [x] **声明式 bundle 组装——收敛撤销。** 曾实现 `bundle.json` 展开（启用/禁用/配置覆盖、skills/agents 目录追加），后在设计收敛中删除：其能力与仓库根 `voidcode.toml` + `.voidcode/skills/` 等价，展开逻辑是加载路径上最复杂的部分。分发整套配置的做法是提交仓库文件本身。

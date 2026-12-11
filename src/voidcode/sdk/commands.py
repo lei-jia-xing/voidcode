@@ -218,23 +218,21 @@ class CommandDescriptor:
 
 @dataclass(frozen=True, slots=True)
 class PluginCatalogEntry:
-    """One admitted plugin as displayed by the catalog: identity and source record.
+    """One admitted plugin as displayed by the catalog.
 
     ``name``/``version``/``description`` come from the plugin's optional display-only
-    ``plugin.json``; ``source_sha256`` is the recorded source-tree digest. None means
-    "not declared/recorded", never a guess.
+    ``plugin.json``. None means "not declared", never a guess.
     """
 
     id: str
     name: str | None = None
     version: str | None = None
     description: str | None = None
-    source_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
             raise ValueError("plugin catalog entry requires a plugin id")
-        for field_name in ("name", "version", "description", "source_sha256"):
+        for field_name in ("name", "version", "description"):
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"plugin catalog entry {field_name} must be a string or None")
@@ -245,7 +243,6 @@ class PluginCatalogEntry:
             "name": self.name,
             "version": self.version,
             "description": self.description,
-            "source_sha256": self.source_sha256,
         }
 
 

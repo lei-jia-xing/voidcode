@@ -34,7 +34,7 @@ def _plugin_catalog_entries(snapshot: _Snapshot) -> tuple[PluginCatalogEntry, ..
     recorded: Mapping[str, object] = {}
     admission = snapshot.admission
     if admission is not None:
-        raw = admission.revision_payload.get("plugin_sources")
+        raw = admission.revision_payload.get("plugin_metadata")
         if isinstance(raw, Mapping):
             recorded = raw
 
@@ -52,7 +52,6 @@ def _plugin_catalog_entries(snapshot: _Snapshot) -> tuple[PluginCatalogEntry, ..
                 name=_text(record, "name"),
                 version=_text(record, "version"),
                 description=_text(record, "description"),
-                source_sha256=_text(record, "sha256"),
             )
         )
     return tuple(entries)

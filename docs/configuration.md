@@ -209,18 +209,7 @@ Each key is a plugin id matching `[a-z][a-z0-9_-]*`.
 
 Bundled plugin ids (those shipped in `src/voidcode/plugins/`) need no entry at all: they are enabled with an empty configuration by default, and an entry only exists to disable one, configure it, or point it at a different source.
 
-Workspace-local plugins are also discovered without any entry: a directory `.voidcode/plugins/<id>/` containing `__init__.py` is admitted enabled (an explicit entry for the same id, including `enabled = false`, always overrides discovery). A directory there holding `bundle.json` instead is a zero-code bundle: its manifest enables/disables bundled plugins with optional config overrides and contributes `skills`/`agents` directories (resolved relative to the bundle directory) to the `skills` plugin's `paths` and the `subagents` plugin's `agent_dirs`:
-
-```json
-{
-  "plugins": {"todo": {"config": {}}, "goal": {}},
-  "disable": ["cron"],
-  "skills": ["skills-extra"],
-  "agents": ["agents-extra"]
-}
-```
-
-Bundle contributions land under explicit `voidcode.toml` entries (an explicit entry always wins, except `skills`/`agents` directory lists, which append). A bundle can equally be admitted by pointing `[plugins.<id>] path` at its directory. The bundle id itself never becomes a plugin; a directory with both `__init__.py` and `bundle.json` is refused as ambiguous. Restart replays the recorded composition, so editing `bundle.json` takes effect on the next `/reload`, not silently on restart. An optional `plugin.json` (`name`/`version`/`description`) in any plugin directory is display-only metadata shown by `catalog`.
+Workspace-local plugins are also discovered without any entry: a directory `.voidcode/plugins/<id>/` containing `__init__.py` is admitted enabled (an explicit entry for the same id, including `enabled = false`, always overrides discovery). An optional `plugin.json` (`name`/`version`/`description`) in any plugin directory is display-only metadata shown by `catalog`.
 
 Subagent discovery and monitoring belong to `subagents`, along with
 `task`/`task_batch`. Agent files use `.claude/agents/` and the supported Claude Code

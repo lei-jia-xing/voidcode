@@ -26,11 +26,8 @@ else loads because the user configured it or because it is discovered under
 
 An optional `plugin.json` next to `__init__.py` may carry display-only metadata
 (`name`/`version`/`description`); it is recorded in the revision and shown by
-`catalog`, and never participates in trust or admission decisions. The revision
-also records a sha256 of each plugin's source tree as an identity record shown
-by `catalog`. It is not a gate: a restart still imports the current source under
-the recorded configuration, and the recorded digest refreshes on the next
-reload/adoption.
+`catalog`, and never participates in trust or admission decisions. A restart
+imports the current source under the recorded configuration, as always.
 
 The returned `Plugin` is the single truth about what the plugin registers:
 tools, session-scoped `tool_source`, commands, providers, views, queries,
