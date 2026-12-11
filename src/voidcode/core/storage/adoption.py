@@ -73,10 +73,7 @@ class _AdoptionMixin(_ConnectionStore):
             raise ValueError("orphan recovery needs the target generation's fact observers")
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 now = int(time.time() * 1000)
 
                 acting_was_running = False
@@ -318,13 +315,7 @@ class _AdoptionMixin(_ConnectionStore):
                             ),
                         )
 
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return target_revision_id
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def _adoption_blockers_locked(self, workspace: str, *, include_parked: bool, exclude_running: str | None = None) -> list[tuple[str, str]]:
         """Work that must settle before an adoption commits; callers hold the connection lock.
@@ -473,10 +464,7 @@ class _AdoptionMixin(_ConnectionStore):
         recovered: list[tuple[str, str]] = []
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 now = int(time.time() * 1000)
                 session_ids = self._connection.execute(
                     """
@@ -625,10 +613,4 @@ class _AdoptionMixin(_ConnectionStore):
                         (terminal_status, now, str(session_id)),
                     )
                     recovered.append((str(session_id), terminal_status))
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return tuple(recovered)
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise

@@ -101,10 +101,7 @@ class _FollowupsMixin(_ConnectionStore):
         """Atomically withdraw a pending user follow-up before claim and record the withdrawal event."""
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 session_row = read_session(self._connection, session_id)
                 if session_row.archived_at is not None:
                     raise SessionArchived(session_row.root_session_id)
@@ -160,8 +157,6 @@ class _FollowupsMixin(_ConnectionStore):
                     "UPDATE sessions SET updated_at = ?, last_event_sequence = ? WHERE session_id = ?",
                     (now, stored.sequence, session_id),
                 )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return PendingFollowupRecord(
                     continuation_id=continuation_id,
                     prompt=prompt,
@@ -170,10 +165,6 @@ class _FollowupsMixin(_ConnectionStore):
                     max_steps=steps,
                     image_count=len(images),
                 )
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def claim_pending_followup(
         self,

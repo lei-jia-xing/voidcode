@@ -98,10 +98,7 @@ class _WakeupsMixin(_ConnectionStore):
             raise ValueError("logical_turn must be non-empty text")
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 rows = self._connection.execute(
                     """
                     SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
@@ -306,13 +303,7 @@ class _WakeupsMixin(_ConnectionStore):
                             ),
                         )
                     )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return claims, skipped
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def _fail_pending_wakeup_locked(self, wakeup_id: str, now: int) -> None:
         """Settle a structurally dead pending wakeup inside the caller's transaction."""
@@ -351,8 +342,7 @@ class _WakeupsMixin(_ConnectionStore):
         now = int(time.time() * 1000)
         with self._lock:
             self._check_open()
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
+            with self._atomic():
                 session = self._connection.execute(
                     "SELECT status, archived_at, root_session_id FROM sessions WHERE session_id = ?",
                     (session_id,),
@@ -427,11 +417,7 @@ class _WakeupsMixin(_ConnectionStore):
                         now,
                     ),
                 )
-                self._connection.execute("COMMIT")
                 return wakeup_id
-            except Exception:
-                self._connection.execute("ROLLBACK")
-                raise
 
     def cancel_wakeup(self, wakeup_id: str, owner: str) -> bool:
         """Cancel one pending wakeup of this owner; already claimed wakeups are not touched."""
@@ -481,22 +467,15 @@ class _WakeupsMixin(_ConnectionStore):
         owners = tuple(dict.fromkeys(str(owner) for owner in eligible_owners))
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 wakeup_row = self._connection.execute(
                     "SELECT session_id, status, claim_run_id FROM wakeups WHERE wakeup_id = ?",
                     (wakeup_id,),
                 ).fetchone()
                 if wakeup_row is None:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return None
                 session_id, wakeup_status_value, claim_run_id = wakeup_row
                 if wakeup_status_value != "claimed":
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return None
                 session_row = self._connection.execute(
                     "SELECT status, run_id, last_event_sequence, active_revision_id FROM sessions WHERE session_id = ?",
@@ -507,13 +486,9 @@ class _WakeupsMixin(_ConnectionStore):
                 raw_status, run_id, last_sequence, revision_id = session_row
                 session_status = _decode_closed_enum(SessionStatus, str(raw_status), field="status", record=f"session {session_id!r}")
                 if session_status is SessionStatus.WAITING:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return None
                 if claim_run_id is None or run_id is None or str(claim_run_id) != str(run_id):
                     # A newer run owns the session; this claim is not this caller's to settle.
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return None
                 now = int(time.time() * 1000)
                 latest = self._connection.execute(
@@ -597,13 +572,7 @@ class _WakeupsMixin(_ConnectionStore):
                     "UPDATE wakeups SET status = ?, updated_at = ? WHERE wakeup_id = ? AND status = 'claimed'",
                     (settled_status, now, wakeup_id),
                 )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return settled_status
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def _event_stop_cause(self, session_id: str, sequence: int) -> object:
         """The recorded stop cause for one interrupted event inside the caller's transaction."""

@@ -10,7 +10,7 @@ from ...sdk.maintenance import PruneBlocker, PruneBlockerKind, PrunePlan
 from .._file_references import file_matches
 from ..events import EventType
 from ..state_gc import retained_state_files
-from ._database import open_read_only
+from ._database import atomic_transaction, open_read_only
 from ._references import DOCUMENTS
 from .writes import read_session
 
@@ -137,6 +137,5 @@ def read_prune_plan(connection: sqlite3.Connection, *, directory: Path, workspac
 
 def inspect_prune_plan(database: Path, *, workspace: str, session_id: str) -> PrunePlan:
     """Inspect committed branch data and the core's known blockers in one snapshot."""
-    with closing(open_read_only(database)) as connection:
-        connection.execute("BEGIN")
+    with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
         return read_prune_plan(connection, directory=database.parent, workspace=workspace, session_id=session_id)

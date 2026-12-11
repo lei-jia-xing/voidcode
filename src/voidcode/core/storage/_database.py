@@ -12,7 +12,8 @@ import json
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -142,6 +143,30 @@ def inspect_existing_workspace(database: Path, workspace: str) -> tuple[str | No
         probe.close()
 
 
+@contextmanager
+def atomic_transaction(connection: sqlite3.Connection, *, immediate: bool = True) -> Generator[None]:
+    """Run the block in one transaction: commit on clean exit, roll back on failure.
+
+    A failed BEGIN propagates without a rollback attempt (no transaction started
+    to roll back); a failed COMMIT likewise rolls back only if still in one.
+    This is the single BEGIN/COMMIT/ROLLBACK discipline for every storage
+    write/read snapshot — callers never hand-roll it.
+    """
+    connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+    try:
+        yield
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    try:
+        connection.execute("COMMIT")
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+
+
 class _ConnectionStore:
     """Connection state and lifecycle shared by every domain mixin.
 
@@ -196,3 +221,7 @@ class _ConnectionStore:
     def _check_open(self) -> None:
         if self._closed:
             raise StorageError("store is closed")
+
+    def _atomic(self, *, immediate: bool = True) -> AbstractContextManager[None]:
+        """This store's one transaction scope; see :func:`atomic_transaction`."""
+        return atomic_transaction(self._connection, immediate=immediate)

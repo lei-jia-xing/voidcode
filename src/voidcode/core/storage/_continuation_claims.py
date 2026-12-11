@@ -58,10 +58,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
         """
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 row = self._connection.execute(
                     """
                     SELECT status, active_revision_id, run_id, last_event_sequence
@@ -75,8 +72,6 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                 sequence = guard_row.last_event_sequence
                 guard_status = _decode_closed_enum(SessionStatus, guard_row.status, field="status", record=f"session {session_id!r}")
                 if guard_status is not SessionStatus.RUNNING or guard_row.run_id != run_id or guard_row.active_revision_id != revision_id:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return ()
                 rows = self._connection.execute(
                     """
@@ -90,8 +85,6 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     (session_id, CHILD_MESSAGE_OWNER, max(1, limit)),
                 ).fetchall()
                 if not rows:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return ()
                 now = int(time.time() * 1000)
                 claimed: list[StoredEvent] = []
@@ -136,13 +129,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     "UPDATE checkpoints SET last_event_sequence = ?, updated_at = ? WHERE session_id = ?",
                     (sequence, now, session_id),
                 )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return tuple(claimed)
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def claim_and_start_continuation(
         self,
@@ -164,11 +151,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
         """
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
-
+            with self._atomic():
                 cursor = self._connection.execute(
                     """
                     SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
@@ -259,8 +242,6 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     ):
                         raise StoreConflict(f"claimed continuation {cont_row.continuation_id!r} does not own its checkpoint/root action identity")
                     claimed_record = _decode_continuation(claimed_row)
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return claimed_record, SessionRecord(
                         session_id=session_id,
                         workspace=session_row.workspace,
@@ -395,8 +376,6 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     ),
                 )
 
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return cont_record, SessionRecord(
                     session_id=session_id,
                     workspace=session_row.workspace,
@@ -410,7 +389,3 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     turn=new_turn,
                     last_event_sequence=new_seq,
                 )
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise

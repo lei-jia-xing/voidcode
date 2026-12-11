@@ -136,10 +136,7 @@ class _SessionsMixin(_ConnectionStore):
         allowlist_json = None if tool_allowlist is None else json.dumps(list(tool_allowlist))
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 parent = read_session(self._connection, parent_session_id)
                 parent.require_unarchived()
                 guard = self._cancel_fence_guard
@@ -199,13 +196,6 @@ class _SessionsMixin(_ConnectionStore):
                             """,
                             (session_id, now, now),
                         )
-                if in_transaction:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
             return SessionRecord(
                 session_id=session_id,
                 workspace=workspace,
@@ -230,15 +220,13 @@ class _SessionsMixin(_ConnectionStore):
         """Atomically update a branch and record the change on its root stream."""
         with self._lock:
             self._check_open()
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
+            with self._atomic():
                 session = read_session(self._connection, session_id)
                 if session.workspace != workspace:
                     raise ValueError("session belongs to another workspace")
                 if session.parent_session_id is not None:
                     raise ValueError(f"archive this branch at its root session {session.root_session_id!r}")
                 if (session.archived_at is not None) == archived:
-                    self._connection.execute("COMMIT")
                     return session
                 if archived:
                     busy = self._connection.execute(
@@ -280,10 +268,6 @@ class _SessionsMixin(_ConnectionStore):
                     "UPDATE sessions SET last_event_sequence = ?, updated_at = ? WHERE session_id = ?",
                     (sequence, now, session_id),
                 )
-                self._connection.execute("COMMIT")
-            except BaseException:
-                self._connection.execute("ROLLBACK")
-                raise
             return replace(session, archived_at=archived_at, last_event_sequence=sequence)
 
     def descendant_sessions(self, session_id: str) -> tuple[SessionRecord, ...]:
@@ -632,10 +616,7 @@ class _SessionsMixin(_ConnectionStore):
         now = int(time.time() * 1000)
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 source_root = read_session(self._connection, source_session_id)
                 if source_root.parent_session_id is not None:
                     raise ValueError("delegated child sessions cannot be rewound directly")
@@ -695,13 +676,7 @@ class _SessionsMixin(_ConnectionStore):
                             now,
                         ),
                     )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return root_record
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def fork_session_prefix(
         self,

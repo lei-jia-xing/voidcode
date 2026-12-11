@@ -75,18 +75,12 @@ class _ContinuationsMixin(_ConnectionStore):
         """Snapshot current child runs and their registered child messages atomically."""
         with self._lock:
             self._check_open()
-            self._connection.execute("BEGIN")
-            try:
+            with self._atomic(immediate=False):
                 snapshots = tuple(
                     (read_session(self._connection, child_session_id), self.child_message_ids(child_session_id))
                     for child_session_id in child_session_ids
                 )
-                self._connection.execute("COMMIT")
                 return snapshots
-            except BaseException:
-                if self._connection.in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def enqueue_continuation(
         self,
@@ -398,10 +392,7 @@ class _ContinuationsMixin(_ConnectionStore):
         """Atomically append one event at the session's current durable tip."""
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 session_row = read_session(self._connection, session_id)
                 now = int(time.time() * 1000)
                 resolved_run_id = run_id if run_id is not None else (session_row.run_id or "")
@@ -418,10 +409,4 @@ class _ContinuationsMixin(_ConnectionStore):
                     "UPDATE sessions SET updated_at = ?, last_event_sequence = ? WHERE session_id = ?",
                     (now, stored.sequence, session_id),
                 )
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return stored
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise

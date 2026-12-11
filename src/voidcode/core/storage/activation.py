@@ -67,10 +67,7 @@ class _ActivationMixin(_ConnectionStore):
         target_text = canonical_json(target_payload)
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 now = int(time.time() * 1000)
 
                 cursor = self._connection.execute(
@@ -303,8 +300,6 @@ class _ActivationMixin(_ConnectionStore):
                         ),
                     )
 
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return SessionRecord(
                     session_id=session_id,
                     workspace=workspace,
@@ -318,10 +313,6 @@ class _ActivationMixin(_ConnectionStore):
                     depth=session_row.depth,
                     tool_allowlist=_decode_tool_allowlist(session_row.tool_allowlist_json),
                 )
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def _activation_blockers_locked(self, workspace: str, acting_session_id: str, *, exclude_claimed_in_session: bool) -> list[str]:
         """Blockers that must stop a capability switch; callers hold the connection lock."""

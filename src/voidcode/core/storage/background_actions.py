@@ -110,10 +110,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
         """
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 row = self._connection.execute(
                     """
                     SELECT action_id, owner, session_id, revision_id, idempotency_key, root_id,
@@ -128,8 +125,6 @@ class _BackgroundActionsMixin(_ConnectionStore):
                     (workspace,),
                 ).fetchone()
                 if row is None:
-                    self._connection.execute("COMMIT")
-                    in_transaction = False
                     return None
                 now = int(time.time() * 1000)
                 action_row = _BackgroundActionColumns(*row)
@@ -156,13 +151,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
                 )
                 if claimed.rowcount == 0:
                     raise StoreConflict(f"background action {action_row.action_id!r} was claimed concurrently")
-                self._connection.execute("COMMIT")
-                in_transaction = False
                 return _decode_background_action(row, status=ContinuationStatus.CLAIMED)
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise
 
     def complete_background_action(self, action_id: str, *, status: ContinuationStatus, error: str | None = None) -> None:
         """Settle a pending or claimed background action into its terminal state.

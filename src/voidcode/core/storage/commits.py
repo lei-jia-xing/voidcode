@@ -146,10 +146,7 @@ class _CommitsMixin(_ConnectionStore):
                 raise StoreConflict("staged wakeups have an invalid captured root budget")
         with self._lock:
             self._check_open()
-            in_transaction = False
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                in_transaction = True
+            with self._atomic():
                 if staged_wakeups:
                     assert root_action_id is not None
                     wakeup_budget_row = self._connection.execute(
@@ -635,8 +632,6 @@ class _CommitsMixin(_ConnectionStore):
                         "UPDATE wakeups SET status = ?, updated_at = ? WHERE session_id = ? AND status = 'claimed'",
                         (wakeup_status, now, session_id),
                     )
-                self._connection.execute("COMMIT")
-                in_transaction = False
 
                 return SessionRecord(
                     session_id=session_id,
@@ -651,7 +646,3 @@ class _CommitsMixin(_ConnectionStore):
                     tool_allowlist=_decode_tool_allowlist(session_row.tool_allowlist_json),
                     last_event_sequence=current_seq,
                 )
-            except Exception:
-                if in_transaction:
-                    self._connection.execute("ROLLBACK")
-                raise

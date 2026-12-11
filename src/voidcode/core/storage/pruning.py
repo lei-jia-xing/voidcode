@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ...sdk.maintenance import PrunePlan
+from ._database import atomic_transaction
 from ._values import StoreConflict
 from .prune_plan import read_prune_plan
 
@@ -53,8 +54,7 @@ _MEMBERS = "SELECT session_id FROM sessions WHERE root_session_id = ?"
 
 def prune_branch(connection: sqlite3.Connection, *, directory: Path, workspace: str, session_id: str) -> PruneReceipt:
     """Recheck the plan and remove its branch in one write transaction."""
-    connection.execute("BEGIN IMMEDIATE")
-    try:
+    with atomic_transaction(connection):
         previous = connection.execute(
             """
             SELECT workspace, session_id, archived_at, pruned_at, session_count, event_count, event_payload_bytes
@@ -72,11 +72,7 @@ def prune_branch(connection: sqlite3.Connection, *, directory: Path, workspace: 
             if plan.known_blockers:
                 raise PruneBlocked(plan)
             result = _remove_branch(connection, workspace, plan)
-        connection.execute("COMMIT")
         return result
-    except BaseException:
-        connection.execute("ROLLBACK")
-        raise
 
 
 def _remove_branch(connection: sqlite3.Connection, workspace: str, plan: PrunePlan) -> PruneReceipt:

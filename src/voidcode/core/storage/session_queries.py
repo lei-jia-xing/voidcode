@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ...sdk.services import SessionInfo
 from ..events import EventType
-from ._database import _ConnectionStore, open_read_only
+from ._database import _ConnectionStore, atomic_transaction, open_read_only
 from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
@@ -132,8 +132,7 @@ def inspect_session_list(database: Path, workspace: str, *, limit: int, include_
         database.lstat()
     except FileNotFoundError:
         return ()
-    with closing(open_read_only(database)) as connection:
-        connection.execute("BEGIN")
+    with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
         records = _sessions(connection, workspace, limit, include_archived=include_archived)
         session_ids = [record.session_id for record in records]
         metas = _session_metas(connection, session_ids)
