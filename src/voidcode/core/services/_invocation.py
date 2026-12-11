@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.foreground import CompositionDraft, CompositionReceipt
     from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
-    from voidcode.sdk.services._read_protocols import CatalogSnapshot
+    from voidcode.sdk.services._read_protocols import CatalogSnapshot, HookCatalogEntry, ObserverCatalogEntry
     from voidcode.sdk.tools import ToolDefinition, ToolVisibility
     from voidcode.sdk.views import ViewCatalogEntry
 
@@ -115,6 +115,12 @@ class InvocationServices(ServiceLease):
 
     def list_queries(self) -> tuple[str, ...]:
         return self._catalog().queries
+
+    def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
+        return self._catalog().observers
+
+    def list_hooks(self) -> tuple[HookCatalogEntry, ...]:
+        return self._catalog().hooks
 
     def request_activation(self, reason: str = "") -> None:
         lease = self._active_lease()

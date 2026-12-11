@@ -10,7 +10,15 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from ._exec_protocols import ProcessServices, SuspendServices
-from ._read_protocols import ArtifactServices, BudgetServices, HistoryPageView, HistoryServices, ToolServices
+from ._read_protocols import (
+    ArtifactServices,
+    BudgetServices,
+    HistoryPageView,
+    HistoryServices,
+    HookCatalogEntry,
+    ObserverCatalogEntry,
+    ToolServices,
+)
 from ._state_protocols import (
     BackgroundContext,
     ChildServices,
@@ -26,6 +34,8 @@ __all__ = [
     "ChildServices",
     "HistoryPageView",
     "HistoryServices",
+    "HookCatalogEntry",
+    "ObserverCatalogEntry",
     "PluginServices",
     "ProcessServices",
     "ScheduledWorkServices",

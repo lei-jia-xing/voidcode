@@ -85,6 +85,30 @@ def test_catalog_enumeration_and_status_tristate(tmp_path: Path) -> None:
     assert isinstance(catalog["trace_spans"], int) and catalog["trace_spans"] >= 1
 
 
+def test_catalog_enumeration_includes_subscription_introspection(tmp_path: Path) -> None:
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="v1", services_probe=True, observe=True, lifecycle_hooks=True)
+    names = [SERVICES_TOOL, PROBE_TOOL, "reload", "definitely_missing_tool"]
+    with loopback_server(_catalog_probe(names)) as server:
+        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path)
+        core.create_session("s")
+        assert core.run("probe the catalog", session_id="s").status == "completed"
+        catalog = _tool_result(core, "s", SERVICES_TOOL)
+
+    assert catalog["tool_owners"] == {
+        SERVICES_TOOL: PLUGIN_ID,
+        PROBE_TOOL: PLUGIN_ID,
+        "reload": "core",
+        "definitely_missing_tool": None,
+    }
+    observers = {entry["owner"]: entry["kinds"] for entry in catalog["observers"]}
+    assert observers[PLUGIN_ID] == ["invocation_finished"]
+    hooks = {entry["owner"]: entry["hooks"] for entry in catalog["hooks"]}
+    assert {"session_start", "session_end"} <= set(hooks[PLUGIN_ID])
+    assert "pre_tool" not in hooks[PLUGIN_ID]
+
+
 def test_scoped_child_hides_admitted_tools_as_invisible(tmp_path: Path) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1", services_probe=True)

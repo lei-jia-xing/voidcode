@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, get_args
 
 from ...sdk._client_common import validated_session_id
+from ...sdk.hooks import ObservedFactKind
 from ...sdk.json_values import json_wire_object
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.services import SessionUsageReport
-from ...sdk.services._read_protocols import CatalogSnapshot
+from ...sdk.services._read_protocols import CatalogSnapshot, HookCatalogEntry, ObserverCatalogEntry
 from ...sdk.trace import SessionTraceReport, compute_output_tps
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewCatalogEntry
@@ -53,6 +54,45 @@ class SessionReadHost(Protocol):
     def session(self, session_id: str) -> SessionRecord: ...
 
 
+_FACT_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(ObservedFactKind))}
+_HOOK_ORDER = {hook: index for index, hook in enumerate(("pre_tool", "post_tool", "context", "context_transform", "session_start", "session_end"))}
+
+
+def _observer_entries(runtime: PluginRuntime) -> tuple[ObserverCatalogEntry, ...]:
+    by_owner: dict[str, set[str]] = {}
+    for kind, owners in runtime.observer_owners.items():
+        for owner in owners:
+            by_owner.setdefault(owner, set()).add(kind)
+    return tuple(
+        ObserverCatalogEntry(
+            owner=owner,
+            kinds=tuple(sorted(kinds, key=lambda kind: (_FACT_KIND_ORDER.get(kind, len(_FACT_KIND_ORDER)), kind))),
+        )
+        for owner, kinds in sorted(by_owner.items())
+    )
+
+
+def _hook_entries(runtime: PluginRuntime) -> tuple[HookCatalogEntry, ...]:
+    by_owner: dict[str, set[str]] = {}
+
+    def add(owner: str, hook: str) -> None:
+        by_owner.setdefault(owner, set()).add(hook)
+
+    for owner, _match, _mutating in runtime.pre_tool_hooks:
+        add(owner, "pre_tool")
+    for owner, _match, _mutating in runtime.post_tool_hooks:
+        add(owner, "post_tool")
+    for owner, hook in (*runtime.context_hooks, *runtime.lifecycle_hooks):
+        add(owner, hook)
+    return tuple(
+        HookCatalogEntry(
+            owner=owner,
+            hooks=tuple(sorted(hooks, key=lambda hook: (_HOOK_ORDER.get(hook, len(_HOOK_ORDER)), hook))),
+        )
+        for owner, hooks in sorted(by_owner.items())
+    )
+
+
 class SessionReadManager:
     """Read-only session projections over the store and its projectors."""
 
@@ -73,6 +113,8 @@ class SessionReadManager:
             views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
             queries=runtime.query_names(),
             tool_owners=tuple((definition.name, snapshot.owner_of(definition.name)) for definition in snapshot.tools),
+            observers=_observer_entries(runtime),
+            hooks=_hook_entries(runtime),
         )
 
     def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:

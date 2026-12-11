@@ -154,6 +154,22 @@ class HistoryServices(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class ObserverCatalogEntry:
+    """One plugin's admitted fact subscriptions: owner plus the fact kinds it observes."""
+
+    owner: str
+    kinds: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HookCatalogEntry:
+    """One plugin's admitted hook surfaces (pre_tool, post_tool, context, lifecycle)."""
+
+    owner: str
+    hooks: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogSnapshot:
     """One session's admitted catalog as bound for a lease: every admitted tool with the
     visible subset marked, plus the admitted commands, provider ids, views, and query names.
@@ -172,6 +188,8 @@ class CatalogSnapshot:
     #: ``(tool name, owner plugin id)`` for every static/native tool above; ``"core"`` for
     #: reserved native tools. Dynamically contributed tools are not in this snapshot.
     tool_owners: tuple[tuple[str, str], ...] = ()
+    observers: tuple[ObserverCatalogEntry, ...] = ()
+    hooks: tuple[HookCatalogEntry, ...] = ()
 
 
 @runtime_checkable
@@ -213,6 +231,22 @@ class ToolServices(Protocol):
         dynamically contributed tools, whose ownership is a dispatch-time binding fact.
         Identity metadata only — it does not imply the tool is visible to this session;
         use ``tool_definition_status`` for standing.
+        """
+        ...
+
+    def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
+        """Every admitted fact subscription in this generation, by owner.
+
+        Generation-static: subscriptions freeze at admission, so this enumeration is a
+        read-only mirror — there is no dynamic subscribe/unsubscribe surface.
+        """
+        ...
+
+    def list_hooks(self) -> tuple[HookCatalogEntry, ...]:
+        """Every admitted hook declaration in this generation, by owner.
+
+        Covers pre_tool / post_tool gates, context and context-transform callbacks,
+        and session lifecycle hooks. Generation-static, like ``list_observers``.
         """
         ...
 

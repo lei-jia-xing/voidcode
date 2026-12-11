@@ -403,6 +403,14 @@ class PluginCatalog(PluginState):
         """Declared lifecycle hooks: (owner, kind) pairs, kinds session_start/session_end."""
         return tuple((plugin_id, kind) for key, (_, plugin_id) in self._lifecycle_hooks.items() for kind in (key.split("\0", 1)[1],))
 
+    @property
+    def context_hooks(self) -> tuple[tuple[str, str], ...]:
+        """Declared context callbacks: (owner, kind) pairs, kinds context/context_transform."""
+        return tuple(
+            [(plugin_id, "context") for plugin_id in sorted(self._context_callbacks)]
+            + [(plugin_id, "context_transform") for plugin_id in sorted(self._context_transform_callbacks)]
+        )
+
     @staticmethod
     def _filter_tool_hooks(
         hooks: list[tuple[object, tuple[str, ...], bool, str, frozenset[ToolEffect] | None]],

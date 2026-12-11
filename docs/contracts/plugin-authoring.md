@@ -367,7 +367,10 @@ never reconstruct a cursor from trimmed display text.
   dynamically contributed names — identity only, never a visibility claim;
   `list_commands()` / `list_providers()` / `list_views()` / `list_queries()`
   enumerate the remaining admitted surfaces without rendering or invoking
-  anything. `services.trace()` returns the calling session's span projection
+  anything; `list_observers()` / `list_hooks()` enumerate admitted fact
+  subscriptions and hook declarations by owner (generation-static — there is
+  no dynamic subscribe/unsubscribe surface). `services.trace()` returns the
+  calling session's span projection
   (the same shape the client trace surface renders).
 - Self-bootstrap staging: `services.request_activation(reason)` queues a
   capability activation for this session at the next safe turn boundary (the
