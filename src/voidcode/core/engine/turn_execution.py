@@ -17,7 +17,14 @@ from uuid import uuid4
 
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call, encode_tool_result
 from ...sdk.hooks import StopCause
-from ...sdk.provider import ProviderDoneReason, ProviderExecutionError, ProviderReasoningEffort, ProviderTurnRequest, ProviderTurnResult
+from ...sdk.provider import (
+    ProviderDoneReason,
+    ProviderExecutionError,
+    ProviderMessage,
+    ProviderReasoningEffort,
+    ProviderTurnRequest,
+    ProviderTurnResult,
+)
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
 from ..cancellation import Cancellation
@@ -262,6 +269,19 @@ def _resolve_overlay_overrides(
     model_override = model_owners[0].model_override if model_owners else None
     effort_override = effort_owners[0].reasoning_effort_override if effort_owners else None
     return model_override, effort_override
+
+
+@dataclass(frozen=True, slots=True)
+class _ProviderDispatch:
+    """One admitted provider dispatch: the request plus its billing identity."""
+
+    request: ProviderTurnRequest
+    messages: tuple[ProviderMessage, ...]
+    provider_name: str
+    model_name: str
+    dispatch_id: str
+    start_time_ms: int
+    effective_abort: Cancellation
 
 
 class TurnDriver:
@@ -851,6 +871,205 @@ class TurnDriver:
 
         return (None, snapshot)
 
+    def _dispatch_setup(
+        self,
+        execution: _Execution,
+        dispatch_snapshot: TurnExecutionSnapshot,
+        session_abort: Cancellation | None,
+        default_abort: Cancellation,
+    ) -> _ProviderDispatch | CoreResult:
+        cursor = execution.cursor
+        if not execution.lifecycle_started:
+            self._host.lifecycle_events(execution, dispatch_snapshot, "session_start")
+            execution.lifecycle_started = True
+        try:
+            overlays = self._host.session_overlay_records(execution.session.session_id)
+            overlay_model, overlay_effort = _resolve_overlay_overrides(overlays)
+        except ValueError as exc:
+            return self.fail(execution, str(exc))
+        if execution.cursor.model_override is not None:
+            model = execution.cursor.model_override
+            reasoning_effort = dispatch_snapshot.config.reasoning_effort
+        else:
+            model = overlay_model or dispatch_snapshot.config.model
+            reasoning_effort = overlay_effort if overlay_effort is not None else dispatch_snapshot.config.reasoning_effort
+        if model is None:
+            return self.fail(execution, MODEL_CONFIGURATION_GUIDANCE)
+        try:
+            provider_name, model_name = self._host.validate_model_target(model, snapshot=dispatch_snapshot)
+        except ValueError as exc:
+            return self.fail(execution, str(exc))
+        # Settle any earlier dispatch of this run that never completed BEFORE
+        # context assembly: observers see unknown usage exactly once, and any
+        # budget they set (even a zero cap) or cancellation they raise is
+        # already durable when the admission checks below read it.
+        self._host.settle_unsettled_dispatches(execution)
+        guard = execution.loop_guard
+        if not isinstance(guard, ToolCallLoopGuard):
+            guard = ToolCallLoopGuard()
+            execution.loop_guard = guard
+        completed_batch = last_completed_native_batch(execution.events)
+        if completed_batch is not None and completed_batch[0] != execution.last_guarded_batch_sequence:
+            b_seq, b_calls, b_results, b_interrupted = completed_batch
+            execution.last_guarded_batch_sequence = b_seq
+            guard_action = guard.record_batch(b_calls, b_results, interrupted_count=b_interrupted)
+            if guard_action is not None:
+                if guard_action.kind == "abort":
+                    return self.fail(execution, guard_action.message)
+                execution.ephemeral_steering.append(guard_action.message)
+        try:
+            visible_tools = self._host.visible_tools(execution, dispatch_snapshot, refresh=True)
+            schema_chars = tool_schema_characters(visible_tools)
+            messages = self._host.project_messages(
+                execution,
+                model=model,
+                tool_schema_characters=schema_chars,
+            )
+        except ValueError as exc:
+            return self.fail(execution, str(exc))
+        except (OSError, RuntimeError) as exc:
+            # Critical context/admission failure: the run finishes durably
+            # failed before any intent is committed or provider is billed.
+            return self.fail(execution, f"context assembly failed: {type(exc).__name__}: {exc}")
+
+        limits = dispatch_snapshot.plugin_runtime.provider_model_limits(provider_name, model_name)
+        allocation = execution.projection_allocation
+        prompt_tokens_est: int | None = None
+        if (
+            allocation is not None
+            and allocation.rate_tokens_per_char is not None
+            and allocation.rate_tokens_per_char > 0
+            and not any(m.images for m in messages)
+        ):
+            wire_chars = sum(len(m.content or "") + len(m.reasoning or "") for m in messages) + schema_chars
+            prompt_tokens_est = max(1, math.ceil(wire_chars * allocation.rate_tokens_per_char))
+        fitted_max_output = fit_output_tokens_to_context_window(
+            limits=limits,
+            prompt_tokens_estimate=prompt_tokens_est,
+        )
+
+        effective_abort = session_abort or default_abort
+        request = ProviderTurnRequest(
+            messages=messages,
+            available_tools=visible_tools,
+            raw_model=model,
+            provider_name=provider_name,
+            model_name=model_name,
+            reasoning_effort=reasoning_effort,
+            abort_signal=effective_abort,
+            metadata={"session_id": execution.session.session_id},
+            max_output_tokens=fitted_max_output,
+        )
+
+        dispatch_id = uuid4().hex
+        start_time_ms = self._host.now_ms()
+        # Final admission: context assembly may have taken a long RPC, so
+        # re-check cancellation and budgets immediately before the native
+        # call that reserves the root step and bills the provider.
+        late_abort = self.abort_stop(execution, session_abort)
+        if late_abort is not None:
+            return late_abort
+        late_budget = self.budget_admission(execution)
+        if late_budget is not None:
+            return late_budget
+        # A fresh provider dispatch is a new logical turn. The current
+        # native batch keeps this identity (checkpointed), so approvals,
+        # tool reports, and resumes all attribute to the same turn.
+        cursor.logical_turn = uuid4().hex
+
+        return _ProviderDispatch(
+            request=request,
+            messages=tuple(messages),
+            provider_name=provider_name,
+            model_name=model_name,
+            dispatch_id=dispatch_id,
+            start_time_ms=start_time_ms,
+            effective_abort=effective_abort,
+        )
+
+    def _call_provider(
+        self,
+        dispatch_snapshot: TurnExecutionSnapshot,
+        execution: _Execution,
+        request: ProviderTurnRequest,
+        *,
+        provider_name: str,
+        model_name: str,
+        dispatch_id: str,
+        intent_seq: int,
+        effective_abort: Cancellation,
+        first_token_ms: list[int],
+    ) -> tuple[ProviderTurnResult, int] | CoreResult:
+        t0 = time.monotonic()
+        try:
+            if dispatch_snapshot.plugin_runtime.provider_supports_streaming(provider_name):
+                turn = self.stream_provider_turn(
+                    dispatch_snapshot,
+                    execution,
+                    request,
+                    provider_name=provider_name,
+                    dispatch_id=dispatch_id,
+                    dispatch_sequence=intent_seq,
+                    first_token_ms=first_token_ms,
+                )
+            else:
+                turn = dispatch_snapshot.plugin_runtime.propose_turn(request, provider=provider_name)
+            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+        except ProviderExecutionError as exc:
+            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+            self._host.commit(
+                execution,
+                SessionStatus.INTERRUPTED,
+                CheckpointKind.INTERRUPTED,
+                EventDraft(
+                    EventType.PROVIDER_INTERRUPTED,
+                    "core",
+                    "core",
+                    {
+                        "error": str(exc),
+                        "unknown_usage": True,
+                        "dispatch_sequence": intent_seq,
+                        "dispatch_id": dispatch_id,
+                        "elapsed_ms": elapsed_ms,
+                        "provider": provider_name,
+                        "model": model_name,
+                    },
+                ),
+            )
+            # Only a real cancellation may report a user decision; a provider
+            # failure is a service failure, never a user stop.
+            if effective_abort.cancelled:
+                return self.stop(
+                    execution,
+                    str(exc),
+                    stop_cause=effective_abort.stop_cause or "user_stop",
+                )
+            return self.fail(execution, f"provider failed: {exc}")
+        except Exception as exc:
+            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
+            self._host.commit(
+                execution,
+                SessionStatus.INTERRUPTED,
+                CheckpointKind.INTERRUPTED,
+                EventDraft(
+                    EventType.PROVIDER_INTERRUPTED,
+                    "core",
+                    "core",
+                    {
+                        "error": str(exc),
+                        "unknown_usage": True,
+                        "dispatch_sequence": intent_seq,
+                        "dispatch_id": dispatch_id,
+                        "elapsed_ms": elapsed_ms,
+                        "provider": provider_name,
+                        "model": model_name,
+                    },
+                ),
+            )
+            return self.fail(execution, f"provider failed: {type(exc).__name__}: {exc}")
+
+        return (turn, elapsed_ms)
+
     def drive(self, execution: _Execution) -> CoreResult:
         while True:
             # The process abort stays on self; the live run abort lives in the registry.
@@ -883,103 +1102,16 @@ class TurnDriver:
                 self._host.merge_child_messages(execution)
 
                 with self._host.dispatch("provider") as dispatch_snapshot:
-                    if not execution.lifecycle_started:
-                        self._host.lifecycle_events(execution, dispatch_snapshot, "session_start")
-                        execution.lifecycle_started = True
-                    try:
-                        overlays = self._host.session_overlay_records(execution.session.session_id)
-                        overlay_model, overlay_effort = _resolve_overlay_overrides(overlays)
-                    except ValueError as exc:
-                        return self.fail(execution, str(exc))
-                    if execution.cursor.model_override is not None:
-                        model = execution.cursor.model_override
-                        reasoning_effort = dispatch_snapshot.config.reasoning_effort
-                    else:
-                        model = overlay_model or dispatch_snapshot.config.model
-                        reasoning_effort = overlay_effort if overlay_effort is not None else dispatch_snapshot.config.reasoning_effort
-                    if model is None:
-                        return self.fail(execution, MODEL_CONFIGURATION_GUIDANCE)
-                    try:
-                        provider_name, model_name = self._host.validate_model_target(model, snapshot=dispatch_snapshot)
-                    except ValueError as exc:
-                        return self.fail(execution, str(exc))
-                    # Settle any earlier dispatch of this run that never completed BEFORE
-                    # context assembly: observers see unknown usage exactly once, and any
-                    # budget they set (even a zero cap) or cancellation they raise is
-                    # already durable when the admission checks below read it.
-                    self._host.settle_unsettled_dispatches(execution)
-                    guard = execution.loop_guard
-                    if not isinstance(guard, ToolCallLoopGuard):
-                        guard = ToolCallLoopGuard()
-                        execution.loop_guard = guard
-                    completed_batch = last_completed_native_batch(execution.events)
-                    if completed_batch is not None and completed_batch[0] != execution.last_guarded_batch_sequence:
-                        b_seq, b_calls, b_results, b_interrupted = completed_batch
-                        execution.last_guarded_batch_sequence = b_seq
-                        guard_action = guard.record_batch(b_calls, b_results, interrupted_count=b_interrupted)
-                        if guard_action is not None:
-                            if guard_action.kind == "abort":
-                                return self.fail(execution, guard_action.message)
-                            execution.ephemeral_steering.append(guard_action.message)
-                    try:
-                        visible_tools = self._host.visible_tools(execution, dispatch_snapshot, refresh=True)
-                        schema_chars = tool_schema_characters(visible_tools)
-                        messages = self._host.project_messages(
-                            execution,
-                            model=model,
-                            tool_schema_characters=schema_chars,
-                        )
-                    except ValueError as exc:
-                        return self.fail(execution, str(exc))
-                    except (OSError, RuntimeError) as exc:
-                        # Critical context/admission failure: the run finishes durably
-                        # failed before any intent is committed or provider is billed.
-                        return self.fail(execution, f"context assembly failed: {type(exc).__name__}: {exc}")
-
-                    limits = dispatch_snapshot.plugin_runtime.provider_model_limits(provider_name, model_name)
-                    allocation = execution.projection_allocation
-                    prompt_tokens_est: int | None = None
-                    if (
-                        allocation is not None
-                        and allocation.rate_tokens_per_char is not None
-                        and allocation.rate_tokens_per_char > 0
-                        and not any(m.images for m in messages)
-                    ):
-                        wire_chars = sum(len(m.content or "") + len(m.reasoning or "") for m in messages) + schema_chars
-                        prompt_tokens_est = max(1, math.ceil(wire_chars * allocation.rate_tokens_per_char))
-                    fitted_max_output = fit_output_tokens_to_context_window(
-                        limits=limits,
-                        prompt_tokens_estimate=prompt_tokens_est,
-                    )
-
-                    effective_abort = session_abort or default_abort
-                    request = ProviderTurnRequest(
-                        messages=messages,
-                        available_tools=visible_tools,
-                        raw_model=model,
-                        provider_name=provider_name,
-                        model_name=model_name,
-                        reasoning_effort=reasoning_effort,
-                        abort_signal=effective_abort,
-                        metadata={"session_id": execution.session.session_id},
-                        max_output_tokens=fitted_max_output,
-                    )
-
-                    dispatch_id = uuid4().hex
-                    start_time_ms = self._host.now_ms()
-                    # Final admission: context assembly may have taken a long RPC, so
-                    # re-check cancellation and budgets immediately before the native
-                    # call that reserves the root step and bills the provider.
-                    late_abort = self.abort_stop(execution, session_abort)
-                    if late_abort is not None:
-                        return late_abort
-                    late_budget = self.budget_admission(execution)
-                    if late_budget is not None:
-                        return late_budget
-                    # A fresh provider dispatch is a new logical turn. The current
-                    # native batch keeps this identity (checkpointed), so approvals,
-                    # tool reports, and resumes all attribute to the same turn.
-                    cursor.logical_turn = uuid4().hex
+                    setup = self._dispatch_setup(execution, dispatch_snapshot, session_abort=session_abort, default_abort=default_abort)
+                    if isinstance(setup, CoreResult):
+                        return setup
+                    request = setup.request
+                    messages = setup.messages
+                    provider_name = setup.provider_name
+                    model_name = setup.model_name
+                    dispatch_id = setup.dispatch_id
+                    start_time_ms = setup.start_time_ms
+                    effective_abort = setup.effective_abort
                     window = request_window(messages, request.available_tools)
                     allocation = execution.projection_allocation
                     allocation_payload: dict[str, object] | None = None
@@ -1025,74 +1157,21 @@ class TurnDriver:
                         return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
                     intent_seq = next(ev.sequence for ev in intent_events if ev.event_type == EventType.PROVIDER_INTENT)
 
-                    t0 = time.monotonic()
                     first_token_ms: list[int] = []
-                    try:
-                        if dispatch_snapshot.plugin_runtime.provider_supports_streaming(provider_name):
-                            turn = self.stream_provider_turn(
-                                dispatch_snapshot,
-                                execution,
-                                request,
-                                provider_name=provider_name,
-                                dispatch_id=dispatch_id,
-                                dispatch_sequence=intent_seq,
-                                first_token_ms=first_token_ms,
-                            )
-                        else:
-                            turn = dispatch_snapshot.plugin_runtime.propose_turn(request, provider=provider_name)
-                        elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-                    except ProviderExecutionError as exc:
-                        elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-                        self._host.commit(
-                            execution,
-                            SessionStatus.INTERRUPTED,
-                            CheckpointKind.INTERRUPTED,
-                            EventDraft(
-                                EventType.PROVIDER_INTERRUPTED,
-                                "core",
-                                "core",
-                                {
-                                    "error": str(exc),
-                                    "unknown_usage": True,
-                                    "dispatch_sequence": intent_seq,
-                                    "dispatch_id": dispatch_id,
-                                    "elapsed_ms": elapsed_ms,
-                                    "provider": provider_name,
-                                    "model": model_name,
-                                },
-                            ),
-                        )
-                        # Only a real cancellation may report a user decision; a provider
-                        # failure is a service failure, never a user stop.
-                        if effective_abort.cancelled:
-                            return self.stop(
-                                execution,
-                                str(exc),
-                                stop_cause=effective_abort.stop_cause or "user_stop",
-                            )
-                        return self.fail(execution, f"provider failed: {exc}")
-                    except Exception as exc:
-                        elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-                        self._host.commit(
-                            execution,
-                            SessionStatus.INTERRUPTED,
-                            CheckpointKind.INTERRUPTED,
-                            EventDraft(
-                                EventType.PROVIDER_INTERRUPTED,
-                                "core",
-                                "core",
-                                {
-                                    "error": str(exc),
-                                    "unknown_usage": True,
-                                    "dispatch_sequence": intent_seq,
-                                    "dispatch_id": dispatch_id,
-                                    "elapsed_ms": elapsed_ms,
-                                    "provider": provider_name,
-                                    "model": model_name,
-                                },
-                            ),
-                        )
-                        return self.fail(execution, f"provider failed: {type(exc).__name__}: {exc}")
+                    called = self._call_provider(
+                        dispatch_snapshot,
+                        execution,
+                        request,
+                        provider_name=provider_name,
+                        model_name=model_name,
+                        dispatch_id=dispatch_id,
+                        intent_seq=intent_seq,
+                        effective_abort=effective_abort,
+                        first_token_ms=first_token_ms,
+                    )
+                    if isinstance(called, CoreResult):
+                        return called
+                    turn, elapsed_ms = called
 
                     cursor.step += 1
 
