@@ -153,9 +153,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             assert prefs is not None
             if args.server is not None:
+                token = args.token
+                if token is None:
+                    # A serve on this state dir hands its token off via the 0600
+                    # handoff file; stdout never carries it.
+                    from .transport.server import read_server_handoff
+
+                    handoff = read_server_handoff(bare_directory)
+                    if handoff is not None and handoff.get("endpoint") == args.server:
+                        candidate = handoff.get("token")
+                        token = candidate if isinstance(candidate, str) else None
                 return run_tui(
                     args.server,
-                    token=args.token,
+                    token=token,
                     session_id=args.tui_session_id,
                     border=prefs.border,
                     footer=prefs.footer,

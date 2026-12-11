@@ -186,20 +186,26 @@ def test_cli_serve_dispatches_and_answers_rpc(tmp_path: Path) -> None:
     )
     try:
         endpoint = ""
-        token = ""
+        announced: list[str] = []
         deadline = time.monotonic() + 30.0
         assert process.stdout is not None
         while time.monotonic() < deadline:
             line = process.stdout.readline()
             if not line:
                 break
+            announced.append(line)
             if line.startswith("core endpoint: "):
                 endpoint = line.split(": ", 1)[1].strip()
-            elif line.startswith("core bearer token: "):
-                token = line.split(": ", 1)[1].strip()
             elif line.startswith("core ready: "):
                 break
-        assert endpoint and token, "serve did not announce readiness"
+        assert endpoint, "serve did not announce readiness"
+        # The bearer token travels only via the 0600 handoff file, never stdout.
+        handoff_path = state / "server.json"
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        token = handoff["token"]
+        assert handoff["endpoint"] == endpoint
+        assert token not in "".join(announced)
+        assert handoff_path.stat().st_mode & 0o777 == 0o600
         # "core ready" prints at bind time; uvicorn accepts only after app startup.
         status = 0
         body = b""
