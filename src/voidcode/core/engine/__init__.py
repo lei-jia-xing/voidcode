@@ -72,8 +72,7 @@ from ._children import CoreChildren
 from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
-from ._lifecycle import CoreLifecycle, WakeupTickStatus
-from ._wakeups import CoreWakeups
+from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
@@ -86,6 +85,7 @@ from .session_reads import SessionReadManager
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
+from .wakeups import WakeupManager, WakeupTickOutcome, WakeupTickStatus
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,6 @@ __all__ = (
 class Core(
     CoreCommands,
     CoreChildren,
-    CoreWakeups,
     CoreForegroundComposition,
     CoreDeferredCancellation,
     CoreActivation,
@@ -193,6 +192,7 @@ class Core(
             self._run_coordinator = RunCoordinator(self)
             self._session_reads = SessionReadManager(self)
             self._session_rewind = SessionRewindManager(self)
+            self._wakeups = WakeupManager(self)
             resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
             # A runtime whose registry cannot be published is closed here: nothing may outlive a
@@ -222,10 +222,6 @@ class Core(
             self._background_started = False
             self._shutdown_event = threading.Event()
             self._background_workers: list[threading.Thread] = []
-            self._wakeup_workers: list[threading.Thread] = []
-            self._wakeup_tick_lock = Lock()
-            self._wakeup_tick_state = WakeupTickStatus(at_ms=None, claimed=(), skipped=(), error=None)
-            self._wakeup_tick_mode = threading.local()
             resources.callback(self._stop_background_work)
             # Startup holds the workspace lease, so a claimed wakeup run still marked
             # running was abandoned by the process that owned it. Settle it at its last
@@ -1026,3 +1022,12 @@ class Core(
             new_session_id=new_session_id,
             cancel_active=cancel_active,
         )
+
+    # Wakeup facade: claiming/driving/ticker state lives in WakeupManager.
+
+    def tick(self, now_ms: int | None = None) -> WakeupTickOutcome:
+        return self._wakeups.tick(now_ms)
+
+    def wakeup_tick_status(self) -> WakeupTickStatus:
+        """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
+        return self._wakeups.wakeup_tick_status()

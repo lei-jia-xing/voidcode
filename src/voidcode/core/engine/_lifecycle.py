@@ -16,12 +16,12 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, suppre
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 
 if TYPE_CHECKING:
     from ..clock import Clock
-    from ._turn_contracts import CoreRunStatus, TurnExecutionSnapshot
+    from ._turn_contracts import TurnExecutionSnapshot
 
 from ...sdk._client_common import validated_session_id
 from ...sdk.hooks import ObservedFactKind, StopCause
@@ -49,7 +49,6 @@ from ..storage.store import (
     StaleRevision,
     StoreConflict,
     StoredEvent,
-    WakeupSkip,
 )
 from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
@@ -67,39 +66,7 @@ from .session_reads import SessionReadManager
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
-
-
-@dataclass(frozen=True, slots=True)
-class WakeupTickStatus:
-    """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
-
-    at_ms: int | None
-    claimed: tuple[str, ...]
-    skipped: tuple[WakeupSkip, ...]
-    error: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class WakeupDriveOutcome:
-    """Terminal report of one claimed wakeup's driven run."""
-
-    fired: str
-    session_id: str
-    status: CoreRunStatus
-    wakeup_status: str
-
-
-@dataclass(frozen=True, slots=True)
-class WakeupTickOutcome:
-    """What one tick claimed and drove; ``fired`` names the first driven wakeup."""
-
-    fired: str | None
-    fired_ids: tuple[str, ...] = ()
-    session_id: str | None = None
-    status: CoreRunStatus | Literal["dispatched"] | None = None
-    wakeup_status: str | None = None
-    skipped: tuple[WakeupSkip, ...] = ()
-    results: tuple[WakeupDriveOutcome, ...] = ()
+from .wakeups import WakeupManager
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,10 +123,7 @@ class CoreLifecycle(_LifecycleContracts):
     _background_started: bool
     _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]
-    _wakeup_workers: list[threading.Thread]
-    _wakeup_tick_lock: Lock
-    _wakeup_tick_state: WakeupTickStatus
-    _wakeup_tick_mode: threading.local
+    _wakeups: WakeupManager
     _resources: ExitStack
 
     def now_ms(self) -> int:
@@ -197,7 +161,7 @@ class CoreLifecycle(_LifecycleContracts):
             self._background.wire(self._snapshot.plugin_runtime)
             for target, name in (
                 (self._drive_pending_activations, "CoreActivationDriver"),
-                (self._wakeup_loop, "CoreWakeupTicker"),
+                (self._wakeups.loop, "CoreWakeupTicker"),
             ):
                 worker = threading.Thread(target=target, name=name, daemon=True)
                 worker.start()
@@ -216,12 +180,10 @@ class CoreLifecycle(_LifecycleContracts):
             self._closed = True
             self._shutdown_event.set()
             workers, self._background_workers = self._background_workers, []
-            wakeup_workers, self._wakeup_workers = self._wakeup_workers, []
         self._background.notify()
         for worker in workers:
             worker.join()
-        for worker in wakeup_workers:
-            worker.join()
+        self._wakeups.stop()
 
     @contextmanager
     def _session_lock(self, session_id: str, *, blocking: bool = True) -> Generator[None]:
@@ -502,6 +464,18 @@ class CoreLifecycle(_LifecycleContracts):
 
     def session_lock(self, session_id: str) -> AbstractContextManager[None]:
         return self._session_lock(session_id)
+
+    @property
+    def session_locks_guard(self) -> Lock:
+        return self._session_locks_guard
+
+    @property
+    def shutdown_event(self) -> threading.Event:
+        return self._shutdown_event
+
+    @property
+    def fact_delivery(self) -> FactDelivery:
+        return self._fact_delivery
 
     @property
     def state_dir(self) -> Path:

@@ -540,6 +540,7 @@ def open_core(
     *,
     state_dir: Path | None = None,
     clock: Clock | None = None,
+    auto_drain: bool = True,
 ) -> Core:
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -548,10 +549,10 @@ def open_core(
     if state_dir.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
     with state_directory_lease(state_dir):
-        return _open_core(workspace, state_dir, clock=clock)
+        return _open_core(workspace, state_dir, clock=clock, auto_drain=auto_drain)
 
 
-def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None) -> Core:
+def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, auto_drain: bool = True) -> Core:
     database = state_dir / DATABASE_FILENAME
 
     current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace))
@@ -612,6 +613,7 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None) 
         process_host=process_host,
         config_filename=CONFIG_FILE_NAME,
         clock=clock,
+        auto_drain=auto_drain,
     )
 
 

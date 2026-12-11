@@ -54,7 +54,7 @@ def discard_core(core: Core) -> None:
         _CREATED.remove(core)
 
 
-def open_core_for_test(tmp_path: Path, *, clock: Clock | None = None) -> Core:
+def open_core_for_test(tmp_path: Path, *, clock: Clock | None = None, auto_drain: bool = True) -> Core:
     """Open a Core at ``tmp_path/workspace`` with state in ``tmp_path/state``.
 
     The workspace is created when absent, so a test with no ``voidcode.toml``
@@ -64,7 +64,7 @@ def open_core_for_test(tmp_path: Path, *, clock: Clock | None = None) -> Core:
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    core = open_core(workspace, state_dir=tmp_path / "state", clock=clock)
+    core = open_core(workspace, state_dir=tmp_path / "state", clock=clock, auto_drain=auto_drain)
     _CREATED.append(core)
     return core
 

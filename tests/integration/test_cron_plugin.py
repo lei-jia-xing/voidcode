@@ -36,7 +36,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.engine._lifecycle import WakeupTickOutcome
+from voidcode.core.engine.wakeups import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import StoredEvent, WakeupRecord
 from voidcode.plugins.cron.loop_command import USAGE_MESSAGE
@@ -101,13 +101,13 @@ class _Tick(Protocol):
 
 def _explicit_ticker(core: Core) -> _Tick:
     """Pin the core's wall-clock ticker so fire instants are driven by the test."""
-    real_tick = core.tick
+    real_tick = core._wakeups.tick
 
     def _idle(now_ms: int | None = None) -> WakeupTickOutcome:
         _ = now_ms
         return WakeupTickOutcome(fired=None)
 
-    core.tick = _idle  # type: ignore[method-assign]
+    core._wakeups.tick = _idle  # type: ignore[method-assign]
     return real_tick
 
 

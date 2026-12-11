@@ -147,9 +147,6 @@ class _LifecycleContracts(ABC):
     ) -> None: ...
 
     @abstractmethod
-    def _wakeup_loop(self) -> None: ...
-
-    @abstractmethod
     def cancel_background_tool_requests(
         self,
         session_id: str,

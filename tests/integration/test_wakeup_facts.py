@@ -7,7 +7,6 @@ from tests.fixtures.narrowing import as_mapping
 from tests.unit.core.test_nested_tools import _turn
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.sdk.hooks import WakeupFiredFact
 
 PLUGIN = """
@@ -72,9 +71,8 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
                 }
             )
         )
-        with open_core(workspace, state_dir=state) as core:
+        with open_core(workspace, state_dir=state, auto_drain=False) as core:
             tick = core.tick
-            core.tick = lambda now_ms=None: WakeupTickOutcome(fired=None)
             live = core.create_session("live").session_id
             armed = core.invoke_command(live, "arm", {"due": due}, expected_revision=core.revision_id)
             assert armed.status == "ok", armed.error
@@ -99,8 +97,7 @@ def test_claim_fact_is_live_before_dispatch_and_recovery_delivers_it_once(tmp_pa
             assert claim[0].wakeup_id == arm_data["wakeup_id"]
             assert _seen(core, recovered) == []
         for _ in range(2):
-            with open_core(workspace, state_dir=state) as core:
-                core.tick = lambda now_ms=None: WakeupTickOutcome(fired=None)
+            with open_core(workspace, state_dir=state, auto_drain=False) as core:
                 assert _fact(core, live) == fact
                 assert len(_seen(core, live)) == 1
                 restored = _fact(core, recovered)

@@ -16,7 +16,6 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent, WakeupRecord
 from voidcode.sdk._client_run_models import ResumeSpec
@@ -170,16 +169,6 @@ def _wakeup(core: Core, wakeup_id: str) -> WakeupRecord:
     )
 
 
-def _pin_ticker(core: Core):
-    real_tick = core.tick
-
-    def _idle(now_ms: int | None = None, **_kwargs: object) -> WakeupTickOutcome:
-        return WakeupTickOutcome(fired=None)
-
-    core.tick = _idle  # type: ignore[method-assign]
-    return real_tick
-
-
 def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_path: Path) -> None:
     source = write_seam_plugin(tmp_path / "seam")
     observer = _write_source(tmp_path / "observer", _OBSERVER_CODE)
@@ -194,13 +183,12 @@ def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_p
             approval="ask",
             plugins={SEAM_PLUGIN_ID: {"path": str(source)}, OBSERVER_PLUGIN_ID: {"path": str(observer)}},
         )
-        core = open_core_for_test(tmp_path)
-        real_tick = _pin_ticker(core)
+        core = open_core_for_test(tmp_path, auto_drain=False)
         session_id = core.create_session("sess").session_id
         due = int(time.time() * 1000)
         core.store.schedule_wakeup("wake-park", "cron-like", str(core.workspace), session_id, {"text": "write it", "kind": "cron"}, due, role="user")
 
-        fired = real_tick()
+        fired = core.tick()
         assert fired.fired == "wake-park"
         assert fired.wakeup_status == "claimed"
         assert fired.status == SessionStatus.WAITING
@@ -237,13 +225,12 @@ def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_p
         assert settled_payload["status"] == "completed"
 
 
-def test_open_core_recovers_a_claimed_wakeup_run_exactly_once(tmp_path: Path, monkeypatch) -> None:
-    # The test takes the claim manually; a started ticker could race it between
-    # scheduling and the explicit claim.
-    monkeypatch.setattr(Core, "_start_background_work", lambda _self: None)
+def test_open_core_recovers_a_claimed_wakeup_run_exactly_once(tmp_path: Path) -> None:
+    # The test takes the claim manually; auto_drain=False keeps a started ticker
+    # from racing it between scheduling and the explicit claim.
     with loopback_server([]) as server:
         _configure(tmp_path, server)
-        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state") as first:
+        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state", auto_drain=False) as first:
             session_id = first.create_session("orphan").session_id
             first.store.schedule_wakeup("wake-orphan", "owner", str(first.workspace), session_id, {"text": "wake"}, 0)
             claim = first.store.claim_and_start_wakeup(
@@ -257,7 +244,7 @@ def test_open_core_recovers_a_claimed_wakeup_run_exactly_once(tmp_path: Path, mo
             assert claim is not None and claim[0].wakeup_id == "wake-orphan"
             assert first.store.session(session_id).status is SessionStatus.RUNNING
 
-        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state") as recovered:
+        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state", auto_drain=False) as recovered:
             session = recovered.store.session(session_id)
             assert session.status is SessionStatus.INTERRUPTED
             assert _wakeup(recovered, "wake-orphan").status == "failed"
@@ -268,7 +255,7 @@ def test_open_core_recovers_a_claimed_wakeup_run_exactly_once(tmp_path: Path, mo
             checkpoint = recovered.store.checkpoint(session_id)
             assert checkpoint is not None and checkpoint.kind.value == "interrupted"
 
-        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state") as reopened:
+        with open_core(tmp_path / "workspace", state_dir=tmp_path / "state", auto_drain=False) as reopened:
             assert len(_events(reopened, session_id, "core.run_interrupted")) == 1
             assert _wakeup(reopened, "wake-orphan").status == "failed"
 
@@ -331,13 +318,13 @@ def test_ticker_records_bounded_errors_and_keeps_ticking(tmp_path: Path) -> None
         core = open_core_for_test(tmp_path)
 
     calls: list[int] = []
-    real_tick = core.tick
+    real_tick = core._wakeups.tick
 
     def _boom(now_ms: int | None = None) -> dict[str, object]:
         calls.append(1)
         raise RuntimeError("x" * 10_000)
 
-    core.tick = _boom  # type: ignore[method-assign]
+    core._wakeups.tick = _boom  # type: ignore[method-assign]
     try:
         deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline and len(calls) < 2:
@@ -347,15 +334,14 @@ def test_ticker_records_bounded_errors_and_keeps_ticking(tmp_path: Path) -> None
         assert status.error is not None
         assert len(status.error) <= 500
     finally:
-        core.tick = real_tick  # type: ignore[method-assign]
+        core._wakeups.tick = real_tick  # type: ignore[method-assign]
 
 
 def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path: Path) -> None:
     stage = _write_source(tmp_path / "stage", _STAGE_CODE)
     with loopback_server([]) as server:
         _configure(tmp_path, server, plugins={STAGE_PLUGIN_ID: {"path": str(stage)}})
-        core = open_core_for_test(tmp_path)
-        _pin_ticker(core)
+        core = open_core_for_test(tmp_path, auto_drain=False)
         session_id = core.create_session("sess").session_id
         future_due = int(time.time() * 1000) + 3_600_000
         core.store.schedule_wakeup("old", STAGE_PLUGIN_ID, str(core.workspace), session_id, {"text": "old"}, future_due)
@@ -404,12 +390,11 @@ def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path:
 
 
 def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path: Path, monkeypatch) -> None:
-    # The test takes the claim manually; a started ticker could race it between
-    # scheduling and the explicit claim.
-    monkeypatch.setattr(Core, "_start_background_work", lambda _self: None)
+    # The test takes the claim manually; auto_drain=False keeps a started ticker
+    # from racing it between scheduling and the explicit claim.
     with loopback_server([]) as server:
         _configure(tmp_path, server)
-        core = open_core_for_test(tmp_path)
+        core = open_core_for_test(tmp_path, auto_drain=False)
         session_id = core.create_session("sess").session_id
         core.store.schedule_wakeup("wake-fail", "owner", str(core.workspace), session_id, {"text": "fail"}, 0, role="user")
         claim = core.store.claim_and_start_wakeup(
@@ -426,8 +411,8 @@ def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path
         def _boom(_execution) -> None:
             raise RuntimeError("driver exploded")
 
-        monkeypatch.setattr(core._turn_driver, "drive", _boom)
-        core._drive_claimed_wakeup_safely(wakeup, session)
+        monkeypatch.setattr(core, "drive", _boom)
+        core._wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED
         assert _wakeup(core, "wake-fail").status == "failed"
@@ -439,12 +424,11 @@ def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path
 
 
 def test_fact_delivery_failure_abandons_the_claim_and_leaves_no_running_session(tmp_path: Path, monkeypatch) -> None:
-    # The test takes the claim manually; a started ticker could race it between
-    # scheduling and the explicit claim.
-    monkeypatch.setattr(Core, "_start_background_work", lambda _self: None)
+    # The test takes the claim manually; auto_drain=False keeps a started ticker
+    # from racing it between scheduling and the explicit claim.
     with loopback_server([]) as server:
         _configure(tmp_path, server)
-        core = open_core_for_test(tmp_path)
+        core = open_core_for_test(tmp_path, auto_drain=False)
         session_id = core.create_session("sess").session_id
         core.store.schedule_wakeup("wake-delivery", "owner", str(core.workspace), session_id, {"text": "deliver"}, 0, role="user")
         claim = core.store.claim_and_start_wakeup(
@@ -462,7 +446,7 @@ def test_fact_delivery_failure_abandons_the_claim_and_leaves_no_running_session(
             raise RuntimeError("fact delivery exploded")
 
         monkeypatch.setattr(core._fact_delivery, "deliver", _boom)
-        core._drive_claimed_wakeup_safely(wakeup, session)
+        core._wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED
         assert _wakeup(core, "wake-delivery").status == "failed"
@@ -471,16 +455,15 @@ def test_fact_delivery_failure_abandons_the_claim_and_leaves_no_running_session(
         assert "fact delivery exploded" in str(interrupted[0].payload["reason"])
 
 
-def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, monkeypatch) -> None:
-    from voidcode.core.engine._wakeups import MAX_ACTIVE_WAKEUP_RUNS
+def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path) -> None:
+    from voidcode.core.engine.wakeups import MAX_ACTIVE_WAKEUP_RUNS
 
-    # This test drives the ticker explicitly; never let the core's own ticker race
-    # the setup by starting before the schedules exist.
-    monkeypatch.setattr(Core, "_start_background_work", lambda _self: None)
+    # This test drives the ticker explicitly; auto_drain=False never lets the
+    # core's own ticker race the setup before the schedules exist.
     total = MAX_ACTIVE_WAKEUP_RUNS + 3
     with loopback_server([]) as server:
         _configure(tmp_path, server)
-        core = open_core_for_test(tmp_path)
+        core = open_core_for_test(tmp_path, auto_drain=False)
         real_tick = core.tick
         session_ids = [core.create_session(f"sess-{index}").session_id for index in range(total)]
         for index, session_id in enumerate(session_ids):
@@ -494,10 +477,10 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, 
             worker = threading.Thread(target=lambda: release.wait(10.0), daemon=True)
             worker.start()
             with core._session_locks_guard:
-                core._wakeup_workers.append(worker)
+                core._wakeups._workers.append(worker)
 
-        core._launch_claimed_wakeup = _fake_launch  # type: ignore[method-assign]
-        core._wakeup_tick_mode.async_dispatch = True
+        core._wakeups._launch_claimed_wakeup = _fake_launch  # type: ignore[method-assign]
+        core._wakeups._tick_mode.async_dispatch = True
         try:
             first = real_tick()
             assert len(first.fired_ids) == MAX_ACTIVE_WAKEUP_RUNS
@@ -515,4 +498,4 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, 
             assert len(started) == total
         finally:
             release.set()
-            core._wakeup_tick_mode.async_dispatch = False
+            core._wakeups._tick_mode.async_dispatch = False
