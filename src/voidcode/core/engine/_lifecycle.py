@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..clock import Clock
     from ._turn_contracts import CoreRunStatus, TurnExecutionSnapshot
 
+from ...sdk._client_common import validated_session_id
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
@@ -50,8 +51,6 @@ from ..storage.store import (
     StoredEvent,
     WakeupSkip,
 )
-from ..trace import TraceProjector
-from ..usage import UsageProjector
 from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
@@ -64,6 +63,7 @@ from .governance import ToolGovernance
 from .interactive_ask import InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
+from .session_reads import SessionReadManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
 
@@ -137,8 +137,6 @@ class CoreLifecycle(_LifecycleContracts):
     _artifacts: ArtifactStore
     _workspace_lease: WorkspaceLease
     _activation: ActivationCoordinator
-    _trace: TraceProjector
-    _usage: UsageProjector
     _projection: ResultProjector
     _context_projection: ContextProjector
     _command_runtime: CommandRuntime
@@ -152,6 +150,7 @@ class CoreLifecycle(_LifecycleContracts):
     _continuation_scheduler: ContinuationScheduler
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
+    _session_reads: SessionReadManager
     _background_started: bool
     _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]
@@ -440,6 +439,39 @@ class CoreLifecycle(_LifecycleContracts):
         """Refuse work on a closed core; also the explicit host-protocol open check."""
         if self._closed:
             raise RuntimeError("engine is closed")
+
+    def session(self, session_id: str) -> SessionRecord:
+        """Fetch session metadata by ID, verifying workspace."""
+        self.ensure_open()
+        s = self.store.session(session_id)
+        if s.workspace != str(self.workspace):
+            raise ValueError("session belongs to another workspace")
+        return s
+
+    def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRecord:
+        """Archive or restore a root session and its delegated descendants."""
+        validated_session_id(session_id)
+        with self._session_lock(session_id, blocking=False), self._calls_lock:
+            self.ensure_open()
+            root = self.session(session_id)
+            if root.parent_session_id is not None:
+                raise ValueError(f"archive this branch at its root session {root.root_session_id!r}")
+            if (root.archived_at is not None) == archived:
+                return root
+            if self._activating_thread is not None:
+                raise StoreConflict("capability activation is in progress; retry the archive change after it settles")
+            if archived:
+                if any(call.branch_id == session_id for call in self._active_calls.values()):
+                    raise StoreConflict(f"session branch {session_id!r} has active work; settle it before archiving")
+                processes = self.plugin_runtime.processes
+                for member in (root, *self.store.descendant_sessions(session_id)):
+                    if self.has_abort(member.session_id) or processes.running_session_processes(member.session_id):
+                        raise StoreConflict(f"session {member.session_id!r} has active work; settle it before archiving")
+            record = self.store.set_session_archived(session_id, workspace=str(self.workspace), archived=archived)
+        self.notify_commit()
+        if not archived:
+            self._background.notify()
+        return record
 
     def check_session(self, session: SessionRecord) -> None:
         if session.workspace != str(self.workspace) or session.active_revision_id != self.revision_id:

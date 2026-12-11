@@ -84,7 +84,7 @@ class CoreActivation(CoreLifecycle):
             workspace=self.workspace,
             revision_id=revision_id,
             store=self.store,
-            usage_callback=self._get_session_usage,
+            usage_callback=self._session_reads.get_session_usage,
             budget_callback=self.store.owner_budget,
             spawn_child_callback=self._spawn_child_callback,
             find_child_callback=self._delegation.find_keyed_child,

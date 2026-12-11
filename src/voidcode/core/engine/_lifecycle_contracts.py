@@ -17,10 +17,8 @@ from ...sdk.services import (
     ChildOutcome,
     ChildSendReceipt,
     DescendantNode,
-    SessionUsageReport,
 )
 from ...sdk.tools import ToolCall
-from ...sdk.trace import SessionTraceReport
 from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..execution import _Execution
 from ..plugins import PluginRuntime, PluginSource
@@ -47,15 +45,7 @@ class _LifecycleContracts(ABC):
     """Abstract collaborator surface implemented across specialized Core engine mixins."""
 
     @abstractmethod
-    def session(self, session_id: str) -> SessionRecord: ...
-
-    @abstractmethod
     def _create_session_row(self, session_id: str) -> SessionRecord: ...
-
-    @abstractmethod
-    def _get_session_usage(
-        self, session_id: str, since_sequence: int = 0, until_sequence: int | None = None, *, session: SessionRecord | None = None
-    ) -> SessionUsageReport: ...
 
     @abstractmethod
     def _spawn_child_callback(self, request: ChildSpawnRequest) -> str: ...
@@ -194,22 +184,6 @@ class _LifecycleContracts(ABC):
         foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None: ...
-
-    @abstractmethod
-    def show(self, session_id: str, *, events: bool = False) -> dict[str, object]: ...
-
-    @abstractmethod
-    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
-
-    @abstractmethod
-    def trace(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int = 0,
-        until_sequence: int | None = None,
-        include_children: bool = True,
-    ) -> SessionTraceReport: ...
 
     @abstractmethod
     def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]: ...

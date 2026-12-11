@@ -19,9 +19,12 @@ from typing import Literal
 
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt
 from ...sdk.hooks import StopCause
+from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
-from ...sdk.services import ArtifactPage, BudgetExhaustion, PluginBudget, StructuredModelResult
+from ...sdk.services import ArtifactPage, BudgetExhaustion, PluginBudget, SessionUsageReport, StructuredModelResult
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
+from ...sdk.trace import SessionTraceReport
+from ...sdk.transcript import ContextHistory, TranscriptPage
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
@@ -60,8 +63,6 @@ from ..storage.store import (
     StagedWakeupCancel,
     StoredEvent,
 )
-from ..trace import TraceProjector
-from ..usage import UsageProjector
 from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._capability import _Snapshot
@@ -70,7 +71,6 @@ from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
-from ._session_reads import CoreSessionReads
 from ._session_rewind import CoreSessionRewind
 from ._session_run import CoreSessionRun
 from ._wakeups import CoreWakeups
@@ -82,6 +82,7 @@ from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
+from .session_reads import SessionReadManager
 from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
 
@@ -100,7 +101,6 @@ class Core(
     CoreCommands,
     CoreSessionRun,
     CoreSessionRewind,
-    CoreSessionReads,
     CoreChildren,
     CoreWakeups,
     CoreForegroundComposition,
@@ -179,8 +179,6 @@ class Core(
             self.store = SqliteStore(state_dir / DATABASE_FILENAME, clock=self._clock)
             self._delegation.attach_store(self.store)
             self._activation = ActivationCoordinator(self)
-            self._trace = TraceProjector(self.store)
-            self._usage = UsageProjector(self.store)
             self._projection = ResultProjector(self._artifacts)
             self._context_projection = ContextProjector(self)
             self._command_runtime = CommandRuntime(self)
@@ -194,6 +192,7 @@ class Core(
             self._continuation_scheduler = ContinuationScheduler(self)
             self._turn_driver = TurnDriver(self)
             self._run_coordinator = RunCoordinator(self)
+            self._session_reads = SessionReadManager(self)
             resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
             # A runtime whose registry cannot be published is closed here: nothing may outlive a
@@ -829,3 +828,65 @@ class Core(
         """Whether one owner's read-only overlay is active on this session."""
         self.ensure_open()
         return self.store.session_overlay(session_id, owner) is not None
+
+    # Session-read facade: projections live in SessionReadManager; session
+    # lookup and archive/restore are lifecycle primitives inherited above.
+
+    def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:
+        return self._session_reads.sessions(limit=limit, include_archived=include_archived)
+
+    def session_prune_plan(self, session_id: str) -> PrunePlan:
+        return self._session_reads.session_prune_plan(session_id)
+
+    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
+        return self._session_reads.state_gc_plan(spool_age_days=spool_age_days)
+
+    def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
+        return self._session_reads.plugin_query(session_id, name, arguments)
+
+    def show(self, session_id: str, *, events: bool = False) -> dict[str, object]:
+        return self._session_reads.show(session_id, events=events)
+
+    def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
+        return self._session_reads.events_after(session_id, after_sequence=after_sequence, limit=limit)
+
+    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
+        return self._session_reads.tail_window(session_id, after_sequence=after_sequence, tail_limit=tail_limit)
+
+    def recent_user_prompts(self, session_id: str, *, until_sequence: int, limit: int = 100) -> tuple[str, ...]:
+        return self._session_reads.recent_user_prompts(session_id, until_sequence=until_sequence, limit=limit)
+
+    def latest_model_turn_metrics(self, session_id: str, *, until_sequence: int) -> tuple[int | None, float | None]:
+        return self._session_reads.latest_model_turn_metrics(session_id, until_sequence=until_sequence)
+
+    def transcript_page(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
+        return self._session_reads.transcript_page(session_id, after_sequence=after_sequence, limit=limit)
+
+    def context_history(self, session_id: str, *, limit: int = 100) -> ContextHistory:
+        return self._session_reads.context_history(session_id, limit=limit)
+
+    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
+        return self._session_reads.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence)
+
+    def prefix_usage(self, session_id: str, *, through_sequence: int) -> SessionUsageReport:
+        return self._session_reads.prefix_usage(session_id, through_sequence=through_sequence)
+
+    def get_session_usage(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int | None = None,
+        session: SessionRecord | None = None,
+    ) -> SessionUsageReport:
+        seq = 0 if since_sequence is None else since_sequence
+        return self._session_reads.get_session_usage(session_id, since_sequence=seq, session=session)
+
+    def trace(
+        self,
+        session_id: str,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport:
+        return self._session_reads.trace(session_id, since_sequence=since_sequence, until_sequence=until_sequence, include_children=include_children)
