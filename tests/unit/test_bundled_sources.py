@@ -8,13 +8,7 @@ from pathlib import Path
 
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.bootstrap import (
-    _REVISION_DEPENDENCY_DISTRIBUTIONS,
-    BUNDLED_PLUGIN_IDS,
-    OPTIONAL_BUNDLED_PLUGIN_IDS,
-    bundled_sources,
-    open_core,
-)
+from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, OPTIONAL_BUNDLED_PLUGIN_IDS, _revision_dependencies, bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.coverage import read_artifact_content
 from voidcode.sdk.codec import decode_tool_result
@@ -76,13 +70,34 @@ def test_bundled_registry_matches_shipped_plugin_directories() -> None:
         assert (root / "__init__.py").is_file(), f"bundled plugin {plugin_id} has no __init__.py"
 
 
-def test_revision_dependency_list_matches_pyproject() -> None:
+def test_revision_dependencies_derive_from_installed_metadata() -> None:
+    """Revision deps = installed dist-info Requires-Dist = pyproject declarations.
+
+    No package list lives in production code: pyproject.toml is the sole
+    declaration source, the installer froze it into dist-info, and the revision
+    payload reads it back from there (extras such as dev tools excluded).
+    """
     import re
     import tomllib
+    from importlib.metadata import distribution, version
+
+    def _names(entries: list[str]) -> set[str]:
+        names = set()
+        for entry in entries:
+            head, _sep, marker = entry.partition(";")
+            if "extra" in marker:
+                continue
+            match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", head)
+            assert match is not None, entry
+            names.add(re.sub(r"[-_.]+", "-", match.group(1)).lower())
+        return names
 
     pyproject = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))
-    declared = {re.split(r"[<>=!~ \[;]", dep, maxsplit=1)[0].strip().lower() for dep in pyproject["project"]["dependencies"]}
-    assert set(_REVISION_DEPENDENCY_DISTRIBUTIONS) == declared
+    declared = {re.sub(r"[-_.]+", "-", re.split(r"[<>=!~ \[;]", dep, maxsplit=1)[0].strip()).lower() for dep in pyproject["project"]["dependencies"]}
+
+    recorded = _revision_dependencies()
+    assert set(recorded) == declared == _names(distribution("voidcode").requires)
+    assert recorded == {name: version(name) for name in declared}
 
 
 def test_bundle_dispatches_one_tool_per_tool_plugin(tmp_path: Path) -> None:

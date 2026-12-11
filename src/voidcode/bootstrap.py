@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
@@ -88,40 +89,39 @@ OPTIONAL_BUNDLED_PLUGIN_IDS = (
     "sqlite",
 )
 
-#: Runtime distributions recorded in every revision payload. A sync test pins this
-#: tuple to ``pyproject.toml``'s project dependencies so revision identity cannot
-#: silently drift from what this build actually runs on.
-_REVISION_DEPENDENCY_DISTRIBUTIONS = (
-    "anthropic",
-    "croniter",
-    "fastapi",
-    "google-auth",
-    "google-genai",
-    "httpx",
-    "httpx2",
-    "jsonschema",
-    "lsprotocol",
-    "markdown-it-py",
-    "markdownify",
-    "mcp",
-    "openai",
-    "pathspec",
-    "pillow",
-    "psutil",
-    "pydantic",
-    "pyyaml",
-    "referencing",
-    "regex",
-    "rich",
-    "typing-extensions",
-    "uvicorn",
-    "websockets",
-)
+#: One ``Requires-Dist`` entry's distribution name (specifier/extras/marker stripped).
+_REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 def _revision_dependencies() -> dict[str, str]:
+    """Runtime dependency versions recorded in every revision payload.
+
+    Derived from this installation's own dist-info ``Requires-Dist`` metadata,
+    which the installer generated from ``pyproject.toml`` at install time — so
+    the declaration stays single-sourced there and no package list lives here.
+    Entries gated on an extra (``extra == "dev"``) are not runtime dependencies.
+    """
+    try:
+        requires = distribution("voidcode").requires
+    except PackageNotFoundError as exc:
+        raise ValueError("voidcode installation metadata not found; cannot admit a revision") from exc
+    if not requires:
+        raise ValueError("voidcode installation metadata carries no Requires-Dist; cannot admit a revision")
+    names: list[str] = []
+    seen: set[str] = set()
+    for entry in requires:
+        head, _sep, marker = entry.partition(";")
+        if "extra" in marker:
+            continue
+        match = _REQUIREMENT_NAME.match(head)
+        if match is None:
+            raise ValueError(f"malformed Requires-Dist entry in voidcode metadata: {entry!r}")
+        normalized = re.sub(r"[-_.]+", "-", match.group(1)).lower()
+        if normalized not in seen:
+            seen.add(normalized)
+            names.append(normalized)
     dependencies: dict[str, str] = {}
-    for name in _REVISION_DEPENDENCY_DISTRIBUTIONS:
+    for name in names:
         try:
             dependencies[name] = version(name)
         except PackageNotFoundError as exc:
