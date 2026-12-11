@@ -6,8 +6,6 @@ work, cleared budgets, the acting session's events/checkpoint, and the durable a
 request consumption those events record. Blockers are re-verified inside the transaction,
 so a racing writer cannot slip a second generation in.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

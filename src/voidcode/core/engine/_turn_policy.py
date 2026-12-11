@@ -145,11 +145,3 @@ class TurnPolicyMixin(TurnTerminalMixin):
                 break
             prefix.append(call)
         return tuple(prefix)
-
-    def _can_run_concurrent_readonly(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        calls: Sequence[ToolCall],
-    ) -> bool:
-        return len(self._concurrent_readonly_prefix(execution, snapshot, calls)) == len(calls)

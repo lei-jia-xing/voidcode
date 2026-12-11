@@ -16,11 +16,11 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, suppre
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Literal, Self
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from ._turn_contracts import TurnExecutionSnapshot
+    from ._turn_contracts import CoreRunStatus, TurnExecutionSnapshot
 
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.plugin import StateScope
@@ -39,7 +39,6 @@ from ..output_projection import ResultProjector
 from ..plugins import PluginRuntime
 from ..processes import ProcessHost
 from ..storage.store import (
-    Checkpoint,
     CheckpointKind,
     InvalidRevision,
     SessionRecord,
@@ -48,12 +47,13 @@ from ..storage.store import (
     StaleRevision,
     StoreConflict,
     StoredEvent,
+    WakeupSkip,
 )
 from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
-from ._lifecycle_cancel import cancel_session_run, parked_run_id, settle_parked_cancel
+from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
 from ._lifecycle_contracts import _LifecycleContracts
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CommitPipeline
@@ -65,6 +65,39 @@ from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
+
+
+@dataclass(frozen=True, slots=True)
+class WakeupTickStatus:
+    """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
+
+    at_ms: int | None
+    claimed: tuple[str, ...]
+    skipped: tuple[WakeupSkip, ...]
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class WakeupDriveOutcome:
+    """Terminal report of one claimed wakeup's driven run."""
+
+    fired: str
+    session_id: str
+    status: CoreRunStatus
+    wakeup_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class WakeupTickOutcome:
+    """What one tick claimed and drove; ``fired`` names the first driven wakeup."""
+
+    fired: str | None
+    fired_ids: tuple[str, ...] = ()
+    session_id: str | None = None
+    status: CoreRunStatus | Literal["dispatched"] | None = None
+    wakeup_status: str | None = None
+    skipped: tuple[WakeupSkip, ...] = ()
+    results: tuple[WakeupDriveOutcome, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +155,7 @@ class CoreLifecycle(_LifecycleContracts):
     _background_workers: list[threading.Thread]
     _wakeup_workers: list[threading.Thread]
     _wakeup_tick_lock: Lock
-    _wakeup_tick_state: dict[str, object]
+    _wakeup_tick_state: WakeupTickStatus
     _wakeup_tick_mode: threading.local
     _resources: ExitStack
 
@@ -351,9 +384,6 @@ class CoreLifecycle(_LifecycleContracts):
         is_bound: bool = False,
     ) -> bool:
         return settle_parked_cancel(self, session_id, reason, cause, expected_run_id=expected_run_id, is_bound=is_bound)
-
-    def _parked_run_id(self, session: SessionRecord, checkpoint: Checkpoint | None) -> str | None:
-        return parked_run_id(session, checkpoint)
 
     def admits_fresh_work(self, session: SessionRecord) -> bool:
         """Whether a session accepts a fresh user turn or auto-driven follow-up work.

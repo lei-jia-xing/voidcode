@@ -22,9 +22,10 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
+from voidcode.core.background_actions import BackgroundActionWaitEntry
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import EventType
-from voidcode.core.storage.store import EventDraft, SessionRecord
+from voidcode.core.storage.store import ContinuationStatus, EventDraft, SessionRecord
 from voidcode.sdk.services import ChildSpawnIncomplete
 
 PLUGIN_ID = "background-fixture"
@@ -479,7 +480,9 @@ def test_business_error_field_is_never_misread_as_execution_error(tmp_path: Path
         core = _open(tmp_path, server)
         core.create_session("parent")
         action_id = _enqueue(core, "parent", note="ok", spins=0)
-        assert core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20) == ({"action_id": action_id, "status": "completed"},)
+        assert core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20) == (
+            BackgroundActionWaitEntry(action_id=action_id, status=ContinuationStatus.COMPLETED),
+        )
         assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "completed", "error": None}
         record = core.store.background_action(action_id)
         assert record is not None
@@ -499,7 +502,9 @@ def test_wait_names_one_receipt_even_after_it_settled(tmp_path: Path) -> None:
         assert "boom from driver" in str(excinfo.value)
         # A completed receipt reports success; an unknown or foreign id is refused visibly.
         done_id = _enqueue(core, "parent", note="done", spins=0)
-        assert core.wait_background_actions("parent", action_id=done_id, timeout_seconds=20) == ({"action_id": done_id, "status": "completed"},)
+        assert core.wait_background_actions("parent", action_id=done_id, timeout_seconds=20) == (
+            BackgroundActionWaitEntry(action_id=done_id, status=ContinuationStatus.COMPLETED),
+        )
         with pytest.raises(ValueError, match="does not belong"):
             core.wait_background_actions("parent", action_id="no-such-action", timeout_seconds=1)
         core.create_session("other")

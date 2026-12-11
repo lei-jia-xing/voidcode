@@ -18,6 +18,7 @@ from ..sdk.codec import decode_provider_result, decode_tool_result, encode_tool_
 from ..sdk.json_values import json_wire_object
 from ..sdk.services import PAGE_BYTES
 from ..sdk.tools import CompositeOutput, TextOutput, composite_ordered_text
+from .events import EventType
 
 
 class HistoryEvent(Protocol):
@@ -90,9 +91,9 @@ def render_event_block(event: HistoryEvent) -> str | None:
     payload = event.payload or {}
     header = f"## {event_type} [{event.sequence}]"
     try:
-        if event_type == "core.user_message":
+        if event_type == EventType.USER_MESSAGE:
             return f"## user [{event.sequence}]\n{payload.get('content', '')}"
-        if event_type == "core.model_turn":
+        if event_type == EventType.MODEL_TURN:
             wire = _as_mapping(payload.get("result"))
             if wire is None:
                 return f"{header}\n(missing provider result)"
@@ -103,33 +104,33 @@ def render_event_block(event: HistoryEvent) -> str | None:
                 lines.append(f"### call {call.tool_name}")
                 lines.append(_json(encoded))
             return "\n".join(lines)
-        if event_type in {"core.tool_completed", "core.tool_interrupted"}:
+        if event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}:
             wire = _as_mapping(payload.get("result"))
             if wire is None:
                 return f"{header}\n{_json(payload)}"
             result = decode_tool_result(wire)
-            state = "error" if event_type.endswith("interrupted") else "result"
+            state = "error" if event_type == EventType.TOOL_INTERRUPTED else "result"
             return f"## tool {result.tool_name} ({state}) [{event.sequence}]\n{_result_text(result)}"
-        if event_type == "core.continuation_started":
+        if event_type == EventType.CONTINUATION_STARTED:
             inner = _as_mapping(payload.get("payload")) or {}
             role = payload.get("role")
             text = inner.get("text") if role == "user" and isinstance(inner.get("text"), str) else _json(inner)
             return f"## message from {event.source} [{event.sequence}]\n{text}"
-        if event_type == "core.wakeup_fired":
+        if event_type == EventType.WAKEUP_FIRED:
             inner = _as_mapping(payload.get("payload")) or {}
             role = payload.get("role")
             text = inner.get("text") if role == "user" and isinstance(inner.get("text"), str) else _json(inner)
             return f"## wakeup from {payload.get('owner', event.source)} [{event.sequence}]\n{text}"
-        if event_type == "core.tool_progress":
+        if event_type == EventType.TOOL_PROGRESS:
             return f"## progress from {payload.get('owner', event.source)} [{event.sequence}]\n{_json(payload.get('progress', payload))}"
-        if event_type == "core.child_spawned":
+        if event_type == EventType.CHILD_SPAWNED:
             return f"## child started [{event.sequence}]\n{_json(payload)}"
-        if event_type == "core.child_yielded":
+        if event_type == EventType.CHILD_YIELDED:
             return f"## child yielded [{event.sequence}]\n{_json(payload)}"
-        if event_type == "core.child_finished":
+        if event_type == EventType.CHILD_FINISHED:
             return f"## child finished [{event.sequence}]\n{_json(payload)}"
     except TypeError, ValueError, KeyError:
-        if event_type == "core.model_turn":
+        if event_type == EventType.MODEL_TURN:
             return f"{header}\n(malformed provider result)"
         return f"{header}\n{_json(payload)}"
     if event_type.startswith("plugin."):

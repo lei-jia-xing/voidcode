@@ -180,11 +180,10 @@ class InvocationServices(ServiceLease):
             kind = "non-tool"
         raise SuspendOutsideTool(f"{method} requires a tool-callback lease; {kind} leases cannot suspend because they have no run cursor to park")
 
-    def _live_parked_ask(self, session_id: str) -> str | None:
-        """The live parked ask request id for this session, if the store shows one.
+    def _live_parked_value(self, session_id: str, key: str) -> str | None:
+        """Checkpoint payload string under ``key`` when the session is parked WAITING.
 
-        Advisory (no session lock): the engine park-commit re-checks the live
-        binding authoritatively before committing anything.
+        Advisory (no session lock): park-commit re-checks authoritatively.
         """
         store = self._runtime.require_store()
         try:
@@ -196,9 +195,12 @@ class InvocationServices(ServiceLease):
         checkpoint = store.checkpoint(session_id)
         if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL or checkpoint.run_id != session.run_id:
             return None
-        payload = checkpoint.payload
-        candidate = payload.get("ask_request_id")
+        candidate = checkpoint.payload.get(key)
         return candidate if isinstance(candidate, str) and candidate else None
+
+    def _live_parked_ask(self, session_id: str) -> str | None:
+        """The live parked ask request id for this session, if the store shows one."""
+        return self._live_parked_value(session_id, "ask_request_id")
 
     def suspend_foreground_composition(self, draft: CompositionDraft, *, idempotency_key: str | None = None) -> CompositionReceipt:
         """Stage a governed composition, or return its existing idempotent identity."""
@@ -254,18 +256,7 @@ class InvocationServices(ServiceLease):
 
     def _live_parked_composition(self, session_id: str) -> str | None:
         """The live composition identity in the durable checkpoint, if any."""
-        store = self._runtime.require_store()
-        try:
-            session = store.session(session_id)
-        except KeyError:
-            return None
-        if session.status is not SessionStatus.WAITING:
-            return None
-        checkpoint = store.checkpoint(session_id)
-        if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL or checkpoint.run_id != session.run_id:
-            return None
-        candidate = checkpoint.payload.get("composition_id")
-        return candidate if isinstance(candidate, str) and candidate else None
+        return self._live_parked_value(session_id, "composition_id")
 
     def suspend_for_ask(self, draft: AskRequestDraft, *, idempotency_key: str | None = None) -> NoReturn:
         """Validate refs/shape on the lease, stage the ask intent, raise SuspendAsk (never returns).

@@ -4,9 +4,6 @@ Session rows, delegated-child creation, and approval policies. Session read proj
 the session list live in `session_queries`; event-stream reads live in `event_stream`;
 atomic event/checkpoint commits live in `commits`.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`. Public methods stay on the
-facade via inheritance, so `store.<method>` addresses the same one store object.
 """
 
 from __future__ import annotations
@@ -24,6 +21,7 @@ from ._database import _ConnectionStore
 from ._rows import _decode_session
 from ._values import (
     MAX_CHILD_LABEL_BYTES,
+    ApprovalPolicyRecord,
     CheckpointKind,
     EventDraft,
     FencedSubtree,
@@ -33,9 +31,43 @@ from ._values import (
     SessionStatus,
     StagedStateUpdate,
     StoreConflict,
+    StoredValueError,
     canonical_json,
 )
 from .writes import apply_state_updates_locked, insert_session_event_locked, read_session, record_event_indexes, set_window_projection_locked
+
+
+def _decode_approval_policy_grant(payload: dict[str, object], *, sequence: int) -> ApprovalPolicyRecord:
+    """Strictly decode one grant payload; anything malformed is a stored-value error."""
+
+    def _required_str(field: str) -> str:
+        value = payload.get(field)
+        if not isinstance(value, str) or not value:
+            raise StoredValueError(f"approval policy grant at sequence {sequence} has invalid {field}", field=field, value=value)
+        return value
+
+    def _optional_str(field: str) -> str | None:
+        value = payload.get(field)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise StoredValueError(f"approval policy grant at sequence {sequence} has invalid {field}", field=field, value=value)
+        return value
+
+    created_raw = payload.get("created_at", sequence)
+    if type(created_raw) is not int:
+        raise StoredValueError(f"approval policy grant at sequence {sequence} has invalid created_at", field="created_at", value=created_raw)
+    pattern = _optional_str("pattern")
+    if pattern is not None and not pattern:
+        raise StoredValueError(f"approval policy grant at sequence {sequence} has invalid pattern", field="pattern", value=pattern)
+    return ApprovalPolicyRecord(
+        rule_id=_required_str("rule_id"),
+        tool_name=_required_str("tool_name"),
+        pattern=pattern,
+        definition_digest=_optional_str("definition_digest"),
+        target_id=_optional_str("target_id"),
+        created_at=created_raw,
+    )
 
 
 class _SessionsMixin(_ConnectionStore):
@@ -294,8 +326,12 @@ class _SessionsMixin(_ConnectionStore):
             )
             return {str(row[0]): (int(row[1]), int(row[2])) for row in cursor.fetchall()}
 
-    def approval_policies(self, session_id: str) -> list[dict[str, object]]:
-        """Active approval policies granted in this session, folded from the event stream."""
+    def approval_policies(self, session_id: str) -> list[ApprovalPolicyRecord]:
+        """Active approval policies, folded strictly from the grant/revoke event stream.
+
+        Malformed policy events are stored-value errors, never silent skips: a
+        malformed revoke that vanished would leave a granted policy active forever.
+        """
         with self._lock:
             self._check_open()
             self.session(session_id)
@@ -308,31 +344,24 @@ class _SessionsMixin(_ConnectionStore):
                 """,
                 (session_id, EventType.APPROVAL_POLICY_GRANTED, EventType.APPROVAL_POLICY_REVOKED),
             )
-            active: dict[str, dict[str, object]] = {}
+            active: dict[str, ApprovalPolicyRecord] = {}
             for event_type, payload_json, sequence in cursor.fetchall():
                 try:
-                    payload = json.loads(payload_json) if isinstance(payload_json, str) else {}
-                except Exception:
-                    continue
+                    payload = json.loads(payload_json)
+                except (TypeError, ValueError) as exc:
+                    raise StoredValueError(
+                        f"approval policy event at sequence {sequence} has malformed JSON", field="payload", value=payload_json
+                    ) from exc
                 if not isinstance(payload, dict):
-                    continue
+                    raise StoredValueError(f"approval policy event at sequence {sequence} is not an object", field="payload", value=payload)
                 if event_type == EventType.APPROVAL_POLICY_GRANTED:
+                    record = _decode_approval_policy_grant(payload, sequence=sequence)
+                    active[record.rule_id] = record
+                else:
                     rule_id = payload.get("rule_id")
-                    tool_name = payload.get("tool_name")
-                    if isinstance(rule_id, str) and rule_id and isinstance(tool_name, str) and tool_name:
-                        pattern = payload.get("pattern")
-                        active[rule_id] = {
-                            "rule_id": rule_id,
-                            "tool_name": tool_name,
-                            "pattern": str(pattern) if pattern is not None else None,
-                            "definition_digest": payload.get("definition_digest") if isinstance(payload.get("definition_digest"), str) else None,
-                            "target_id": payload.get("target_id") if isinstance(payload.get("target_id"), str) else None,
-                            "created_at": int(payload.get("created_at", sequence)),
-                        }
-                elif event_type == EventType.APPROVAL_POLICY_REVOKED:
-                    rule_id = payload.get("rule_id")
-                    if isinstance(rule_id, str):
-                        active.pop(rule_id, None)
+                    if not isinstance(rule_id, str) or not rule_id:
+                        raise StoredValueError(f"approval policy revoke at sequence {sequence} has no valid rule_id", field="rule_id", value=rule_id)
+                    active.pop(rule_id, None)
             return list(active.values())
 
     def revoke_approval_policy(self, session_id: str, rule_id: str, *, revision_id: str) -> bool:
@@ -340,7 +369,7 @@ class _SessionsMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             policies = self.approval_policies(session_id)
-            if not any(p.get("rule_id") == rule_id for p in policies):
+            if not any(p.rule_id == rule_id for p in policies):
                 return False
             session = self.session(session_id)
             self.commit_staged(

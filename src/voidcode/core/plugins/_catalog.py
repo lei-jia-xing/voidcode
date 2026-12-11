@@ -308,8 +308,6 @@ class PluginCatalog(PluginState):
         self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
         self._tool_map_view: Mapping[str, ToolDefinition] = MappingProxyType(self._tool_map)
         self._validators_view: Mapping[str, Validator] = MappingProxyType(self._validators)
-        self._command_validators_view: Mapping[str, Validator | None] = MappingProxyType(self._command_validators)
-        self._context_owners = tuple(self._context_callbacks)
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
             fact_type: tuple(pid for _, obs_facts, pid in self._observers if fact_type in obs_facts) for fact_type in get_args(ObservedFactKind)
         }
@@ -364,10 +362,6 @@ class PluginCatalog(PluginState):
     @property
     def command_descriptors(self) -> Mapping[str, CommandDescriptor]:
         return self._command_map_view
-
-    @property
-    def command_validators(self) -> Mapping[str, Validator | None]:
-        return self._command_validators_view
 
     def command_retries_state_conflict(self, name: str) -> bool:
         """Whether one registered command opted into bounded state-conflict re-runs."""

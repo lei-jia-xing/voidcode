@@ -101,7 +101,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
-        validate_model_callback: Callable[[str], object] | None = None,
+        validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
         artifacts_dir: Path | None = None,
         sandbox_backend: SandboxBackend | None = None,
         process_host: ProcessHost | None = None,
@@ -149,7 +149,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
             if not source.root.is_dir():
                 raise ValueError(f"Plugin source is not a directory: {source.root}")
 
-        self._sources = tuple(sources)
         self._lease_lock = threading.Lock()
         self._active_leases = {}
         self._claimed_services = {}

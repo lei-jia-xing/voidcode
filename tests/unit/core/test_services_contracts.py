@@ -103,8 +103,8 @@ def test_user_role_continuation_is_rendered_verbatim(tmp_path: Path) -> None:
         assert scheduled["wakeup_id"]
 
         fired = core.tick()
-        assert fired["fired"] == scheduled["wakeup_id"]
-        assert fired["wakeup_status"] == "completed"
+        assert fired.fired == scheduled["wakeup_id"]
+        assert fired.wakeup_status == "completed"
         wakeup_request = server.requests[-1]
         rendered = _messages(wakeup_request)
         reminder_messages = [message for message in rendered if message.get("role") == "user"]
@@ -151,7 +151,7 @@ def test_bounded_event_read_and_governed_model_query(tmp_path: Path) -> None:
             "future", PLUGIN_ID, str(core.workspace), "sess-read", {"text": "later"}, int(time.time() * 1000) + 3_600_000
         )
         assert scheduled_far == "future"
-        assert core.tick()["fired"] in (None, "future")
+        assert core.tick().fired in (None, "future")
         assert all(record.due_at > int(time.time() * 1000) for record in _pending_wakeups(core.store))
 
 
@@ -188,4 +188,4 @@ def test_wakeup_claim_is_atomic_and_never_replayed(tmp_path: Path) -> None:
         assert len(fired_facts) == 1
         assert _pending_wakeups(core.store) == ()
         # Later ticks never replay the claimed wakeup.
-        assert core.tick()["fired"] is None
+        assert core.tick().fired is None

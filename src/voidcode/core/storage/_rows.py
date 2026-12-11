@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from ...sdk.json_values import own_json_object
 from ...sdk.provider import validate_reasoning_effort
 from ...sdk.services import OverlayState, PluginBudget, SessionInfo
+from ..events import EventType
 from ._values import (
     ActionConfirmationRecord,
     Checkpoint,
@@ -329,7 +330,6 @@ def _decode_closed_enum[E: StrEnum](enum_type: type[E], value: object, *, field:
 
 
 def _decode_session(row: Sequence[Any]) -> SessionRecord:
-    """Map one sessions row onto its immutable record."""
     cols = _SessionColumns(*row)
     return SessionRecord(
         session_id=cols.session_id,
@@ -383,8 +383,9 @@ def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
 
 
 def _decode_event(row: Sequence[Any]) -> StoredEvent:
-    """Map one session_events row onto its immutable record (payload decoded once)."""
     cols = _EventColumns(*row)
+    if cols.event_type.startswith("core."):
+        _decode_closed_enum(EventType, cols.event_type, field="event_type", record=f"event {cols.sequence}")
     return StoredEvent(
         session_id=cols.session_id,
         sequence=cols.sequence,
@@ -397,10 +398,10 @@ def _decode_event(row: Sequence[Any]) -> StoredEvent:
     )
 
 
-def _decode_role(value: str) -> MessageRole:
+def _decode_role(value: str, *, record: str) -> MessageRole:
     if value in ("system", "user", "assistant", "tool"):
         return value
-    return "system"
+    raise StoredValueError(f"{record} has unknown role {value!r}", field="role", value=value)
 
 
 def _decode_wakeup(row: Sequence[Any]) -> WakeupRecord:
@@ -416,7 +417,7 @@ def _decode_wakeup(row: Sequence[Any]) -> WakeupRecord:
         session_id=cols.session_id,
         payload=own_json_object(payload),
         root_id=cols.root_id,
-        role=_decode_role(cols.role),
+        role=_decode_role(cols.role, record=f"wakeup {cols.wakeup_id!r}"),
         due_at=cols.due_at,
         status=cols.status,
         claim_run_id=cols.claim_run_id,
@@ -425,7 +426,6 @@ def _decode_wakeup(row: Sequence[Any]) -> WakeupRecord:
 
 
 def _decode_projection(row: Sequence[Any]) -> WindowProjectionRecord:
-    """Map one window_projections row."""
     cols = _ProjectionColumns(*row)
     return WindowProjectionRecord(
         session_id=cols.session_id,
@@ -440,7 +440,6 @@ def _decode_projection(row: Sequence[Any]) -> WindowProjectionRecord:
 
 
 def _decode_checkpoint(row: Sequence[Any]) -> Checkpoint:
-    """Map one checkpoints row onto its immutable record."""
     cols = _CheckpointColumns(*row)
     return Checkpoint(
         kind=_decode_closed_enum(CheckpointKind, cols.kind, field="kind", record="checkpoint"),
@@ -452,7 +451,6 @@ def _decode_checkpoint(row: Sequence[Any]) -> Checkpoint:
 
 
 def _decode_continuation(row: Sequence[Any]) -> ContinuationRecord:
-    """Map one continuations row; `payload_json` is canonical JSON written by this core."""
     cols = _ContinuationColumns(*row)
     return ContinuationRecord(
         continuation_id=cols.continuation_id,
@@ -467,7 +465,7 @@ def _decode_continuation(row: Sequence[Any]) -> ContinuationRecord:
         created_at=cols.created_at,
         updated_at=cols.updated_at,
         root_id=cols.root_id,
-        role=_decode_role(cols.role),
+        role=_decode_role(cols.role, record=f"continuation {cols.continuation_id!r}"),
     )
 
 
@@ -508,7 +506,12 @@ def _decode_background_action(row: Sequence[Any], *, status: ContinuationStatus 
 def _decode_plugin_state(row: Sequence[Any]) -> PluginStateRow:
     """Map one plugin_state row (payload already validated by the write that stored it)."""
     cols = _PluginStateColumns(*row)
-    scope: StateScope = "session" if cols.scope == "session" else "workspace"
+    if cols.scope == "session":
+        scope: StateScope = "session"
+    elif cols.scope == "workspace":
+        scope = "workspace"
+    else:
+        raise StoredValueError(f"plugin state for {cols.owner!r} has unknown scope {cols.scope!r}", field="scope", value=cols.scope)
     return PluginStateRow(
         owner=cols.owner,
         scope=scope,
@@ -521,7 +524,6 @@ def _decode_plugin_state(row: Sequence[Any]) -> PluginStateRow:
 
 
 def _decode_session_state_snapshot(row: Sequence[Any]) -> SessionStateSnapshotRow:
-    """Map one `session_state_history` row."""
     cols = _SessionStateSnapshotColumns(*row)
     return SessionStateSnapshotRow(
         session_id=cols.session_id,
@@ -535,7 +537,6 @@ def _decode_session_state_snapshot(row: Sequence[Any]) -> SessionStateSnapshotRo
 
 
 def _decode_child_binding(row: Sequence[Any]) -> SessionChildBinding:
-    """Map one `session_child_bindings` row."""
     cols = _SessionChildBindingColumns(*row)
     return SessionChildBinding(
         parent_session_id=cols.parent_session_id,
@@ -547,7 +548,6 @@ def _decode_child_binding(row: Sequence[Any]) -> SessionChildBinding:
 
 
 def _decode_confirmation(row: Sequence[Any]) -> ActionConfirmationRecord:
-    """Map one action_confirmations row."""
     cols = _ConfirmationColumns(*row)
     return ActionConfirmationRecord(
         request_id=cols.request_id,
@@ -566,7 +566,6 @@ def _decode_confirmation(row: Sequence[Any]) -> ActionConfirmationRecord:
 
 
 def _decode_budget(row: Sequence[Any]) -> PluginBudget:
-    """Map one session_budgets row."""
     cols = _BudgetColumns(*row)
     return PluginBudget(
         owner=cols.owner,
@@ -580,7 +579,6 @@ def _decode_budget(row: Sequence[Any]) -> PluginBudget:
 
 
 def _decode_overlay(row: Sequence[Any]) -> SessionOverlayRecord:
-    """Map one session_overlays row."""
     cols = _OverlayColumns(*row)
     if cols.tier != "read-only":
         raise StoredValueError(f"unsupported overlay tier {cols.tier!r}", field="tier", value=cols.tier)

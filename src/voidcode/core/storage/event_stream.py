@@ -4,9 +4,6 @@ Bounded/typed reads over `session_events` and `checkpoints`, plus the live ask-p
 the expiry sweep consumes. Appends and checkpoint writes belong to `commits`, `writes`,
 and the domain transactions that own their atomic boundaries.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`, and session existence checks
-go through the session mixin's `session`.
 """
 
 from __future__ import annotations

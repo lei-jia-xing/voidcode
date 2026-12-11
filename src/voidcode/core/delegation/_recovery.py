@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -18,6 +19,8 @@ from ..storage.store import (
 from ._base import _CHILD_RECOVERY_ERROR_BYTES
 from ._controls import _DelegationControls
 from ._outcomes import _utf8_preview
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +85,11 @@ class _DelegationRecovery(_DelegationControls):
                     notice = self._fail_unstarted_child(parent, child, birth, reason)
             except Exception as exc:
                 # One corrupt reservation must not starve the rest of startup recovery.
+                logger.warning("unstarted child %s recovery failed; failing it visibly", child.session_id, exc_info=True)
                 try:
                     notice = self._fail_unstarted_child(parent, child, birth, f"recovery failed: {type(exc).__name__}: {exc}")
                 except Exception:
+                    logger.warning("failing unstarted child %s also failed; leaving for next startup", child.session_id, exc_info=True)
                     notice = None
             if notice is not None:
                 notices.append(notice)
@@ -263,6 +268,12 @@ class _DelegationRecovery(_DelegationControls):
                 deliver=False,
             )
         except Exception:  # The durable terminal run is retried by publication recovery
+            logger.warning(
+                "publishing failed terminal for child %s into %s failed; publication recovery will retry",
+                child.session_id,
+                parent.session_id,
+                exc_info=True,
+            )
             return None
         if notify and self._child_fact_exists(parent.session_id, child.session_id, run_id):
             return (parent.session_id, child_completion_notice_id(parent.session_id, child.session_id, run_id))

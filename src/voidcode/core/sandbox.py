@@ -140,21 +140,25 @@ def scratch_dir(workspace: str) -> str:
 
 
 def read_effects_file(path: Path, *, backend: str) -> ObservedEffects | None:
-    """Decode one supervisor sidecar; None when missing or malformed (honest empty)."""
+    """Decode one supervisor sidecar; None only when the sidecar is absent.
+
+    A present-but-malformed sidecar is a supervisor bug and fails visibly: silently
+    treating it as "no effects" would under-report a confined tool's writes.
+    """
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
         return None
     try:
         raw = json.loads(text)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise ValueError(f"sandbox effects sidecar {path} is malformed JSON: {exc}") from exc
     if isinstance(raw, dict) and not raw.get("backend"):
         raw = {**raw, "backend": backend}
     try:
         return ObservedEffects.from_payload(raw)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise ValueError(f"sandbox effects sidecar {path} does not match its schema: {exc}") from exc
 
 
 def sandbox_stage_dir(helper_pid: int, helper_env: Mapping[str, str] | None) -> Path:
@@ -183,7 +187,7 @@ def read_sandbox_report(
     report_path = stage / "report.json"
     try:
         text = report_path.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
         if reap:
             _reap_sandbox_stage(stage)
         return (None if fallback_effects is None else read_effects_file(fallback_effects, backend=backend)), None
@@ -191,18 +195,20 @@ def read_sandbox_report(
         _reap_sandbox_stage(stage)
     try:
         payload = json.loads(text)
-    except ValueError:
-        return None, None
+    except ValueError as exc:
+        raise ValueError(f"sandbox report {report_path} is malformed JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"sandbox report {report_path} is not a JSON object")
     exit_code = payload.get("exit_code")
     if exit_code is not None and type(exit_code) is not int:
-        exit_code = None
+        raise ValueError(f"sandbox report {report_path} has a non-integer exit_code: {exit_code!r}")
     raw_effects = payload.get("effects", {})
     if isinstance(raw_effects, dict) and not raw_effects.get("backend"):
         raw_effects = {**raw_effects, "backend": backend}
     try:
         effects = ObservedEffects.from_payload(raw_effects)
-    except ValueError:
-        return None, exit_code
+    except ValueError as exc:
+        raise ValueError(f"sandbox report {report_path} effects do not match their schema: {exc}") from exc
     return effects, exit_code
 
 

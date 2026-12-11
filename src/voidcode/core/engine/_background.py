@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 
 from ...sdk.hooks import StopCause
+from ..background_actions import BackgroundActionWaitEntry
 from ..storage.store import (
     ContinuationRecord,
 )
@@ -24,7 +25,7 @@ class CoreBackground(CoreLifecycle):
 
     def wait_background_actions(
         self, session_id: str, *, action_id: str | None = None, timeout_seconds: float = 300.0
-    ) -> tuple[dict[str, object], ...]:
+    ) -> tuple[BackgroundActionWaitEntry, ...]:
         """Wait until background actions settle and raise if any action failed."""
         return self._background.wait_actions(session_id, action_id=action_id, timeout_seconds=timeout_seconds)
 

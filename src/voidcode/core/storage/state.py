@@ -4,9 +4,6 @@ Capability revisions, the workspace pointer, session overlays, verified window
 projections, plugin state rows, action confirmations, and session/owner budgets.
 Atomic activation/adoption transactions live in `activation` and `adoption`.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`. Public methods stay on the
-facade via inheritance, so `store.<method>` addresses the same one store object.
 """
 
 from __future__ import annotations

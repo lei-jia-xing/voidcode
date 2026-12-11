@@ -13,6 +13,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -20,6 +21,28 @@ from uuid import uuid4
 from ..sdk.hooks import StopCause
 from .plugins import PluginRuntime
 from .storage.store import ContinuationRecord, ContinuationStatus, SessionRecord, SqliteStore, StoreConflict
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundActionWaitEntry:
+    """One settled (or timed-out) background action as reported to waiters.
+
+    ``status`` is the stored continuation status, or ``"interrupted"`` for the
+    derived report of a claimed-but-unattended row (never a stored status).
+    """
+
+    action_id: str
+    status: ContinuationStatus | Literal["interrupted"]
+    error: str | None = None
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "action_id": self.action_id,
+            "status": self.status.value if isinstance(self.status, ContinuationStatus) else self.status,
+        }
+        if self.error is not None:
+            payload["error"] = self.error
+        return payload
 
 
 class BackgroundSnapshot(Protocol):
@@ -101,10 +124,6 @@ class BackgroundActionRegistry:
         """Whether one claimed background row is driven by this process right now."""
         with self._cond:
             return record.continuation_id in self._live
-
-    def live_actions(self) -> set[str]:
-        with self._cond:
-            return set(self._live)
 
     def is_live(self, action_id: str) -> bool:
         with self._cond:
@@ -274,7 +293,7 @@ class BackgroundActionRegistry:
         *,
         action_id: str | None = None,
         timeout_seconds: float = 300.0,
-    ) -> tuple[dict[str, object], ...]:
+    ) -> tuple[BackgroundActionWaitEntry, ...]:
         """Wait until this session's background actions settle; raise when one failed."""
         host = self._host
         host.ensure_open()
@@ -302,7 +321,7 @@ class BackgroundActionRegistry:
                 return tuple(_stale_action_entry(record) for record in pending)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return tuple({"action_id": record.continuation_id, "status": record.status.value} for record in waited)
+                return tuple(BackgroundActionWaitEntry(action_id=record.continuation_id, status=record.status) for record in waited)
             with self._cond:
                 self._cond.wait(timeout=min(remaining, 0.2))
             # One round settled (or was notified): surface failures before waiting further,
@@ -313,7 +332,7 @@ class BackgroundActionRegistry:
                     continue
                 raise RuntimeError(f"background action {current.continuation_id!r} failed" + _action_error_suffix(current))
 
-    def _wait_one(self, session_id: str, action_id: str, *, timeout_seconds: float) -> dict[str, object]:
+    def _wait_one(self, session_id: str, action_id: str, *, timeout_seconds: float) -> BackgroundActionWaitEntry:
         """Wait for one exact action receipt, however it settled — even before this call."""
         store = self._host.store
         record = store.background_action(action_id)
@@ -326,7 +345,7 @@ class BackgroundActionRegistry:
             if current.status in (ContinuationStatus.COMPLETED, ContinuationStatus.FAILED, ContinuationStatus.CANCELLED):
                 if current.status is ContinuationStatus.FAILED:
                     raise RuntimeError(f"background action {action_id!r} failed" + _action_error_suffix(current))
-                return {"action_id": action_id, "status": current.status.value}
+                return BackgroundActionWaitEntry(action_id=action_id, status=current.status)
             with self._cond:
                 live = action_id in self._live
             if current.status is ContinuationStatus.CLAIMED and not live:
@@ -341,15 +360,19 @@ class BackgroundActionRegistry:
                     return _stale_action_entry(reconfirmed)
                 continue
             if time.monotonic() >= deadline:
-                return {"action_id": action_id, "status": current.status.value}
+                return BackgroundActionWaitEntry(action_id=action_id, status=current.status)
             with self._cond:
                 self._cond.wait(timeout=0.2)
 
 
-def _stale_action_entry(record: ContinuationRecord) -> dict[str, object]:
+def _stale_action_entry(record: ContinuationRecord) -> BackgroundActionWaitEntry:
     """The honest report for a claimed-but-unattended row: interrupted, never success."""
     error = record.payload.get("error")
-    return {"action_id": record.continuation_id, "status": "interrupted", "error": error if isinstance(error, str) else None}
+    return BackgroundActionWaitEntry(
+        action_id=record.continuation_id,
+        status="interrupted",
+        error=error if isinstance(error, str) else None,
+    )
 
 
 def _action_error_suffix(record: ContinuationRecord) -> str:

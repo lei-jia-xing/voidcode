@@ -260,6 +260,18 @@ class StoredEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovalPolicyRecord:
+    """One active session approval policy, folded strictly from grant/revoke events."""
+
+    rule_id: str
+    tool_name: str
+    pattern: str | None
+    definition_digest: str | None
+    target_id: str | None
+    created_at: int
+
+
+@dataclass(frozen=True, slots=True)
 class Checkpoint:
     kind: CheckpointKind
     revision_id: str

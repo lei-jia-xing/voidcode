@@ -17,7 +17,7 @@ from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events, committed_event
 from ..log_context import bind_log_context
 from ..storage.store import SessionRecord, SessionStatus, StoreConflict, WakeupRecord, WakeupSkip
-from ._lifecycle import CoreLifecycle
+from ._lifecycle import CoreLifecycle, WakeupDriveOutcome, WakeupTickOutcome, WakeupTickStatus
 from .turn_execution import CoreResult
 
 logger = logging.getLogger(__name__)
@@ -30,39 +30,27 @@ MAX_ACTIVE_WAKEUP_RUNS = 8
 class CoreWakeups(CoreLifecycle):
     """Owner-scheduled wakeup claiming, driving, and the core-owned ticker."""
 
-    def wakeup_tick_status(self) -> dict[str, object]:
+    def wakeup_tick_status(self) -> WakeupTickStatus:
         """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
         with self._wakeup_tick_lock:
-            state = dict(self._wakeup_tick_state)
-        claimed_val = state.get("claimed")
-        skipped_val = state.get("skipped")
-        return {
-            "at_ms": state.get("at_ms"),
-            "claimed": tuple(claimed_val) if isinstance(claimed_val, Sequence) else (),
-            "skipped": tuple(skipped_val) if isinstance(skipped_val, Sequence) else (),
-            "error": state.get("error"),
-        }
+            return self._wakeup_tick_state
 
     def _record_wakeup_tick(
         self,
         *,
         claimed: Sequence[str],
-        skipped: Sequence[dict[str, str]],
+        skipped: Sequence[WakeupSkip],
         error: str | None,
     ) -> None:
         with self._wakeup_tick_lock:
-            self._wakeup_tick_state = {
-                "at_ms": int(time.time() * 1000),
-                "claimed": tuple(claimed)[:32],
-                "skipped": tuple(skipped)[:32],
-                "error": None if error is None else error[:500],
-            }
+            self._wakeup_tick_state = WakeupTickStatus(
+                at_ms=int(time.time() * 1000),
+                claimed=tuple(claimed)[:32],
+                skipped=tuple(skipped)[:32],
+                error=None if error is None else error[:500],
+            )
 
-    @staticmethod
-    def _skip_payload(skipped: Sequence[WakeupSkip]) -> list[dict[str, str]]:
-        return [{"wakeup_id": item.wakeup_id, "session_id": item.session_id, "reason": item.reason} for item in skipped[:32]]
-
-    def tick(self, now_ms: int | None = None) -> dict[str, object]:
+    def tick(self, now_ms: int | None = None) -> WakeupTickOutcome:
         """Claim every currently due wakeup and drive the ones whose sessions can start.
 
         Explicit calls run each claimed turn synchronously. The core's own ticker
@@ -83,7 +71,7 @@ class CoreWakeups(CoreLifecycle):
             claim_limit = MAX_ACTIVE_WAKEUP_RUNS - active_workers
             if claim_limit <= 0:
                 self._record_wakeup_tick(claimed=(), skipped=(), error=None)
-                return {"fired": None}
+                return WakeupTickOutcome(fired=None)
         claims, skipped = self.store.claim_due_wakeups(
             str(self.workspace),
             now,
@@ -91,31 +79,34 @@ class CoreWakeups(CoreLifecycle):
             eligible_owners=self.plugin_runtime.observer_owners.get("wakeup_fired", ()),
             limit=claim_limit,
         )
-        skipped_payload = self._skip_payload(skipped)
-        self._record_wakeup_tick(claimed=[wakeup.wakeup_id for wakeup, _session in claims], skipped=skipped_payload, error=None)
+        skipped_tuple = tuple(skipped)[:32]
+        self._record_wakeup_tick(claimed=[wakeup.wakeup_id for wakeup, _session in claims], skipped=skipped, error=None)
         if not claims:
-            return {"fired": None, **({"skipped": skipped_payload} if skipped_payload else {})}
+            return WakeupTickOutcome(fired=None, skipped=skipped_tuple)
         self.notify_commit()
         if async_dispatch:
             for wakeup, session in claims:
                 self._launch_claimed_wakeup(wakeup, session)
             first_wakeup, first_session = claims[0]
-            return {
-                "fired": first_wakeup.wakeup_id,
-                "fired_ids": [wakeup.wakeup_id for wakeup, _session in claims],
-                "session_id": first_session.session_id,
-                "status": "dispatched",
-                "wakeup_status": "claimed",
-                **({"skipped": skipped_payload} if skipped_payload else {}),
-            }
-        results = [self._drive_claimed_wakeup(wakeup, session) for wakeup, session in claims]
+            return WakeupTickOutcome(
+                fired=first_wakeup.wakeup_id,
+                fired_ids=tuple(wakeup.wakeup_id for wakeup, _session in claims),
+                session_id=first_session.session_id,
+                status="dispatched",
+                wakeup_status="claimed",
+                skipped=skipped_tuple,
+            )
+        results = tuple(self._drive_claimed_wakeup(wakeup, session) for wakeup, session in claims)
         first = results[0]
-        first["fired_ids"] = [wakeup.wakeup_id for wakeup, _session in claims]
-        if len(results) > 1:
-            first["results"] = results
-        if skipped_payload:
-            first["skipped"] = skipped_payload
-        return first
+        return WakeupTickOutcome(
+            fired=first.fired,
+            fired_ids=tuple(wakeup.wakeup_id for wakeup, _session in claims),
+            session_id=first.session_id,
+            status=first.status,
+            wakeup_status=first.wakeup_status,
+            skipped=skipped_tuple,
+            results=results if len(results) > 1 else (),
+        )
 
     def _launch_claimed_wakeup(self, wakeup: WakeupRecord, session: SessionRecord) -> None:
         """Run one already-claimed wakeup turn on its own worker."""
@@ -153,7 +144,7 @@ class CoreWakeups(CoreLifecycle):
             self._record_wakeup_tick(claimed=(), skipped=(), error=message)
             logger.warning("%s", message)
 
-    def _drive_claimed_wakeup(self, wakeup: WakeupRecord, session: SessionRecord) -> dict[str, object]:
+    def _drive_claimed_wakeup(self, wakeup: WakeupRecord, session: SessionRecord) -> WakeupDriveOutcome:
         """Drive one claimed wakeup under its session lock and report its terminal status."""
         wakeup_id = wakeup.wakeup_id
         root_id = wakeup.root_id
@@ -189,12 +180,12 @@ class CoreWakeups(CoreLifecycle):
             # idempotent call keeps the explicit tick contract when a driver
             # returns a terminal result without a new claim row.
             self.store.complete_wakeup(wakeup_id, terminal)
-        return {
-            "fired": wakeup_id,
-            "session_id": session.session_id,
-            "status": result.status,
-            "wakeup_status": terminal if terminal is not None else "claimed",
-        }
+        return WakeupDriveOutcome(
+            fired=wakeup_id,
+            session_id=session.session_id,
+            status=result.status,
+            wakeup_status=terminal if terminal is not None else "claimed",
+        )
 
     @staticmethod
     def _wakeup_terminal_status(result: CoreResult) -> Literal["completed", "failed", "cancelled"] | None:
@@ -227,7 +218,7 @@ class CoreWakeups(CoreLifecycle):
                         return
                     continue
                 last_error = None
-                if outcome.get("fired") is not None:
+                if outcome.fired is not None:
                     continue
                 with self._session_locks_guard:
                     self._wakeup_workers = [item for item in self._wakeup_workers if item.is_alive()]

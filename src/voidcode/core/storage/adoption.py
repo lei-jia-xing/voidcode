@@ -5,8 +5,6 @@ resumable cursors and settling dead runs of one workspace only when the caller p
 core owns it. Claimed-wakeup recovery runs at startup under the workspace lease and
 settles sessions whose claimed run died with its process.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

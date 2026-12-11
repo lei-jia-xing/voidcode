@@ -11,7 +11,7 @@ must not block (or be blocked by) a model turn.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 
 from ..sdk.invocation import ToolContext
 from ..sdk.services import PluginServices, ToolAwaitResult, ToolInvocationReceipt
@@ -21,32 +21,24 @@ from ._background_contracts import (
     BackgroundSnapshot,
     BackgroundToolContext,
     CancellationStatus,
-    execution_from_payload,
-    is_cancellation_status,
 )
 from ._background_driver import (
     cancel_foreground_service_process as _cancel_foreground_service_process,
 )
 from ._background_driver import (
     drive_background_action,
-    drive_foreground_composition,
     invoke_driver_callback,
 )
 from ._background_waits import (
     await_deferred_tool,
     drain_pending_requests,
     reconcile_lost_requests,
-    resolve_tool_outcome,
 )
 from ._background_waits import (
     terminal_request_ids as _terminal_request_ids,
 )
 from .background_actions import BackgroundActionRegistry
-from .storage.store import ContinuationRecord, ContinuationStatus, StoredEvent
-
-_CancellationStatus = CancellationStatus
-_is_cancellation_status = is_cancellation_status
-_execution_from_payload = execution_from_payload
+from .storage.store import ContinuationRecord, StoredEvent
 
 
 class BackgroundExecution:
@@ -67,29 +59,6 @@ class BackgroundExecution:
         """Run one claimed action's owner driver, then settle the row terminally."""
         drive_background_action(self, self._host, self._background, claimed, abort)
 
-    def _drive_foreground_composition(
-        self,
-        claimed: ContinuationRecord,
-        action: Mapping[str, object],
-        abort: threading.Event,
-        root_action_id: str,
-        root_budget: int | None,
-        origin_visible_tools: tuple[str, ...] | None,
-        origin_readonly: bool | None,
-    ) -> tuple[ContinuationStatus, str | None, bool]:
-        return drive_foreground_composition(
-            self,
-            self._host,
-            self._background,
-            claimed,
-            action,
-            abort,
-            root_action_id,
-            root_budget,
-            origin_visible_tools,
-            origin_readonly,
-        )
-
     def invoke[T](self, context: BackgroundContext | _ForegroundCompositionContext, callback: Callable[[ToolContext, PluginServices], T]) -> T:
         """Run one background or foreground driver step under a fresh owner-bound lease."""
         return invoke_driver_callback(self._host, self._background, context, callback)
@@ -107,22 +76,6 @@ class BackgroundExecution:
     def await_tool(self, context: BackgroundToolContext | _ForegroundCompositionContext, receipt: ToolInvocationReceipt) -> ToolAwaitResult:
         return await_deferred_tool(self._host, self._background, context, receipt)
 
-    def _tool_outcome(
-        self,
-        context: BackgroundToolContext | _ForegroundCompositionContext,
-        request: StoredEvent,
-        *,
-        action_id: str,
-        action_key: str,
-    ) -> ToolAwaitResult | None:
-        return resolve_tool_outcome(
-            self._host,
-            context,
-            request,
-            action_id=action_id,
-            action_key=action_key,
-        )
-
 
 __all__ = [
     "BackgroundContext",
@@ -131,8 +84,5 @@ __all__ = [
     "BackgroundSnapshot",
     "BackgroundToolContext",
     "CancellationStatus",
-    "_CancellationStatus",
     "_ForegroundCompositionContext",
-    "_execution_from_payload",
-    "_is_cancellation_status",
 ]

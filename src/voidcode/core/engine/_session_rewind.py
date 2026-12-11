@@ -81,15 +81,16 @@ class CoreSessionRewind(CoreLifecycle):
             if stopped or pending > 0:
                 cancelled_children.append(cid)
 
-        deadline = time.monotonic() + 5.0
+        # Per-descendant settle budget: children stop sequentially, so one slow
+        # child must not consume the budget of those settling after it.
         for cid in plan.active_descendants:
+            deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
                 cur = self.store.session(cid)
                 if cur.status not in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     break
                 time.sleep(0.01)
-            cur = self.store.session(cid)
-            if cur.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
+            if self.store.session(cid).status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                 raise StoreConflict(f"descendant child session {cid!r} is still stopping; retry rewind")
         return tuple(dict.fromkeys(cancelled_children)), tuple(dict.fromkeys(cancelled_procs))
 

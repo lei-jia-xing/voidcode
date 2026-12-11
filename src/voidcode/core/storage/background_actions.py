@@ -4,8 +4,6 @@ Background actions are driver-run work stored separately from model continuation
 their own idempotency namespace and root-authorization columns. Claims and settles never
 rewrite the owner's action payload; a driver error is recorded in its own column.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

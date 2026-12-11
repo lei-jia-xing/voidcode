@@ -175,7 +175,7 @@ class PluginLeases(PluginCatalog):
             try:
                 self.processes.cancel(process_id, owner=lease.identity.owner, session_id=session_id)
             except ValueError:
-                pass
+                pass  # Already gone: nothing left to cancel.
 
     def _mirror_lease_cancel(self, lease: LeaseContext, cancel_event: threading.Event) -> None:
         """Mirror an abort-signal cancel into the lease event and stop its claimed trees."""

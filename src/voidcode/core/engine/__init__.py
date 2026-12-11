@@ -42,7 +42,7 @@ from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._host_adapters import CoreHostAdapters
-from ._lifecycle import CoreLifecycle
+from ._lifecycle import CoreLifecycle, WakeupTickStatus
 from ._persistence import CorePersistence
 from ._session_followups import CoreSessionFollowups
 from ._session_reads import CoreSessionReads
@@ -204,7 +204,7 @@ class Core(
             self._background_workers: list[threading.Thread] = []
             self._wakeup_workers: list[threading.Thread] = []
             self._wakeup_tick_lock = Lock()
-            self._wakeup_tick_state: dict[str, object] = {"at_ms": None, "claimed": (), "skipped": (), "error": None}
+            self._wakeup_tick_state = WakeupTickStatus(at_ms=None, claimed=(), skipped=(), error=None)
             self._wakeup_tick_mode = threading.local()
             resources.callback(self._stop_background_work)
             # Startup holds the workspace lease, so a claimed wakeup run still marked

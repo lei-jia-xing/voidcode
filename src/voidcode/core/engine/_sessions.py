@@ -30,48 +30,37 @@ class CoreSessions(CoreLifecycle):
         definition_digest: str = "",
         target_id: str = "",
     ) -> bool:
-        policies = self.store.approval_policies(session_id)
-        for policy in policies:
-            target_tool = policy.get("tool_name")
-            if target_tool not in ("*", tool_name):
+        for policy in self.store.approval_policies(session_id):
+            if policy.tool_name not in ("*", tool_name):
                 continue
-            policy_digest = policy.get("definition_digest")
-            policy_target = policy.get("target_id")
-            if isinstance(policy_digest, str) and policy_digest and policy_digest != definition_digest:
+            if policy.definition_digest and policy.definition_digest != definition_digest:
                 continue
-            if isinstance(policy_target, str) and policy_target and policy_target != target_id:
+            if policy.target_id and policy.target_id != target_id:
                 continue
-            pattern = policy.get("pattern")
-            if pattern is None:
+            if policy.pattern is None:
                 return True
-            pattern_str = str(pattern)
             path = arguments.get("path")
-            if isinstance(path, str) and (path.startswith(pattern_str) or path == pattern_str):
+            if isinstance(path, str) and (path.startswith(policy.pattern) or path == policy.pattern):
                 return True
             command = arguments.get("command")
-            if isinstance(command, str) and (command.startswith(pattern_str) or command == pattern_str):
+            if isinstance(command, str) and (command.startswith(policy.pattern) or command == policy.pattern):
                 return True
             for val in arguments.values():
-                if isinstance(val, str) and (val.startswith(pattern_str) or val == pattern_str):
+                if isinstance(val, str) and (val.startswith(policy.pattern) or val == policy.pattern):
                     return True
         return False
 
     def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
         self.session(session_id)
-        raw_list = self.store.approval_policies(session_id)
-        res: list[ApprovalPolicyRule] = []
-        for item in raw_list:
-            raw_created = item.get("created_at")
-            created_at = int(raw_created) if isinstance(raw_created, (int, float, str)) else 0
-            res.append(
-                ApprovalPolicyRule(
-                    rule_id=str(item["rule_id"]),
-                    tool_name=str(item["tool_name"]),
-                    pattern=str(item["pattern"]) if item.get("pattern") is not None else None,
-                    created_at=created_at,
-                )
+        return [
+            ApprovalPolicyRule(
+                rule_id=record.rule_id,
+                tool_name=record.tool_name,
+                pattern=record.pattern,
+                created_at=record.created_at,
             )
-        return res
+            for record in self.store.approval_policies(session_id)
+        ]
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         with self._session_lock(session_id):

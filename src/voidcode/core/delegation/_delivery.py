@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from ..events import CHILD_MESSAGE_OWNER
@@ -14,6 +15,8 @@ from ._outcomes import _DelegationOutcomes
 
 if TYPE_CHECKING:
     from ..engine import _Execution
+
+logger = logging.getLogger(__name__)
 
 
 class _DelegationDelivery(_DelegationOutcomes):
@@ -30,6 +33,12 @@ class _DelegationDelivery(_DelegationOutcomes):
                 self.core.drain_continuations(session_id, limit=1, continuation_id=continuation_id, _automatic=True)
         except Exception:
             # The message is durable; the next run, drain, or restart delivers it.
+            logger.warning(
+                "child notice delivery deferred for session %s (continuation %s); will retry",
+                session_id,
+                continuation_id,
+                exc_info=True,
+            )
             return
 
     def _deliver_child_messages(self, session_id: str, continuation_id: str) -> None:
@@ -37,7 +46,12 @@ class _DelegationDelivery(_DelegationOutcomes):
         try:
             self.core.drain_continuations(session_id, limit=1, continuation_id=continuation_id)
         except Exception:
-            return
+            logger.warning(
+                "child message delivery deferred for session %s (continuation %s); will retry",
+                session_id,
+                continuation_id,
+                exc_info=True,
+            )
 
     def _merge_child_messages(self, execution: _Execution) -> int:
         """Claim messages into the CURRENT run after a committed batch, before next dispatch."""

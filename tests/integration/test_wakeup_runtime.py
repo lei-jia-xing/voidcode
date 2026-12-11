@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, open_core_for_test
-from tests.fixtures.narrowing import as_mapping, as_sequence
+from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.seam_plugin import PLUGIN_ID as SEAM_PLUGIN_ID
 from tests.fixtures.seam_plugin import WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -200,9 +200,9 @@ def test_parked_wakeup_keeps_its_claim_and_resume_lets_the_observer_settle(tmp_p
         core.store.schedule_wakeup("wake-park", "cron-like", str(core.workspace), session_id, {"text": "write it", "kind": "cron"}, due, role="user")
 
         fired = real_tick()
-        assert fired["fired"] == "wake-park"
-        assert fired["wakeup_status"] == "claimed"
-        assert fired["status"] == SessionStatus.WAITING
+        assert fired.fired == "wake-park"
+        assert fired.wakeup_status == "claimed"
+        assert fired.status == SessionStatus.WAITING
         session = core.store.session(session_id)
         assert session.status is SessionStatus.WAITING
         claim = _wakeup(core, "wake-park")
@@ -343,8 +343,8 @@ def test_ticker_records_bounded_errors_and_keeps_ticking(tmp_path: Path) -> None
             time.sleep(0.05)
         status = core.wakeup_tick_status()
         assert len(calls) >= 2
-        assert status["error"] is not None
-        assert len(str(status["error"])) <= 500
+        assert status.error is not None
+        assert len(status.error) <= 500
     finally:
         core.tick = real_tick  # type: ignore[method-assign]
 
@@ -499,11 +499,11 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path, 
         core._wakeup_tick_mode.async_dispatch = True
         try:
             first = real_tick()
-            assert len(as_sequence(first["fired_ids"], what="fired_ids")) == MAX_ACTIVE_WAKEUP_RUNS
+            assert len(first.fired_ids) == MAX_ACTIVE_WAKEUP_RUNS
             assert len(started) == MAX_ACTIVE_WAKEUP_RUNS
 
             second = real_tick()
-            assert second["fired"] is None
+            assert second.fired is None
             assert len(started) == MAX_ACTIVE_WAKEUP_RUNS
 
             release.set()

@@ -189,10 +189,6 @@ class PluginState(PluginRuntimeState):
             raise RuntimeError("prepare_deactivate must return a JSON object")
         return json_wire_object(prepared)
 
-    def has_state_forker(self, owner: str) -> bool:
-        """Whether one loaded owner declares a pure session-fork state transform."""
-        return owner in self._state_forkers
-
     def prepare_fork_owner_state(
         self,
         owner: str,

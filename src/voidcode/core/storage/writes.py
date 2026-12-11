@@ -229,6 +229,32 @@ def event_stop_cause_locked(connection: sqlite3.Connection, session_id: str, seq
     return payload.get("stop_cause") if isinstance(payload, Mapping) else None
 
 
+def checkpoint_logical_turn_locked(connection: sqlite3.Connection, session_id: str) -> str:
+    """Logical turn recorded in the session checkpoint (``""`` when no checkpoint).
+
+    A malformed checkpoint payload is a store conflict, never a silent default:
+    recovery drafts written from a guessed turn would misattribute the interruption.
+    """
+    row = connection.execute(
+        "SELECT payload_json FROM checkpoints WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    try:
+        payload = json.loads(row[0])
+    except (TypeError, ValueError) as exc:
+        raise StoreConflict(f"checkpoint for session {session_id!r} is malformed") from exc
+    if not isinstance(payload, Mapping):
+        raise StoreConflict(f"checkpoint for session {session_id!r} is not an object")
+    turn = payload.get("logical_turn")
+    if turn is None:
+        return ""
+    if not isinstance(turn, str):
+        raise StoreConflict(f"checkpoint for session {session_id!r} has a non-string logical_turn")
+    return turn
+
+
 def interrupted_terminal_status(stop_cause: object) -> Literal["cancelled", "failed"]:
     """Map an interruption stop_cause onto durable wakeup terminal status."""
     return "cancelled" if stop_cause in ("user_stop", "owner_cancel") else "failed"

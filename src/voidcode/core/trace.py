@@ -519,7 +519,7 @@ class TraceProjector:
                 try:
                     child_session = self._store.session(child_id)
                 except Exception:
-                    continue
+                    continue  # Unresolvable child binding: absent from this trace, not fatal.
                 visited.add(child_id)
                 label = _str_or_none(payload.get("label")) or logical_child_id[:8]
                 # Associate with the spawning tool span in the same run if still active/matching range.

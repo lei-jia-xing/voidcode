@@ -125,7 +125,9 @@ def _escaped_prefix_bytes(value: str) -> list[int]:
                 end = pos + 6
                 if content[pos + 6 : pos + 8] == "\\u" and "\ud800" <= chr(int(content[pos + 2 : pos + 6], 16)) <= "\udbff":
                     end = pos + 12
-        bounds.append(bounds[-1] + len(content[pos:end].encode("utf-8")))
+        # surrogatepass: lone surrogates (adversarial provider text) must not crash
+        # the walk; strict encoding elsewhere still rejects them visibly.
+        bounds.append(bounds[-1] + len(content[pos:end].encode("utf-8", errors="surrogatepass")))
         pos = end
     return bounds
 

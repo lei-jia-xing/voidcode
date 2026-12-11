@@ -217,8 +217,8 @@ class UsageProjector:
                         queries_in_window.append(row)
                 elif row.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
                     disp_seq = row.dispatch_sequence
-                    if disp_seq is not None and isinstance(disp_seq, (int, float)) and not isinstance(disp_seq, bool):
-                        completions_by_dispatch[int(disp_seq)] = row
+                    if type(disp_seq) is int:
+                        completions_by_dispatch[disp_seq] = row
 
             dispatches = [self._dispatch_usage(completions_by_dispatch.get(seq)) for seq in dispatches_in_window]
             dispatches.extend(self._model_query_usage(row) for row in queries_in_window)

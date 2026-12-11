@@ -6,8 +6,6 @@ confirmation/wakeup/receipt work in recorded order, appends events, upserts the
 checkpoint with real appended sequences, and settles the session claim in one
 `BEGIN IMMEDIATE` transaction.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

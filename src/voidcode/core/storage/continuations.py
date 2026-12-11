@@ -4,9 +4,6 @@ Queued model messages: enqueue, terminal settlement, observer receipts, and root
 budgets. Atomic claims and run starts live in `_continuation_claims`; user follow-ups live
 in `followups`, wakeups live in `wakeups`, and driver-run background actions live in `background_actions`.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`. Public methods stay on the
-facade via inheritance, so `store.<method>` addresses the same one store object.
 """
 
 from __future__ import annotations

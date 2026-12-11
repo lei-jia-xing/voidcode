@@ -4,8 +4,6 @@ A follow-up is a client prompt queued behind the active run. It is a core-owned
 continuation with `source='user_message'`; withdrawal and claim are CAS transitions that
 never replay an already-started message.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

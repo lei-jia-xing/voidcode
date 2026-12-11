@@ -320,7 +320,7 @@ def _waited_background(core: Core, args: argparse.Namespace, result: CommandResu
         settled = core.wait_background_actions(args.session_id, action_id=action_id, timeout_seconds=float(timeout))
     except RuntimeError as exc:
         return [{"action_id": action_id or "", "status": "failed", "error": str(exc)}]
-    return [dict(item) for item in settled]
+    return [item.as_payload() for item in settled]
 
 
 def _auth_store() -> AuthStore:

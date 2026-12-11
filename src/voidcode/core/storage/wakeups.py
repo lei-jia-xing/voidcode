@@ -4,8 +4,6 @@ A wakeup is an owner's future turn, claimed atomically with its run under the ro
 authority captured when it was scheduled. Scheduling rejects a lost finite authorization;
 claim scans settle structurally dead rows instead of retrying them forever.
 
-This mixin is composed into `storage.store.SqliteStore`; it shares that store's one
-connection and re-entrant lock through `_ConnectionStore`.
 """
 
 from __future__ import annotations

@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from ..processes import ProcessHost, ProcessRegistry
     from ..sandbox import SandboxBackend
     from ..storage.store import ContinuationRecord, SqliteStore
-    from ._contracts import LeaseContext, PluginSource
+    from ._contracts import LeaseContext
 
 RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
     {"run", "resume", "show", "reload", "cancel", "close", "init", "help", "status", "sessions", "catalog"}
@@ -94,7 +94,7 @@ class PluginRuntimeState:
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
     tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None
     session_read_only_callback: Callable[[str], bool] | None
-    validate_model_callback: Callable[[str], object] | None
+    validate_model_callback: Callable[[str], tuple[str, str]] | None
     background_action_notify_callback: Callable[[], None] | None
     background_claim_live_callback: Callable[[ContinuationRecord], bool] | None
 
@@ -102,7 +102,6 @@ class PluginRuntimeState:
     _artifacts: ArtifactStore | None
     _namespace: str
     _modules: list[str]
-    _sources: tuple[PluginSource, ...]
     _lease_lock: threading.Lock
     _active_leases: dict[str, LeaseContext]
     _claimed_services: dict[str, set[tuple[str, str]]]
@@ -152,8 +151,6 @@ class PluginRuntimeState:
     _view_owners: dict[str, str]
     _tool_map_view: Mapping[str, ToolDefinition]
     _validators_view: Mapping[str, Validator]
-    _command_validators_view: Mapping[str, Validator | None]
-    _context_owners: tuple[str, ...]
     _observer_owners: dict[ObservedFactKind, tuple[str, ...]]
 
     @property

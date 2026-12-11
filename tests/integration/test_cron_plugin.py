@@ -36,6 +36,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
+from voidcode.core.engine._lifecycle import WakeupTickOutcome
 from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import StoredEvent, WakeupRecord
 from voidcode.plugins.cron.loop_command import USAGE_MESSAGE
@@ -95,16 +96,16 @@ def _core(tmp_path: Path, server: OpenAILoopbackServer, *, extra_plugins: Mappin
 class _Tick(Protocol):
     """The bound ``Core.tick`` surface driven explicitly by these tests."""
 
-    def __call__(self, now_ms: int | None = None) -> dict[str, object]: ...
+    def __call__(self, now_ms: int | None = None) -> WakeupTickOutcome: ...
 
 
 def _explicit_ticker(core: Core) -> _Tick:
     """Pin the core's wall-clock ticker so fire instants are driven by the test."""
     real_tick = core.tick
 
-    def _idle(now_ms: int | None = None) -> dict[str, object]:
+    def _idle(now_ms: int | None = None) -> WakeupTickOutcome:
         _ = now_ms
-        return {"fired": None}
+        return WakeupTickOutcome(fired=None)
 
     core.tick = _idle  # type: ignore[method-assign]
     return real_tick
@@ -252,11 +253,11 @@ def test_a_fired_schedule_reaches_the_provider_and_rearms_once(tmp_path: Path, m
         assert _fires(core, session_id) == []
 
         # Nothing fires before its instant.
-        assert tick(now_ms=int(first.due_at) - 1) == {"fired": None}
+        assert tick(now_ms=int(first.due_at) - 1) == WakeupTickOutcome(fired=None)
         assert _fires(core, session_id) == []
 
         clock["now"] = int(first.due_at)
-        assert tick(now_ms=int(first.due_at))["fired"] == first.wakeup_id
+        assert tick(now_ms=int(first.due_at)).fired == first.wakeup_id
 
         # Exactly one firing, committed on the owning session under this plugin's attribution.
         fires = _fires(core, session_id)
@@ -302,7 +303,7 @@ def test_a_fired_schedule_reaches_the_provider_and_rearms_once(tmp_path: Path, m
         # A later tick fires the successor exactly once and arms exactly one successor of its own.
         second = rearmed[0]
         clock["now"] = int(second.due_at)
-        assert tick(now_ms=int(second.due_at))["fired"] == second.wakeup_id
+        assert tick(now_ms=int(second.due_at)).fired == second.wakeup_id
         assert len(_fires(core, session_id)) == 2
         assert len(server.requests) == 4
         assert _user_texts(server.requests[3])[-1] == "tick tock"
@@ -354,7 +355,7 @@ def test_loop_command_creates_a_schedule_and_fires_it_immediately(tmp_path: Path
         assert abs(int(entry["expires_at"]) - (now_ms + 7 * 86400 * 1000)) < 60_000
 
         clock["now"] = int(armed[0].due_at)
-        assert tick(now_ms=int(armed[0].due_at))["fired"] == armed[0].wakeup_id
+        assert tick(now_ms=int(armed[0].due_at)).fired == armed[0].wakeup_id
         assert len(_fires(core, session_id)) == 1
         assert _user_texts(server.requests[0])[-1] == "check the deploy"
 
@@ -402,9 +403,9 @@ def test_parked_approval_keeps_the_claim_and_resume_settles_pending(tmp_path: Pa
 
         clock["now"] = int(armed[0].due_at)
         fired = tick(now_ms=int(armed[0].due_at))
-        assert fired["fired"] == armed[0].wakeup_id
-        assert str(fired["status"]) == "waiting"
-        assert fired["wakeup_status"] == "claimed"
+        assert fired.fired == armed[0].wakeup_id
+        assert str(fired.status) == "waiting"
+        assert fired.wakeup_status == "claimed"
         assert _wakeup_status(core, armed[0].wakeup_id) == "claimed"
 
         pending_entry = _schedules(core, session_id)[schedule_id]
