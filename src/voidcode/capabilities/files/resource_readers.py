@@ -9,7 +9,8 @@ Each reader declares which generic cursors it honors instead of ignoring
 them: ``artifact://`` pages bytes by default and lines with ``offset``
 (``offset_unit`` says which), ``transcript://`` pages with the URI's own
 UTF-8 byte cursor and rejects ``offset``, and ``tool://`` is a single
-document with no paging arguments.
+document with no paging arguments. ``tool://`` and ``docs://`` are single
+documents for reading but enumerable and searchable scopes for discovery.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ from voidcode.sdk.resources import (
     MAX_RESOURCE_PAGE_BYTES,
     MAX_RESOURCE_PAGE_ITEMS,
     TOOL_DOCUMENTATION_BODY_TYPE,
+    ResourceEnumEntry,
+    ResourceEnumPage,
+    ResourceEnumRequest,
     ResourcePage,
     ResourceReadCaller,
     ResourceReader,
@@ -39,7 +43,7 @@ from voidcode.sdk.resources import (
 )
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.services.common import SHA256_PATTERN
-from voidcode.sdk.tools import OutputBounds, is_read_tier
+from voidcode.sdk.tools import OutputBounds, ToolDefinition, is_read_tier
 
 DEFAULT_ARTIFACT_LIMIT = 2000
 DEFAULT_TRANSCRIPT_LIMIT = 20
@@ -110,19 +114,7 @@ def _reject_byte_args(request: ResourceReadRequest, *, scheme_label: str) -> Non
         raise ValueError(f"byte_offset and byte_limit are not supported for {scheme_label} URIs")
 
 
-def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
-    del caller
-    _reject_byte_args(request, scheme_label="tool://")
-    if request.offset != 1:
-        raise ValueError("offset is not supported for tool:// URIs")
-    if request.limit is not None:
-        raise ValueError("limit is not supported for tool:// URIs")
-    tool_name = request.uri[len("tool://") :].strip()
-    if not tool_name:
-        raise ValueError("tool://<name> requires a tool name")
-    definition = services.tool_definition(tool_name)
-    if definition is None:
-        return None
+def _tool_documentation_content(definition: ToolDefinition) -> tuple[str, str, dict[str, object], list[str], bool]:
     guidance = definition.description
     schema = json_wire_object(definition.input_schema)
     effects = sorted(effect.value for effect in definition.effects)
@@ -137,6 +129,23 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
             f"read_only: {str(read_only).lower()}",
         )
     )
+    return content, guidance, schema, effects, read_only
+
+
+def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
+    del caller
+    _reject_byte_args(request, scheme_label="tool://")
+    if request.offset != 1:
+        raise ValueError("offset is not supported for tool:// URIs")
+    if request.limit is not None:
+        raise ValueError("limit is not supported for tool:// URIs")
+    tool_name = request.uri[len("tool://") :].strip()
+    if not tool_name:
+        raise ValueError("tool://<name> requires a tool name")
+    definition = services.tool_definition(tool_name)
+    if definition is None:
+        return None
+    content, guidance, schema, effects, read_only = _tool_documentation_content(definition)
     return ResourcePage(
         output=format_resource_text(f"Read documentation for tool {tool_name}.", raw_content=content),
         body={
@@ -150,6 +159,88 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
             "raw_content": content,
         },
     )
+
+
+def _search_expression(request: ResourceSearchRequest) -> re.Pattern[str]:
+    source = request.pattern if request.regex else re.escape(request.pattern)
+    return re.compile(source, re.IGNORECASE if request.ignore_case else 0)
+
+
+def _bounded_search_page(request: ResourceSearchRequest, matches: Iterator[ResourceSearchMatch]) -> ResourceSearchPage:
+    limit = request.limit or MAX_RESOURCE_PAGE_ITEMS
+    collected: list[ResourceSearchMatch] = []
+    content_bytes = 0
+    result_index = 0
+    next_offset: int | None = None
+    for match in matches:
+        result_index += 1
+        if result_index < request.offset:
+            continue
+        if len(collected) == limit:
+            next_offset = request.offset + len(collected)
+            break
+        match_bytes = len(match.uri.encode("utf-8")) + len(match.text.encode("utf-8"))
+        if match_bytes > MAX_RESOURCE_PAGE_BYTES or content_bytes + match_bytes > MAX_RESOURCE_PAGE_BYTES:
+            if not collected:
+                raise ResourceUnsupported("search match exceeds the resource page byte limit")
+            next_offset = request.offset + len(collected)
+            break
+        collected.append(match)
+        content_bytes += match_bytes
+    return ResourceSearchPage(tuple(collected), next_offset, truncated=next_offset is not None)
+
+
+def _bounded_enum_page(request: ResourceEnumRequest, entries: tuple[ResourceEnumEntry, ...]) -> ResourceEnumPage:
+    start = request.offset - 1
+    if start >= len(entries):
+        return ResourceEnumPage(entries=(), next_offset=None, total_count=len(entries))
+    limit = request.limit if request.limit is not None else MAX_RESOURCE_PAGE_ITEMS
+    end = min(len(entries), start + limit)
+    next_offset = end + 1 if end < len(entries) else None
+    return ResourceEnumPage(entries=entries[start:end], next_offset=next_offset, total_count=len(entries))
+
+
+def _tool_entry(definition: ToolDefinition) -> ResourceEnumEntry:
+    label = definition.description.splitlines()[0][:100] if definition.description else None
+    return ResourceEnumEntry(f"tool://{definition.name}", label)
+
+
+def enumerate_tool_resources(request: ResourceEnumRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceEnumPage | None:
+    del caller
+    suffix = request.uri[len("tool://") :].strip().strip("/")
+    if suffix:
+        definition = services.tool_definition(suffix)
+        if definition is None:
+            return None
+        return _bounded_enum_page(request, (_tool_entry(definition),))
+    return _bounded_enum_page(request, tuple(_tool_entry(definition) for definition in services.list_tools()))
+
+
+def search_tool_resource(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
+    expression = _search_expression(request)
+    suffix = request.uri[len("tool://") :].strip().strip("/")
+
+    def named_matches(definition: ToolDefinition) -> Iterator[ResourceSearchMatch]:
+        uri = f"tool://{definition.name}"
+        for line_number, text in enumerate(_tool_documentation_content(definition)[0].splitlines(), start=1):
+            raise_if_cancelled(caller)
+            if expression.search(text):
+                yield ResourceSearchMatch(uri, text, line=line_number)
+
+    def catalog_matches() -> Iterator[ResourceSearchMatch]:
+        for definition in services.list_tools():
+            raise_if_cancelled(caller)
+            uri = f"tool://{definition.name}"
+            for text in (definition.name, *definition.description.splitlines()):
+                if expression.search(text):
+                    yield ResourceSearchMatch(uri, text)
+
+    if suffix:
+        definition = services.tool_definition(suffix)
+        if definition is None:
+            return None
+        return _bounded_search_page(request, named_matches(definition))
+    return _bounded_search_page(request, catalog_matches())
 
 
 def read_artifact_resource(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
@@ -290,6 +381,11 @@ _DOCS_INDEX_TEXT = """Available documentation pages (read with the read tool, e.
 
 Unknown pages return no page. Documentation pages are single documents:
 offset/limit/byte cursors are rejected, exactly like tool://.
+
+Pages and tool documentation are searchable scopes: grep(pattern=...,
+path="docs://") searches every page's text, path="docs://<page>" one page.
+grep(path="tool://") searches admitted tool names and descriptions;
+path="tool://<name>" searches one tool's rendered documentation.
 """
 
 _PLUGIN_AUTHORING_TEXT = """Writing a VoidCode plugin (distilled contract; prose contracts live in
@@ -430,11 +526,83 @@ def read_docs_page(request: ResourceReadRequest, caller: ResourceReadCaller, ser
     )
 
 
+def _docs_pages(services: ResourceReaderServices) -> tuple[tuple[str, str], ...]:
+    return (
+        ("index", _DOCS_INDEX_TEXT),
+        ("tools", _docs_tools_page(services)),
+        ("services", _docs_services_page()),
+        ("plugin-authoring", _PLUGIN_AUTHORING_TEXT),
+        ("eval", _EVAL_TEXT),
+    )
+
+
+def enumerate_docs_resources(request: ResourceEnumRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceEnumPage | None:
+    del caller
+    suffix = request.uri[len("docs://") :].strip().strip("/")
+    pages = _docs_pages(services)
+    if suffix:
+        if suffix not in {name for name, _text in pages}:
+            return None
+        pages = tuple(page for page in pages if page[0] == suffix)
+    return _bounded_enum_page(request, tuple(ResourceEnumEntry(f"docs://{name}", name) for name, _text in pages))
+
+
+def search_docs_resource(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
+    expression = _search_expression(request)
+    suffix = request.uri[len("docs://") :].strip().strip("/")
+    pages = _docs_pages(services)
+    if suffix:
+        pages = tuple(page for page in pages if page[0] == suffix)
+        if not pages:
+            return None
+
+    def page_matches() -> Iterator[ResourceSearchMatch]:
+        for name, text in pages:
+            uri = f"docs://{name}"
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                raise_if_cancelled(caller)
+                if expression.search(line):
+                    yield ResourceSearchMatch(uri, line, line=line_number)
+
+    return _bounded_search_page(request, page_matches())
+
+
 def create_resource_readers() -> tuple[ResourceReader, ...]:
     """The default resource namespaces the files plugin serves."""
     return (
-        ResourceReader("tool", read_tool_documentation),
-        ResourceReader("docs", read_docs_page),
+        ResourceReader(
+            "tool",
+            read_tool_documentation,
+            capabilities=ResourceSchemeCaps(
+                scheme="tool",
+                enumerable=True,
+                searchable=True,
+                line_paging=False,
+                byte_paging=False,
+                inventory_uri="tool://",
+                detail=(
+                    "Per-tool documentation pages: enumerate the admitted catalog and search "
+                    "tool names/descriptions (or one tool's rendered documentation)."
+                ),
+            ),
+            enumerate=enumerate_tool_resources,
+            search=search_tool_resource,
+        ),
+        ResourceReader(
+            "docs",
+            read_docs_page,
+            capabilities=ResourceSchemeCaps(
+                scheme="docs",
+                enumerable=True,
+                searchable=True,
+                line_paging=False,
+                byte_paging=False,
+                inventory_uri="docs://",
+                detail="SDK reference pages: enumerate the page set and search page text.",
+            ),
+            enumerate=enumerate_docs_resources,
+            search=search_docs_resource,
+        ),
         ResourceReader(
             scheme="artifact",
             handler=read_artifact_resource,

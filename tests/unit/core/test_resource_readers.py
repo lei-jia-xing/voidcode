@@ -248,7 +248,7 @@ def test_capability_discovery_enumeration_and_search_are_caller_scoped(harness) 
     store.create_session("session-other", str(context.workspace), context.revision_id)
     capabilities = runtime.resource_capabilities()
     capabilities_by_scheme = {caps.scheme: caps for caps in capabilities}
-    assert set(capabilities_by_scheme) == {"artifact", "memo"}
+    assert set(capabilities_by_scheme) == {"artifact", "docs", "memo", "tool"}
     assert capabilities_by_scheme["artifact"].searchable is True
     assert capabilities_by_scheme["memo"].inventory_uri == "memo://"
 
@@ -423,7 +423,7 @@ def test_byte_args_refused_for_files_and_non_byte_schemes(harness, tmp_path: Pat
 
     tool_refused = _read(harness, "tool://read", byte_offset=0)
     assert isinstance(tool_refused, ToolFailure)
-    assert "byte_offset and byte_limit are not supported for tool:// URIs" in tool_refused.error
+    assert "does not support byte paging" in tool_refused.error
 
 
 def test_missing_artifact_is_absence_while_unreadable_bytes_propagate(harness) -> None:
@@ -597,7 +597,7 @@ def test_grep_keeps_resource_search_failures_distinct(harness) -> None:
     assert unavailable.diagnostics is not None
     assert unavailable.diagnostics.details["reason"] == "unsupported_resource_uri"
 
-    unsupported = _grep(harness, "tool://read", pattern="needle")
+    unsupported = _grep(harness, "transcript://session-1", pattern="needle")
     assert isinstance(unsupported, ToolFailure)
     assert unsupported.diagnostics is not None
     assert unsupported.diagnostics.details["reason"] == "resource_operation_unsupported"

@@ -1165,6 +1165,9 @@ class _UriServices:
     def tool_definition(self, name: str) -> ToolDefinition | None:
         return self._definitions.get(name)
 
+    def list_tools(self) -> tuple[ToolDefinition, ...]:
+        return tuple(self._definitions.values())
+
     def read_session_history(
         self,
         session_id: str,
@@ -1364,6 +1367,104 @@ def test_resource_readers_reject_cursors_they_do_not_honor(tmp_path: Path) -> No
     )
     assert isinstance(page, ToolSuccess)
     assert page.body.as_payload()["offset_unit"] == "bytes"  # type: ignore[union-attr]
+
+
+def _resource_caller() -> ResourceReadCaller:
+    return ResourceReadCaller(session_id="session-test", workspace=Path("."), revision_id="rev-test", run_id="run-test")
+
+
+def _tool_definitions() -> dict[str, ToolDefinition]:
+    from voidcode.sdk.tools import ToolDefinition
+
+    return {
+        "read": ToolDefinition(name="read", description="Read a file or resource URI."),
+        "write": ToolDefinition(name="write", description="Write a file.\nSecond line about files."),
+        "grep": ToolDefinition(name="grep", description="Search files by pattern."),
+    }
+
+
+def test_tool_and_docs_readers_declare_enumerable_searchable_caps() -> None:
+    from voidcode.capabilities.files.resource_readers import create_resource_readers
+
+    readers = {reader.scheme: reader for reader in create_resource_readers()}
+    for scheme in ("tool", "docs"):
+        caps = readers[scheme].capabilities
+        assert caps is not None
+        assert caps.enumerable and caps.searchable
+        assert not caps.line_paging and not caps.byte_paging
+        assert caps.inventory_uri == f"{scheme}://"
+        assert readers[scheme].enumerate is not None and readers[scheme].search is not None
+
+
+def test_tool_resource_enumerate_and_search_scopes() -> None:
+    from voidcode.capabilities.files.resource_readers import create_resource_readers
+    from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
+
+    readers = {reader.scheme: reader for reader in create_resource_readers()}
+    services = _UriServices(definitions=_tool_definitions())
+    caller = _resource_caller()
+    enumerate_handler = readers["tool"].enumerate
+    search_handler = readers["tool"].search
+    assert enumerate_handler is not None and search_handler is not None
+
+    page = enumerate_handler(ResourceEnumRequest("tool://", limit=2), caller, services)
+    assert page is not None and page.total_count == 3 and page.next_offset == 3
+    assert [entry.uri for entry in page.entries] == ["tool://read", "tool://write"]
+    rest = enumerate_handler(ResourceEnumRequest("tool://", offset=3, limit=2), caller, services)
+    assert rest is not None and rest.next_offset is None
+    assert [entry.uri for entry in rest.entries] == ["tool://grep"]
+    assert enumerate_handler(ResourceEnumRequest("tool://missing"), caller, services) is None
+
+    by_description = search_handler(ResourceSearchRequest("tool://", pattern="files"), caller, services)
+    assert by_description is not None
+    assert {match.uri for match in by_description.matches} == {"tool://write", "tool://grep"}
+    by_name = search_handler(ResourceSearchRequest("tool://", pattern="WRITE", ignore_case=True), caller, services)
+    assert by_name is not None and by_name.matches[0].uri == "tool://write"
+    by_regex = search_handler(ResourceSearchRequest("tool://", pattern="wr.te", regex=True), caller, services)
+    assert by_regex is not None and {match.uri for match in by_regex.matches} == {"tool://write"}
+
+    named = search_handler(ResourceSearchRequest("tool://read", pattern="input_schema"), caller, services)
+    assert named is not None and named.matches and named.matches[0].uri == "tool://read"
+    assert named.matches[0].line is not None and named.matches[0].line >= 1
+    assert search_handler(ResourceSearchRequest("tool://missing", pattern="x"), caller, services) is None
+
+    first = search_handler(ResourceSearchRequest("tool://", pattern="e", limit=2), caller, services)
+    assert first is not None and first.truncated and first.next_offset == 3
+    second = search_handler(ResourceSearchRequest("tool://", pattern="e", offset=3, limit=2), caller, services)
+    assert second is not None and second.matches
+    assert second.matches[0].text != first.matches[0].text or second.matches[0].uri != first.matches[0].uri
+
+
+def test_docs_resource_enumerate_and_search_scopes() -> None:
+    from voidcode.capabilities.files.resource_readers import create_resource_readers
+    from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
+
+    readers = {reader.scheme: reader for reader in create_resource_readers()}
+    services = _UriServices(definitions=_tool_definitions())
+    caller = _resource_caller()
+    enumerate_handler = readers["docs"].enumerate
+    search_handler = readers["docs"].search
+    assert enumerate_handler is not None and search_handler is not None
+
+    page = enumerate_handler(ResourceEnumRequest("docs://"), caller, services)
+    assert page is not None and page.total_count == 5 and page.next_offset is None
+    assert [entry.uri for entry in page.entries] == [
+        "docs://index",
+        "docs://tools",
+        "docs://services",
+        "docs://plugin-authoring",
+        "docs://eval",
+    ]
+    assert enumerate_handler(ResourceEnumRequest("docs://missing"), caller, services) is None
+
+    found = search_handler(ResourceSearchRequest("docs://", pattern="create_plugin"), caller, services)
+    assert found is not None and found.matches
+    assert {match.uri for match in found.matches} == {"docs://index", "docs://plugin-authoring"}
+    named = search_handler(ResourceSearchRequest("docs://eval", pattern="persistent"), caller, services)
+    assert named is not None and named.matches and all(match.uri == "docs://eval" for match in named.matches)
+    elsewhere = search_handler(ResourceSearchRequest("docs://eval", pattern="create_plugin"), caller, services)
+    assert elsewhere is not None and elsewhere.matches == ()
+    assert search_handler(ResourceSearchRequest("docs://missing", pattern="x"), caller, services) is None
 
 
 class _VersionServices(FakeServices):
