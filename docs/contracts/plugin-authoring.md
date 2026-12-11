@@ -138,6 +138,16 @@ than re-resolving a changed live surface. Names must be portable
 (`A-Za-z0-9_-`, at most 64 characters). MCP uses this contract to project remote
 tools after `mcp_discover`.
 
+A tool may declare `ToolDefinition.deferred=True`: provider dispatches then
+advertise an index stub (name, description pointing at
+`read(path="tool://<name>")`, empty schema) instead of the full definition. Once
+the model reads that documentation — the standard `tool://` resource the files
+plugin serves — the full definition joins the advertised catalog from the next
+dispatch; the loaded set is derived from committed documentation-read results, so
+it survives restart with no extra state. Governance (effects, schema, approval)
+always applies to the real definition, stub or not. MCP marks remote tools
+deferred when discovery surfaces more than 16 of them.
+
 The model receives `TextOutput.text` as the authoritative selected page, not
 another copy of its `ToolBody`. The complete structured result is recoverable
 through the core-owned `result_reference`; the core publishes it before omitting

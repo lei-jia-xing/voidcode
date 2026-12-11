@@ -213,6 +213,28 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
         mcp_tool_source(manager)(_context(tmp_path), services)
 
 
+def test_mcp_tools_deferred_only_above_threshold(tmp_path: Path) -> None:
+    manager = Manager()
+    services = Services()
+
+    def _surface(count: int) -> McpCachedSurface:
+        tools = tuple(
+            McpToolDescriptor(server_name="demo", tool_name=f"tool_{index}", description="d", input_schema={"type": "object"})
+            for index in range(count)
+        )
+        return McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)})
+
+    manager.surface = _surface(16)
+    at_threshold = mcp_tool_source(manager)(_context(tmp_path), services)
+    assert len(at_threshold) == 16
+    assert all(not contribution.tool.definition.deferred for contribution in at_threshold)
+
+    manager.surface = _surface(17)
+    above_threshold = mcp_tool_source(manager)(_context(tmp_path), services)
+    assert len(above_threshold) == 17
+    assert all(contribution.tool.definition.deferred for contribution in above_threshold)
+
+
 def test_invalidated_manager_surface_does_not_restore_stale_persisted_tools(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()

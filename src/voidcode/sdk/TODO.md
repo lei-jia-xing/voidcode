@@ -69,4 +69,4 @@
 - [x] **工具结果变换契约（已完成）。** `post_tool` 返回 `PostToolDecision`：note 之外可返回 `ToolOutputReplacement(output)`；替换类型结构上不携带 body/`changes`/`coverage`/`result_reference`/bounds，core 另校验 bounds 不变与工具 `output_schema`；多插件按注册序链式，后者观察前者替换。
 - [x] **受控 context 变换契约（已完成）。** `Plugin.context_transform` 只接收 dynamic 段（`DynamicContextSegment` 元组），返回替换元组或 None；static 前缀在投影层独立组装、结构上不可达。与 additive `ContextContribution` 并存（前者整窗替换，后者追加贡献）。
 - [x] **插件配置 Schema（已完成）。** `Plugin.config_schema`（JSON Schema，定一即此）；admission 在 catalog 加载时校验自有配置（注入的 `providers`/`model_roles` 除外），不符可见拒绝整个生成；敏感值仍只进 private snapshot。bundled 插件的逐个声明为后续机械跟进，不在本项范围。
-- [ ] **工具延迟加载契约（灵感：OMP xdev 按需发现、Pi exposure）。** `ToolDefinition` 加 `deferred` 标记：组合时只发索引（名称+描述+参数摘要），全定义经后续拉取进入目录；与 `tool_source` 的 digest pinning 兼容。
+- [x] **工具延迟加载契约（已完成）。** `ToolDefinition.deferred`：组合时只发索引 stub，全定义经既有 `tool://` 文档读取（`read` 工具）按需拉取——不新增元工具；与 `tool_source` 的 digest pinning 兼容（flag 进入定义编码）。

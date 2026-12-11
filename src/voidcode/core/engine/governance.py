@@ -39,7 +39,7 @@ from ...sdk.tools import (
 )
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..events import EventType
-from ..execution import RewriteStep, _Execution
+from ..execution import RewriteStep, _Execution, wire_object
 from ..plugins import EffectiveTool
 from ..plugins._dynamic import tool_binding_digest
 from ..storage.store import EventDraft, SqliteStore, canonical_json
@@ -76,6 +76,22 @@ def _append_output_note(output: ToolOutput, note: str) -> ToolOutput:
     if isinstance(output, (EmptyOutput, AttachmentOutput)):
         return replace(output, presentation=f"{output.presentation}\n\n{note}" if output.presentation else note)
     raise TypeError(f"post-tool hook cannot append a note to output type {type(output).__name__}")
+
+
+def _deferred_stub(definition: ToolDefinition) -> ToolDefinition:
+    """Index-only advertisement of a deferred tool the model has not loaded yet.
+
+    The full definition is one standard documentation read away
+    (``read(path="tool://<name>")``); the stub carries everything else verbatim so a
+    direct call still governs under the real effects/schema.
+    """
+    return replace(
+        definition,
+        description=(
+            f'{definition.description}\nDeferred tool: read its full documentation with read(path="tool://{definition.name}") before calling it.'
+        ),
+        input_schema={"type": "object"},
+    )
 
 
 def _hook_observation_text(output: ToolOutput) -> str:
@@ -370,8 +386,47 @@ class ToolGovernance:
         *,
         refresh: bool = False,
     ) -> tuple[ToolDefinition, ...]:
-        """The exact effective catalog advertised for this provider dispatch."""
-        return tuple(tool.definition for tool in self.effective_tools(execution, snapshot, refresh=refresh))
+        """The exact effective catalog advertised for this provider dispatch.
+
+        A deferred tool whose documentation the model has not read yet is advertised
+        as an index stub only; once a ``tool://`` documentation read for it is
+        committed, the full definition joins the advertisement. Loading goes through
+        the existing read-URI mechanism — no meta-tool exists to drift from it.
+        """
+        tools = self.effective_tools(execution, snapshot, refresh=refresh)
+        if not any(tool.definition.deferred for tool in tools):
+            return tuple(tool.definition for tool in tools)
+        documented = self._documented_tools(execution)
+        return tuple(
+            _deferred_stub(tool.definition) if tool.definition.deferred and tool.definition.name not in documented else tool.definition
+            for tool in tools
+        )
+
+    @staticmethod
+    def _documented_tools(execution: _Execution) -> frozenset[str]:
+        """Deferred tools whose ``tool://`` documentation was successfully read.
+
+        Keyed on the documentation reader's declared body contract
+        (``type="tool_documentation"``), not on any tool's name, and derived from
+        committed events so the loaded set survives restart without new state.
+        """
+        documented: set[str] = set()
+        for event in execution.events:
+            if event.event_type != EventType.TOOL_COMPLETED:
+                continue
+            raw_result = event.payload.get("result")
+            if not isinstance(raw_result, Mapping):
+                continue
+            result = wire_object(raw_result, "completed tool result")
+            if result.get("status") != "ok":
+                continue
+            body = result.get("body")
+            if not isinstance(body, Mapping) or body.get("type") != "tool_documentation":
+                continue
+            name = body.get("tool_name")
+            if isinstance(name, str) and name:
+                documented.add(name)
+        return frozenset(documented)
 
     def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
         session = self._host.store.session(session_id)

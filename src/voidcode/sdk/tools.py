@@ -204,6 +204,11 @@ class ToolDefinition:
     output_schema: Mapping[str, object] | None = None
     #: Declarative rule allowing approvals to project structured previews cleanly.
     approval_preview: ApprovalPreviewSpec | None = None
+    #: Deferred loading: the dispatch advertises only an index stub (name, description,
+    #: empty schema) until the model loads the full definition via the core
+    #: ``tool_search`` meta-tool. Discoverability is unchanged; context cost is not
+    #: paid until the tool is actually needed.
+    deferred: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_schema", own_json_object(self.input_schema))
@@ -217,6 +222,8 @@ class ToolDefinition:
             e in (ToolEffect.WRITE, ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION) for e in self.effects
         ):
             raise ValueError("mutating tools cannot declare safe replay")
+        if type(self.deferred) is not bool:
+            raise ValueError("tool definition deferred must be a boolean")
 
     @property
     def effective_replay_policy(self) -> ToolReplayPolicy:
