@@ -11,6 +11,8 @@ from voidcode.sdk.services import ArtifactPage, ChildSessionSnapshot, EvictedJob
 from ..history_renderer import HistoryPage
 
 if TYPE_CHECKING:
+    from voidcode.sdk.commands import CommandDescriptor
+    from voidcode.sdk.resources import ResourceSchemeCaps
     from voidcode.sdk.tools import ToolDefinition
 
     from ..plugins import LeaseContext, PluginRuntime
@@ -49,6 +51,12 @@ class ResourceReaderServicesView:
 
     def tool_owner(self, name: str) -> str | None:
         return self._services.tool_owner(name)
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
+        return self._services.list_commands()
+
+    def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
+        return self._services.resource_capabilities()
 
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPage:
         return self._services.read_session_history(session_id, after_sequence=after_sequence, offset=offset, limit=limit)

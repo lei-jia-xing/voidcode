@@ -13,6 +13,7 @@ from .json_values import own_json_object
 from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOutput
 
 if TYPE_CHECKING:
+    from .commands import CommandDescriptor
     from .provider import ProviderAbortSignal
     from .services import ArtifactPage, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
     from .tools import ToolDefinition
@@ -379,6 +380,17 @@ class ResourceReaderServices(Protocol):
     def tool_owner(self, name: str) -> str | None:
         """The plugin id that admitted ``name`` (``"core"`` for reserved native tools), or
         ``None`` for unknown names and dynamically contributed tools."""
+        ...
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
+        """Every admitted command descriptor in catalog order (reserved core included)."""
+        ...
+
+    def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
+        """Declared capabilities of admitted resource schemes, in stable scheme order.
+
+        Readers without a capabilities declaration are omitted.
+        """
         ...
 
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:

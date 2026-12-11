@@ -22,10 +22,17 @@ from voidcode.capabilities.files.read_tool import ReadHashBody, ReadResultBody
 from voidcode.capabilities.files.write_tool import WriteResultBody
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.plugins.files import create_plugin as _orig_create_plugin
+from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal
-from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.resources import (
+    ResourcePage,
+    ResourceProcessStatus,
+    ResourceReadCaller,
+    ResourceReadRequest,
+    ResourceSchemeCaps,
+)
 from voidcode.sdk.services import (
     PAGE_BYTES,
     ArtifactPage,
@@ -1145,11 +1152,15 @@ class _UriServices:
         child_events: tuple[EventView, ...] = (),
         refuse_child: Exception | None = None,
         owners: dict[str, str] | None = None,
+        commands: tuple[CommandDescriptor, ...] = (),
+        scheme_caps: tuple[ResourceSchemeCaps, ...] = (),
     ) -> None:
         from voidcode.capabilities.files.resource_readers import create_resource_readers
 
         self._definitions = definitions or {}
         self._owners = owners or {}
+        self._commands = commands
+        self._scheme_caps = scheme_caps
         self._events = events
         self._child_events = child_events
         self._refuse_child = refuse_child
@@ -1172,6 +1183,12 @@ class _UriServices:
 
     def tool_owner(self, name: str) -> str | None:
         return self._owners.get(name)
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
+        return self._commands
+
+    def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
+        return self._scheme_caps
 
     def read_session_history(
         self,
@@ -1468,10 +1485,12 @@ def test_docs_resource_enumerate_and_search_scopes() -> None:
     assert enumerate_handler is not None and search_handler is not None
 
     page = enumerate_handler(ResourceEnumRequest("docs://"), caller, services)
-    assert page is not None and page.total_count == 5 and page.next_offset is None
+    assert page is not None and page.total_count == 7 and page.next_offset is None
     assert [entry.uri for entry in page.entries] == [
         "docs://index",
         "docs://tools",
+        "docs://commands",
+        "docs://resources",
         "docs://services",
         "docs://plugin-authoring",
         "docs://eval",
@@ -1486,6 +1505,62 @@ def test_docs_resource_enumerate_and_search_scopes() -> None:
     elsewhere = search_handler(ResourceSearchRequest("docs://eval", pattern="create_plugin"), caller, services)
     assert elsewhere is not None and elsewhere.matches == ()
     assert search_handler(ResourceSearchRequest("docs://missing", pattern="x"), caller, services) is None
+
+
+def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
+    from voidcode.capabilities.files.resource_readers import create_resource_readers
+    from voidcode.sdk.commands import CommandDescriptor, SlashEntry
+    from voidcode.sdk.resources import ResourceReadRequest, ResourceSchemeCaps, ResourceSearchRequest
+
+    readers = {reader.scheme: reader for reader in create_resource_readers()}
+    services = _UriServices(
+        commands=(
+            CommandDescriptor(
+                name="goal.set",
+                owner="goal",
+                description="Set a goal.",
+                argument_schema={
+                    "type": "object",
+                    "properties": {"objective": {"type": "string"}},
+                    "required": ["objective"],
+                },
+                entry=SlashEntry(),
+            ),
+            CommandDescriptor(name="help", owner="core", description="Show commands.", entry=None),
+        ),
+        scheme_caps=(
+            ResourceSchemeCaps(
+                scheme="tool",
+                enumerable=True,
+                searchable=True,
+                line_paging=False,
+                byte_paging=False,
+                inventory_uri="tool://",
+                detail="Per-tool documentation pages.",
+            ),
+        ),
+    )
+    caller = _resource_caller()
+    handler = readers["docs"].handler
+
+    commands_page = handler(ResourceReadRequest("docs://commands"), caller, services)
+    assert commands_page is not None
+    commands_text = str(commands_page.body["raw_content"])
+    assert "- goal.set (owner: goal) — /goal set <objective> — Set a goal." in commands_text
+    assert "- help (owner: core) — (no slash entry) — Show commands." in commands_text
+
+    resources_page = handler(ResourceReadRequest("docs://resources"), caller, services)
+    assert resources_page is not None
+    resources_text = str(resources_page.body["raw_content"])
+    assert "- tool:// — Per-tool documentation pages." in resources_text
+    assert "enumerable=true searchable=true line_paging=false byte_paging=false" in resources_text
+    assert "inventory: tool://" in resources_text
+    assert "omitted from this list" in resources_text
+
+    search_handler = readers["docs"].search
+    assert search_handler is not None
+    found = search_handler(ResourceSearchRequest("docs://", pattern="no slash entry"), caller, services)
+    assert found is not None and {match.uri for match in found.matches} == {"docs://commands"}
 
 
 class _VersionServices(FakeServices):

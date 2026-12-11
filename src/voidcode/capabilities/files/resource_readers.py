@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from urllib.parse import parse_qs
 
 from voidcode.capabilities.resource_pages import format_resource_text, raise_if_cancelled, render_stored_artifact_page
+from voidcode.sdk.command_help import command_usage
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import (
     DOCS_BODY_TYPE,
@@ -379,7 +380,11 @@ def read_transcript_resource(request: ResourceReadRequest, caller: ResourceReadC
 _DOCS_INDEX_TEXT = """Available documentation pages (read with the read tool, e.g. path="docs://services"):
 
 - docs://tools — every tool admitted in the active revision that this session may
-  see: name, description, effects. (Individual tool docs: tool://<name>.)
+  see: name, owner, description, effects. (Individual tool docs: tool://<name>.)
+- docs://commands — every admitted command: canonical name, owner, slash usage
+  where it has one, description.
+- docs://resources — admitted resource schemes with their declared capabilities
+  (enumerable/searchable/paging and inventory URI where declared).
 - docs://services — the plugin-services surface grouped by protocol, generated
   live from the SDK protocols so names cannot drift.
 - docs://plugin-authoring — how to write a plugin: create_plugin, the Plugin
@@ -429,16 +434,25 @@ Plugin fields (all optional except as noted):
   layer injects config["providers"] into every factory; strict parsers accept
   and ignore it. Never publish credentials into state, events, or views.
 
-Self-bootstrap: write the plugin source (e.g. under .voidcode/plugins/<id>/),
-then call services.request_activation(reason) from a tool. The switch applies
-at the next safe turn boundary as one atomic generation swap, or is refused
-durably with blockers recorded. Read-only and hook leases cannot stage it.
+Self-bootstrap lifecycle: write the plugin source under .voidcode/plugins/<id>/
+(auto-discovered and enabled; an explicit plugins.<id> entry in voidcode.toml
+overrides discovery), then activate it. Two trigger paths: the agent-author
+path — call the reload tool (approval applies as for any EXECUTE tool; the
+switch applies at the next turn boundary as one atomic generation swap and the
+new tools are callable from the following turn); and the plugin-internal path —
+a tool calls services.request_activation(reason) (read-only and hook leases
+cannot stage it). Refusals are recorded durably with blockers and the live
+generation keeps serving. Iterating: rewriting an existing plugin file needs
+its current expectedHash (read it first); a state schema increase without
+migrate_state is refused at activation. To remove a plugin, set
+plugins.<id>.enabled=false in voidcode.toml and reload again so its real
+prepare_deactivate runs; its tool surface disappears with the old generation.
 
 Introspection from inside a tool: services.list_tools(), list_commands(),
-list_providers(), list_views(), list_queries(), tool_definition_status(name)
-(visible/invisible/unknown), tool_owner(name) (admitting plugin id or None),
-tool_definition(name), query(name, arguments),
-trace() for the calling session's span projection.
+list_providers(), list_views(), list_queries(), list_observers(),
+list_hooks(), tool_definition_status(name) (visible/invisible/unknown),
+tool_owner(name) (admitting plugin id or None), tool_definition(name),
+query(name, arguments), trace() for the calling session's span projection.
 """
 
 _EVAL_TEXT = """The eval tool runs one Python cell per call in the session's persistent
@@ -454,21 +468,56 @@ tool("read", {"path": "tool://<name>"}) reads one tool's full documentation.
 """
 
 
-def _docs_tools_page(services: ResourceReaderServices) -> str:
-    lines = ["# Admitted tools visible to this session", ""]
+def _bounded_catalog_lines(header: Sequence[str], items: Iterable[str], *, truncated_note: str) -> str:
+    lines = list(header)
     total = 0
-    for definition in services.list_tools():
-        description = definition.description.splitlines()[0][:120] if definition.description else ""
-        effects = ", ".join(sorted(effect.value for effect in definition.effects))
-        owner = services.tool_owner(definition.name)
-        owner_label = f" (owner: {owner})" if owner is not None else ""
-        line = f"- {definition.name}{owner_label} — {description} [{effects}]"
+    for line in items:
         total += len(line.encode("utf-8")) + 1
         if total > MAX_RESOURCE_PAGE_BYTES:
-            lines.append("- (truncated: more tools exist)")
+            lines.append(truncated_note)
             break
         lines.append(line)
     return "\n".join(lines)
+
+
+def _docs_tools_page(services: ResourceReaderServices) -> str:
+    def items() -> Iterator[str]:
+        for definition in services.list_tools():
+            description = definition.description.splitlines()[0][:120] if definition.description else ""
+            effects = ", ".join(sorted(effect.value for effect in definition.effects))
+            owner = services.tool_owner(definition.name)
+            owner_label = f" (owner: {owner})" if owner is not None else ""
+            yield f"- {definition.name}{owner_label} — {description} [{effects}]"
+
+    return _bounded_catalog_lines(["# Admitted tools visible to this session", ""], items(), truncated_note="- (truncated: more tools exist)")
+
+
+def _docs_commands_page(services: ResourceReaderServices) -> str:
+    def items() -> Iterator[str]:
+        for descriptor in services.list_commands():
+            usage = command_usage(descriptor) if descriptor.entry is not None else "(no slash entry)"
+            description = descriptor.description.splitlines()[0] if descriptor.description else ""
+            yield f"- {descriptor.name} (owner: {descriptor.owner}) — {usage} — {description}"
+
+    return _bounded_catalog_lines(["# Admitted commands", ""], items(), truncated_note="- (truncated: more commands exist)")
+
+
+def _docs_resources_page(services: ResourceReaderServices) -> str:
+    def items() -> Iterator[str]:
+        for caps in services.resource_capabilities():
+            flags = (
+                f"enumerable={str(caps.enumerable).lower()} searchable={str(caps.searchable).lower()} "
+                f"line_paging={str(caps.line_paging).lower()} byte_paging={str(caps.byte_paging).lower()}"
+            )
+            inventory = f" inventory: {caps.inventory_uri}" if caps.inventory_uri is not None else ""
+            yield f"- {caps.scheme}:// — {caps.detail} [{flags}]{inventory}"
+
+    rendered = _bounded_catalog_lines(
+        ["# Admitted resource schemes (declared capabilities)", ""],
+        items(),
+        truncated_note="- (truncated: more schemes exist)",
+    )
+    return rendered + "\n\nSchemes without a capabilities declaration are omitted from this list."
 
 
 def _docs_services_page() -> str:
@@ -519,6 +568,12 @@ def read_docs_page(request: ResourceReadRequest, caller: ResourceReadCaller, ser
     elif page == "tools":
         content = _docs_tools_page(services)
         page_name = page
+    elif page == "commands":
+        content = _docs_commands_page(services)
+        page_name = page
+    elif page == "resources":
+        content = _docs_resources_page(services)
+        page_name = page
     elif page == "services":
         content = _docs_services_page()
         page_name = page
@@ -540,6 +595,8 @@ def _docs_pages(services: ResourceReaderServices) -> tuple[tuple[str, str], ...]
     return (
         ("index", _DOCS_INDEX_TEXT),
         ("tools", _docs_tools_page(services)),
+        ("commands", _docs_commands_page(services)),
+        ("resources", _docs_resources_page(services)),
         ("services", _docs_services_page()),
         ("plugin-authoring", _PLUGIN_AUTHORING_TEXT),
         ("eval", _EVAL_TEXT),
