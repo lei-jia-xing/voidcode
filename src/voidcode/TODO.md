@@ -165,3 +165,11 @@
 - **跨会话 memory**：脱敏、注入与 prompt-cache 前缀面大；会话内已有 compaction。触发：出现明确的跨会话复用诉求。
 - **LSP format-on-write**：独立 formatter 插件曾被主动删除（见 CHANGELOG），无新证据不回滚；`willRenameFiles` 自动接线同理，仅在真实误改案例出现后再议。
 - **ACP / stdio NDJSON RPC**：WS RPC + `SessionClient` 已覆盖程序化接入，现无编辑器集成诉求。触发：出现确定的编辑器宿主需求。
+
+## 插件增强路线（Neovim 式灵活插件面）
+
+> 目标形态：类似 Neovim 的高灵活插件生态——插件是与宿主同权的一等代码（可重写工具调用/结果/上下文、可声明式组装），**安全由用户自管**：不做沙箱、不做项目信任门、不做远程插件市场。契约见 [SDK](sdk/TODO.md)「插件增强」节，治理见 [Core](core/TODO.md) 同名节；本节只列产品装配侧。
+
+- [ ] **插件目录自动发现。** workspace `.voidcode/plugins/<id>/` 自动发现（含 `__init__.py` 的目录），`voidcode.toml` 显式条目覆盖/禁用发现结果；无发现扫描时逐字保持现行 bundled+显式语义。
+- [ ] **插件元数据清单（仅展示）。** 可选 `plugin.json`（name/version/description）供 `catalog`/`plugins` 列表展示来源与版本；不参与信任决策（信任即代码同权，与 Pi/OMP 一致）。
+- [ ] **声明式 bundle 组装（零代码插件包）。** bundle manifest 声明启用的内置插件集 + 配置覆盖 + skills/agents 目录，bootstrap 合成 PluginEntry 集；目录本身不含 Python 代码也可被发现登记。远程分发不在此项（本地路径/发现即可）。

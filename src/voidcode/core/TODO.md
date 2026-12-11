@@ -115,3 +115,13 @@
 - [x] **拆分 `CoreSessions` god-mixin（已完成，808 → `_sessions` 123 + `_session_run` 235 + `_session_rewind` 251 + `_session_reads` 242 + `_session_followups` 140）。** 按 run/resume、rewind、reads、follow-ups 切为四个新 mixin，approvals 与尾部委托留在 `CoreSessions`，`Core` 组合五者、公开签名不变。跨簇调用（`session()`、`_create_session_row`）经 `_LifecycleContracts` 声明解析。
 - [x] **拆分 `CoreBackground`（已完成，731 → `_background` 79 + `_foreground_composition` 465 + `_deferred_cancellation` 277）。** foreground-composition settlement 与 deferred-request cancellation 切为 `_foreground_composition.py` + `_deferred_cancellation.py`，`Core` 组合三者；跨簇调用（settle→cancel、cancel→tool-wait commit、adopt→pending drain）经 `_LifecycleContracts` 新增抽象声明解析。
 - [x] **（远期）mixin 迁移到显式 manager——增量路径已落地，收敛为持续方式。** 两轮拆分（CoreBackground、CoreSessions）后每个 mixin 是单职责簇并委托既有显式 manager（`CommitPipeline`、`TurnDriver`、`ToolGovernance`、`FollowupManager` 等），跨簇调用经 `_LifecycleContracts` 抽象声明。后续按簇在触碰时继续抽取，不再立项大爆炸迁移。
+
+## 插件增强（Neovim 式灵活插件面，治理部分）
+
+> 契约见 sdk/TODO.md 同名节。要点：重写不走直通路——重写后调用重跑治理，原始与重写双双入审计事件；变换不动审计字段。
+
+- [ ] **重写调用的治理重解析。** `ToolGovernance` 收到重写后 `ToolIntent` 时重跑 effects 分类、审批策略与只读过滤（重写结果不得绕过原判）；`core.tool_intent`/决策事件同时记录原始与生效参数及重写插件归属；审批等待绑定生效后的调用。
+- [ ] **结果变换链与审计边界。** `post_tool` 替换在 durable commit 前应用：校验 `output_schema`，拒绝改写 `changes/coverage/result_reference` 的替换并使该插件本次变换失效（或整调用失败，定一并测试）；变换应用入事件可回放。
+- [ ] **context 变换的缓存护栏。** 投影阶段执行 dynamic 段替换，static 前缀字节级不变（以现有 prompt-cache 稳定性测试为护栏）；变换失败 fail-closed 回退未变换窗口并记录 hook 事件。
+- [ ] **延迟工具目录组合与 `tool_search` 元工具。** 组合目录时 deferred 工具只发索引；新增保留元工具按名称拉取全定义（digest 绑定，定义变更可见拒绝），结果按普通治理工具通道返回；覆盖 MCP 远程工具的默认延迟策略评估。
+- [ ] **生成准入的源码 digest。** revision payload/private snapshot 记录每个插件源码树 digest（现仅记 python/deps 标签）；重启恢复时 digest 不符则可见拒绝并指向 adoption 路径，杜绝第三方源码静默漂移。

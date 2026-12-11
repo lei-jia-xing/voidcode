@@ -60,3 +60,13 @@
 - [x] **拆薄 `sdk/client.py` 双 facade（已完成，第一阶段）**。删除 `_client_models` 中间层：frames+Wire → `_client_frames.py`，`StreamCancellation` → `_client_stream.py`，capabilities+`SessionClient` → `_client_protocol.py`，`client.py` 收敛为 134 行分组 facade，`__all__` 与转引面（commands/services/trace/transcript/views 等旧顶层导入名）保持不变。
 - [x] **删除 Wire 孪生模型（第二阶段，已完成）**。`_client_frames.py` 删除全部 Wire 帧（`ClientWireModel`/`StreamEventWire`/`*FrameWire`/`SessionFrameWire`）；领域帧补 `kind` 字面量字段（event/error/server_restart），HeadHydration 迁 adapter 解码；transport 的 `SessionFrameParams.frame` 与 OpenAPI 声明改用领域 `SessionFrame` 联合由 dataclass 派生 schema。HeadFrame/EventFrame 的手写解码保留（StreamEvent 的 transcript wire→domain 转换胶水）。
 - [x] **拆分 `sdk/ask.py`（已完成，667 → facade 48 + `_ask_models` 412 + `_ask_validation` 236）。** models+codecs → `_ask_models.py`，answer validator → `_ask_validation.py`，`ask.py` 保留 facade（懒导出表按模块名 `"ask"` 索引，`__all__` 未变）。
+
+## 插件增强（Neovim 式灵活插件面，契约部分）
+
+> 目标：插件可重写调用、变换结果与上下文（用户自负信任，不做沙箱/信任门/远程市场）。契约先行，治理重解析与审计在 Core 侧（见 core/TODO.md 同名节）。
+
+- [ ] **工具调用重写契约（灵感：Pi `tool_call` 改参、Claude `PreToolUse.updatedInput`）。** `pre_tool` 返回改为决策类型：放行 / 拒绝（带理由）/ 重写参数（新 `ToolIntent`）；仅 `pre_tool_mutating` 门可重写。删除/改写「cannot rewrite」旧表述（`hooks.py` ToolIntent 文档、`plugin-authoring.md`）。
+- [ ] **工具结果变换契约（灵感：Pi `tool_result` 链、Claude `updatedToolOutput`）。** `post_tool` 在 note 之外可返回可选输出替换；替换须通过工具 `output_schema` 校验，`changes/coverage/result_reference` 审计字段不可改写；多插件按注册序链式、后者见前者结果。
+- [ ] **受控 context 变换契约（灵感：Pi `context` 重写）。** 新增变换面只允许替换 `cache_scope=dynamic` 段消息，static 系统前缀在契约层不可达（保 prompt-cache 前缀稳定）；与 additive `ContextContribution` 并存。
+- [ ] **插件配置 Schema（灵感：Claude `userConfig`）。** `Plugin` 加可选 `config_schema`（JSON Schema 或 pydantic 模型二选一、定一即可）；admission 时校验插件自有配置（`providers` 注入键除外），失败在准入时可见拒绝而非运行时。敏感值仍只进 private snapshot。
+- [ ] **工具延迟加载契约（灵感：OMP xdev 按需发现、Pi exposure）。** `ToolDefinition` 加 `deferred` 标记：组合时只发索引（名称+描述+参数摘要），全定义经后续拉取进入目录；与 `tool_source` 的 digest pinning 兼容。
