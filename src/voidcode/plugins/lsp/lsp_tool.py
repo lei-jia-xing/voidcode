@@ -81,7 +81,7 @@ class _LspArgs(Arguments):
     operation: LspToolOperation = Field(
         description=(
             "LSP operation. Preferred names include diagnostics, goToDefinition, findReferences, hover, documentSymbol, "
-            "workspaceSymbol, goToImplementation, incomingCalls, and outgoingCalls."
+            "workspaceSymbol, goToImplementation, typeDefinition, declaration, incomingCalls, and outgoingCalls."
         )
     )
     path: str = Field(description="Workspace-relative file path used for target selection and server resolution.")

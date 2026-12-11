@@ -138,6 +138,24 @@ def test_references_render_real_locations(tmp_path: Path):
     assert "file.py:1:1-1:2" in result.output.text
 
 
+@pytest.mark.parametrize(
+    "operation,method,label",
+    [
+        ("typeDefinition", "textDocument/typeDefinition", "Type definition"),
+        ("declaration", "textDocument/declaration", "Declaration"),
+    ],
+)
+def test_type_definition_and_declaration_render_locations(tmp_path: Path, operation: str, method: str, label: str):
+    span = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+    manager = Manager([[{"uri": (tmp_path / "file.py").as_uri(), "range": span}]])
+    result = invoke(tmp_path, {"operation": operation, "path": "file.py", "line": 1, "character": 1}, manager)
+    assert result.status == "ok"
+    assert manager.requests[0].method == method
+    assert result.body.as_payload()["item_count"] == 1
+    assert f"{label} location(s)" in result.output.text
+    assert "file.py:1:1-1:2" in result.output.text
+
+
 @pytest.mark.parametrize("operation", ["incomingCalls", "outgoingCalls"])
 @pytest.mark.parametrize("prepared", [None, []])
 def test_empty_call_hierarchy_preparation_is_success_without_followup(tmp_path: Path, operation: str, prepared: object):

@@ -27,6 +27,8 @@ class LspOperation(enum.Enum):
     DOCUMENT_SYMBOL = "textDocument/documentSymbol"
     WORKSPACE_SYMBOL = "workspace/symbol"
     GO_TO_IMPLEMENTATION = "textDocument/implementation"
+    TYPE_DEFINITION = "textDocument/typeDefinition"
+    DECLARATION = "textDocument/declaration"
     PREPARE_CALL_HIERARCHY = "textDocument/prepareCallHierarchy"
     INCOMING_CALLS = "callHierarchy/incomingCalls"
     OUTGOING_CALLS = "callHierarchy/outgoingCalls"
@@ -34,6 +36,7 @@ class LspOperation(enum.Enum):
 
 type LspToolOperation = Literal[
     "codeAction",
+    "declaration",
     "diagnostics",
     "documentSymbol",
     "findReferences",
@@ -43,6 +46,7 @@ type LspToolOperation = Literal[
     "incomingCalls",
     "outgoingCalls",
     "rename",
+    "typeDefinition",
     "willRenameFiles",
     "workspaceSymbol",
 ]
@@ -51,6 +55,7 @@ type WorkspaceEditKind = Literal["edit", "rename", "create", "delete"]
 #: The one source for the accepted tool-operation names: schema enum and lookup both read it.
 _LSP_OPERATIONS: dict[LspToolOperation, LspOperation] = {
     "codeAction": LspOperation.CODE_ACTION,
+    "declaration": LspOperation.DECLARATION,
     "diagnostics": LspOperation.DIAGNOSTICS,
     "documentSymbol": LspOperation.DOCUMENT_SYMBOL,
     "findReferences": LspOperation.FIND_REFERENCES,
@@ -60,6 +65,7 @@ _LSP_OPERATIONS: dict[LspToolOperation, LspOperation] = {
     "incomingCalls": LspOperation.INCOMING_CALLS,
     "outgoingCalls": LspOperation.OUTGOING_CALLS,
     "rename": LspOperation.RENAME,
+    "typeDefinition": LspOperation.TYPE_DEFINITION,
     "willRenameFiles": LspOperation.WILL_RENAME_FILES,
     "workspaceSymbol": LspOperation.WORKSPACE_SYMBOL,
 }
@@ -225,10 +231,18 @@ def _render_lsp_output(
             lines.append(f"  [{severity.upper()}] {s_line}:{s_char} - {diag.get('message', '')}{extra}")
         return "\n".join(lines), count, start + len(page) < count
 
-    if operation in (LspOperation.GO_TO_DEFINITION, LspOperation.GO_TO_IMPLEMENTATION, LspOperation.FIND_REFERENCES):
+    if operation in (
+        LspOperation.GO_TO_DEFINITION,
+        LspOperation.GO_TO_IMPLEMENTATION,
+        LspOperation.TYPE_DEFINITION,
+        LspOperation.DECLARATION,
+        LspOperation.FIND_REFERENCES,
+    ):
         label = {
             LspOperation.GO_TO_DEFINITION: "definition",
             LspOperation.GO_TO_IMPLEMENTATION: "implementation",
+            LspOperation.TYPE_DEFINITION: "type definition",
+            LspOperation.DECLARATION: "declaration",
             LspOperation.FIND_REFERENCES: "reference",
         }[operation]
         locations = payload if isinstance(payload, list) else ([payload] if payload else [])
