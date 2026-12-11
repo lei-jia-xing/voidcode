@@ -11,7 +11,9 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
-from .json_values import own_json_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, own_json_object
 from .services.common import (
     ContributionCacheScope as ContributionCacheScope,
 )
@@ -88,16 +90,10 @@ class ImageAttachment:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> ImageAttachment:
-        if not isinstance(payload, Mapping):
-            raise ValueError("image attachment payload must be a mapping")
-        media_type = payload.get("media_type")
-        data = payload.get("data")
-        artifact_id = payload.get("artifact_id")
-        return cls(
-            media_type=str(media_type) if media_type is not None else "",
-            data=str(data) if data is not None else "",
-            artifact_id=str(artifact_id) if artifact_id is not None else None,
-        )
+        return decode_payload(_IMAGE_ATTACHMENT_ADAPTER, payload, "image attachment")
+
+
+_IMAGE_ATTACHMENT_ADAPTER: TypeAdapter[ImageAttachment] = TypeAdapter(ImageAttachment)
 
 
 @dataclass(frozen=True, slots=True)

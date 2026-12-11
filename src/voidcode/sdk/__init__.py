@@ -61,6 +61,7 @@ _EXPORTS = {
     "StreamEvent": "client",
     "parse_session_frame": "client",
     "decode_message": "codec",
+    "decode_payload": "codec",
     "decode_provider_result": "codec",
     "decode_tool_call": "codec",
     "decode_tool_definition": "codec",

@@ -7,10 +7,14 @@ Contracts only: no I/O, no subprocess, no backend knowledge.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from .tools import Change, optional_str, required_str
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload
+from .tools import Change, required_str
 
 #: Per-execution bound on reported changes; excess sets ``truncated=True``.
 MAX_OBSERVED_CHANGES: Final[int] = 256
@@ -43,16 +47,12 @@ class ObservedDenial:
 
     @classmethod
     def from_payload(cls, payload: object) -> ObservedDenial:
-        if not isinstance(payload, dict):
-            raise ValueError("observed denial must be an object")
-        unknown = sorted(set(payload) - {"operation", "path", "reason"})
-        if unknown:
-            raise ValueError("observed denial contains unknown field(s): " + ", ".join(unknown))
-        return cls(
-            operation=required_str(payload.get("operation"), "operation"),
-            path=optional_str(payload.get("path"), "path"),
-            reason=required_str(payload.get("reason"), "reason"),
-        )
+        if not isinstance(payload, Mapping):
+            raise ValueError("observed denial payload must be an object")
+        return decode_payload(_OBSERVED_DENIAL_ADAPTER, payload, "observed denial")
+
+
+_OBSERVED_DENIAL_ADAPTER: TypeAdapter[ObservedDenial] = TypeAdapter(ObservedDenial)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,18 +75,12 @@ class NetworkObservation:
 
     @classmethod
     def from_payload(cls, payload: object) -> NetworkObservation:
-        if not isinstance(payload, dict):
-            raise ValueError("network observation must be an object")
-        unknown = sorted(set(payload) - {"allowed", "detail", "attempts"})
-        if unknown:
-            raise ValueError("network observation contains unknown field(s): " + ", ".join(unknown))
-        allowed = payload.get("allowed")
-        if type(allowed) is not bool:
-            raise ValueError("network observation allowed must be a boolean")
-        attempts = payload.get("attempts", ())
-        if not isinstance(attempts, (list, tuple)) or not all(isinstance(a, str) for a in attempts):
-            raise ValueError("network observation attempts must be a list of strings")
-        return cls(allowed=allowed, detail=required_str(payload.get("detail"), "detail"), attempts=tuple(attempts))
+        if not isinstance(payload, Mapping):
+            raise ValueError("network observation payload must be an object")
+        return decode_payload(_NETWORK_OBSERVATION_ADAPTER, payload, "network observation")
+
+
+_NETWORK_OBSERVATION_ADAPTER: TypeAdapter[NetworkObservation] = TypeAdapter(NetworkObservation)
 
 
 @dataclass(frozen=True, slots=True)

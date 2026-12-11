@@ -53,7 +53,7 @@ from ._tool_outputs import (
 from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
-from .json_values import json_wire_object, own_json_object
+from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices, ToolSourceServices
 from .services.common import SHA256_PATTERN
 
@@ -66,22 +66,7 @@ def required_str(value: object, field: str) -> str:
     return value
 
 
-def optional_str(value: object, field: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"field {field!r} must be a non-empty string or null")
-    return value
-
-
 type ChangeOperation = Literal["create", "update", "delete", "move"]
-
-_CHANGE_OPERATIONS: Final[Mapping[str, ChangeOperation]] = {
-    "create": "create",
-    "update": "update",
-    "delete": "delete",
-    "move": "move",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,24 +108,11 @@ class Change:
     @classmethod
     def from_payload(cls, payload: object) -> Change:
         if not isinstance(payload, Mapping):
-            raise ValueError("change must be an object")
-        unknown = sorted(set(payload) - {"path", "operation", "old_path", "content_hash", "scratch"})
-        if unknown:
-            raise ValueError("change contains unknown field(s): " + ", ".join(unknown))
-        raw_operation = payload.get("operation", "update")
-        operation = _CHANGE_OPERATIONS.get(raw_operation) if isinstance(raw_operation, str) else None
-        if operation is None:
-            raise ValueError("invalid change operation")
-        scratch = payload.get("scratch", False)
-        if type(scratch) is not bool:
-            raise ValueError("scratch must be a boolean")
-        return cls(
-            path=required_str(payload.get("path"), "path"),
-            operation=operation,
-            old_path=optional_str(payload.get("old_path"), "old_path"),
-            content_hash=optional_str(payload.get("content_hash"), "content_hash"),
-            scratch=scratch,
-        )
+            raise ValueError("change payload must be an object")
+        return decode_payload(_CHANGE_ADAPTER, payload, "change")
+
+
+_CHANGE_ADAPTER: TypeAdapter[Change] = TypeAdapter(Change)
 
 
 @dataclass(frozen=True, slots=True)

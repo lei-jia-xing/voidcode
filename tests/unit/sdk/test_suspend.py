@@ -23,7 +23,7 @@ def test_park_identity_rejects_blank_ids(field: str, bad: object) -> None:
 
 def test_park_identity_from_payload_rejects_unknown_missing_and_non_object() -> None:
     good = {"park_id": "p", "session_id": "s", "revision_id": "r", "owner": "o"}
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError, match="Unexpected keyword argument"):
         ParkIdentity.from_payload({**good, "extra": 1})
     with pytest.raises(ValueError, match="missing"):
         ParkIdentity.from_payload({"park_id": "p"})

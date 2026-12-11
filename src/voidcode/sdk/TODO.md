@@ -55,7 +55,7 @@
 
 ## 结构债务第二批（无 release 包袱，大胆重构）
 
-- [ ] **统一 payload codec 机制。** 63 个 `from_payload` 中手写者重复 `__post_init__` 校验（ask/client/foreground/suspend/observed_effects/hooks），与 `_client_common` 的 TypeAdapter 机制并存；另有五处逐字相同的 `_decode`（`_client_common.py`、`codec.py`、`commands.py`、`transcript.py`、`views.py`）。收敛为 `sdk/codec.py` 中一个 `decode_payload`，手写模型迁 TypeAdapter，删重复的 unknown-field 检查。风险：错误文案变化。
+- [x] **统一 payload codec 机制（已完成）**。单一 `decode_payload`（实现在叶子模块 `sdk/json_values.py` 避循环、经 `sdk.codec` 转引并导出）收敛五处 `_decode` 克隆与四处内联副本；手写 `from_payload` 中纯 dataclass+`__post_init__` 型已迁 TypeAdapter（ParkIdentity、CompositionDraft、Change、ToolDiagnostics、ImageAttachment、ObservedDenial/NetworkObservation、AskMultiSelect、RawStreamCapture），未知字段/缺失/类型错误统一为 pydantic 严格语义（测试断言已同步）。保留手写胶水三处并注明：hooks WindowSegment/RequestWindow（测量解码容忍强制转换是其契约）、ApprovalDiffPreview（None 探针语义）、AskRequestDraft/AskRequest 与 ObservedEffects（kind 判别/后端必填等重塑逻辑，叶子解码已走 adapter）。
 - [x] **收敛常量与校验重复（已完成）**。SQLite 上界字面量 → `sdk/services/common.py` 单一 `SQLITE_INT_MAX`（`MAX_SQLITE_INTEGER` 保留为其别名）；SHA-256 编译模式 → 同文件 `SHA256_PATTERN`/`is_sha256()`，八处编译站点与两处手写循环已收敛（JSON schema 内的 pattern 字符串属另一机制，保持原样）；`MAX_RESOURCE_PAGE_BYTES` 此前已单源。
 - [x] **拆薄 `sdk/client.py` 双 facade（已完成，第一阶段）**。删除 `_client_models` 中间层：frames+Wire → `_client_frames.py`，`StreamCancellation` → `_client_stream.py`，capabilities+`SessionClient` → `_client_protocol.py`，`client.py` 收敛为 134 行分组 facade，`__all__` 与转引面（commands/services/trace/transcript/views 等旧顶层导入名）保持不变。
 - [ ] **删除 Wire 孪生模型（第二阶段）**。`_client_frames.py` 中领域帧与 pydantic Wire 帧同形并存（`HeadFrame`/`HeadFrameWire` 等）；删除 Wire 层、由领域 dataclass 生成 schema。注意 OpenAPI 形状与 transport 消费方（`SessionFrameWire` 是唯一外部使用者）。

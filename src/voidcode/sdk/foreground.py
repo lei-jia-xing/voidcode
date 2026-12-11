@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from .json_values import json_wire_object, own_json_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, json_wire_object, own_json_object
 from .suspend import ParkError, SuspendPark
 
 if TYPE_CHECKING:
@@ -97,45 +99,10 @@ class CompositionDraft:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CompositionDraft:
-        if not isinstance(payload, Mapping):
-            raise ValueError("composition draft payload must be an object")
-        allowed = {"cell_source", "namespace_key", "tool_allowlist", "action", "payload"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("composition draft contains unknown field(s): " + ", ".join(unknown))
-        allowlist = payload.get("tool_allowlist")
-        names: tuple[str, ...] | None
-        if allowlist is None:
-            names = None
-        elif isinstance(allowlist, (list, tuple)) and all(isinstance(name, str) for name in allowlist):
-            names = tuple(allowlist)
-        else:
-            raise ValueError("composition draft tool_allowlist must be a list of tool names or null")
-        raw_action = payload.get("action")
-        if raw_action is not None:
-            if not isinstance(raw_action, str) or not raw_action:
-                raise ValueError("composition draft action must be non-empty text")
-            if payload.get("cell_source") is not None or payload.get("namespace_key") is not None:
-                raise ValueError("composition draft cannot combine action with cell_source or namespace_key")
-            raw_body = payload.get("payload")
-            if raw_body is not None and not isinstance(raw_body, Mapping):
-                raise ValueError("composition draft payload must be an object or null")
-            return CompositionDraft(
-                tool_allowlist=names,
-                action=raw_action,
-                payload=None if raw_body is None else own_json_object(raw_body),
-            )
-        if payload.get("payload") is not None:
-            raise ValueError("composition draft payload requires an action")
-        if "cell_source" not in payload or "namespace_key" not in payload:
-            raise ValueError("composition draft is missing required field(s)")
-        cell_source = payload["cell_source"]
-        namespace_key = payload["namespace_key"]
-        if not isinstance(cell_source, str) or not cell_source:
-            raise ValueError("composition draft requires non-empty cell_source")
-        if not isinstance(namespace_key, str) or not namespace_key:
-            raise ValueError("composition draft requires a non-empty namespace_key")
-        return CompositionDraft(cell_source=cell_source, namespace_key=namespace_key, tool_allowlist=names)
+        return decode_payload(_COMPOSITION_DRAFT_ADAPTER, payload, "composition draft")
+
+
+_COMPOSITION_DRAFT_ADAPTER: TypeAdapter[CompositionDraft] = TypeAdapter(CompositionDraft)
 
 
 @runtime_checkable

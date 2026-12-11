@@ -1,6 +1,5 @@
 """Declarative UI nodes and the bounded view-data decoder."""
 
-import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -9,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, TypeAdapter
 
 from ._ui_theme import ComponentStyle, HighlightGroup, StyleColor
+from .codec import decode_payload
 from .json_values import json_wire_object
 
 MAX_UI_DEPTH = 12
@@ -368,9 +368,7 @@ class UiViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> UiViewData:
-        if not isinstance(payload, Mapping):
-            raise ValueError("ui view data payload must be an object")
-        return _UI_VIEW_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+        return decode_payload(_UI_VIEW_ADAPTER, payload, "ui view data")
 
 
 _UI_VIEW_ADAPTER: TypeAdapter[UiViewData] = TypeAdapter(UiViewData)

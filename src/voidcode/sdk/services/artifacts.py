@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import TypeAdapter
 
-from ..json_values import json_wire_object, own_json_object
+from ..json_values import decode_payload, json_wire_object, own_json_object
 from .budgets import BudgetExhaustion
 
 if TYPE_CHECKING:
@@ -137,9 +136,7 @@ class ContinuationResult:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ContinuationResult:
-        if not isinstance(payload, Mapping):
-            raise ValueError("continuation result payload must be an object")
-        return _CONTINUATION_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+        return decode_payload(_CONTINUATION_ADAPTER, payload, "continuation result")
 
 
 _CONTINUATION_ADAPTER: TypeAdapter[ContinuationResult] = TypeAdapter(ContinuationResult)

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import TypeAdapter
 
-from .json_values import json_wire_object
+from .codec import decode_payload
 
 TraceSpanKind = Literal["run", "provider_turn", "tool", "model_query", "child_session"]
 TraceSpanStatus = Literal["running", "completed", "failed", "interrupted", "waiting"]
@@ -116,9 +115,7 @@ class SessionTraceReport:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionTraceReport:
-        if not isinstance(payload, Mapping):
-            raise ValueError("trace report payload must be an object")
-        return _TRACE_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+        return decode_payload(_TRACE_ADAPTER, payload, "trace report")
 
 
 _TRACE_ADAPTER: TypeAdapter[SessionTraceReport] = TypeAdapter(SessionTraceReport)

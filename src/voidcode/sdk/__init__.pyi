@@ -65,6 +65,7 @@ from .client import (
 )
 from .codec import (
     decode_message as decode_message,
+    decode_payload as decode_payload,
     decode_provider_result as decode_provider_result,
     decode_tool_call as decode_tool_call,
     decode_tool_definition as decode_tool_definition,

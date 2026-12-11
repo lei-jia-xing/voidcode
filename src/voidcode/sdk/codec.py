@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
@@ -11,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from .json_values import json_wire_object
+from .json_values import decode_payload
 from .provider import ProviderMessage, ProviderTurnResult
 from .services import ArtifactReference
 from .tools import (
@@ -68,12 +67,6 @@ def _encode_change(change: Change) -> dict[str, object]:
     return {"path": change.path, "operation": change.operation, "old_path": change.old_path}
 
 
-def _decode[T](adapter: TypeAdapter[T], payload: Mapping[str, object]) -> T:
-    if not isinstance(payload, Mapping):
-        raise ValueError("wire payload must be an object")
-    return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
-
-
 _CALL = TypeAdapter(ToolCall)
 _DEFINITION = TypeAdapter(ToolDefinition)
 _MESSAGE = TypeAdapter(ProviderMessage)
@@ -85,7 +78,7 @@ def encode_tool_call(call: ToolCall | Mapping[str, object]) -> dict[str, object]
 
 
 def decode_tool_call(payload: Mapping[str, object]) -> ToolCall:
-    call = _decode(_CALL, payload)
+    call = decode_payload(_CALL, payload, "wire")
     if not call.tool_name:
         raise ValueError("tool_name must be nonempty")
     return call
@@ -99,7 +92,7 @@ def encode_tool_definition(definition: ToolDefinition | Mapping[str, object]) ->
 
 
 def decode_tool_definition(payload: Mapping[str, object]) -> ToolDefinition:
-    definition = _decode(_DEFINITION, payload)
+    definition = decode_payload(_DEFINITION, payload, "wire")
     if not definition.name or not definition.effects:
         raise ValueError("tool definition requires a name and declared effects")
     if definition.replay_policy == "safe" and definition.effects & {ToolEffect.WRITE, ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}:
@@ -112,7 +105,7 @@ def encode_message(message: ProviderMessage | Mapping[str, object]) -> dict[str,
 
 
 def decode_message(payload: Mapping[str, object]) -> ProviderMessage:
-    return _decode(_MESSAGE, payload)
+    return decode_payload(_MESSAGE, payload, "wire")
 
 
 class WireModel(BaseModel):
@@ -126,7 +119,7 @@ def encode_provider_result(result: ProviderTurnResult | Mapping[str, object]) ->
 
 
 def decode_provider_result(payload: Mapping[str, object]) -> ProviderTurnResult:
-    return _decode(_PROVIDER_RESULT, payload)
+    return decode_payload(_PROVIDER_RESULT, payload, "wire")
 
 
 class OutputBoundsWire(WireModel):
@@ -307,7 +300,7 @@ def encode_tool_result(result: ToolResult | Mapping[str, object]) -> dict[str, o
 
 
 def decode_tool_result(payload: Mapping[str, object]) -> ToolResult:
-    wire = _decode(_RESULT, payload)
+    wire = decode_payload(_RESULT, payload, "wire")
     output = wire.output
     bounds = output.bounds
     decoded_bounds = OutputBounds(bounds.truncated, bounds.partial, bounds.reference, bounds.source, bounds.fallback_reason)

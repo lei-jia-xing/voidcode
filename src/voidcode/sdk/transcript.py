@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from .codec import ToolResultWire
+from .codec import ToolResultWire, decode_payload
 from .hooks import RequestWindow, StopCause
 from .icons import Icon
 from .provider import ProviderMessage, ProviderTurnResult
@@ -323,7 +323,7 @@ def _dispatch_wire_to_domain(dispatch: TranscriptDispatchWire) -> TranscriptDisp
 
 def decode_transcript_content(payload: Mapping[str, object]) -> TranscriptContent:
     """Decode one discriminated transcript content; unknown kinds fail visibly."""
-    return _content_wire_to_domain(_decode_json(_CONTENT_WIRE, payload, "transcript content"))
+    return _content_wire_to_domain(decode_payload(_CONTENT_WIRE, payload, "transcript content"))
 
 
 def encode_transcript_entry(entry: TranscriptEntry) -> dict[str, object]:
@@ -368,18 +368,8 @@ def _content_wire_to_domain(
     return TranscriptChild(wire.body.child_session_id)
 
 
-def _decode_json[T](adapter: TypeAdapter[T], payload: Mapping[str, object], label: str) -> T:
-    import json
-
-    from .json_values import json_wire_object
-
-    if not isinstance(payload, Mapping):
-        raise ValueError(f"{label} must be an object")
-    return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
-
-
 def decode_transcript_entry(payload: Mapping[str, object]) -> TranscriptEntry:
-    wire = _decode_json(_ENTRY_WIRE, payload, "transcript entry")
+    wire = decode_payload(_ENTRY_WIRE, payload, "transcript entry")
     return TranscriptEntry(
         wire.sequence,
         wire.run_id,
@@ -400,7 +390,7 @@ def encode_transcript_page(page: TranscriptPage) -> dict[str, object]:
 
 
 def decode_transcript_page(payload: Mapping[str, object]) -> TranscriptPage:
-    wire = _decode_json(_PAGE_WIRE, payload, "transcript page")
+    wire = decode_payload(_PAGE_WIRE, payload, "transcript page")
     return TranscriptPage(
         tuple(
             TranscriptEntry(
@@ -446,7 +436,7 @@ def _decode_entry_wire(item: TranscriptEntryWire) -> TranscriptEntry:
 
 
 def decode_context_history(payload: Mapping[str, object]) -> ContextHistory:
-    wire = _decode_json(_HISTORY_WIRE, payload, "context history")
+    wire = decode_payload(_HISTORY_WIRE, payload, "context history")
     return ContextHistory(
         tuple(
             ContextRecord(item.sequence, item.payload_bytes, item.safe_boundary, None if item.entry is None else _decode_entry_wire(item.entry))

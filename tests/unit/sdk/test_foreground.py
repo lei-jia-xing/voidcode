@@ -47,9 +47,9 @@ def test_composition_draft_from_payload_is_strict() -> None:
     good = {"cell_source": "x", "namespace_key": "ns", "tool_allowlist": ["read"]}
     assert CompositionDraft.from_payload(good).tool_allowlist == ("read",)
     assert CompositionDraft.from_payload({"cell_source": "x", "namespace_key": "ns"}).tool_allowlist is None
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError, match="Unexpected keyword argument"):
         CompositionDraft.from_payload({**good, "extra": 1})
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match="namespace_key"):
         CompositionDraft.from_payload({"cell_source": "x"})
     with pytest.raises(ValueError):
         CompositionDraft.from_payload({**good, "tool_allowlist": "read"})

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from ..json_values import json_wire_object
+from ..json_values import decode_payload
 
 type BudgetExhaustionDimension = Literal[
     "provider_turns",
@@ -80,7 +79,7 @@ class BudgetExhaustion:
             raise ValueError("budget exhaustion must be an object with string keys or null")
         wire_map: dict[str, object] = {k: v for k, v in value.items() if isinstance(k, str)}
         try:
-            parsed = _BUDGET_EXHAUSTION_ADAPTER.validate_json(json.dumps(json_wire_object(wire_map), allow_nan=False), strict=True, extra="forbid")
+            parsed = decode_payload(_BUDGET_EXHAUSTION_ADAPTER, wire_map, "budget exhaustion")
         except ValidationError as exc:
             raise ValueError(f"budget exhaustion is invalid: {exc}") from exc
         if parsed.limit < 0 or parsed.consumed < 0 or parsed.remaining < 0:
@@ -156,9 +155,7 @@ class SessionUsageReport:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionUsageReport:
-        if not isinstance(payload, Mapping):
-            raise ValueError("usage report payload must be an object")
-        return _USAGE_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+        return decode_payload(_USAGE_ADAPTER, payload, "usage report")
 
 
 _USAGE_ADAPTER: TypeAdapter[SessionUsageReport] = TypeAdapter(SessionUsageReport)

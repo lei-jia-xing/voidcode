@@ -6,7 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
-from .json_values import json_wire_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, json_wire_object
 from .services import ArtifactReference
 from .services.common import SHA256_PATTERN, SQLITE_INT_MAX
 from .views import ChoiceOption, FormField, FormFieldType, validate_view_data
@@ -68,58 +70,12 @@ class AskMultiSelect:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> AskMultiSelect:
-        if not isinstance(payload, Mapping):
-            raise ValueError("ask multi-select payload must be an object")
-        allowed = {"name", "label", "options", "required", "min_selections", "max_selections", "context"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("ask multi-select contains unknown field(s): " + ", ".join(unknown))
-        if "name" not in payload or "label" not in payload or "options" not in payload:
-            raise ValueError("ask multi-select is missing required field(s)")
-        name = payload["name"]
-        label = payload["label"]
-        if not isinstance(name, str) or not name:
-            raise ValueError("ask multi-select requires a non-empty name")
-        if not isinstance(label, str) or not label:
-            raise ValueError("ask multi-select requires a non-empty label")
-        raw_options = payload["options"]
-        if not isinstance(raw_options, (list, tuple)) or not raw_options:
-            raise ValueError("ask multi-select requires at least one option")
-        options: list[ChoiceOption] = []
-        for raw in raw_options:
-            if not isinstance(raw, Mapping) or not {"id", "label"} <= set(raw) <= {"id", "label", "recommended"}:
-                raise ValueError("ask multi-select options must be {id, label} objects")
-            option_id, option_label = raw["id"], raw["label"]
-            recommended = raw.get("recommended", False)
-            if not isinstance(option_id, str) or not option_id or not isinstance(option_label, str):
-                raise ValueError("ask multi-select options require unique non-empty ids")
-            if type(recommended) is not bool:
-                raise ValueError("ask multi-select option recommended must be a boolean")
-            options.append(ChoiceOption(id=option_id, label=option_label, recommended=recommended))
-        required = payload.get("required", True)
-        min_selections = payload.get("min_selections", 0)
-        max_selections = payload.get("max_selections")
-        context = payload.get("context")
-        if type(required) is not bool:
-            raise ValueError("ask multi-select required must be a boolean")
-        if type(min_selections) is not int or min_selections < 0:
-            raise ValueError("ask multi-select min_selections must be a non-negative integer")
-        if max_selections is not None and (type(max_selections) is not int or max_selections < min_selections):
-            raise ValueError("ask multi-select max_selections must be an integer at or above min_selections, or null")
-        if context is not None and not isinstance(context, str):
-            raise ValueError("ask multi-select context must be text or null")
-        return AskMultiSelect(
-            name=name,
-            label=label,
-            options=tuple(options),
-            required=required,
-            min_selections=min_selections,
-            max_selections=max_selections,
-            context=context,
-        )
+        return decode_payload(_ASK_MULTISELECT_ADAPTER, payload, "ask multi-select")
 
 
 type AskQuestion = FormField | AskMultiSelect
+
+_ASK_MULTISELECT_ADAPTER: TypeAdapter[AskMultiSelect] = TypeAdapter(AskMultiSelect)
 
 AskContextKind = Literal["notice", "markdown", "fields", "diff", "status", "table", "json", "media"]
 

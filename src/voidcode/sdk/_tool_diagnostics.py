@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Literal, TypeIs, get_args
 
-from .json_values import json_wire_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, json_wire_object
 
 DIAGNOSTIC_DEPTH: Final[int] = 8
 DIAGNOSTIC_ITEMS: Final[int] = 256
@@ -96,21 +98,8 @@ class ToolDiagnostics:
     @classmethod
     def from_payload(cls, payload: object) -> ToolDiagnostics:
         if not isinstance(payload, Mapping):
-            raise ValueError("diagnostics must be an object")
-        allowed = {"kind", "summary", "details", "guidance"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("diagnostics contains unknown field(s): " + ", ".join(unknown))
-        details = payload.get("details", {})
-        if not isinstance(details, Mapping):
-            raise ValueError("diagnostics details must be an object")
-        kind = payload.get("kind")
-        summary = payload.get("summary")
-        guidance = payload.get("guidance")
-        for name, value in (("kind", kind), ("summary", summary), ("guidance", guidance)):
-            if value is not None and not isinstance(value, str):
-                raise ValueError(f"diagnostics {name} must be a string or null")
-        assert kind is None or isinstance(kind, str)
-        assert summary is None or isinstance(summary, str)
-        assert guidance is None or isinstance(guidance, str)
-        return cls(kind=kind, summary=summary, details=details, guidance=guidance)
+            raise ValueError("diagnostics payload must be an object")
+        return decode_payload(_TOOL_DIAGNOSTICS_ADAPTER, payload, "diagnostics")
+
+
+_TOOL_DIAGNOSTICS_ADAPTER: TypeAdapter[ToolDiagnostics] = TypeAdapter(ToolDiagnostics)

@@ -6,6 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from pydantic import TypeAdapter
+
+from ..json_values import decode_payload
 from .artifacts import ArtifactReference
 
 if TYPE_CHECKING:
@@ -184,59 +187,19 @@ class RawStreamCapture:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RawStreamCapture:
+        # ``truncated`` is derived (bytes_dropped > 0) and emitted for
+        # readability; it is cross-checked here, then dropped before the
+        # strict decode because it is not a stored field.
         if not isinstance(payload, Mapping):
             raise ValueError("raw stream capture payload must be an object")
-        allowed = {"stream", "bytes_captured", "bytes_dropped", "truncated", "artifact", "capture_error"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("raw stream capture contains unknown field(s): " + ", ".join(unknown))
-        for name in ("stream", "bytes_captured", "bytes_dropped", "artifact", "capture_error"):
-            if name not in payload:
-                raise ValueError(f"raw stream capture is missing {name}")
-        raw_stream = payload["stream"]
-        if raw_stream == "stdout":
-            stream: ProcessStream = "stdout"
-        elif raw_stream == "stderr":
-            stream = "stderr"
-        else:
-            raise ValueError(f"raw stream capture requires 'stdout' or 'stderr', got {raw_stream!r}")
-        captured = payload["bytes_captured"]
-        dropped = payload["bytes_dropped"]
-        if type(captured) is not int or captured < 0:
-            raise ValueError("raw stream capture bytes_captured must be a non-negative integer")
-        if type(dropped) is not int or dropped < 0:
-            raise ValueError("raw stream capture bytes_dropped must be a non-negative integer")
-        error = payload["capture_error"]
-        if error is not None and (not isinstance(error, str) or not error):
-            raise ValueError("raw stream capture capture_error must be non-empty text or None")
-        if "truncated" in payload:
-            truncated = payload["truncated"]
-            if type(truncated) is not bool or truncated != (dropped > 0):
-                raise ValueError("raw stream capture truncated flag does not match bytes_dropped")
-        raw_artifact = payload["artifact"]
-        reference: ArtifactReference | None
-        if raw_artifact is None:
-            reference = None
-        else:
-            if not isinstance(raw_artifact, Mapping) or set(raw_artifact) != {"sha256", "bytes", "media_type"}:
-                raise ValueError("raw stream capture artifact must be an artifact reference or null")
-            sha256 = raw_artifact["sha256"]
-            total = raw_artifact["bytes"]
-            media_type = raw_artifact["media_type"]
-            if not isinstance(sha256, str) or type(total) is not int or not isinstance(media_type, str):
-                raise ValueError("raw stream capture artifact fields have the wrong types")
-            reference = ArtifactReference(sha256=sha256, bytes=total, media_type=media_type)
-        if reference is not None and reference.bytes != captured:
-            raise ValueError("raw stream capture artifact bytes must equal bytes_captured")
-        if error is not None and captured != 0:
-            raise ValueError("raw stream capture with capture_error must report bytes_captured=0")
-        return RawStreamCapture(
-            stream=stream,
-            bytes_captured=captured,
-            bytes_dropped=dropped,
-            artifact=reference,
-            capture_error=error,
-        )
+        cleaned = {key: value for key, value in payload.items() if key != "truncated"}
+        decoded = decode_payload(_RAW_STREAM_CAPTURE_ADAPTER, cleaned, "raw stream capture")
+        if "truncated" in payload and payload["truncated"] != decoded.truncated:
+            raise ValueError("raw stream capture truncated flag does not match bytes_dropped")
+        return decoded
+
+
+_RAW_STREAM_CAPTURE_ADAPTER: TypeAdapter[RawStreamCapture] = TypeAdapter(RawStreamCapture)
 
 
 @dataclass(frozen=True, slots=True)

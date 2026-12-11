@@ -3,24 +3,17 @@
 from __future__ import annotations
 
 import base64
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Final
 
 from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
-from .json_values import json_wire_object, own_json_object
+from .codec import decode_payload as _decode
+from .json_values import own_json_object
 from .services import ArtifactPage, ArtifactReference
 from .services.common import SHA256_PATTERN
 from .transcript import TranscriptEntry
-
-
-def _decode[T](adapter: TypeAdapter[T], payload: Mapping[str, object], label: str) -> T:
-    if not isinstance(payload, Mapping):
-        raise ValueError(f"{label} payload must be an object")
-    return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
-
 
 SESSION_ID_PATTERN: Final = r"^[^/\x00]+$"
 SESSION_ID_MAX_LENGTH: Final = 128

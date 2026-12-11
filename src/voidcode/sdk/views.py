@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter
 
+from .codec import decode_payload
 from .commands import CommandCatalog, ConfirmationUIType
 from .json_values import json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices
@@ -46,7 +47,7 @@ class NoticeViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> NoticeViewData:
-        return _decode_payload(_VIEW_ADAPTERS["notice"], payload)
+        return decode_payload(_VIEW_ADAPTERS["notice"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +58,7 @@ class MarkdownViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> MarkdownViewData:
-        return _decode_payload(_VIEW_ADAPTERS["markdown"], payload)
+        return decode_payload(_VIEW_ADAPTERS["markdown"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +68,7 @@ class FieldsViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FieldsViewData:
-        return _decode_payload(_VIEW_ADAPTERS["fields"], payload)
+        return decode_payload(_VIEW_ADAPTERS["fields"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +98,7 @@ class ChoicesViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ChoicesViewData:
-        return _decode_payload(_VIEW_ADAPTERS["choices"], payload)
+        return decode_payload(_VIEW_ADAPTERS["choices"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +110,7 @@ class ConfirmationViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ConfirmationViewData:
-        return _decode_payload(_VIEW_ADAPTERS["confirmation"], payload)
+        return decode_payload(_VIEW_ADAPTERS["confirmation"], payload, "view data")
 
 
 FormFieldType = Literal["text", "multiline", "integer", "number", "boolean"]
@@ -151,7 +152,7 @@ class FormViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FormViewData:
-        return _decode_payload(_VIEW_ADAPTERS["form"], payload)
+        return decode_payload(_VIEW_ADAPTERS["form"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +164,7 @@ class DiffViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> DiffViewData:
-        return _decode_payload(_VIEW_ADAPTERS["diff"], payload)
+        return decode_payload(_VIEW_ADAPTERS["diff"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +175,7 @@ class StatusViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> StatusViewData:
-        return _decode_payload(_VIEW_ADAPTERS["status"], payload)
+        return decode_payload(_VIEW_ADAPTERS["status"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +229,7 @@ class TableViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> TableViewData:
-        return _decode_payload(_VIEW_ADAPTERS["table"], payload)
+        return decode_payload(_VIEW_ADAPTERS["table"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +249,7 @@ class JsonViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> JsonViewData:
-        return _decode_payload(_VIEW_ADAPTERS["json"], payload)
+        return decode_payload(_VIEW_ADAPTERS["json"], payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +269,7 @@ class MediaViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> MediaViewData:
-        return _decode_payload(_VIEW_ADAPTERS["media"], payload)
+        return decode_payload(_VIEW_ADAPTERS["media"], payload, "view data")
 
 
 _VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
@@ -288,12 +289,6 @@ _VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 
 
 MAX_VIEW_DATA_BYTES = 64 * 1024
-
-
-def _decode_payload[T](adapter: TypeAdapter[T], payload: Mapping[str, object]) -> T:
-    if not isinstance(payload, Mapping):
-        raise ValueError("view data payload must be an object")
-    return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
 
 
 def validate_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> Mapping[str, object]:

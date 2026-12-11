@@ -14,7 +14,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from .json_values import own_json_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, own_json_object
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,27 +44,10 @@ class ParkIdentity:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ParkIdentity:
-        if not isinstance(payload, Mapping):
-            raise ValueError("park identity payload must be an object")
-        allowed = {"park_id", "session_id", "revision_id", "owner"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("park identity contains unknown field(s): " + ", ".join(unknown))
-        missing = sorted(allowed - set(payload))
-        if missing:
-            raise ValueError("park identity is missing field(s): " + ", ".join(missing))
-        values: dict[str, str] = {}
-        for name in ("park_id", "session_id", "revision_id", "owner"):
-            value = payload[name]
-            if not isinstance(value, str) or not value:
-                raise ValueError(f"park identity requires a non-empty {name}")
-            values[name] = value
-        return ParkIdentity(
-            park_id=values["park_id"],
-            session_id=values["session_id"],
-            revision_id=values["revision_id"],
-            owner=values["owner"],
-        )
+        return decode_payload(_PARK_IDENTITY_ADAPTER, payload, "park identity")
+
+
+_PARK_IDENTITY_ADAPTER: TypeAdapter[ParkIdentity] = TypeAdapter(ParkIdentity)
 
 
 class SuspendPark(BaseException):

@@ -76,7 +76,7 @@ def test_capture_rejects_mismatched_artifact_and_error_counts() -> None:
 
 def test_capture_from_payload_is_strict() -> None:
     good = RawStreamCapture(stream="stdout", bytes_captured=4, bytes_dropped=0, artifact=REF).as_payload()
-    with pytest.raises(ValueError, match="unknown"):
+    with pytest.raises(ValueError, match="Unexpected keyword argument"):
         RawStreamCapture.from_payload({**good, "extra": 1})
     with pytest.raises(ValueError, match="missing"):
         RawStreamCapture.from_payload({"stream": "stdout"})
