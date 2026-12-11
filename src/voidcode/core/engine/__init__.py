@@ -425,8 +425,6 @@ class Core(
             ask_answer_guard=ask_answer_guard,
         )
 
-    _commit = commit
-
     def commit_staged_rebased(
         self,
         execution: _Execution,
@@ -740,8 +738,6 @@ class Core(
             pinned_run_id=pinned_run_id,
             enforce_pin=enforce_pin,
         )
-
-    _interrupt_batch = interrupt_batch
 
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
         return self._activation_manager.bound_target(execution, call)

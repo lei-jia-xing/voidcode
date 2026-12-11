@@ -1,10 +1,8 @@
 """Core state, lifecycle, dispatch fence, session locks, and shutdown.
 
-This is the private base every engine responsibility mixin extends. It declares
-the mutable facade state and inherits internal mixin contracts from
-``_LifecycleContracts``, then implements store access, locks, the commit clock,
-dispatch accounting, and shutdown. Public ``Core`` in ``engine/__init__.py``
-owns construction and is the only supported entry point.
+Declares the mutable facade state, then implements store access, locks, the
+commit clock, dispatch accounting, and shutdown. Public ``Core`` in
+``engine/__init__.py`` owns construction and is the only supported entry point.
 """
 
 from __future__ import annotations
@@ -28,6 +26,7 @@ from ...sdk._client_common import validated_session_id
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
+from ...sdk.services import BudgetExhaustion
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
 from ..artifacts import ArtifactStore
@@ -43,10 +42,19 @@ from ..plugins import PluginRuntime
 from ..processes import ProcessHost
 from ..storage.store import (
     CheckpointKind,
+    ContinuationStatus,
+    EventDraft,
     InvalidRevision,
+    ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
+    StagedBudgetUpdate,
+    StagedCancellation,
+    StagedContinuationDraft,
+    StagedStateUpdate,
+    StagedWakeup,
+    StagedWakeupCancel,
     StaleRevision,
     StoreConflict,
     StoredEvent,
@@ -54,10 +62,9 @@ from ..storage.store import (
 from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
-from ._lifecycle_contracts import _LifecycleContracts
 from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
-from .commit_pipeline import CommitPipeline
+from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import FollowupManager
@@ -79,7 +86,7 @@ class _ActiveDispatch:
     branch_id: str | None
 
 
-class CoreLifecycle(_LifecycleContracts):
+class CoreLifecycle:
     """Own the facade state and the activation/shutdown fence."""
 
     auto_drain: bool
@@ -606,6 +613,67 @@ class CoreLifecycle(_LifecycleContracts):
 
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
+
+    def _commit(
+        self,
+        execution: _Execution,
+        status: SessionStatus,
+        kind: CheckpointKind | None,
+        *events: EventDraft,
+        start_turn: bool = False,
+        staged_state: Sequence[StagedStateUpdate] = (),
+        staged_continuations: Sequence[StagedContinuationDraft] = (),
+        staged_cancellations: Sequence[StagedCancellation] = (),
+        staged_wakeups: Sequence[StagedWakeup] = (),
+        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
+        staged_budgets: Sequence[StagedBudgetUpdate] = (),
+        observer_receipts: Sequence[ObserverReceiptRecord] = (),
+        completed_continuation_id: str | None = None,
+        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
+        reserve_root: bool = False,
+        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
+        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        ask_answer_guard: str | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        return self._commit_pipeline.commit(
+            execution,
+            status,
+            kind,
+            *events,
+            start_turn=start_turn,
+            staged_state=staged_state,
+            staged_continuations=staged_continuations,
+            staged_cancellations=staged_cancellations,
+            staged_wakeups=staged_wakeups,
+            staged_wakeup_cancels=staged_wakeup_cancels,
+            staged_budgets=staged_budgets,
+            observer_receipts=observer_receipts,
+            completed_continuation_id=completed_continuation_id,
+            completed_continuation_status=completed_continuation_status,
+            reserve_root=reserve_root,
+            root_budget_grant=root_budget_grant,
+            checkpoint_bindings=checkpoint_bindings,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+            ask_answer_guard=ask_answer_guard,
+        )
+
+    def _interrupt_batch(
+        self,
+        execution: _Execution,
+        *,
+        budget_exhaustion: BudgetExhaustion | None = None,
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+    ) -> None:
+        self._tool_execution.interrupt_batch(
+            execution,
+            budget_exhaustion=budget_exhaustion,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+        )
 
     def begin_activation(self) -> None:
         """Enter the dispatch fence after bounded cooperation from long-lived drivers.
