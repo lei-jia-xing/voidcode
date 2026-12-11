@@ -266,6 +266,12 @@ class Core(
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
         self._run_coordinator.drive_pending(session_id, limit=limit)
 
+    def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool:
+        """Cancel one owner action and only its own queued or in-flight tool requests."""
+        return self._background.cancel_action(session_id, owner, action_id, reason)
+
+    _drive_pending = drive_pending
+
     # Approval-policy and session-store facade: policy logic lives in
     # ToolGovernance; the rest delegates straight to the store/projection.
 
