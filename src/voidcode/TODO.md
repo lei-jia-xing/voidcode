@@ -40,7 +40,7 @@
 
 > 基线：Emacs（apropos/describe 家族）、Neovim（help 聚合、checkhealth、augroup 自省）、oh-my-pi（provider fallback）。第一档已落地：`tool://`/`docs://` 的 enumerable/searchable caps（apropos + helpgrep 同一机制，复用既有 `search_resource` 契约）。以下均不先行，各自触发成立时再议：
 
-- **owner/where-is 投影**：`docs://tools` 补 owner 列、`tool://` 页加 owner、保留命令 `/help <name>` 详情投影（owner/斜杠路径/快捷键/effects/entry 形态，数据单源于 `CommandDescriptor`）。触发：隐藏工具误判为不存在、或归属混淆出现实证。注：`tool://` 对 invisible 工具仍返回无页，不向模型泄漏不可见工具的存在。
+- **owner/where-is 投影**：已落地——`CatalogSnapshot.tool_owners` + `tool_owner()` 服务面（静态/原生工具；动态贡献工具 v1 返回 None）、`docs://tools` owner 列、`tool://` 页 owner 行与 body 字段、保留命令 `/help <name>` 详情投影（数据单源于 `CommandDescriptor`，未知命令可见失败并给出相近名）。`tool://` 对 invisible 工具仍返回无页，不泄漏不可见工具的存在。
 - **订阅自省枚举**：`list_*` 补 observer/hooks 只读列表（owner + kinds/匹配模式），只借 augroup 的可列举、不借运行时动态注销。触发：Batch 3 通配订阅落地同批，或首次"谁在收我的事件"排障。
 - **斜杠补全扩展到第二参数位**：现有 enum/布尔补全仅首参。触发：出现真实的双 enum 自然文本斜杠命令（表单面未覆盖时）。
 - **离线 doctor 预检面**（Neovim `:checkhealth` 类比）：不开 core 的只读聚合——配置解析、sandbox 后端探测、凭据在场性（脱敏）、存储 schema 版本与容量、准入阻塞项；与 catalog（需开 core）、auth check（单凭据）、trace（运行时遥测）、transport health（HTTP 面）分工。注意 legacy doctor 曾被删除，复活须说明定位差异。触发：下一次"配置错/sandbox 缺失要连查六条命令"类事件。
