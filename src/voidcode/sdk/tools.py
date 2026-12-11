@@ -205,9 +205,9 @@ class ToolDefinition:
     #: Declarative rule allowing approvals to project structured previews cleanly.
     approval_preview: ApprovalPreviewSpec | None = None
     #: Deferred loading: the dispatch advertises only an index stub (name, description,
-    #: empty schema) until the model loads the full definition via the core
-    #: ``tool_search`` meta-tool. Discoverability is unchanged; context cost is not
-    #: paid until the tool is actually needed.
+    #: empty schema) until the model loads the full definition by reading the
+    #: ``tool://<name>`` documentation resource. Discoverability is unchanged;
+    #: context cost is not paid until the tool is actually needed.
     deferred: bool = False
 
     def __post_init__(self) -> None:

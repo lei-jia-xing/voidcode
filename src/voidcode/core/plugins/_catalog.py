@@ -51,7 +51,8 @@ def _validate_plugin_config(plugin_id: str, plugin_instance: Plugin, config: Map
     try:
         jsonschema.Draft202012Validator(json_wire_object(schema)).validate(json_wire_object(own_config))
     except jsonschema.ValidationError as err:
-        raise ValueError(f"Plugin {plugin_id} config does not match its declared config_schema: {err.message}") from err
+        location = ".".join(str(part) for part in err.absolute_path) or "<config>"
+        raise ValueError(f"Plugin {plugin_id} config does not match its declared config_schema at {location}: {err.message}") from err
 
 
 def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
@@ -430,6 +431,11 @@ class PluginCatalog(PluginState):
     def foreground_composition_driver(self, owner: str) -> Callable[[ForegroundContext], None] | None:
         """The foreground composition driver one owner registered, or None when it declares none."""
         return self._foreground_compositions.get(owner)
+
+    @property
+    def resource_schemes(self) -> tuple[str, ...]:
+        """Resource reader schemes admitted in this generation (sorted)."""
+        return tuple(sorted(self._resource_readers))
 
     @property
     def post_tool_hooks(self) -> tuple[tuple[str, tuple[str, ...], bool], ...]:

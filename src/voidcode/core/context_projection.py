@@ -23,7 +23,7 @@ from ..sdk.provider import ImageAttachment, ProviderMessage, ProviderTurnResult
 from ..sdk.services import ArtifactPage, ContextTransformFailed
 from ..sdk.tools import TOOL_OUTPUT_BYTES, ToolCall, ToolFailure, ToolResult
 from .coverage import allocate_tool_text_budget, measured_tokens_per_character, project_tool_result
-from .engine.governance import _bounded_hook_text
+from .engine.governance import bounded_hook_text
 from .events import EventType
 from .execution import _Execution, committed_event, wire_object
 from .plugins import PluginRuntime
@@ -297,12 +297,25 @@ class ContextProjector:
 
         The untransformed window is what the model receives; the durable hook event and
         the ephemeral steering note both say so, attributed to the failing owner.
+        Dedupe seeds from committed events (survives restart mid-turn) and the
+        in-memory key is marked only after a successful commit, so a transient
+        commit failure retries on the next projection instead of losing the record.
         """
+        execution.ephemeral_steering.append(f"[context transform by {exc.owner} failed; dynamic context sent untransformed]")
         key = f"{exc.owner}\0{execution.cursor.logical_turn}"
         if key in execution.context_transform_failures:
             return
-        execution.context_transform_failures.add(key)
-        failure, truncated = _bounded_hook_text(str(exc))
+        already_recorded = any(
+            event.event_type == EventType.HOOK_INVOKED
+            and event.payload.get("kind") == "context_transform"
+            and event.payload.get("owner") == exc.owner
+            and event.payload.get("logical_turn") == execution.cursor.logical_turn
+            for event in execution.events
+        )
+        if already_recorded:
+            execution.context_transform_failures.add(key)
+            return
+        failure, truncated = bounded_hook_text(str(exc))
         payload: dict[str, object] = {
             "kind": "context_transform",
             "owner": exc.owner,
@@ -315,9 +328,10 @@ class ContextProjector:
         try:
             self._host.commit_hook_events(execution, (EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload),))
         except Exception:
-            # The steering note below still makes the fallback visible to the model.
-            pass
-        execution.ephemeral_steering.append(f"[context transform by {exc.owner} failed; dynamic context sent untransformed]")
+            # The steering note above still makes the fallback visible to the model;
+            # the key stays unmarked so the next projection retries the record.
+            return
+        execution.context_transform_failures.add(key)
 
     def _apply_projection_allocation(
         self,

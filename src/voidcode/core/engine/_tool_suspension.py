@@ -14,7 +14,7 @@ from ...sdk.suspend import SuspendPark
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import _Execution, wire_object
+from ..execution import RewriteStep, _Execution, wire_object
 from ..plugins import EffectiveTool, ToolSuspension
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
@@ -49,8 +49,15 @@ def park_suspended_tool(
     *,
     origin_visible_tools: tuple[str, ...],
     origin_readonly: bool,
+    original_call: ToolCall | None = None,
+    rewrites: tuple[RewriteStep, ...] = (),
 ) -> CoreResult | None:
-    """Commit one suspended tool's park (event + binding + waiting), or refuse it visibly."""
+    """Commit one suspended tool's park (event + binding + waiting), or refuse it visibly.
+
+    ``call`` is the effective call that ran; every rejection report keeps the
+    durable ``call`` as the original request (batch validators match on it) with
+    ``effective_call``/``rewrites`` recorded alongside.
+    """
     cursor = execution.cursor
     staged = suspension.staged
     if effective_abort.cancelled:
@@ -66,6 +73,8 @@ def park_suspended_tool(
             staged,
             origin_visible_tools=origin_visible_tools,
             origin_readonly=origin_readonly,
+            original_call=original_call,
+            rewrites=rewrites,
         )
     rejection: str | None = None
     if park.park_kind != "ask":
@@ -84,7 +93,7 @@ def park_suspended_tool(
         elif decision is AskParkDecision.UNATTENDED:
             rejection = f"ask is unsupported while unattended; {call.tool_name} was not parked"
     if rejection is not None:
-        report_staged_failure(host, execution, call, rejection, staged)
+        report_staged_failure(host, execution, call, rejection, staged, original_call=original_call, rewrites=rewrites)
         return None
     draft = AskRequestDraft.from_payload(wire_object(park.intent.get("draft"), "suspend ask draft"))
     raw_key = park.intent.get("idempotency_key")
@@ -134,14 +143,24 @@ def _park_foreground_composition(
     *,
     origin_visible_tools: tuple[str, ...],
     origin_readonly: bool,
+    original_call: ToolCall | None = None,
+    rewrites: tuple[RewriteStep, ...] = (),
 ) -> CoreResult | None:
     cursor = execution.cursor
     if cursor.composition_sequence is not None or cursor.composition_id is not None:
         rejection = str(CompositionNestedRefused("session already holds a foreground composition"))
-        report_staged_failure(host, execution, call, rejection, staged)
+        report_staged_failure(host, execution, call, rejection, staged, original_call=original_call, rewrites=rewrites)
         return None
     if execution.interaction == "unattended":
-        report_staged_failure(host, execution, call, "foreground composition is unsupported while unattended", staged)
+        report_staged_failure(
+            host,
+            execution,
+            call,
+            "foreground composition is unsupported while unattended",
+            staged,
+            original_call=original_call,
+            rewrites=rewrites,
+        )
         return None
     draft = CompositionDraft.from_payload(wire_object(park.intent.get("draft"), "suspend foreground composition draft"))
     raw_key = park.intent.get("idempotency_key")
@@ -162,11 +181,14 @@ def _park_foreground_composition(
     }
     if idempotency_key is not None:
         envelope["idempotency_key"] = idempotency_key
+    # The action's call is the identity binding the background driver validates
+    # against the tool intent's original call; the executed (possibly rewritten)
+    # call travels alongside as audit, never as the binding.
     action = {
         "kind": "foreground_composition",
         "composition_id": composition_id,
         "draft": draft.as_payload(),
-        "call": encode_tool_call(call),
+        "call": encode_tool_call(original_call if original_call is not None else call),
         "tool_name": call.tool_name,
         "intent_sequence": cursor.intent_sequence,
         "run_id": execution.run_id,
@@ -174,6 +196,9 @@ def _park_foreground_composition(
         "owner": effective.owner,
         "root_action_id": cursor.root_id,
     }
+    if rewrites:
+        action["effective_call"] = encode_tool_call(call)
+        action["rewrites"] = [step.as_payload() for step in rewrites]
     staged_payload = {
         "action": action,
         "root_action_budget": cursor.initial_root_budget,
@@ -189,6 +214,8 @@ def _park_foreground_composition(
             execution,
             call,
             ToolFailure(call.tool_name, f"foreground composition payload exceeds the {MAX_CONTINUATION_PAYLOAD_BYTES}-byte durable limit"),
+            original_call=original_call,
+            rewrites=rewrites,
         )
         return None
     ordinal = max((item.ordinal for item in staged.staged_continuations), default=0) + 1

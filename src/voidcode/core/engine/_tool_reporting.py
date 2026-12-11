@@ -10,7 +10,7 @@ from ...sdk.services import BudgetExhaustion, PluginBudget
 from ...sdk.tools import Change, ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
-from ..execution import _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
     CheckpointKind,
@@ -56,6 +56,7 @@ def report_tool_result(
     ask_answer_guard: str | None = None,
     elapsed_ms: int | None = None,
     original_call: ToolCall | None = None,
+    rewrites: tuple[RewriteStep, ...] = (),
 ) -> None:
     """Report tool completion, observation merges, projection, and commit.
 
@@ -157,10 +158,12 @@ def report_tool_result(
         "icon": declaration.get("icon") if intent is not None else ({"glyph": definition.icon.glyph} if definition and definition.icon else None),
         "logical_turn": execution.cursor.logical_turn,
     }
-    if reported_call != call:
+    if reported_call != call or rewrites:
         payload["effective_call"] = encode_tool_call(call)
+    if rewrites:
+        payload["rewrites"] = [step.as_payload() for step in rewrites]
     if execution.hook_transforms:
-        payload["hook_transforms"] = [dict(item) for item in execution.hook_transforms]
+        payload["hook_transforms"] = [item.as_payload() for item in execution.hook_transforms]
         execution.hook_transforms = ()
     if deferred:
         assert request is not None
@@ -214,6 +217,9 @@ def report_staged_failure(
     call: ToolCall,
     message: str,
     staged: FrozenStaged,
+    *,
+    original_call: ToolCall | None = None,
+    rewrites: tuple[RewriteStep, ...] = (),
 ) -> None:
     """Commit one failure result carrying the suspension's staged state/events."""
     report_tool_result(
@@ -221,6 +227,8 @@ def report_staged_failure(
         execution,
         call,
         ToolFailure(call.tool_name, message),
+        original_call=original_call,
+        rewrites=rewrites,
         staged_state=staged.staged_state,
         staged_events=staged.staged_events,
         staged_conts=staged.staged_continuations,

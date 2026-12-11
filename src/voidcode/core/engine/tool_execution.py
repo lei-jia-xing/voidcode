@@ -108,8 +108,9 @@ class ToolExecutionManager:
             "logical_turn": execution.cursor.logical_turn,
             "depth": cursor.deferred_depth,
         }
-        if reported != call:
+        if reported != call or rewrites:
             payload["effective_call"] = encode_tool_call(call)
+        if rewrites:
             payload["rewrites"] = [step.as_payload() for step in rewrites]
         self._host.commit(
             execution,
@@ -182,6 +183,7 @@ class ToolExecutionManager:
                         ),
                     ),
                     original_call=original_call,
+                    rewrites=rewrites,
                 )
                 return None
             current_readonly = self._host.session_read_only(execution.session.session_id)
@@ -245,6 +247,8 @@ class ToolExecutionManager:
                     effective_abort,
                     origin_visible_tools=origin_visible_tools,
                     origin_readonly=origin_readonly,
+                    original_call=original_call,
+                    rewrites=rewrites,
                 )
             except ActivationFenced as exc:
                 if effective_abort.cancelled:
@@ -287,6 +291,7 @@ class ToolExecutionManager:
                         staged_wakeup_cancels=staged_wakeup_cancels,
                         elapsed_ms=elapsed_ms,
                         original_call=original_call,
+                        rewrites=rewrites,
                     )
                 return self._host.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
@@ -316,6 +321,7 @@ class ToolExecutionManager:
                 staged_wakeup_cancels=staged_wakeup_cancels,
                 elapsed_ms=elapsed_ms,
                 original_call=original_call,
+                rewrites=rewrites,
             )
             if child_pub is not None and child_pub.finish_run and not isinstance(result, ToolFailure):
                 execution.cursor.abandon_batch = True
@@ -513,6 +519,8 @@ class ToolExecutionManager:
         *,
         origin_visible_tools: tuple[str, ...],
         origin_readonly: bool,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
     ) -> CoreResult | None:
         return park_suspended_tool(
             self._host,
@@ -523,6 +531,8 @@ class ToolExecutionManager:
             effective_abort,
             origin_visible_tools=origin_visible_tools,
             origin_readonly=origin_readonly,
+            original_call=original_call,
+            rewrites=rewrites,
         )
 
     def report(
@@ -548,6 +558,7 @@ class ToolExecutionManager:
         ask_answer_guard: str | None = None,
         elapsed_ms: int | None = None,
         original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
     ) -> None:
         report_tool_result(
             self._host,
@@ -571,6 +582,7 @@ class ToolExecutionManager:
             ask_answer_guard=ask_answer_guard,
             elapsed_ms=elapsed_ms,
             original_call=original_call,
+            rewrites=rewrites,
         )
 
     def interrupt_batch(

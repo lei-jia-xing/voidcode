@@ -305,12 +305,13 @@ class ToolOutputReplacement:
     """A post-tool hook's replacement of the result output the model will read.
 
     Only ``output`` (and an optional appended ``note``) travels here: the tool's body,
-    ``changes``, ``coverage``, ``result_reference``, and output bounds stay exactly as
-    the tool produced them, so a replacement cannot falsify the audit record. The core
-    additionally requires the replacement's bounds to equal the produced bounds and,
-    when the tool declares an ``output_schema``, validates the (unchanged) body against
-    it; a replacement failing either check is rejected visibly and the produced output
-    stands. Hooks chain: a later hook observes the earlier replacement.
+    ``changes``, ``result_reference``, and output bounds stay exactly as the tool
+    produced them, so a replacement cannot falsify the audit record. The core
+    additionally requires the replacement's bounds to equal the produced bounds; a
+    replacement failing that check is rejected visibly and the produced output stands.
+    When a replacement is applied, ``coverage`` is marked clipped — it claims the
+    model saw those bytes, which a replacement may have withheld. Hooks chain: a
+    later hook observes the earlier replacement.
     """
 
     output: ToolOutput

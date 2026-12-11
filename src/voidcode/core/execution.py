@@ -62,6 +62,23 @@ class RewriteStep:
         return RewriteStep(owner=owner, arguments=wire_object(raw.get("arguments"), "rewrite step arguments"))
 
 
+@dataclass(frozen=True, slots=True)
+class HookTransform:
+    """One post-tool output replacement applied inside a governed invocation."""
+
+    owner: str
+    kind: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.owner, str) or not self.owner:
+            raise ValueError("hook transform owner must be a non-empty string")
+        if not isinstance(self.kind, str) or not self.kind:
+            raise ValueError("hook transform kind must be a non-empty string")
+
+    def as_payload(self) -> dict[str, object]:
+        return {"owner": self.owner, "kind": self.kind}
+
+
 def _rewrite_steps(payload: Mapping[str, object]) -> tuple[RewriteStep, ...]:
     raw = payload.get("rewrites")
     if raw is None:
@@ -151,7 +168,7 @@ class _Execution:
     accepted_yield_output: str | None = None
     #: Post-tool output replacements applied to the result currently being reported
     #: (governance-staged, consumed and cleared by result reporting).
-    hook_transforms: tuple[dict[str, object], ...] = ()
+    hook_transforms: tuple[HookTransform, ...] = ()
     #: Context-transform failures already recorded this drive, keyed by
     #: owner+logical_turn so repeated projections of one dispatch record once.
     context_transform_failures: set[str] = field(default_factory=set)
@@ -217,14 +234,21 @@ class ApprovalRequestPayload:
         if type(raw_batch_sequence) is not int or raw_batch_sequence < 1:
             raise ValueError("pending approval has an invalid batch sequence")
         raw_original = payload.get("original_call")
+        encoded_call = wire_object(payload.get("call"), "pending approval call")
+        original_call = wire_object(raw_original, "pending approval original call") if raw_original is not None else None
+        rewrites = _rewrite_steps(payload)
+        if bool(rewrites) != (original_call is not None):
+            raise ValueError("pending approval rewrites and original call must travel together")
+        if rewrites and rewrites[-1].arguments != encoded_call.get("arguments"):
+            raise ValueError("pending approval effective call does not match its last rewrite step")
         return ApprovalRequestPayload(
             request_id=raw_request_id,
             batch_sequence=raw_batch_sequence,
-            encoded_call=wire_object(payload.get("call"), "pending approval call"),
+            encoded_call=encoded_call,
             definition_digest=raw_digest if isinstance(raw_digest, str) else "",
             target_id=raw_target if isinstance(raw_target, str) else "",
-            original_call=wire_object(raw_original, "pending approval original call") if raw_original is not None else None,
-            rewrites=_rewrite_steps(payload),
+            original_call=original_call,
+            rewrites=rewrites,
         )
 
 
@@ -256,12 +280,18 @@ class ToolIntentPayload:
         if not isinstance(raw_policy, str):
             raise ValueError("pending intent has an invalid replay policy")
         raw_effective = payload.get("effective_call")
+        effective_call = wire_object(raw_effective, "pending intent effective call") if raw_effective is not None else None
+        rewrites = _rewrite_steps(payload)
+        if bool(rewrites) != (effective_call is not None):
+            raise ValueError("pending intent rewrites and effective call must travel together")
+        if rewrites and effective_call is not None and rewrites[-1].arguments != effective_call.get("arguments"):
+            raise ValueError("pending intent effective call does not match its last rewrite step")
         return ToolIntentPayload(
             batch_sequence=raw_batch_sequence,
             encoded_call=wire_object(payload.get("call"), "pending intent call"),
             replay_policy=raw_policy,
-            effective_call=wire_object(raw_effective, "pending intent effective call") if raw_effective is not None else None,
-            rewrites=_rewrite_steps(payload),
+            effective_call=effective_call,
+            rewrites=rewrites,
         )
 
 

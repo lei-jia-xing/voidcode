@@ -119,8 +119,8 @@ def discover_plugin_entries(workspace: Path) -> dict[str, PluginEntry]:
 
     Discovery only ever *adds* enabled entries: an explicit ``voidcode.toml`` entry
     for the same id (including ``enabled = false``) always overrides the discovered
-    one. A candidate directory whose name is not a valid plugin id is a visible
-    error, never a silent skip — it sits in the plugin namespace by intent.
+    one. A candidate directory (one holding ``__init__.py`` or ``bundle.json``)
+    whose name is not a valid plugin id is a visible error, never a silent skip.
     """
     entries: dict[str, PluginEntry] = {}
     for child in _discovered_child_dirs(workspace):
@@ -257,12 +257,17 @@ def _append_config_paths(entry: PluginEntry, key: str, paths: Sequence[str]) -> 
     """Return ``entry`` with ``paths`` appended (deduped, order preserved) under a config key."""
     config = dict(entry.config)
     existing = config.get(key)
-    # Frozen plugin configs store sequences as tuples; accept both spellings.
-    existing_items = existing if isinstance(existing, (list, tuple)) else ()
-    merged: list[str] = []
-    for item in (*existing_items, *paths):
-        if isinstance(item, str) and item and item not in merged:
-            merged.append(item)
+    # Frozen plugin configs store sequences as tuples; accept both spellings, but a
+    # malformed existing value is a visible refusal, never silently dropped.
+    if existing is None:
+        existing_items: tuple[object, ...] = ()
+    elif isinstance(existing, (list, tuple)):
+        existing_items = tuple(existing)
+    else:
+        raise ValueError(f"plugin config key {key!r} must be a list of path strings to append bundle directories")
+    if any(not isinstance(item, str) for item in existing_items):
+        raise ValueError(f"plugin config key {key!r} must be a list of path strings to append bundle directories")
+    merged = list(dict.fromkeys((*existing_items, *paths)))
     config[key] = merged
     return PluginEntry(enabled=entry.enabled, config=config, path=entry.path)
 
@@ -273,6 +278,7 @@ def _expand_bundles(
     *,
     workspace: Path,
     bundled: Mapping[str, Path],
+    expand: bool = True,
 ) -> dict[str, PluginEntry]:
     """Replace bundle entries with the entries their manifests synthesize.
 
@@ -284,6 +290,7 @@ def _expand_bundles(
     """
     explicit = set(config.plugins)
     bundles: dict[str, tuple[Path, _BundleManifest]] = {}
+    bundle_ids: set[str] = set()
     for plugin_id, entry in sorted(entries.items()):
         if not entry.enabled:
             continue
@@ -295,7 +302,16 @@ def _expand_bundles(
         if has_bundle and has_code:
             raise ValueError(f"plugin {plugin_id} directory has both __init__.py and bundle.json; refusing ambiguous source")
         if has_bundle:
-            bundles[plugin_id] = (root, _parse_bundle_manifest(root, plugin_id))
+            if plugin_id in bundled:
+                raise ValueError(f"bundle {plugin_id} shadows a bundled plugin id; refusing ambiguous bundle (rename the bundle directory)")
+            bundle_ids.add(plugin_id)
+            if expand:
+                bundles[plugin_id] = (root, _parse_bundle_manifest(root, plugin_id))
+    if not expand:
+        # Restore path: snapshot entries are already expanded, so bundle entries
+        # are simply dropped — the live manifest is never re-read (a drifted or
+        # corrupted bundle.json cannot leak into, or brick, a recorded revision).
+        return {plugin_id: entry for plugin_id, entry in entries.items() if plugin_id not in bundle_ids}
     if not bundles:
         return entries
 
@@ -319,11 +335,18 @@ def _expand_bundles(
         result[plugin_id] = _append_config_paths(current, key, paths)
 
     known_ids = set(result) | set(bundled) | explicit
+    contributed: dict[str, str] = {}
     for bundle_id in sorted(bundles):
         root, manifest = bundles[bundle_id]
+        overlap = set(manifest.plugins) & set(manifest.disable)
+        if overlap:
+            raise ValueError(f"bundle {bundle_id} both enables and disables plugin(s): {sorted(overlap)}")
         for plugin_id in (*manifest.plugins, *manifest.disable):
             if plugin_id not in known_ids:
                 raise ValueError(f"bundle {bundle_id} names unknown plugin {plugin_id!r}")
+            if plugin_id in contributed and plugin_id not in explicit:
+                raise ValueError(f"bundles {contributed[plugin_id]} and {bundle_id} both contribute plugin {plugin_id!r}; refusing conflict")
+            contributed[plugin_id] = bundle_id
         for plugin_id, plugin_config in manifest.plugins.items():
             contribute(plugin_id, PluginEntry(enabled=True, config=dict(plugin_config)))
         for plugin_id in manifest.disable:
@@ -384,8 +407,13 @@ def _plugin_inputs(
     workspace: Path,
     bundled_sources: Mapping[str, Path],
     use_environment: bool,
+    expand_bundles: bool = True,
 ) -> _PluginInputs:
-    """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
+    """Resolve entries, providers, runtime plugin inputs, and the private plugin record.
+
+    ``expand_bundles=False`` is the restore path: snapshot entries are already the
+    expanded result, so bundle manifests are dropped unread (see ``_expand_bundles``).
+    """
     workspace = Path(workspace).resolve(strict=True)
     discovered = {**discover_plugin_entries(workspace), **discover_bundle_entries(workspace)}
     entries = _expand_bundles(
@@ -393,6 +421,7 @@ def _plugin_inputs(
         config,
         workspace=workspace,
         bundled=bundled_sources,
+        expand=expand_bundles,
     )
     provider_entry = entries.get("providers")
     # Stored logins are live credentials like environment keys: a recorded
@@ -567,7 +596,7 @@ def restore_admission(
     digest = hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
     if payload.get("private_config_sha256") != digest:
         raise ValueError("private configuration snapshot does not match the revision it belongs to")
-    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=False)
+    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=False, expand_bundles=False)
     recorded = payload.get("plugins")
     if not isinstance(recorded, list) or not all(isinstance(plugin_id, str) for plugin_id in recorded):
         raise ValueError("revision payload has no plugin composition")

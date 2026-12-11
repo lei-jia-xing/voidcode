@@ -9,7 +9,7 @@ from typing import Literal
 from jsonschema.protocols import Validator
 
 from voidcode.core.engine.governance import GovernanceSnapshot, ToolGovernance
-from voidcode.core.execution import _Cursor, _Execution
+from voidcode.core.execution import HookTransform, _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, PluginRuntime
 from voidcode.core.storage.store import EventDraft, SessionRecord, SessionStatus, SqliteStore
 from voidcode.sdk.hooks import ToolOutputReplacement, ToolRewrite
@@ -237,8 +237,8 @@ def test_post_replacements_chain_and_observe_predecessor(tmp_path: Path) -> None
     assert updated.changes == result.changes
     assert runtime.post_observed_texts == ["zero", "one"]
     assert execution.hook_transforms == (
-        {"owner": "alpha", "kind": "replace_output"},
-        {"owner": "beta", "kind": "replace_output"},
+        HookTransform(owner="alpha", kind="replace_output"),
+        HookTransform(owner="beta", kind="replace_output"),
     )
 
 
@@ -251,15 +251,23 @@ def test_post_replacement_with_changed_bounds_rejected(tmp_path: Path) -> None:
     assert "[hook alpha replacement rejected: output bounds differ" in updated.output.text
 
 
-def test_post_replacement_rejected_when_body_violates_output_schema(tmp_path: Path) -> None:
-    definition = ToolDefinition(
-        name="tool",
-        description="tool",
-        output_schema={"type": "object", "properties": {"k": {"type": "string"}}, "required": ["k"]},
+def test_post_replacement_clips_coverage_but_preserves_changes(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    from voidcode.sdk.tools import ReadObservation
+
+    runtime = _Runtime(post={"alpha": lambda text, output: ToolOutputReplacement(TextOutput("redacted", bounds=output.bounds))})
+    result = ToolSuccess(
+        "tool",
+        TextOutput("secret-bytes"),
+        OpaqueToolBody({"k": "v"}),
+        (ReadObservation("note.txt", sha256(b"note").hexdigest(), (1,), 1, True, False),),
+        (Change("out.txt", "update"),),
     )
-    runtime = _Runtime(post={"alpha": lambda text, output: ToolOutputReplacement(TextOutput("changed", bounds=output.bounds))})
-    result = _success(TextOutput("zero"), body=OpaqueToolBody({}))
-    updated = ToolGovernance(_Host()).post_tool_hooks(_execution(tmp_path), _Snapshot(runtime, definition), ToolCall("tool", {}, "c1"), result)
+    updated = ToolGovernance(_Host()).post_tool_hooks(_execution(tmp_path), _Snapshot(runtime), ToolCall("tool", {}, "c1"), result)
     assert isinstance(updated.output, TextOutput)
-    assert updated.output.text.startswith("zero")
-    assert "replacement rejected: tool body does not satisfy its declared output_schema" in updated.output.text
+    assert updated.output.text == "redacted"
+    # Coverage claimed the model saw those bytes; the replacement withheld them.
+    assert [item.clipped for item in updated.coverage] == [True]
+    assert updated.changes == result.changes
+    assert updated.body is result.body

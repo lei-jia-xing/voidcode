@@ -79,6 +79,7 @@ class _Runtime(PluginRuntime):
 
     def __init__(self) -> None:
         self._dummy = SimpleNamespace(definition=_DEFERRED)
+        self._resource_readers = {"tool": SimpleNamespace()}
 
     def tool_instance(self, name: str) -> object:
         _ = name

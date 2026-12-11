@@ -181,7 +181,9 @@ must not infer its fields from current counters or acknowledge it as completion.
 `Plugin.pre_tool` decides whether a call may run: return `None` to allow, a string to
 deny with that reason, or — only when the gate is declared `pre_tool_mutating` —
 `ToolRewrite(arguments)` to replace the call arguments (never the tool). Gates chain
-in registration order; later gates observe earlier rewrites. A rewritten call is
+in registration order; later gates observe earlier rewrites (earlier gates are not
+re-asked after a later rewrite — a gate whose invariant a later rewrite could break
+should re-check it in its own decision). A rewritten call is
 re-governed before it may execute: input-schema validation, read-only policy, and
 approval resolution all run on the effective arguments, and the approval dialog asks
 about the effective call. The durable intent event records the original call, the
@@ -197,11 +199,12 @@ any gate failure, denies fail-closed. Mutating gates are skipped under read-only
 string appends a note; returning `ToolOutputReplacement(output)` replaces the output
 the model reads. Hooks chain: each observes the current output, including earlier
 replacements. The replacement type structurally cannot carry the tool body, `changes`,
-`coverage`, `result_reference`, or output bounds — those audit fields stay exactly as
-produced — and the core additionally rejects a replacement whose bounds differ from the
-produced result or when the tool's declared `output_schema` does not hold for its body;
-a rejection is recorded as a visible note on the result and the produced output stands.
-Applied replacements are attributed durably in the result event's `hook_transforms`.
+`result_reference`, or output bounds — those audit fields stay exactly as produced —
+and the core additionally rejects a replacement whose bounds differ from the produced
+result; a rejection is recorded as a visible note on the result and the produced output
+stands. When a replacement is applied, result `coverage` is marked clipped (coverage
+claims the model saw those bytes; a replacement may have withheld them). Applied
+replacements are attributed durably in the result event's `hook_transforms`.
 
 `Plugin.context_transform(segments, context, services)` may rewrite the dynamic
 context window: it receives only the `cache_scope="dynamic"` contributed segments

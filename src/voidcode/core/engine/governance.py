@@ -25,6 +25,7 @@ from ...sdk.tools import (
     AttachmentOutput,
     CompositeOutput,
     EmptyOutput,
+    OutputBounds,
     TextOutput,
     TextPart,
     ToolCall,
@@ -33,14 +34,13 @@ from ...sdk.tools import (
     ToolFailure,
     ToolOutput,
     ToolResult,
-    ToolSuccess,
     composite_ordered_text,
     denied_under_restriction,
     has_external_mutations,
 )
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..events import EventType
-from ..execution import RewriteStep, _Execution, wire_object
+from ..execution import HookTransform, RewriteStep, _Execution
 from ..plugins import EffectiveTool
 from ..plugins._dynamic import tool_binding_digest
 from ..storage.store import EventDraft, SqliteStore, canonical_json
@@ -52,7 +52,7 @@ _HOOK_EVENT_TEXT_BYTES = 8192
 _HOOK_EVENT_TRUNCATION = "\n[truncated]"
 
 
-def _bounded_hook_text(text: str) -> tuple[str, bool]:
+def bounded_hook_text(text: str) -> tuple[str, bool]:
     """Return UTF-8-bounded text and whether it was clipped for the durable event."""
     encoded = text.encode("utf-8", errors="replace")
     if len(encoded) <= _HOOK_EVENT_TEXT_BYTES:
@@ -82,15 +82,13 @@ def _append_output_note(output: ToolOutput, note: str) -> ToolOutput:
 def _deferred_stub(definition: ToolDefinition) -> ToolDefinition:
     """Index-only advertisement of a deferred tool the model has not loaded yet.
 
-    The full definition is one standard documentation read away
-    (``read(path="tool://<name>")``); the stub carries everything else verbatim so a
-    direct call still governs under the real effects/schema.
+    The full definition is one standard documentation read away (the ``tool://``
+    resource named here); the stub carries everything else verbatim so a direct
+    call still governs under the real effects/schema.
     """
     return replace(
         definition,
-        description=(
-            f'{definition.description}\nDeferred tool: read its full documentation with read(path="tool://{definition.name}") before calling it.'
-        ),
+        description=f"{definition.description}\nDeferred tool: read its full documentation at `tool://{definition.name}` before calling it.",
         input_schema={"type": "object"},
     )
 
@@ -153,11 +151,11 @@ def _hook_event(
         "outcome": outcome,
     }
     if note:
-        bounded, truncated = _bounded_hook_text(note)
+        bounded, truncated = bounded_hook_text(note)
         payload["note"] = bounded
         payload["note_truncated"] = truncated
     if failure:
-        bounded, truncated = _bounded_hook_text(failure)
+        bounded, truncated = bounded_hook_text(failure)
         payload["failure"] = bounded
         payload["failure_truncated"] = truncated
     return EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload)
@@ -397,6 +395,11 @@ class ToolGovernance:
         tools = self.effective_tools(execution, snapshot, refresh=refresh)
         if not any(tool.definition.deferred for tool in tools):
             return tuple(tool.definition for tool in tools)
+        # Stubbing presumes the tool:// documentation resource is admitted: without
+        # a reader for the scheme the model could never load the definition, so the
+        # full definition is advertised instead of a dead-end stub.
+        if "tool" not in snapshot.plugin_runtime.resource_schemes:
+            return tuple(tool.definition for tool in tools)
         documented = self._documented_tools(execution)
         return tuple(
             _deferred_stub(tool.definition) if tool.definition.deferred and tool.definition.name not in documented else tool.definition
@@ -416,13 +419,14 @@ class ToolGovernance:
         for event in execution.events:
             if event.event_type != EventType.TOOL_COMPLETED:
                 continue
+            if event.payload.get("deferred") is True and event.payload.get("result_delivery") == "requester":
+                # Requester-only deferred results never reach the model (projection
+                # skips them), so they cannot have loaded anything.
+                continue
             raw_result = event.payload.get("result")
-            if not isinstance(raw_result, Mapping):
+            if not isinstance(raw_result, Mapping) or raw_result.get("status") != "ok":
                 continue
-            result = wire_object(raw_result, "completed tool result")
-            if result.get("status") != "ok":
-                continue
-            name = documented_tool_name(result.get("body"))
+            name = documented_tool_name(raw_result.get("body"))
             if name is not None:
                 documented.add(name)
         return frozenset(documented)
@@ -633,17 +637,17 @@ class ToolGovernance:
             if decision is None:
                 continue
             if isinstance(decision, ToolRewrite):
+                if not mutating:
+                    return GateOutcome(
+                        f"pre-tool gate {owner} attempted to rewrite arguments but is not a mutating gate",
+                        call,
+                    )
                 rewritten = own_json_object(decision.arguments)
                 if rewritten == current.arguments:
                     # Idempotent no-op (the gate re-derives the same arguments, e.g. when
                     # re-asked after approval over the already-rewritten call): the call
                     # does not change, so nothing needs recording or denying.
                     continue
-                if not mutating:
-                    return GateOutcome(
-                        f"pre-tool gate {owner} attempted to rewrite arguments but is not a mutating gate",
-                        call,
-                    )
                 if not allow_rewrite:
                     return GateOutcome(
                         f"pre-tool gate {owner} attempted to rewrite the call after it was pinned",
@@ -655,27 +659,18 @@ class ToolGovernance:
             return GateOutcome(f"pre-tool gate {owner} denied the call: {decision}", call)
         return GateOutcome(None, current, tuple(rewrites))
 
-    def _replacement_rejection(
-        self,
-        snapshot: GovernanceSnapshot,
-        call: ToolCall,
-        result: ToolSuccess,
-        replacement: ToolOutput,
-    ) -> str | None:
+    @staticmethod
+    def _replacement_rejection(produced_bounds: OutputBounds, replacement: ToolOutput) -> str | None:
         """Why a hook replacement must not be applied, or None when it may.
 
-        The replacement type already cannot carry body/changes/coverage/reference; the
-        remaining audit facts are the output bounds (which identity the produced bytes)
-        and, when the tool declares one, the ``output_schema`` contract on the body.
+        The replacement type already cannot carry body/changes/reference, and the
+        tool's ``output_schema`` governs that untouchable body — validating it here
+        could only punish the producer's pre-existing state. The one audit fact a
+        replacement *does* control is the output bounds (which identity the produced
+        bytes), so those must survive verbatim.
         """
-        if replacement.bounds != result.output.bounds:
+        if replacement.bounds != produced_bounds:
             return "output bounds differ from the produced result"
-        definition = snapshot.definition_of(call.tool_name)
-        if definition is not None and definition.output_schema is not None and isinstance(result, ToolSuccess) and result.body is not None:
-            try:
-                jsonschema.Draft202012Validator(json_wire_object(definition.output_schema)).validate(result.body.as_payload())
-            except jsonschema.ValidationError:
-                return "tool body does not satisfy its declared output_schema"
         return None
 
     def post_tool_hooks(
@@ -694,8 +689,10 @@ class ToolGovernance:
         registration order — each observes the current (possibly replaced) output. A
         rejected replacement or a hook failure is recorded as a visible note on the same
         result and the produced output stands, so a broken hook cannot silently disappear
-        from the record both the model and the events carry. Body, coverage, changes,
-        steering context, and result_reference are never touched.
+        from the record both the model and the events carry. Body, changes, steering
+        context, and result_reference are never touched; coverage is marked clipped
+        whenever a replacement was applied, because coverage claims model visibility
+        of bytes a replacement may have withheld.
         """
         if isinstance(result, ToolFailure):
             return result
@@ -705,7 +702,7 @@ class ToolGovernance:
         restricted = self.session_read_only(execution.session.session_id)
         effective_abort = self._hook_abort_signal(execution.session.session_id, explicit=abort_signal)
         notes: list[str] = []
-        transforms: list[dict[str, object]] = []
+        transforms: list[HookTransform] = []
         current_output: ToolOutput = result.output
         for owner, _match, mutating in candidates:
             if mutating and restricted:
@@ -734,23 +731,29 @@ class ToolGovernance:
             if decision is None:
                 continue
             if isinstance(decision, ToolOutputReplacement):
-                rejection = self._replacement_rejection(snapshot, call, result, decision.output)
+                rejection = self._replacement_rejection(result.output.bounds, decision.output)
                 if rejection is not None:
                     notes.append(f"[hook {owner} replacement rejected: {rejection}]")
                     continue
                 current_output = decision.output
-                transforms.append({"owner": owner, "kind": "replace_output"})
+                transforms.append(HookTransform(owner=owner, kind="replace_output"))
                 if decision.note:
                     notes.append(decision.note)
                 continue
             notes.append(decision)
         if transforms:
             execution.hook_transforms = (*execution.hook_transforms, *transforms)
-        if not notes and current_output is result.output:
+        if not notes and current_output is result.output and not transforms:
             return result
         if notes:
             current_output = _append_output_note(current_output, "\n\n".join(notes))
-        return replace(result, output=current_output)
+        updated = replace(result, output=current_output)
+        if transforms:
+            # Coverage is a model-visibility claim, not a production audit field: a
+            # replacement may have withheld the observed bytes, so every observation
+            # is marked clipped (grants nothing) rather than left falsely precise.
+            updated = replace(updated, coverage=tuple(replace(item, clipped=True) for item in result.coverage))
+        return updated
 
     def lifecycle_events(
         self,
