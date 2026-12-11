@@ -7,7 +7,6 @@ config operation and build the frame the event pump will apply.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -94,10 +93,12 @@ def complete_paths(
     try:
         transport = _ClientQueryTransport(client, session_id)
         result = PATH_COMPLETION.ask(transport, request)
+        assert result is not None  # nullable=False contract: a None answer raises in ask
         if not result.entries and request.mode == "prefix" and request.query:
             # Fuzzy is an opt-in rescue, never a replacement: prefix matches
             # always win, and only an empty prefix round searches by subsequence.
-            fuzzy = PATH_COMPLETION.ask(transport, replace(request, mode="fuzzy"))
+            fuzzy = PATH_COMPLETION.ask(transport, request.model_copy(update={"mode": "fuzzy"}))
+            assert fuzzy is not None  # nullable=False contract: a None answer raises in ask
             if fuzzy.entries:
                 result = fuzzy
     except QueryUnavailable as exc:

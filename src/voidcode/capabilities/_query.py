@@ -1,9 +1,12 @@
 """Shared skeleton for optional typed plugin queries (ask/bind pairs).
 
 One contract shape serves every capabilities query: strict request model in,
-correlated answer out. ``QueryUnavailable`` (no admitted answerer) and a
-``None`` answer (answerer knows no such resource) stay distinct; a malformed
-or uncorrelated answer is a ``QueryContractError``, never a silent ``None``.
+correlated answer out. ``QueryUnavailable`` (no admitted answerer, raised by
+the runtime transport) and a ``None`` answer (answerer knows no such resource)
+stay distinct; a malformed or uncorrelated answer is a ``QueryContractError``,
+never a silent ``None``. Contracts whose answer is a list/value that always
+exists declare ``nullable=False``: a ``None`` answer there has no meaning and
+is a ``QueryContractError``, not absence.
 """
 
 from __future__ import annotations
@@ -14,7 +17,13 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import QueryContractError, ToolServices
+from voidcode.sdk.services import QueryContractError
+
+
+class QueryTransport(Protocol):
+    """The read-only transport a consumer uses to ask a named query."""
+
+    def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None: ...
 
 
 class _PayloadAnswer(Protocol):
@@ -32,19 +41,23 @@ class TypedQuery[ReqT: BaseModel, AnsT: _PayloadAnswer]:
         name: str,
         request_model: type[ReqT],
         answer_from: Callable[[Mapping[str, object], ReqT], AnsT | None],
+        nullable: bool = True,
     ) -> None:
         self._name = name
         self._request_model = request_model
         self._answer_from = answer_from
+        self._nullable = nullable
 
     @property
     def name(self) -> str:
         return self._name
 
-    def ask(self, services: ToolServices, request: ReqT | None = None) -> AnsT | None:
+    def ask(self, services: QueryTransport, request: ReqT | None = None) -> AnsT | None:
         req = self._request_model() if request is None else request
         value = services.query(self._name, req.model_dump())
         if value is None:
+            if not self._nullable:
+                raise QueryContractError(f"query {self._name!r} answered outside its request/answer contract")
             return None
         if not isinstance(value, Mapping):
             raise QueryContractError(f"query {self._name!r} must answer with a JSON object")
@@ -62,4 +75,4 @@ class TypedQuery[ReqT: BaseModel, AnsT: _PayloadAnswer]:
         return PluginQuery(name=self._name, handler=invoke)
 
 
-__all__ = ["TypedQuery"]
+__all__ = ["QueryTransport", "TypedQuery"]

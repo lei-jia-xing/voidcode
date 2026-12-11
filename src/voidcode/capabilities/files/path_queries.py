@@ -9,11 +9,14 @@ own epoch check.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Literal, Protocol, Self
+from typing import Literal, Self
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from voidcode.capabilities._query import TypedQuery
 from voidcode.capabilities.files.gitignore import GitIgnoreMatcher
 from voidcode.capabilities.files.paths import DEFAULT_IGNORE_PATTERNS, is_default_ignored
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
@@ -41,14 +44,7 @@ def _reject_reason(name: str) -> QueryContractError:
     return QueryContractError(f"query {name!r} answered outside its request/answer contract")
 
 
-class PathCompletionTransport(Protocol):
-    """The read-only transport a consumer uses to ask the named query."""
-
-    def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class PathCompletionRequest:
+class PathCompletionRequest(BaseModel):
     """One bounded, workspace-relative path-completion request.
 
     ``query`` is the draft prefix after ``@`` (or a bare path token), never a
@@ -59,60 +55,28 @@ class PathCompletionRequest:
     nested files by their relative path.
     """
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     query: str = ""
     mode: PathMatchMode = "prefix"
-    depth: int = 1
-    limit: int = 50
+    depth: int = Field(default=1, ge=1, le=MAX_PATH_COMPLETION_DEPTH)
+    limit: int = Field(default=50, ge=1, le=MAX_PATH_COMPLETION_LIMIT)
     include_hidden: bool = False
     respect_gitignore: bool = True
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.query, str):
-            raise ValueError("query must be a string")
-        if "\x00" in self.query:
+    @field_validator("query")
+    @classmethod
+    def _bounded_query(cls, value: str) -> str:
+        if "\x00" in value:
             raise ValueError("query must not contain NUL")
-        if len(self.query) > MAX_PATH_COMPLETION_QUERY_CHARS or len(self.query.encode("utf-8")) > MAX_PATH_COMPLETION_QUERY_BYTES:
+        if len(value) > MAX_PATH_COMPLETION_QUERY_CHARS or len(value.encode("utf-8")) > MAX_PATH_COMPLETION_QUERY_BYTES:
             raise ValueError(f"query must be within {MAX_PATH_COMPLETION_QUERY_CHARS} characters and {MAX_PATH_COMPLETION_QUERY_BYTES} bytes")
-        if self.mode not in ("prefix", "fuzzy"):
-            raise ValueError("mode must be 'prefix' or 'fuzzy'")
-        if not _is_int(self.depth) or not 1 <= self.depth <= MAX_PATH_COMPLETION_DEPTH:
-            raise ValueError(f"depth must be an integer from 1 to {MAX_PATH_COMPLETION_DEPTH}")
-        if not _is_int(self.limit) or not 1 <= self.limit <= MAX_PATH_COMPLETION_LIMIT:
-            raise ValueError(f"limit must be an integer from 1 to {MAX_PATH_COMPLETION_LIMIT}")
-        if not isinstance(self.include_hidden, bool) or not isinstance(self.respect_gitignore, bool):
-            raise ValueError("include_hidden and respect_gitignore must be booleans")
+        return value
 
     @classmethod
     def from_payload(cls, value: Mapping[str, object]) -> Self:
         """Decode strict ingress: unknown keys, loose types, and out-of-range values fail."""
-        allowed = {"query", "mode", "depth", "limit", "include_hidden", "respect_gitignore"}
-        unknown = set(value) - allowed
-        if unknown:
-            raise ValueError(f"unknown path completion request fields: {', '.join(sorted(unknown))}")
-        query = value.get("query", "")
-        mode = value.get("mode", "prefix")
-        depth = value.get("depth", 1)
-        limit = value.get("limit", 50)
-        include_hidden = value.get("include_hidden", False)
-        respect_gitignore = value.get("respect_gitignore", True)
-        if not isinstance(query, str):
-            raise ValueError("query must be a string")
-        if not isinstance(mode, str) or mode not in ("prefix", "fuzzy"):
-            raise ValueError("mode must be 'prefix' or 'fuzzy'")
-        if not isinstance(depth, int) or isinstance(depth, bool):
-            raise ValueError("depth must be an integer")
-        if not isinstance(limit, int) or isinstance(limit, bool):
-            raise ValueError("limit must be an integer")
-        if not isinstance(include_hidden, bool) or not isinstance(respect_gitignore, bool):
-            raise ValueError("include_hidden and respect_gitignore must be booleans")
-        return cls(
-            query=query,
-            mode=mode,
-            depth=depth,
-            limit=limit,
-            include_hidden=include_hidden,
-            respect_gitignore=respect_gitignore,
-        )
+        return cls.model_validate(value)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -201,27 +165,15 @@ class PathCompletionResult:
         return {"query": self.query, "entries": [entry.as_payload() for entry in self.entries], "truncated": self.truncated}
 
 
-class _PathCompletionQuery:
-    name = PATH_COMPLETION_QUERY
-
-    def ask(self, transport: PathCompletionTransport, request: PathCompletionRequest) -> PathCompletionResult:
-        value = transport.query(self.name, request.as_payload())
-        if value is None:
-            # A list query answers with an empty list, never "no such resource".
-            raise _reject_reason(self.name)
-        if not isinstance(value, Mapping):
-            raise _reject_reason(self.name)
-        return PathCompletionResult.from_payload(value, request)
-
-    def bind(self, handler: Callable[[PathCompletionRequest, PluginQueryCaller], PathCompletionResult]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            request = PathCompletionRequest.from_payload(arguments)
-            return handler(request, caller).as_payload()
-
-        return PluginQuery(name=self.name, handler=invoke)
-
-
-PATH_COMPLETION = _PathCompletionQuery()
+# A list query answers with an empty list, never "no such resource", so
+# nullable=False: the runtime raises QueryUnavailable when unbound, and a None
+# answer is a contract violation.
+PATH_COMPLETION = TypedQuery(
+    name=PATH_COMPLETION_QUERY,
+    request_model=PathCompletionRequest,
+    answer_from=lambda value, request: PathCompletionResult.from_payload(value, request),
+    nullable=False,
+)
 
 
 def _normalized_parts(query: str) -> tuple[tuple[str, ...], str] | None:
@@ -414,7 +366,6 @@ __all__ = [
     "PathCompletionEntry",
     "PathCompletionRequest",
     "PathCompletionResult",
-    "PathCompletionTransport",
     "complete_workspace_paths",
     "create_path_queries",
 ]

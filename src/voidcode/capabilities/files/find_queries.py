@@ -9,18 +9,19 @@ contract carries only the body fields find needs.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from typing import NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from voidcode.capabilities._query import TypedQuery
 from voidcode.capabilities.files.grep_tool import GrepResultBody, GrepTool
 from voidcode.capabilities.files.read_tool import ReadResultBody, ReadTool
 from voidcode.capabilities.tool_errors import ToolDiagnosticError
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
-from voidcode.sdk.services import ArtifactReference, QueryContractError, QueryUnavailable, ToolServices
+from voidcode.sdk.services import ArtifactReference, QueryContractError
 from voidcode.sdk.tools import ToolCall, ToolFailure, is_tool_diagnostic_kind
 
 FIND_GREP_QUERY = "workspace.find_grep"
@@ -55,6 +56,9 @@ class FindGrepResult(BaseModel):
     truncated: bool
     skipped_undecodable: int = Field(default=0, ge=0)
 
+    def as_payload(self) -> dict[str, object]:
+        return self.model_dump(mode="json")
+
 
 class FindReadRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
@@ -85,48 +89,29 @@ class FindReadResult(BaseModel):
     content_hash: str | None
     lines: list[FindReadLine]
 
+    def as_payload(self) -> dict[str, object]:
+        return self.model_dump(mode="json")
 
-def _answer[R: BaseModel](name: str, value: Mapping[str, object] | None, result_type: type[R]) -> R:
-    if value is None:
-        raise QueryUnavailable(f"no admitted plugin answers the query {name!r}")
-    if not isinstance(value, Mapping):
-        raise QueryContractError(f"query {name!r} must answer with a JSON object")
+
+def _find_grep_answer(value: Mapping[str, object], _request: FindGrepRequest) -> FindGrepResult | None:
     try:
-        return result_type.model_validate(json_wire_object(value))
-    except ValidationError as exc:
-        raise QueryContractError(f"query {name!r} answered outside its contract: {exc}") from exc
+        return FindGrepResult.model_validate(json_wire_object(value))
+    except ValidationError:
+        return None
 
 
-class _FindGrepQuery:
-    name = FIND_GREP_QUERY
-
-    def ask(self, services: ToolServices, request: FindGrepRequest) -> FindGrepResult:
-        return _answer(self.name, services.query(self.name, request.model_dump(mode="json")), FindGrepResult)
-
-    def bind(self, handler: Callable[[FindGrepRequest, PluginQueryCaller], FindGrepResult]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            request = FindGrepRequest.model_validate(arguments)
-            return handler(request, caller).model_dump(mode="json")
-
-        return PluginQuery(name=self.name, handler=invoke)
+def _find_read_answer(value: Mapping[str, object], _request: FindReadRequest) -> FindReadResult | None:
+    try:
+        return FindReadResult.model_validate(json_wire_object(value))
+    except ValidationError:
+        return None
 
 
-class _FindReadQuery:
-    name = FIND_READ_QUERY
-
-    def ask(self, services: ToolServices, request: FindReadRequest) -> FindReadResult:
-        return _answer(self.name, services.query(self.name, request.model_dump(mode="json")), FindReadResult)
-
-    def bind(self, handler: Callable[[FindReadRequest, PluginQueryCaller], FindReadResult]) -> PluginQuery:
-        def invoke(arguments: Mapping[str, object], caller: PluginQueryCaller) -> Mapping[str, object] | None:
-            request = FindReadRequest.model_validate(arguments)
-            return handler(request, caller).model_dump(mode="json")
-
-        return PluginQuery(name=self.name, handler=invoke)
-
-
-FIND_GREP = _FindGrepQuery()
-FIND_READ = _FindReadQuery()
+# Both contracts always answer with a result value (empty matches / an empty
+# page), so nullable=False: the runtime raises QueryUnavailable when no files
+# provider is admitted, and a None answer is a contract violation, not absence.
+FIND_GREP = TypedQuery(name=FIND_GREP_QUERY, request_model=FindGrepRequest, answer_from=_find_grep_answer, nullable=False)
+FIND_READ = TypedQuery(name=FIND_READ_QUERY, request_model=FindReadRequest, answer_from=_find_read_answer, nullable=False)
 
 
 class _QueryArtifactSink:

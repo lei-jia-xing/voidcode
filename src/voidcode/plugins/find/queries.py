@@ -62,6 +62,7 @@ def _run_grep(
     if _cancelled(tool_context):
         raise _FindCancelled("grep search cancelled")
     result = FIND_GREP.ask(services, _grep_request(args, pattern=pattern, limit=limit, context=context, ignore_case=ignore_case))
+    assert result is not None  # nullable=False contract: a None answer raises in ask
     if _cancelled(tool_context):
         raise _FindCancelled("grep search cancelled")
     return result
@@ -72,6 +73,7 @@ def _read_segment(path: str, *, offset: int, limit: int, tool_context: ToolConte
     if _cancelled(tool_context):
         raise _FindCancelled("read cancelled")
     result = FIND_READ.ask(services, FindReadRequest(path=path, offset=offset, limit=limit))
+    assert result is not None  # nullable=False contract: a None answer raises in ask
     if _cancelled(tool_context):
         raise _FindCancelled("read cancelled")
     return result
