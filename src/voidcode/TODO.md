@@ -36,6 +36,20 @@
 - **Provider 请求观察钩**：先只读观察（请求头/响应状态），payload 改写面单独立项评审（触碰静态系统前缀不可达的刻意设计）。触发：出现可复现的请求改写场景。
 - **工具 guidelines 字段**：`ToolDefinition` 增加扁平规则条目（进系统提示 `<rules>` 段，须自带工具名），对标 Pi `promptGuidelines`；`deferred` 启用须有内置 dogfood 证据再推广。触发：Batch 2 dogfood 时按需。
 
+### 编辑器/OMP 借鉴候选（第二、三档，调研后分级，待触发）
+
+> 基线：Emacs（apropos/describe 家族）、Neovim（help 聚合、checkhealth、augroup 自省）、oh-my-pi（provider fallback）。第一档已落地：`tool://`/`docs://` 的 enumerable/searchable caps（apropos + helpgrep 同一机制，复用既有 `search_resource` 契约）。以下均不先行，各自触发成立时再议：
+
+- **owner/where-is 投影**：`docs://tools` 补 owner 列、`tool://` 页加 owner、保留命令 `/help <name>` 详情投影（owner/斜杠路径/快捷键/effects/entry 形态，数据单源于 `CommandDescriptor`）。触发：隐藏工具误判为不存在、或归属混淆出现实证。注：`tool://` 对 invisible 工具仍返回无页，不向模型泄漏不可见工具的存在。
+- **订阅自省枚举**：`list_*` 补 observer/hooks 只读列表（owner + kinds/匹配模式），只借 augroup 的可列举、不借运行时动态注销。触发：Batch 3 通配订阅落地同批，或首次"谁在收我的事件"排障。
+- **斜杠补全扩展到第二参数位**：现有 enum/布尔补全仅首参。触发：出现真实的双 enum 自然文本斜杠命令（表单面未覆盖时）。
+- **离线 doctor 预检面**（Neovim `:checkhealth` 类比）：不开 core 的只读聚合——配置解析、sandbox 后端探测、凭据在场性（脱敏）、存储 schema 版本与容量、准入阻塞项；与 catalog（需开 core）、auth check（单凭据）、trace（运行时遥测）、transport health（HTTP 面）分工。注意 legacy doctor 曾被删除，复活须说明定位差异。触发：下一次"配置错/sandbox 缺失要连查六条命令"类事件。
+- **`docs://` 插件贡献页聚合**（helptags 类比）：插件向 docs 命名空间贡献页面并自动并入 index；需先设计聚合机制（现为 files 能力硬编码页）。触发：首个自举/外部插件需要文档却无法进入规范文档面时。
+- **`docs://config` 配置发现页**：由产品 Config 模型 + 已准入 `config_schema` live 生成（凭据只报 present/digest）；前提是把 schemas 纳入目录快照并补 bundled 声明（现零声明零发现面）。触发：插件作者反复询问配置键、或"该值从哪来"排障高频。
+- **provider fallback chain**（OMP）：per-role 有序故障转移列表 + 同 provider 多凭证轮换，切换须落审计事件；先记录真实 429/配额撞墙次数。触发：撞墙记录成立（弱成立，不先行）。
+- **文档模糊查找**：`:help` 式主题模糊匹配打分。触发：docs 贡献页面数超过约 20 页（届时复用 path fuzzy 排序语义）。
+- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://` 单个只读 reader、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、LSP 补 `typeDefinition`/`declaration` 操作、会话书签/置顶（需动存储 schema，优先级最低）。
+
 ### 明确不做（附重启触发条件）
 
 - **单插件热替换 / 无事务重源**：与不可变快照+整代原子切换模型冲突；Neovim 重源叠加是反面教材。触发：整代切换成本被实证为自举频率瓶颈且事务替代方案成熟。
