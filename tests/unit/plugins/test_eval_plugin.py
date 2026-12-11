@@ -49,7 +49,7 @@ def _eval_tool():
 def test_eval_plugin_ignores_injected_providers_and_rejects_other_config() -> None:
     plugin = create_plugin({"providers": {"endpoint": {"api_key": "injected"}}})
     assert len(plugin.tools) == 1
-    with pytest.raises(ValueError, match="no configuration options"):
+    with pytest.raises(ValueError, match="plugin eval config has unsupported keys"):
         create_plugin({"providers": {}, "unexpected": True})
 
 
