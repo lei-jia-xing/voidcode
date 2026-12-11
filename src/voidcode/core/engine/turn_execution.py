@@ -745,6 +745,112 @@ class TurnDriver:
                 )
         raise AssertionError("unreachable: retry loop always returns or raises")
 
+    def _claim_deferred(self, execution: _Execution) -> CoreResult | Literal["continue"] | None:
+        cursor = execution.cursor
+        request = self.next_deferred(execution)
+        if request is not None:
+            cursor.deferred_sequence = request.sequence
+            raw_depth = request.payload.get("depth", 0)
+            cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
+            if cursor.deferred_authority_missing:
+                call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
+                self._host.report(
+                    execution,
+                    call,
+                    ToolFailure(
+                        call.tool_name,
+                        "deferred tool request lacks captured origin authorization",
+                        diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "missing_origin_authorization"}),
+                    ),
+                )
+                return "continue"
+            try:
+                self._host.commit(
+                    execution,
+                    SessionStatus.RUNNING,
+                    CheckpointKind.READY,
+                    reserve_root=True,
+                )
+            except RootBudgetExhausted as exc:
+                exhaustion = BudgetExhaustion(
+                    dimension="root_actions",
+                    source="root_action_budget",
+                    limit=exc.budget,
+                    consumed=exc.reserved,
+                    remaining=max(0, exc.budget - exc.reserved),
+                    continue_with="extend_root_actions",
+                )
+                message = f"root action budget exhausted: consumed {exc.reserved} of {exc.budget}, remaining 0"
+                if request.payload.get("result_delivery") == "requester" and (
+                    request.payload.get("background_action_id") is not None or request.payload.get("foreground_composition_id") is not None
+                ):
+                    return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
+                cursor.deferred_sequence = None
+                cursor.deferred_depth = 0
+                return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
+
+        return None
+
+    def _apply_staged_activation(self, execution: _Execution, *, snapshot: TurnExecutionSnapshot) -> tuple[CoreResult | None, TurnExecutionSnapshot]:
+        cursor = execution.cursor
+        # A staged activation applies only here: the whole previous native batch has been
+        # reported and committed, so no result can mix generations, and the request is
+        # consumed durably in the same transaction as the switch.
+        pending_request = self._host.pending_activation_request(execution)
+        if pending_request is not None:
+            outcome = self._host.activate(
+                session_id=execution.session.session_id,
+                source="model",
+                request_id=str(pending_request.get("request_id", "")),
+                target_revision_id=str(pending_request.get("target_revision_id", "")),
+            )
+            if outcome["activated"]:
+                # This run is the automatic continuation the activation implied; the
+                # next commit persists the consumed intent.
+                execution.cursor.resume_intent = ""
+            execution.session = self._host.store.session(execution.session.session_id)
+            execution.events = list(self._host.store.events(execution.session.session_id))
+            cursor = execution.cursor
+            snapshot = self._host.snapshot
+        if cursor.deferred_only:
+            if cursor.foreground_resume_payload is not None:
+                parent_run_id = cursor.foreground_resume_run_id
+                if parent_run_id is None or parent_run_id != execution.session.run_id:
+                    raise ValueError("foreground deferred checkpoint lost its parent run identity")
+                execution.cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
+                execution.run_id = parent_run_id
+                self._host.commit(execution, SessionStatus.WAITING, CheckpointKind.READY)
+                return (self.result(execution), snapshot)
+            self._host.commit(
+                execution,
+                SessionStatus.COMPLETED,
+                CheckpointKind.TERMINAL,
+                EventDraft(
+                    EventType.RUN_COMPLETED,
+                    "core",
+                    "plugin",
+                    {
+                        "output": None,
+                        "logical_turn": cursor.logical_turn,
+                        **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
+                    },
+                ),
+            )
+            return (self.result(execution), snapshot)
+        if cursor.max_steps is not None and cursor.step >= cursor.max_steps:
+            exhaustion = BudgetExhaustion(
+                dimension="provider_turns",
+                source="max_steps",
+                limit=cursor.max_steps,
+                consumed=cursor.step,
+                remaining=max(0, cursor.max_steps - cursor.step),
+                continue_with="resume_with_max_steps",
+            )
+            message = f"provider turn cap exhausted: consumed {cursor.step} of {cursor.max_steps}, remaining 0"
+            return (self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion), snapshot)
+
+        return (None, snapshot)
+
     def drive(self, execution: _Execution) -> CoreResult:
         while True:
             # The process abort stays on self; the live run abort lives in the registry.
@@ -757,104 +863,15 @@ class TurnDriver:
             snapshot = self._host.snapshot
             cursor = execution.cursor
             if cursor.batch_sequence is None and cursor.deferred_sequence is None:
-                request = self.next_deferred(execution)
-                if request is not None:
-                    cursor.deferred_sequence = request.sequence
-                    raw_depth = request.payload.get("depth", 0)
-                    cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
-                    if cursor.deferred_authority_missing:
-                        call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
-                        self._host.report(
-                            execution,
-                            call,
-                            ToolFailure(
-                                call.tool_name,
-                                "deferred tool request lacks captured origin authorization",
-                                diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "missing_origin_authorization"}),
-                            ),
-                        )
-                        continue
-                    try:
-                        self._host.commit(
-                            execution,
-                            SessionStatus.RUNNING,
-                            CheckpointKind.READY,
-                            reserve_root=True,
-                        )
-                    except RootBudgetExhausted as exc:
-                        exhaustion = BudgetExhaustion(
-                            dimension="root_actions",
-                            source="root_action_budget",
-                            limit=exc.budget,
-                            consumed=exc.reserved,
-                            remaining=max(0, exc.budget - exc.reserved),
-                            continue_with="extend_root_actions",
-                        )
-                        message = f"root action budget exhausted: consumed {exc.reserved} of {exc.budget}, remaining 0"
-                        if request.payload.get("result_delivery") == "requester" and (
-                            request.payload.get("background_action_id") is not None or request.payload.get("foreground_composition_id") is not None
-                        ):
-                            return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
-                        cursor.deferred_sequence = None
-                        cursor.deferred_depth = 0
-                        return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
+                claimed = self._claim_deferred(execution)
+                if claimed == "continue":
+                    continue
+                if claimed is not None:
+                    return claimed
             if cursor.batch_sequence is None and cursor.deferred_sequence is None:
-                # A staged activation applies only here: the whole previous native batch has been
-                # reported and committed, so no result can mix generations, and the request is
-                # consumed durably in the same transaction as the switch.
-                pending_request = self._host.pending_activation_request(execution)
-                if pending_request is not None:
-                    outcome = self._host.activate(
-                        session_id=execution.session.session_id,
-                        source="model",
-                        request_id=str(pending_request.get("request_id", "")),
-                        target_revision_id=str(pending_request.get("target_revision_id", "")),
-                    )
-                    if outcome["activated"]:
-                        # This run is the automatic continuation the activation implied; the
-                        # next commit persists the consumed intent.
-                        execution.cursor.resume_intent = ""
-                    execution.session = self._host.store.session(execution.session.session_id)
-                    execution.events = list(self._host.store.events(execution.session.session_id))
-                    cursor = execution.cursor
-                    snapshot = self._host.snapshot
-                if cursor.deferred_only:
-                    if cursor.foreground_resume_payload is not None:
-                        parent_run_id = cursor.foreground_resume_run_id
-                        if parent_run_id is None or parent_run_id != execution.session.run_id:
-                            raise ValueError("foreground deferred checkpoint lost its parent run identity")
-                        execution.cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
-                        execution.run_id = parent_run_id
-                        self._host.commit(execution, SessionStatus.WAITING, CheckpointKind.READY)
-                        return self.result(execution)
-                    self._host.commit(
-                        execution,
-                        SessionStatus.COMPLETED,
-                        CheckpointKind.TERMINAL,
-                        EventDraft(
-                            EventType.RUN_COMPLETED,
-                            "core",
-                            "plugin",
-                            {
-                                "output": None,
-                                "logical_turn": cursor.logical_turn,
-                                **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
-                            },
-                        ),
-                    )
-                    return self.result(execution)
-                if cursor.max_steps is not None and cursor.step >= cursor.max_steps:
-                    exhaustion = BudgetExhaustion(
-                        dimension="provider_turns",
-                        source="max_steps",
-                        limit=cursor.max_steps,
-                        consumed=cursor.step,
-                        remaining=max(0, cursor.max_steps - cursor.step),
-                        continue_with="resume_with_max_steps",
-                    )
-                    message = f"provider turn cap exhausted: consumed {cursor.step} of {cursor.max_steps}, remaining 0"
-                    return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
-
+                stopped, snapshot = self._apply_staged_activation(execution, snapshot=snapshot)
+                if stopped is not None:
+                    return stopped
                 budget_stop = self.budget_admission(execution)
                 if budget_stop is not None:
                     return budget_stop
