@@ -132,32 +132,32 @@ def _restore(tmp_path: Path, admission: object, *, bundled: dict[str, Path] | No
     )
 
 
-def test_user_plugin_source_drift_refused_on_restore(tmp_path: Path) -> None:
+def test_user_plugin_source_drift_restores_with_recorded_digest(tmp_path: Path) -> None:
+    # Restart deliberately imports the CURRENT source under the recorded
+    # configuration; the digest is an identity record (visible in the catalog),
+    # not a gate. Drift therefore restores fine and the recorded digest stands
+    # until a reload/adoption re-records it.
     root, admission, _config_obj = _admitted(tmp_path, "userplug")
-    _restore(tmp_path, admission, bundled={})
+    recorded_digest = admission.revision_payload["plugin_sources"]["userplug"]["sha256"]
 
     (root / "__init__.py").write_text(_MINIMAL_PLUGIN + "\n# drifted\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="source changed since this revision was admitted"):
-        _restore(tmp_path, admission, bundled={})
+    restored = _restore(tmp_path, admission, bundled={})
+    assert restored.revision_payload["plugin_sources"]["userplug"]["sha256"] == recorded_digest
+
+    config = config_from_snapshot(admission.private_snapshot)
+    reloaded = admit_live(config, workspace=tmp_path, bundled_sources={}, revision_id="rev-reloaded")
+    assert reloaded.revision_payload["plugin_sources"]["userplug"]["sha256"] != recorded_digest
 
 
 def test_pycache_churn_does_not_count_as_drift(tmp_path: Path) -> None:
     root, admission, _config_obj = _admitted(tmp_path, "userplug")
+    recorded_digest = admission.revision_payload["plugin_sources"]["userplug"]["sha256"]
     cache = root / "__pycache__"
     cache.mkdir()
     (cache / "__init__.cpython-314.pyc").write_bytes(b"stale bytecode")
-    _restore(tmp_path, admission, bundled={})  # must not raise
-
-
-def test_bundled_plugin_source_drift_not_pinned(tmp_path: Path) -> None:
-    root = tmp_path / "bundled" / "bundledone"
-    root.mkdir(parents=True)
-    (root / "__init__.py").write_text(_MINIMAL_PLUGIN, encoding="utf-8")
-    bundled = {"bundledone": root}
-    _root, admission, _config_obj = _admitted(tmp_path, "bundledone", bundled=bundled)
-    (root / "__init__.py").write_text(_MINIMAL_PLUGIN + "\n# product upgrade\n", encoding="utf-8")
-    # Bundled sources ride the product build: restart imports current source.
-    _restore(tmp_path, admission, bundled=bundled)
+    config = config_from_snapshot(admission.private_snapshot)
+    reloaded = admit_live(config, workspace=tmp_path, bundled_sources={}, revision_id="rev-cache")
+    assert reloaded.revision_payload["plugin_sources"]["userplug"]["sha256"] == recorded_digest
 
 
 def test_command_catalog_round_trips_plugin_entries() -> None:

@@ -573,42 +573,11 @@ def restore_admission(
         raise ValueError("revision payload has no plugin composition")
     if set(recorded) != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
-    _verify_user_plugin_digests(payload, inputs, bundled_sources)
+    # Source digests in plugin_sources are an identity record, not a gate: a restart
+    # deliberately imports the CURRENT plugin source under the recorded configuration
+    # (docs/contracts/hot-activation.md), so drifted sources load and the recorded
+    # digest stays visible in the catalog until the next reload/adoption re-records it.
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
-
-
-def _verify_user_plugin_digests(
-    payload: Mapping[str, object],
-    inputs: _PluginInputs,
-    bundled_sources: Mapping[str, Path],
-) -> None:
-    """Refuse a restart whose user plugin sources drifted from the recorded revision.
-
-    Only non-bundled plugins are pinned: bundled sources move with the product
-    build and ride the normal upgrade path, while a path-configured or discovered
-    plugin changing under a recorded revision would otherwise take effect silently
-    — the same invisible-drift the recorded-configuration rule exists to prevent.
-    Adoption (``voidcode adopt``) or an in-session ``reload`` re-records digests.
-    """
-    recorded = payload.get("plugin_sources")
-    if not isinstance(recorded, Mapping):
-        return
-    for plugin in inputs.plugins:
-        if plugin.plugin_id in bundled_sources:
-            continue
-        entry = recorded.get(plugin.plugin_id)
-        if not isinstance(entry, Mapping):
-            continue
-        expected = entry.get("sha256")
-        if not isinstance(expected, str) or not expected:
-            continue
-        actual = _source_digest(plugin.root)
-        if actual != expected:
-            raise ValueError(
-                f"plugin {plugin.plugin_id} source changed since this revision was admitted "
-                f"(sha256 {expected[:12]}… → {actual[:12]}…); revert the change, run `reload` "
-                "in-session, or adopt the current source with `voidcode adopt`"
-            )
 
 
 def _deactivation_unavailable(
