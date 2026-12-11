@@ -59,6 +59,7 @@ from .commit_pipeline import CommitPipeline
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import FollowupManager
+from .foreground_composition import ForegroundCompositionManager
 from .governance import ToolGovernance
 from .interactive_ask import InteractiveAskManager
 from .model_query import ModelQueryRuntime
@@ -122,6 +123,7 @@ class CoreLifecycle(_LifecycleContracts):
     _session_reads: SessionReadManager
     _session_rewind: SessionRewindManager
     _deferred_cancellation: DeferredCancellationManager
+    _foreground_composition: ForegroundCompositionManager
     _background_started: bool
     _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]
@@ -478,6 +480,10 @@ class CoreLifecycle(_LifecycleContracts):
     @property
     def shutdown_event(self) -> threading.Event:
         return self._shutdown_event
+
+    @property
+    def commit_pipeline(self) -> CommitPipeline:
+        return self._commit_pipeline
 
     @property
     def background_execution(self) -> BackgroundExecution:

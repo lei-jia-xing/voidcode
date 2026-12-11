@@ -1,26 +1,29 @@
-"""Foreground composition adoption, recovery, and settlement."""
+"""Foreground composition adoption, recovery, and settlement.
+
+Owns the durable foreground-composition lifecycle: adopting a committed
+terminal without replaying its Python frame, recovering compositions parked
+across a restart, and terminalizing abandoned frames.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.codec import decode_tool_result, encode_tool_call, encode_tool_result
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
-from ...sdk.tools import ToolFailure
-from ..cancellation import Cancellation
+from ...sdk.services import BudgetExhaustion
+from ...sdk.tools import ToolCall, ToolFailure, ToolResult
+from ..background_execution import BackgroundExecution
+from ..cancellation import Cancellation, CancellationCoordinator
+from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
-from ..execution import (
-    _Cursor,
-    _Execution,
-    bound_session_events,
-    committed_event,
-    pending_tool_call,
-    wire_object,
-)
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     CheckpointKind,
     ContinuationRecord,
@@ -29,13 +32,109 @@ from ..storage.store import (
     SequenceConflict,
     SessionRecord,
     SessionStatus,
+    SqliteStore,
     StoreConflict,
+    StoredEvent,
 )
-from ._lifecycle import CoreLifecycle
+from ._capability import _Snapshot
+from .commit_pipeline import CommitPipeline
+from .turn_execution import CoreResult
+
+_DEFERRED_CANCEL_STATUS = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
 
-class CoreForegroundComposition(CoreLifecycle):
+class ForegroundCompositionHost(Protocol):
+    """Core capabilities required by foreground-composition driving."""
+
+    @property
+    def store(self) -> SqliteStore: ...
+
+    @property
+    def workspace(self) -> Path: ...
+
+    @property
+    def revision_id(self) -> str: ...
+
+    @property
+    def snapshot(self) -> _Snapshot | None: ...
+
+    @property
+    def closed(self) -> bool: ...
+
+    @property
+    def cancellations(self) -> CancellationCoordinator: ...
+
+    @property
+    def background_execution(self) -> BackgroundExecution: ...
+
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    def ensure_open(self) -> None: ...
+
+    def session(self, session_id: str) -> SessionRecord: ...
+
+    def check_session(self, session: SessionRecord) -> None: ...
+
+    def session_lock(self, session_id: str) -> AbstractContextManager[None]: ...
+
+    def notify_commit(self) -> None: ...
+
+    def report(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        result: ToolResult,
+        *,
+        interrupted: bool = False,
+        prefix_events: tuple[EventDraft, ...] = (),
+        ask_answer_guard: str | None = None,
+    ) -> None: ...
+
+    def drive(self, execution: _Execution) -> CoreResult: ...
+
+    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
+
+    def publish_child_terminal(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        *,
+        run_id: str,
+        status: ChildRunStatus,
+        output: str | None,
+        error: str | None,
+        stop_cause: StopCause | None,
+        label: str,
+        notify: bool,
+        deliver: bool,
+        budget_exhaustion: BudgetExhaustion | None,
+    ) -> None: ...
+
+    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
+
+    def notify_child_state_changed(self) -> None: ...
+
+    def drain_deferred_requests(self, session_id: str, *, foreground_composition_id: str | None = None) -> None: ...
+
+    def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
+
+    def cancel_foreground_tool_requests(
+        self,
+        session_id: str,
+        composition_id: str,
+        *,
+        status: _DEFERRED_CANCEL_STATUS,
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None: ...
+
+
+class ForegroundCompositionManager:
     """Foreground-composition adoption, recovery, and settlement operations."""
+
+    def __init__(self, host: ForegroundCompositionHost) -> None:
+        self._host = host
 
     def cancel_foreground_service_process(
         self,
@@ -45,21 +144,22 @@ class CoreForegroundComposition(CoreLifecycle):
         session_id: str,
         revision_id: str,
     ) -> None:
-        snapshot = self.snapshot
-        if self.closed or snapshot is None or snapshot.revision_id != revision_id:
+        snapshot = self._host.snapshot
+        if self._host.closed or snapshot is None or snapshot.revision_id != revision_id:
             return
         snapshot.plugin_runtime.processes.cancel(process_id, owner=owner, session_id=session_id)
 
     def adopt_foreground_composition(self, composition_id: str) -> None:
         """Adopt one durable composition terminal without replaying its Python frame."""
-        record = self.store.background_action(composition_id)
+        store = self._host.store
+        record = store.background_action(composition_id)
         if record is None:
             return
-        self.session(record.session_id)
+        self._host.session(record.session_id)
         terminal = next(
             (
                 event
-                for event in self.store.events(record.session_id)
+                for event in store.events(record.session_id)
                 if event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == composition_id
             ),
             None,
@@ -67,17 +167,17 @@ class CoreForegroundComposition(CoreLifecycle):
         if terminal is None:
             return
         resumed_notice: tuple[str, str] | None = None
-        with self.session_lock(record.session_id):
-            self.ensure_open()
-            session = self.store.session(record.session_id)
-            self.check_session(session)
-            checkpoint = self.store.checkpoint(record.session_id)
+        with self._host.session_lock(record.session_id):
+            self._host.ensure_open()
+            session = store.session(record.session_id)
+            self._host.check_session(session)
+            checkpoint = store.checkpoint(record.session_id)
             if session.status is not SessionStatus.WAITING or checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL:
                 return
             if (
-                checkpoint.revision_id != self.revision_id
+                checkpoint.revision_id != self._host.revision_id
                 or checkpoint.run_id != session.run_id
-                or record.revision_id != self.revision_id
+                or record.revision_id != self._host.revision_id
                 or record.owner != terminal.payload.get("owner")
                 or record.session_id != session.session_id
             ):
@@ -91,7 +191,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 or cursor.batch_sequence is None
             ):
                 return
-            events = bound_session_events(self.store, session)
+            events = bound_session_events(store, session)
             if not session.run_id:
                 raise StoreConflict("foreground composition has no resumable run identity")
             execution = _Execution(session, cursor, events, session.run_id)
@@ -99,8 +199,8 @@ class CoreForegroundComposition(CoreLifecycle):
             if (
                 request.payload.get("composition_id") != composition_id
                 or request.payload.get("owner") != record.owner
-                or request.payload.get("revision_id") != self.revision_id
-                or terminal.payload.get("revision_id") != self.revision_id
+                or request.payload.get("revision_id") != self._host.revision_id
+                or terminal.payload.get("revision_id") != self._host.revision_id
                 or terminal.payload.get("tool_name") != request.payload.get("tool_name")
             ):
                 raise StoreConflict("foreground composition request and terminal identities disagree")
@@ -115,7 +215,7 @@ class CoreForegroundComposition(CoreLifecycle):
             result = decode_tool_result(wire_object(terminal.payload.get("result"), "foreground composition result"))
             if result.tool_name != call.tool_name:
                 raise StoreConflict("foreground composition terminal changed the parked tool name")
-            root_state = self.store.root_budget_state(cursor.root_id)
+            root_state = store.root_budget_state(cursor.root_id)
             if cursor.initial_root_budget is None:
                 if root_state is not None:
                     raise StoreConflict("foreground composition captured an uncapped root with a finite budget row")
@@ -123,14 +223,14 @@ class CoreForegroundComposition(CoreLifecycle):
                 raise StoreConflict("foreground composition lost its captured finite root authorization")
             abort = Cancellation()
             run_abort_id = uuid4().hex
-            self._cancellations.register_run(record.session_id, run_abort_id, abort)
+            self._host.cancellations.register_run(record.session_id, run_abort_id, abort)
             try:
-                self._tool_execution.report(execution, call, result)
-                result_after = self._turn_driver.drive(execution)
+                self._host.report(execution, call, result)
+                result_after = self._host.drive(execution)
                 if session.parent_session_id is not None and _terminal_run_result(result_after):
-                    child_now = self.store.session(record.session_id)
-                    notify = self._delegation._notify_requested(child_now, self.store.events(record.session_id))
-                    self._delegation._publish_child_terminal(
+                    child_now = store.session(record.session_id)
+                    notify = self._host.notify_requested(child_now, store.events(record.session_id))
+                    self._host.publish_child_terminal(
                         session.parent_session_id,
                         record.session_id,
                         run_id=result_after.run_id,
@@ -149,26 +249,27 @@ class CoreForegroundComposition(CoreLifecycle):
                             child_completion_notice_id(session.parent_session_id, record.session_id, result_after.run_id),
                         )
             except StoreConflict:
-                if self.store.session(record.session_id).status is not SessionStatus.WAITING:
+                if store.session(record.session_id).status is not SessionStatus.WAITING:
                     return
                 raise
             finally:
-                self._cancellations.unregister_run(record.session_id)
+                self._host.cancellations.unregister_run(record.session_id)
         if resumed_notice is not None:
-            self._delegation._deliver_child_notice(*resumed_notice)
-        self._continuation_scheduler.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id)
-        self._background_execution.drain_pending(record.session_id)
-        self._run_coordinator.drive_pending(record.session_id)
+            self._host.deliver_child_notice(*resumed_notice)
+        self._host.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id)
+        self._host.background_execution.drain_pending(record.session_id)
+        self._host.drive_pending(record.session_id)
         if session.parent_session_id is not None:
-            self._delegation.notify_child_state_changed()
+            self._host.notify_child_state_changed()
 
     def recover_foreground_compositions(self) -> None:
         """Exhaustively recover parked compositions in bounded session-id pages."""
+        store = self._host.store
 
         def _session_pages():
             after_session_id: str | None = None
             while True:
-                page = self.store.sessions_page(str(self.workspace), after_session_id, 128)
+                page = store.sessions_page(str(self._host.workspace), after_session_id, 128)
                 if not page:
                     return
                 yield from page
@@ -177,13 +278,13 @@ class CoreForegroundComposition(CoreLifecycle):
         for session in _session_pages():
             if session.archived_at is not None:
                 continue
-            checkpoint = self.store.checkpoint(session.session_id)
+            checkpoint = store.checkpoint(session.session_id)
             if checkpoint is None or checkpoint.kind is CheckpointKind.TERMINAL or not isinstance(checkpoint.payload, Mapping):
                 continue
             composition_id = checkpoint.payload.get("composition_id")
             if not isinstance(composition_id, str) or not composition_id:
                 continue
-            record = self.store.background_action(composition_id)
+            record = store.background_action(composition_id)
             if record is None or record.session_id != session.session_id:
                 raise StoreConflict(f"foreground composition {composition_id!r} has no durable action row")
             if record.status is ContinuationStatus.CANCELLED:
@@ -201,7 +302,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 request_status = "interrupted"
                 stop_cause = "shutdown"
                 reason = "Core restarted without a terminal result; the foreground Python frame was not replayed"
-            self._deferred_cancellation.cancel_foreground_tool_requests(
+            self._host.cancel_foreground_tool_requests(
                 session.session_id,
                 composition_id,
                 status=request_status,
@@ -211,7 +312,7 @@ class CoreForegroundComposition(CoreLifecycle):
             terminal = next(
                 (
                     event
-                    for event in self.store.events(session.session_id)
+                    for event in store.events(session.session_id)
                     if event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == composition_id
                 ),
                 None,
@@ -219,7 +320,7 @@ class CoreForegroundComposition(CoreLifecycle):
             if terminal is None and not self.settle_foreground_composition(composition_id, reason, status=status):
                 continue
             try:
-                self.store.complete_background_action(composition_id, status=ContinuationStatus.COMPLETED)
+                store.complete_background_action(composition_id, status=ContinuationStatus.COMPLETED)
             except StoreConflict:
                 pass
             self.adopt_foreground_composition(composition_id)
@@ -232,11 +333,11 @@ class CoreForegroundComposition(CoreLifecycle):
         status: Literal["cancelled", "interrupted", "failed"],
     ) -> bool:
         """Terminalize an abandoned foreground frame without replaying it."""
-        record = self.store.background_action(composition_id)
+        record = self._host.store.background_action(composition_id)
         if record is None:
             return False
-        with self.session_lock(record.session_id):
-            current = self.store.background_action(composition_id)
+        with self._host.session_lock(record.session_id):
+            current = self._host.store.background_action(composition_id)
             if current is None:
                 return False
             return self._settle_foreground_composition_locked(current, reason, status=status)
@@ -248,15 +349,16 @@ class CoreForegroundComposition(CoreLifecycle):
         *,
         status: Literal["cancelled", "interrupted", "failed"],
     ) -> bool:
+        store = self._host.store
         composition_id = record.continuation_id
-        session = self.store.session(record.session_id)
-        checkpoint = self.store.checkpoint(record.session_id)
+        session = store.session(record.session_id)
+        checkpoint = store.checkpoint(record.session_id)
         if (
             checkpoint is None
             or checkpoint.kind is CheckpointKind.TERMINAL
-            or checkpoint.revision_id != self.revision_id
+            or checkpoint.revision_id != self._host.revision_id
             or checkpoint.run_id != session.run_id
-            or record.revision_id != self.revision_id
+            or record.revision_id != self._host.revision_id
             or record.owner == ""
             or not isinstance(checkpoint.payload, Mapping)
         ):
@@ -265,25 +367,25 @@ class CoreForegroundComposition(CoreLifecycle):
         if cursor.foreground_resume_payload is None:
             request_status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"] = "interrupted"
             stop_cause: StopCause = "owner_cancel" if status == "cancelled" else ("error" if status == "failed" else "shutdown")
-            self._deferred_cancellation.cancel_foreground_tool_requests(
+            self._host.cancel_foreground_tool_requests(
                 record.session_id,
                 composition_id,
                 status=request_status,
                 stop_cause=stop_cause,
                 reason=reason,
             )
-            session = self.store.session(record.session_id)
-            checkpoint = self.store.checkpoint(record.session_id)
+            session = store.session(record.session_id)
+            checkpoint = store.checkpoint(record.session_id)
             if (
                 checkpoint is None
                 or checkpoint.kind is CheckpointKind.TERMINAL
-                or checkpoint.revision_id != self.revision_id
+                or checkpoint.revision_id != self._host.revision_id
                 or checkpoint.run_id != session.run_id
                 or not isinstance(checkpoint.payload, Mapping)
             ):
                 return False
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        events = bound_session_events(self.store, session)
+        events = bound_session_events(store, session)
         terminal = next(
             (
                 event
@@ -341,7 +443,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 cursor.stop_cause = "owner_cancel" if status == "cancelled" else ("error" if status == "failed" else "shutdown")
                 if cursor.intent_sequence is not None:
                     try:
-                        self._tool_execution.report(
+                        self._host.report(
                             execution,
                             nested_call,
                             ToolFailure(nested_call.tool_name, reason),
@@ -356,7 +458,7 @@ class CoreForegroundComposition(CoreLifecycle):
                     if cursor.deferred_sequence is not None:
                         deferred = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
                         request_id = deferred.payload.get("request_id")
-                        if isinstance(request_id, str) and request_id not in self._background_execution.terminal_request_ids(events):
+                        if isinstance(request_id, str) and request_id not in self._host.background_execution.terminal_request_ids(events):
                             settlement_events.append(
                                 EventDraft(
                                     EventType.TOOL_DEFERRED_CANCELLED,
@@ -381,7 +483,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 return False
             execution.cursor = parent_cursor
             execution.run_id = parent_run_id
-            self._commit_pipeline.commit(execution, SessionStatus.WAITING, CheckpointKind.READY, *settlement_events)
+            self._host.commit_pipeline.commit(execution, SessionStatus.WAITING, CheckpointKind.READY, *settlement_events)
         cursor = execution.cursor
         if cursor.composition_sequence is None or cursor.intent_sequence is None:
             return False
@@ -403,7 +505,7 @@ class CoreForegroundComposition(CoreLifecycle):
             raise StoreConflict(f"foreground composition {composition_id!r} has an invalid root budget")
         result = ToolFailure(call.tool_name, reason)
         try:
-            self._commit_pipeline.commit_public_staged(
+            self._host.commit_pipeline.commit_public_staged(
                 record.session_id,
                 revision_id=record.revision_id,
                 events=(
@@ -427,11 +529,11 @@ class CoreForegroundComposition(CoreLifecycle):
         except SequenceConflict:
             return any(
                 event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == composition_id
-                for event in self.store.events(record.session_id)
+                for event in store.events(record.session_id)
             )
         return True
 
-    def _commit_tool_wait_events(
+    def commit_tool_wait_events(
         self,
         session_id: str,
         expected_session: SessionRecord,
@@ -444,15 +546,15 @@ class CoreForegroundComposition(CoreLifecycle):
     ) -> None:
         target_status = SessionStatus(status) if isinstance(status, str) else (status or expected_session.status)
         target_checkpoint_kind = CheckpointKind(checkpoint_kind) if isinstance(checkpoint_kind, str) else checkpoint_kind
-        self.store.commit_staged(
+        self._host.store.commit_staged(
             session_id,
             expected_sequence=expected_session.last_event_sequence,
             expected_run_id=expected_session.run_id,
             run_id=run_id or expected_session.run_id or uuid4().hex,
-            revision_id=self.revision_id,
-            events=self._commit_pipeline.stamp_fact_owners(events),
+            revision_id=self._host.revision_id,
+            events=self._host.commit_pipeline.stamp_fact_owners(events),
             status=target_status,
             checkpoint_kind=target_checkpoint_kind,
             checkpoint_payload=checkpoint_payload,
         )
-        self.notify_commit()
+        self._host.notify_commit()

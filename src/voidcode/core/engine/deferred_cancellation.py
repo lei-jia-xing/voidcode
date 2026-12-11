@@ -58,7 +58,7 @@ class DeferredCancellationHost(Protocol):
         error: str | None = None,
     ) -> tuple[EventDraft, ...]: ...
 
-    def _commit_tool_wait_events(
+    def commit_tool_wait_events(
         self,
         session_id: str,
         expected_session: SessionRecord,
@@ -296,7 +296,7 @@ class DeferredCancellationManager:
                         checkpoint_kind = CheckpointKind.TERMINAL
                         new_status = SessionStatus.INTERRUPTED
             try:
-                self._host._commit_tool_wait_events(
+                self._host.commit_tool_wait_events(
                     session_id,
                     expected_session,
                     terminal_events,

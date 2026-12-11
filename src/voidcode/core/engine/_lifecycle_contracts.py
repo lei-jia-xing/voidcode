@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -21,7 +21,6 @@ from ..storage.store import (
     ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
-    SessionRecord,
     SessionStatus,
     StagedBudgetUpdate,
     StagedCancellation,
@@ -36,19 +35,6 @@ from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 
 class _LifecycleContracts(ABC):
     """Abstract collaborator surface implemented across specialized Core engine mixins."""
-
-    @abstractmethod
-    def _commit_tool_wait_events(
-        self,
-        session_id: str,
-        expected_session: SessionRecord,
-        events: Sequence[EventDraft],
-        *,
-        status: SessionStatus | str | None = None,
-        checkpoint_kind: CheckpointKind | str | None = None,
-        checkpoint_payload: Mapping[str, object] | None = None,
-        run_id: str | None = None,
-    ) -> None: ...
 
     @abstractmethod
     def _commit(

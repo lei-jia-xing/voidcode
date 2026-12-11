@@ -84,13 +84,13 @@ from ..storage.store import (
 from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._capability import _Snapshot
-from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
+from .foreground_composition import ForegroundCompositionManager
 from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
@@ -113,7 +113,6 @@ __all__ = (
 
 
 class Core(
-    CoreForegroundComposition,
     CoreActivation,
     CoreLifecycle,
 ):
@@ -204,6 +203,7 @@ class Core(
             self._session_reads = SessionReadManager(self)
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
+            self._foreground_composition = ForegroundCompositionManager(self)
             self._wakeups = WakeupManager(self)
             resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
@@ -1319,3 +1319,55 @@ class Core(
         reason: str,
     ) -> None:
         self._deferred_cancellation.cancel_foreground_tool_requests(session_id, composition_id, status=status, stop_cause=stop_cause, reason=reason)
+
+    # Foreground-composition facade: adoption/recovery/settlement live in
+    # ForegroundCompositionManager.
+
+    def cancel_foreground_service_process(
+        self,
+        process_id: str,
+        *,
+        owner: str,
+        session_id: str,
+        revision_id: str,
+    ) -> None:
+        self._foreground_composition.cancel_foreground_service_process(process_id, owner=owner, session_id=session_id, revision_id=revision_id)
+
+    def adopt_foreground_composition(self, composition_id: str) -> None:
+        """Adopt one durable composition terminal without replaying its Python frame."""
+        self._foreground_composition.adopt_foreground_composition(composition_id)
+
+    def settle_foreground_composition(
+        self,
+        composition_id: str,
+        reason: str,
+        *,
+        status: Literal["cancelled", "interrupted", "failed"],
+    ) -> bool:
+        """Terminalize an abandoned foreground frame without replaying it."""
+        return self._foreground_composition.settle_foreground_composition(composition_id, reason, status=status)
+
+    def recover_foreground_compositions(self) -> None:
+        """Exhaustively recover parked compositions in bounded session-id pages."""
+        self._foreground_composition.recover_foreground_compositions()
+
+    def commit_tool_wait_events(
+        self,
+        session_id: str,
+        expected_session: SessionRecord,
+        events: Sequence[EventDraft],
+        *,
+        status: SessionStatus | str | None = None,
+        checkpoint_kind: CheckpointKind | str | None = None,
+        checkpoint_payload: Mapping[str, object] | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        self._foreground_composition.commit_tool_wait_events(
+            session_id,
+            expected_session,
+            events,
+            status=status,
+            checkpoint_kind=checkpoint_kind,
+            checkpoint_payload=checkpoint_payload,
+            run_id=run_id,
+        )
