@@ -38,6 +38,10 @@ class TraceSpan:
     reread: bool = False
     error_kind: str | None = None
     child_session_id: str | None = None
+    #: One of this span's source payloads failed strict decoding and a field was
+    #: projected without it (usage/bounds/name), so the span is visibly incomplete
+    #: rather than confidently wrong. Never set for a merely absent optional field.
+    degraded: bool = False
     children: tuple[TraceSpan, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
@@ -62,6 +66,7 @@ class TraceSpan:
             "reread": self.reread,
             "error_kind": self.error_kind,
             "child_session_id": self.child_session_id,
+            "degraded": self.degraded,
             "children": [child.as_payload() for child in self.children],
         }
 

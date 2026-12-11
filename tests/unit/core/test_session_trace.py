@@ -218,3 +218,54 @@ def test_trace_projects_span_tree_ttft_and_truncation_reread_rate(tmp_path: Path
         windowed = projector.report(store.session("parent-s"), since_sequence=15, until_sequence=19)
         assert windowed.truncation.total_tool_calls == 0
         assert windowed.span_count >= 2
+
+
+def test_trace_marks_spans_degraded_when_source_payloads_do_not_decode(tmp_path: Path) -> None:
+    with SqliteStore(":memory:") as store:
+        rev = store.put_revision({})
+        store.record_workspace_revision(str(tmp_path), rev)
+        store.create_session("s", str(tmp_path), rev)
+        call = ToolCall("read", {"path": "a.py"}, "tc-1")
+        store.commit_staged(
+            "s",
+            run_id="run-1",
+            revision_id=rev,
+            status=SessionStatus.COMPLETED,
+            events=(
+                _ev(EventType.USER_MESSAGE, content="hi"),
+                _ev(EventType.PROVIDER_INTENT, provider="openai", model="gpt-5", dispatch_id="d1", logical_turn="1"),
+                # Corrupt provider result: usage cannot be projected.
+                _ev(
+                    EventType.MODEL_TURN,
+                    dispatch_sequence=2,
+                    dispatch_id="d1",
+                    provider="openai",
+                    model="gpt-5",
+                    elapsed_ms=10,
+                    result={"nonsense": True},
+                ),
+                _ev(EventType.TOOL_INTENT, invocation_id="inv-1", batch_sequence=3, call=encode_tool_call(call), owner="files"),
+                # Corrupt tool result: bounds/targets cannot be projected from it.
+                _ev(
+                    EventType.TOOL_COMPLETED,
+                    invocation_id="inv-1",
+                    batch_sequence=3,
+                    elapsed_ms=3,
+                    call=encode_tool_call(call),
+                    result={"nonsense": True},
+                ),
+                _ev(EventType.RUN_COMPLETED, elapsed_ms=20, logical_turn="1"),
+            ),
+        )
+
+        report = TraceProjector(store).report(store.session("s"))
+
+        (run_span,) = report.spans
+        assert run_span.degraded is False
+        (turn,) = run_span.children
+        assert turn.kind == "provider_turn" and turn.degraded is True
+        assert turn.input_tokens is None and turn.output_tokens is None
+        (tool,) = turn.children
+        assert tool.kind == "tool" and tool.degraded is True
+        # Degradation survives the wire round-trip instead of vanishing.
+        assert SessionTraceReport.from_payload(report.as_payload()) == report

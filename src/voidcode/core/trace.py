@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -17,6 +18,8 @@ from ..sdk.trace import (
 from .events import EventType
 from .execution import wire_object
 from .storage.store import SessionRecord, SessionStatus, SqliteStore
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,6 +44,7 @@ class _MutableSpan:
     reread: bool = False
     error_kind: str | None = None
     child_session_id: str | None = None
+    degraded: bool = False
     children: list[_MutableSpan] = field(default_factory=list)
 
 
@@ -108,8 +112,12 @@ def _extract_output_targets(
     payload: Mapping[str, object],
     metadata: Mapping[str, object],
     input_targets: set[str],
-) -> tuple[bool, set[str]]:
-    """Return ``(is_truncated, recoverable_target_keys)`` from durable tool metadata."""
+) -> tuple[bool, set[str], bool]:
+    """Return ``(is_truncated, recoverable_target_keys, degraded)`` from durable tool metadata.
+
+    ``degraded`` marks an undecodable result payload: truncation/targets then
+    come from metadata alone and the span must say so via its degraded flag.
+    """
     meta_reads = metadata.get("reads")
     clipped_read = False
     produced_targets: set[str] = set(input_targets)
@@ -129,12 +137,14 @@ def _extract_output_targets(
                 produced_targets.add(norm)
 
     is_truncated = bool(metadata.get("truncated")) or clipped_read
+    degraded = False
     raw_result = payload.get("result")
     if isinstance(raw_result, Mapping):
         try:
             decoded = decode_tool_result(wire_object(raw_result, "tool result"))
-        except Exception:
+        except TypeError, ValueError:
             decoded = None
+            degraded = True
         if decoded is not None:
             if decoded.output.bounds.truncated:
                 is_truncated = True
@@ -157,7 +167,7 @@ def _extract_output_targets(
                     sha = raw_out.get("sha256")
                     if isinstance(sha, str) and len(sha) == 64:
                         produced_targets.add(f"artifact://{sha}")
-    return is_truncated, produced_targets
+    return is_truncated, produced_targets, degraded
 
 
 def _freeze_span(node: _MutableSpan) -> TraceSpan:
@@ -183,6 +193,7 @@ def _freeze_span(node: _MutableSpan) -> TraceSpan:
         reread=node.reread,
         error_kind=node.error_kind,
         child_session_id=node.child_session_id,
+        degraded=node.degraded,
         children=frozen_children,
     )
 
@@ -359,8 +370,9 @@ class TraceProjector:
                     turn_node.ttft_ms = _int_or_none(payload.get("ttft_ms"))
                     try:
                         decoded_turn = decode_provider_result(wire_object(payload["result"], "model turn"))
-                    except Exception:
+                    except KeyError, TypeError, ValueError:
                         decoded_turn = None
+                        turn_node.degraded = True
                     if decoded_turn is not None and decoded_turn.usage is not None:
                         usage = decoded_turn.usage
                         turn_node.input_tokens = usage.input_tokens
@@ -400,12 +412,14 @@ class TraceProjector:
             if et == EventType.TOOL_INTENT:
                 inv_id = _str_or_none(payload.get("invocation_id")) or f"seq:{ev.sequence}"
                 tool_name = "tool"
+                intent_degraded = False
                 raw_call = payload.get("call")
                 if isinstance(raw_call, Mapping):
                     try:
                         decoded_call = decode_tool_call(wire_object(raw_call, "tool call"))
                         tool_name = decoded_call.tool_name
-                    except Exception:
+                    except TypeError, ValueError:
+                        intent_degraded = True
                         tool_name = _str_or_none(raw_call.get("tool_name")) or "tool"
                 batch_seq = _int_or_none(payload.get("batch_sequence"))
                 parent_turn = turn_by_turn_seq.get(batch_seq) if batch_seq is not None else None
@@ -419,6 +433,7 @@ class TraceProjector:
                     start_sequence=ev.sequence,
                     status="running",
                     owner=_str_or_none(payload.get("owner")),
+                    degraded=intent_degraded,
                 )
                 tool_by_invocation[inv_id] = tool_node
                 tool_spans_chronological.append(tool_node)
@@ -433,12 +448,14 @@ class TraceProjector:
                 raw_call = payload.get("call")
                 tool_name = "tool"
                 call_args: Mapping[str, object] = {}
+                call_degraded = False
                 if isinstance(raw_call, Mapping):
                     try:
                         decoded_call = decode_tool_call(wire_object(raw_call, "tool call"))
                         tool_name = decoded_call.tool_name
                         call_args = decoded_call.arguments
-                    except Exception:
+                    except TypeError, ValueError:
+                        call_degraded = True
                         tool_name = _str_or_none(raw_call.get("tool_name")) or "tool"
                         raw_args = raw_call.get("arguments")
                         if isinstance(raw_args, Mapping):
@@ -475,7 +492,7 @@ class TraceProjector:
                     tool_node.status = "failed" if error_kind is not None else "completed"
 
                 input_targets = _extract_input_targets(tool_name, call_args)
-                is_truncated, output_targets = _extract_output_targets(payload, meta, input_targets)
+                is_truncated, output_targets, result_degraded = _extract_output_targets(payload, meta, input_targets)
 
                 # Re-read recovery attribution: if this tool's inputs/reads address a target previously
                 # truncated by an earlier tool call in the same session, mark both sides truthfully.
@@ -492,6 +509,7 @@ class TraceProjector:
                         prior_owners.update(o for o in owners if o != tool_node.span_id)
 
                 is_reread = bool(prior_owners)
+                tool_node.degraded = tool_node.degraded or call_degraded or result_degraded
                 tool_node.truncated = is_truncated
                 tool_node.reread = is_reread
 
@@ -519,7 +537,10 @@ class TraceProjector:
                 try:
                     child_session = self._store.session(child_id)
                 except Exception:
-                    continue  # Unresolvable child binding: absent from this trace, not fatal.
+                    # Unresolvable child binding: absent from this trace, not fatal,
+                    # but never silent — a missing subtree must leave a log trace.
+                    logger.warning("trace omits child %s of session %s: session lookup failed", child_id, session_id, exc_info=True)
+                    continue
                 visited.add(child_id)
                 label = _str_or_none(payload.get("label")) or logical_child_id[:8]
                 # Associate with the spawning tool span in the same run if still active/matching range.
