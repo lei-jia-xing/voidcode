@@ -1,9 +1,11 @@
-"""The `shell_exec` tool: one workspace command run under the core's process lease.
+"""The `shell_exec` tool: one workspace command under core process supervision.
 
-The lease owns the machine: it bounds each raw stream, stops the group on timeout or lease
-cancellation, and stores stdout/stderr byte-identically once. This tool returns those typed
-artifact references/status without decoding and re-encoding the full capture. The host projects a
-text viewport; neither tool events nor clients receive another copy of a large capture.
+The command runs as a supervised process whose stdout/stderr spool is drained
+incrementally and spilled byte-identically to artifacts once. Timeout or user
+steering either promotes the still-running process to ``proc://<id>`` in the
+background (``auto_background``) or terminates it and reports the partial
+capture — one execution path, two dispositions. Neither tool events nor
+clients receive another copy of a large capture; the host projects a viewport.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import ClassVar, Final, Literal, final
+from typing import ClassVar, Final, Literal, NoReturn, Protocol, final
 from uuid import uuid4
 
 from pydantic import Field
@@ -25,7 +27,16 @@ from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diag
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessHandle, ProcessResult, ProcessStream
+from voidcode.sdk.services import (
+    ArtifactReference,
+    ArtifactServices,
+    PluginServices,
+    ProcessFailure,
+    ProcessHandle,
+    ProcessServices,
+    ProcessStream,
+    StateServices,
+)
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     EmptyOutput,
@@ -141,13 +152,46 @@ SHELL_EXEC_RESULT_SCHEMA: Mapping[str, object] = {
 }
 
 
+class _ShellExecServices(ProcessServices, StateServices, ArtifactServices, Protocol):
+    """The services slice shell_exec actually uses; the runtime composes the full union."""
+
+
+def _process_failure_diagnostic(failure: ProcessFailure) -> NoReturn:
+    """Map one typed host process failure onto its shell_exec diagnostic (kind only)."""
+    if failure.kind == "capture_failed":
+        raise_tool_diagnostic(
+            message=f"shell_exec failed while capturing process output: {failure}",
+            error_kind="tool_execution_error",
+            reason="process_capture_failed",
+            retry_guidance="The command may have run; inspect the workspace before retrying with a narrower command.",
+            details={"error": str(failure)},
+        )
+    if failure.kind == "sandbox_failed":
+        raise_tool_diagnostic(
+            message=f"shell_exec sandbox helper failed after the command ran: {failure}",
+            error_kind="tool_execution_error",
+            reason="sandbox_helper_failed",
+            retry_guidance="The command may have run; inspect the workspace before retrying.",
+            details={"error": str(failure)},
+        )
+    raise_tool_diagnostic(
+        message=f"shell_exec could not start the command: {failure}",
+        error_kind="tool_execution_error",
+        reason="process_start_failed",
+        retry_guidance="Check the command and workspace permissions, then retry.",
+        details={"error": str(failure)},
+    )
+
+
 class ShellExecArgs(Arguments):
     timeout: int = Field(default=DEFAULT_TIMEOUT_SECONDS, ge=1, le=MAX_TIMEOUT_SECONDS, description="Timeout in seconds (max 600).")
     command: NonEmptyCommand = Field(description="Shell command to execute in the workspace.")
     description: OptionalDescription = Field(default=None, description="Human-readable description of the command.")
     auto_background: bool = Field(
         default=True,
-        description="On timeout or steering cancellation on a supervised host, move the running command to proc://<id>.",
+        description=(
+            "On timeout or steering cancellation, move the running command to proc://<id>; when false, terminate it and report the partial capture."
+        ),
     )
 
 
@@ -156,20 +200,6 @@ def shell_argv(command: str) -> list[str]:
     if sys.platform == "win32" or os.name == "nt":
         return [os.environ.get("COMSPEC") or "cmd.exe", "/c", command]
     return ["/bin/sh", "-c", command]
-
-
-def _raw_reference(result: ProcessResult, stream: ProcessStream) -> ArtifactReference:
-    capture = next(entry for entry in result.raw if entry.stream == stream)
-    if capture.artifact is None:
-        raise_tool_diagnostic(
-            message=f"shell_exec failed while capturing raw {stream}: {capture.capture_error}",
-            error_kind="tool_execution_error",
-            reason="process_capture_failed",
-            retry_guidance="The command may have run; inspect the workspace before retrying with a narrower command.",
-            details={"stream": stream, "error": capture.capture_error},
-        )
-    reference = capture.artifact
-    return ArtifactReference(sha256=reference.sha256, bytes=reference.bytes, media_type=_RAW_ARTIFACT_MIME)
 
 
 def _progress_sink(context: ToolContext) -> Callable[[ProcessStream, bytes], None] | None:
@@ -237,118 +267,14 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             )
         timeout_seconds = args.timeout
 
-        if args.auto_background:
-            return self._run_supervised_foreground(
-                command_text=command_text,
-                description=args.description or "",
-                workspace_root=workspace_root,
-                timeout_seconds=timeout_seconds,
-                context=context,
-                services=services,
-            )
-
-        try:
-            result = services.run_process(
-                shell_argv(command_text),
-                cwd=workspace_root,
-                timeout_seconds=float(timeout_seconds),
-                max_output_bytes=SHELL_CAPTURE_BYTES,
-                on_output=_progress_sink(context),
-                raw_capture=True,
-                raw_media_type=_RAW_ARTIFACT_MIME,
-            )
-        except ProcessFailure as exc:
-            failure = str(exc)
-            if exc.kind == "capture_failed":
-                raise_tool_diagnostic(
-                    message=f"shell_exec failed while capturing process output: {exc}",
-                    error_kind="tool_execution_error",
-                    reason="process_capture_failed",
-                    retry_guidance="The command may have run; inspect the workspace before retrying with a narrower command.",
-                    details={"error": failure},
-                )
-            if exc.kind == "sandbox_failed":
-                raise_tool_diagnostic(
-                    message=f"shell_exec sandbox helper failed after the command ran: {exc}",
-                    error_kind="tool_execution_error",
-                    reason="sandbox_helper_failed",
-                    retry_guidance="The command may have run; inspect the workspace before retrying.",
-                    details={"error": failure},
-                )
-            raise_tool_diagnostic(
-                message=f"shell_exec could not start the command: {exc}",
-                error_kind="tool_execution_error",
-                reason="process_start_failed",
-                retry_guidance="Check the command and workspace permissions, then retry.",
-                details={"error": failure},
-            )
-        except ValueError as exc:
-            raise_tool_diagnostic(
-                message=f"shell_exec could not start the command: {exc}",
-                error_kind="tool_execution_error",
-                reason="process_start_failed",
-                retry_guidance="Check the command and workspace permissions, then retry.",
-                details={"error": str(exc)},
-            )
-        stdout = _raw_reference(result, "stdout")
-        stderr = _raw_reference(result, "stderr")
-        output_limit_exceeded = result.truncated
-        primary = stderr if result.exit_code != 0 and stderr.bytes else stdout
-        output = f"Captured raw stdout: {stdout.uri}; stderr: {stderr.uri}. Read the referenced captured bytes for full output."
-        body = ShellExecResultBody(
-            command=command_text,
-            cwd=str(workspace_root),
-            exit_code=result.exit_code,
-            stdout=stdout,
-            stderr=stderr,
-            timeout=timeout_seconds,
-            truncated=output_limit_exceeded,
-            output_limit_exceeded=output_limit_exceeded,
-            duration_ms=result.duration_ms,
-        )
-        bounds = OutputBounds(truncated=output_limit_exceeded, reference=primary)
-        partial_bounds = replace(bounds, partial=True)
-
-        if result.timed_out:
-            # The host reports timeout separately from a natural child exit code.
-            stopped_body = replace(body, timed_out=True)
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=f"shell_exec command timed out after {timeout_seconds}s",
-                output=EmptyOutput(presentation=output, bounds=partial_bounds),
-                body=stopped_body,
-                timeout_seconds=timeout_seconds,
-            )
-
-        if result.cancelled:
-            reason = context.abort_signal.reason if context.abort_signal is not None else None
-            content = "User aborted the command."
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=content,
-                output=EmptyOutput(presentation=f"{content}\n\n{output}", bounds=partial_bounds),
-                body=replace(body, cancelled=True, reason=reason),
-                timeout_seconds=timeout_seconds,
-            )
-
-        if output_limit_exceeded:
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="shell_exec output exceeded the 128 MiB capture limit; partial output is attached.",
-                output=EmptyOutput(presentation=output, bounds=bounds),
-                body=body,
-            )
-        if result.exit_code != 0:
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=f"Command exited with code {result.exit_code}; captured stderr: {stderr.uri}.",
-                output=EmptyOutput(presentation=output, bounds=bounds),
-                body=body,
-            )
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=EmptyOutput(presentation=output, bounds=bounds),
-            body=body,
+        return self._run_supervised_foreground(
+            command_text=command_text,
+            description=args.description or "",
+            workspace_root=workspace_root,
+            timeout_seconds=timeout_seconds,
+            auto_background=args.auto_background,
+            context=context,
+            services=services,
         )
 
     def _run_supervised_foreground(
@@ -358,10 +284,16 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         description: str,
         workspace_root: Path,
         timeout_seconds: int,
+        auto_background: bool,
         context: ToolContext,
-        services: PluginServices,
+        services: _ShellExecServices,
     ) -> ToolResult:
-        """Run via ProcessHost supervision so timeout or steering promotes cleanly to proc://<id>."""
+        """The one execution path: supervised spawn, incremental drain, artifact spill.
+
+        Timeout/steering disposition differs only at the end: promote to
+        ``proc://<id>`` when ``auto_background``, else terminate the group and
+        report the partial capture as a timed-out/cancelled failure.
+        """
         process_id = f"proc-{uuid4().hex}"
         started_at = time.monotonic()
         try:
@@ -371,6 +303,8 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 stdin=False,
                 process_id=process_id,
             )
+        except ProcessFailure as exc:
+            _process_failure_diagnostic(exc)
         except ValueError as exc:
             raise_tool_diagnostic(
                 message=f"shell_exec could not start the command: {exc}",
@@ -416,32 +350,96 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         timed_out = False
         cancelled = False
 
-        while True:
-            _drain_all()
-            current = next((item for item in services.list_processes() if item.process_id == process_id), current)
-            if not current.running:
-                break
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                cancelled = True
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
-            time.sleep(min(poll_delay, remaining))
-            poll_delay = min(0.05, poll_delay * 2.0)
+        try:
+            while True:
+                _drain_all()
+                current = next((item for item in services.list_processes() if item.process_id == process_id), current)
+                if not current.running:
+                    break
+                if context.abort_signal is not None and context.abort_signal.cancelled:
+                    cancelled = True
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                time.sleep(min(poll_delay, remaining))
+                poll_delay = min(0.05, poll_delay * 2.0)
 
-        _drain_all()
+            _drain_all()
+        except ProcessFailure as exc:
+            _process_failure_diagnostic(exc)
         stdout: ArtifactReference | None = None
         stderr: ArtifactReference | None = None
         try:
             stdout = services.spill_artifact_stream(iter(captured["stdout"]), media_type=_RAW_ARTIFACT_MIME)
             stderr = services.spill_artifact_stream(iter(captured["stderr"]), media_type=_RAW_ARTIFACT_MIME)
+        except ProcessFailure as exc:
+            _process_failure_diagnostic(exc)
         except CancelledError:
             if not cancelled:
                 raise
         primary = stderr if (stderr is not None and current.exit_code not in (None, 0) and stderr.bytes) else stdout
         bounds = OutputBounds(truncated=truncated, reference=primary)
+        partial_bounds = replace(bounds, partial=True)
+
+        if (timed_out or cancelled) and not auto_background:
+            # Terminate the group ourselves, drain the final spool pages, and
+            # report the partial capture — the sync path's old result shape.
+            confirmed = services.cancel_process(process_id, reason="shell_exec timeout" if timed_out else "owner cancellation")
+            try:
+                _drain_all()
+                current = next((item for item in services.list_processes() if item.process_id == process_id), current)
+            except ProcessFailure as exc:
+                _process_failure_diagnostic(exc)
+            duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+            refs_text = (
+                f"Captured raw stdout: {stdout.uri if stdout is not None else '<unavailable>'}; "
+                f"stderr: {stderr.uri if stderr is not None else '<unavailable>'}. "
+                "Read the referenced captured bytes for full output."
+            )
+            if timed_out:
+                stopped_body = ShellExecResultBody(
+                    command=command_text,
+                    cwd=str(workspace_root),
+                    exit_code=current.exit_code,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timeout=timeout_seconds,
+                    truncated=truncated,
+                    output_limit_exceeded=truncated,
+                    timed_out=True,
+                    duration_ms=duration_ms,
+                )
+                return ToolFailure(
+                    tool_name=self.definition.name,
+                    error=f"shell_exec command timed out after {timeout_seconds}s",
+                    output=EmptyOutput(presentation=refs_text, bounds=partial_bounds),
+                    body=stopped_body,
+                    timeout_seconds=timeout_seconds,
+                )
+            reason = context.abort_signal.reason if context.abort_signal is not None else None
+            stopped_body = ShellExecResultBody(
+                command=command_text,
+                cwd=str(workspace_root),
+                exit_code=current.exit_code,
+                stdout=stdout,
+                stderr=stderr,
+                timeout=timeout_seconds,
+                truncated=truncated,
+                output_limit_exceeded=truncated,
+                cancelled=True,
+                reason=reason,
+                duration_ms=duration_ms,
+            )
+            return ToolFailure(
+                tool_name=self.definition.name,
+                error="User aborted the command.",
+                output=EmptyOutput(presentation=f"User aborted the command.\n\n{refs_text}", bounds=partial_bounds),
+                body=stopped_body,
+                execution=CONFIRMED_CANCELLED_STOP if confirmed else None,
+                timeout_seconds=timeout_seconds,
+            )
 
         if not timed_out and not cancelled:
             assert stdout is not None and stderr is not None
@@ -519,7 +517,6 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             background_reason=reason_label,
             duration_ms=max(0, int((time.monotonic() - started_at) * 1000)),
         )
-        partial_bounds = replace(bounds, partial=True)
         if cancelled:
             return ToolFailure(
                 tool_name=self.definition.name,
