@@ -114,7 +114,7 @@ class CoreActivation(CoreLifecycle):
             cancel_subtree_callback=lambda bound, target, run, reason: self.cancel_descendant_subtree(
                 bound, target, expected_run_id=run, reason=reason
             ),
-            cancel_background_action_callback=self.cancel_background_action,
+            cancel_background_action_callback=self._background.cancel_action,
             model_query_callback=self.governed_model_query,
             model_query_structured_callback=self.governed_model_query_structured,
             progress_callback=self._report_progress,

@@ -121,15 +121,6 @@ class _LifecycleContracts(ABC):
     def notify_child_state_changed(self) -> None: ...
 
     @abstractmethod
-    def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool: ...
-
-    @abstractmethod
-    def drain_background_pending(self, session_id: str) -> None: ...
-
-    @abstractmethod
-    def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
-
-    @abstractmethod
     def _commit_tool_wait_events(
         self,
         session_id: str,

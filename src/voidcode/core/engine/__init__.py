@@ -1,9 +1,10 @@
 """Governed turns over immutable revisions and durable native tool batches.
 
-`Core` is the stable public facade. Construction lives here because it is the
-one place that wires every responsibility together; the behaviour itself lives
-in private module mixins. Only the facade and the result types callers already
-depend on are exported.
+`Core` is the stable public facade. Construction and facade delegates live
+here because it is the one place that wires every responsibility together;
+behaviour lives in manager objects and the remaining private responsibility
+mixins. Only the facade and the result types callers already depend on are
+exported.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
 
+from ...sdk.hooks import StopCause
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
 from ..artifacts import ArtifactStore
-from ..background_actions import BackgroundActionRegistry
+from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..clock import SYSTEM_CLOCK, Clock
@@ -31,12 +33,11 @@ from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_lock import state_directory_lease
-from ..storage.store import DATABASE_FILENAME, SqliteStore
+from ..storage.store import DATABASE_FILENAME, ContinuationRecord, SqliteStore
 from ..trace import TraceProjector
 from ..usage import UsageProjector
 from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
-from ._background import CoreBackground
 from ._capability import _Snapshot
 from ._children import CoreChildren
 from ._commands import CoreCommands
@@ -82,7 +83,6 @@ class Core(
     CoreSessions,
     CoreChildren,
     CoreWakeups,
-    CoreBackground,
     CoreForegroundComposition,
     CoreDeferredCancellation,
     CorePersistence,
@@ -234,3 +234,35 @@ class Core(
             # fixing the same authorized source and retrying works without deleting any database.
             self.store.record_workspace_revision(str(self.workspace), revision_id)
             self._resources = resources.pop_all()
+
+    # Background-action facade: logic lives in BackgroundActionRegistry,
+    # BackgroundExecution, and RunCoordinator; these Core methods are the
+    # surface their host protocols and external callers bind to.
+
+    def drive_background_action(self, claimed: ContinuationRecord, abort: threading.Event) -> None:
+        """Delegate one claimed action to the background executor."""
+        self._background_execution.drive(claimed, abort)
+
+    def wait_background_actions(
+        self, session_id: str, *, action_id: str | None = None, timeout_seconds: float = 300.0
+    ) -> tuple[BackgroundActionWaitEntry, ...]:
+        """Wait until background actions settle and raise if any action failed."""
+        return self._background.wait_actions(session_id, action_id=action_id, timeout_seconds=timeout_seconds)
+
+    def background_abort_event(self, action_id: str) -> threading.Event | None:
+        return self._background.abort_event(action_id)
+
+    def background_stop_cause(self, action_id: str) -> StopCause:
+        return self._background.stop_cause(action_id)
+
+    def background_drain_pending(self, session_id: str) -> None:
+        self._background_execution.drain_pending(session_id)
+
+    def background_reconcile_lost(self, session_id: str) -> None:
+        self._background_execution.reconcile_lost(session_id)
+
+    def drain_background_pending(self, session_id: str) -> None:
+        self._background_execution.drain_pending(session_id)
+
+    def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
+        self._run_coordinator.drive_pending(session_id, limit=limit)
