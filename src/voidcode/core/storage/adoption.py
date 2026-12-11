@@ -10,7 +10,6 @@ settles sessions whose claimed run died with its process.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Mapping, Sequence
 
 from ...sdk.hooks import ObservedFactKind
@@ -74,7 +73,7 @@ class _AdoptionMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             with self._atomic():
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
 
                 acting_was_running = False
                 if session_id is None:
@@ -465,7 +464,7 @@ class _AdoptionMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             with self._atomic():
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 session_ids = self._connection.execute(
                     """
                     SELECT DISTINCT w.session_id

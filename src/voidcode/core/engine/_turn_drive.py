@@ -135,7 +135,11 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                             EventType.RUN_COMPLETED,
                             "core",
                             "plugin",
-                            {"output": None, "logical_turn": cursor.logical_turn, **self._host.measured_run_elapsed_fields(execution)},
+                            {
+                                "output": None,
+                                "logical_turn": cursor.logical_turn,
+                                **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
+                            },
                         ),
                     )
                     return self.result(execution)
@@ -245,7 +249,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                     )
 
                     dispatch_id = uuid4().hex
-                    start_time_ms = int(time.time() * 1000)
+                    start_time_ms = self._host.now_ms()
                     # Final admission: context assembly may have taken a long RPC, so
                     # re-check cancellation and budgets immediately before the native
                     # call that reserves the root step and bills the provider.
@@ -490,7 +494,10 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                                 EventType.RUN_COMPLETED,
                                 "core",
                                 "core",
-                                {"logical_turn": execution.cursor.logical_turn, **self._host.measured_run_elapsed_fields(execution)},
+                                {
+                                    "logical_turn": execution.cursor.logical_turn,
+                                    **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
+                                },
                             ),
                             *self._host.lifecycle_events(execution, dispatch_snapshot, "session_end", status="completed"),
                             completed_continuation_id=execution.cursor.continuation_id,
@@ -707,7 +714,7 @@ class TurnDriveMixin(TurnStreamMixin, TurnPolicyMixin):
                             "output": yielded_output,
                             "accepted_yield": True,
                             "logical_turn": execution.cursor.logical_turn,
-                            **self._host.measured_run_elapsed_fields(execution),
+                            **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
                         },
                     ),
                     *end_events,

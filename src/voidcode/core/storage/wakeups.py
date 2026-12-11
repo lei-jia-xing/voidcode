@@ -9,7 +9,6 @@ claim scans settle structurally dead rows instead of retrying them forever.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
@@ -339,7 +338,7 @@ class _WakeupsMixin(_ConnectionStore):
             raise StoreConflict(
                 f"wakeup {wakeup_id!r} payload is {wakeup_size} bytes, exceeding the {MAX_WAKEUP_PAYLOAD_BYTES}-byte wakeup-payload bound"
             )
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             with self._atomic():
@@ -425,7 +424,7 @@ class _WakeupsMixin(_ConnectionStore):
             self._check_open()
             cursor = self._connection.execute(
                 "UPDATE wakeups SET status = 'cancelled', updated_at = ? WHERE wakeup_id = ? AND owner = ? AND status = 'pending'",
-                (int(time.time() * 1000), wakeup_id, owner),
+                (self._clock.now_ms(), wakeup_id, owner),
             )
             return cursor.rowcount > 0
 
@@ -435,7 +434,7 @@ class _WakeupsMixin(_ConnectionStore):
             self._check_open()
             self._connection.execute(
                 "UPDATE wakeups SET status = ?, updated_at = ? WHERE wakeup_id = ? AND status = 'claimed'",
-                (status, int(time.time() * 1000), wakeup_id),
+                (status, self._clock.now_ms(), wakeup_id),
             )
 
     def wakeup_status(self, wakeup_id: str) -> str | None:
@@ -490,7 +489,7 @@ class _WakeupsMixin(_ConnectionStore):
                 if claim_run_id is None or run_id is None or str(claim_run_id) != str(run_id):
                     # A newer run owns the session; this claim is not this caller's to settle.
                     return None
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 latest = self._connection.execute(
                     "SELECT event_type, run_id FROM session_events WHERE session_id = ? AND sequence = ?",
                     (str(session_id), int(last_sequence)),
@@ -584,6 +583,6 @@ class _WakeupsMixin(_ConnectionStore):
             self._check_open()
             cursor = self._connection.execute(
                 "UPDATE wakeups SET status = ?, updated_at = ? WHERE session_id = ? AND status = 'claimed'",
-                (status, int(time.time() * 1000), session_id),
+                (status, self._clock.now_ms(), session_id),
             )
             return cursor.rowcount

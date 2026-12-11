@@ -11,7 +11,6 @@ checkpoint with real appended sequences, and settles the session claim in one
 from __future__ import annotations
 
 import sqlite3
-import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
@@ -181,16 +180,16 @@ class _CommitsMixin(_ConnectionStore):
                             raise ValueError("root action budget extension exceeds SQLite INTEGER range")
                         self._connection.execute(
                             "UPDATE root_budgets SET budget = budget + ?, updated_at = ? WHERE root_id = ?",
-                            (amount, int(time.time() * 1000), root_id),
+                            (amount, self._clock.now_ms(), root_id),
                         )
                         self._connection.execute(
                             "INSERT INTO root_grants (grant_id, root_id, amount, created_at) VALUES (?, ?, ?, ?)",
-                            (grant_id, root_id, amount, int(time.time() * 1000)),
+                            (grant_id, root_id, amount, self._clock.now_ms()),
                         )
 
                 if root_reservation is not None:
                     root_id, root_limit = root_reservation
-                    reserved_at = int(time.time() * 1000)
+                    reserved_at = self._clock.now_ms()
                     if root_limit is not None:
                         self._connection.execute(
                             """
@@ -250,7 +249,7 @@ class _CommitsMixin(_ConnectionStore):
                     ).fetchone()
                     if decided is not None:
                         raise AskAnswerConflict(session_id, ask_answer_guard)
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
 
                 # Apply staged state updates (recording at the post-commit event tip so prefix forks align cleanly)
                 apply_state_updates_locked(
@@ -552,6 +551,7 @@ class _CommitsMixin(_ConnectionStore):
                             replacement=str(projection["replacement"]),
                             covered_bytes=_int_value(projection["covered_bytes"], "covered_bytes"),
                             dropped_bytes=_int_value(projection["dropped_bytes"], "dropped_bytes"),
+                            now_ms=self._clock.now_ms(),
                         )
                     current_seq += 1
                     first_sequence_by_type.setdefault(draft.event_type, current_seq)

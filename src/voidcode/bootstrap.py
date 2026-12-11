@@ -35,6 +35,7 @@ from .core.activation import (
     plan_state_copies,
     write_private_snapshot,
 )
+from .core.clock import Clock
 from .core.engine import Core
 from .core.events import EventType
 from .core.plugins import PluginRuntime, PluginSource
@@ -538,6 +539,7 @@ def open_core(
     workspace: Path,
     *,
     state_dir: Path | None = None,
+    clock: Clock | None = None,
 ) -> Core:
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -546,10 +548,10 @@ def open_core(
     if state_dir.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
     with state_directory_lease(state_dir):
-        return _open_core(workspace, state_dir)
+        return _open_core(workspace, state_dir, clock=clock)
 
 
-def _open_core(workspace: Path, state_dir: Path) -> Core:
+def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None) -> Core:
     database = state_dir / DATABASE_FILENAME
 
     current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace))
@@ -609,6 +611,7 @@ def _open_core(workspace: Path, state_dir: Path) -> Core:
         sandbox_backend=sandbox_backend_for(config=config, workspace=workspace, state_dir=state_dir, admission=admission),
         process_host=process_host,
         config_filename=CONFIG_FILE_NAME,
+        clock=clock,
     )
 
 
@@ -646,7 +649,7 @@ def open_session_client(
             client.close()
 
 
-def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None) -> dict[str, object]:
+def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None, clock: Clock | None = None) -> dict[str, object]:
     """Adopt this build as the workspace's new generation and return the transition report."""
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -656,7 +659,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
         raise ValueError("state directory must be outside the workspace writable by file tools")
     database = state_dir / DATABASE_FILENAME
     with state_directory_lease(state_dir), _workspace_lease(workspace):
-        store = SqliteStore(database)
+        store = SqliteStore(database, clock=clock)
         try:
             expected_revision = store.workspace_current(str(workspace))
             if expected_revision is None:

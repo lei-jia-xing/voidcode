@@ -9,7 +9,6 @@ in `followups`, wakeups live in `wakeups`, and driver-run background actions liv
 from __future__ import annotations
 
 import sqlite3
-import time
 from collections.abc import Callable, Mapping, Sequence
 
 from voidcode.sdk.services.common import SQLITE_INT_MAX
@@ -131,7 +130,7 @@ class _ContinuationsMixin(_ConnectionStore):
                     raise FencedSubtree(fenced, session_id)
             if admission_guard is not None and not admission_guard():
                 raise PermissionError("calling invocation is no longer active")
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             if idempotency_key is not None:
                 cursor = self._connection.execute(
                     """
@@ -198,7 +197,7 @@ class _ContinuationsMixin(_ConnectionStore):
             raise ValueError("root_action_budget must fit a non-negative SQLite INTEGER")
         with self._lock:
             self._check_open()
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             self._connection.execute(
                 """
                 INSERT OR IGNORE INTO root_budgets (root_id, budget, reserved, created_at, updated_at)
@@ -312,7 +311,7 @@ class _ContinuationsMixin(_ConnectionStore):
             raise ValueError(f"continuation completion must be terminal, got {status.value!r}")
         with self._lock:
             self._check_open()
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             cursor = self._connection.execute(
                 """
                 UPDATE continuations
@@ -357,7 +356,7 @@ class _ContinuationsMixin(_ConnectionStore):
         """Cancel pending owned work, optionally pinned to the session's observed run."""
         with self._lock:
             self._check_open()
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             cursor = self._connection.execute(
                 """
                 UPDATE continuations
@@ -394,7 +393,7 @@ class _ContinuationsMixin(_ConnectionStore):
             self._check_open()
             with self._atomic():
                 session_row = read_session(self._connection, session_id)
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 resolved_run_id = run_id if run_id is not None else (session_row.run_id or "")
                 stored = insert_session_event_locked(
                     self._connection,

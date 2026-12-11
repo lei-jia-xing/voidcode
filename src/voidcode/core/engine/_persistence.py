@@ -6,7 +6,6 @@ surface failures, diagnostic control facts stay best effort."""
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Literal
@@ -41,7 +40,7 @@ class CorePersistence(CoreLifecycle):
     """Commit, fact, hook, and progress persistence hooks."""
 
     @staticmethod
-    def measured_run_elapsed_fields(execution: _Execution) -> dict[str, int]:
+    def measured_run_elapsed_fields(execution: _Execution, *, now_ms: int) -> dict[str, int]:
         """Stamp the duration this process actually measured for the run, if it dispatched at all."""
         starts: list[float] = []
         for event in execution.events:
@@ -52,7 +51,7 @@ class CorePersistence(CoreLifecycle):
                 starts.append(float(start_ms))
         if not starts:
             return {}
-        return {"elapsed_ms": max(0, int(time.time() * 1000 - min(starts)))}
+        return {"elapsed_ms": max(0, int(now_ms - min(starts)))}
 
     def commit(
         self,

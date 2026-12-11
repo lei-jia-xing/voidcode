@@ -9,7 +9,6 @@ never replay an already-started message.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Mapping
 
 from ..events import EventType
@@ -125,7 +124,7 @@ class _FollowupsMixin(_ConnectionStore):
                 if cont_status != "pending":
                     raise StoreConflict(f"follow-up {continuation_id!r} cannot be withdrawn in state {cont_status!r}")
                 prompt, steps, images, _ = _decode_followup_payload(continuation_id, payload_json)
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 updated = self._connection.execute(
                     """
                     UPDATE continuations
@@ -196,7 +195,7 @@ class _FollowupsMixin(_ConnectionStore):
             root_budget = payload["root_action_budget"]
             if root_budget is not None and (type(root_budget) is not int or root_budget < 0):
                 raise StoreConflict(f"queued follow-up {cid!r} has an invalid captured root budget")
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             claimed = self._connection.execute(
                 """
                 UPDATE continuations SET status = 'claimed', updated_at = ?
@@ -213,7 +212,7 @@ class _FollowupsMixin(_ConnectionStore):
         """Record the active run_id for a claimed continuation."""
         with self._lock:
             self._check_open()
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             self._connection.execute(
                 "UPDATE continuations SET run_id = ?, updated_at = ? WHERE continuation_id = ?",
                 (run_id, now, continuation_id),

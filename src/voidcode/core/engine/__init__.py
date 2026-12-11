@@ -21,6 +21,7 @@ from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
+from ..clock import SYSTEM_CLOCK, Clock
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..execution import _Cursor, _Execution
@@ -108,8 +109,10 @@ class Core(
         # Product-owned config filename (e.g. voidcode.toml): the product layer
         # passes its own name in; the core never spells it, only guards it.
         config_filename: str = "voidcode.toml",
+        clock: Clock | None = None,
     ) -> None:
         self.auto_drain = auto_drain
+        self._clock = clock if clock is not None else SYSTEM_CLOCK
         self._config_filename = config_filename
         self.workspace = workspace.resolve(strict=True)
         self._abort = Cancellation()
@@ -155,7 +158,7 @@ class Core(
             # Generations share one process host. Materialize its spool before sandbox setup.
             self._process_host = process_host if process_host is not None else ProcessHost(spool_dir=self._process_spool_dir())
             _ = self._process_host.spool_dir
-            self.store = SqliteStore(state_dir / DATABASE_FILENAME)
+            self.store = SqliteStore(state_dir / DATABASE_FILENAME, clock=self._clock)
             self._delegation.attach_store(self.store)
             self._activation = ActivationCoordinator(self)
             self._trace = TraceProjector(self.store)

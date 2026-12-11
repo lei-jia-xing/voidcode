@@ -9,7 +9,6 @@ rewrite the owner's action payload; a driver error is recorded in its own column
 from __future__ import annotations
 
 import sqlite3
-import time
 from collections.abc import Mapping
 
 from voidcode.sdk.services.common import SQLITE_INT_MAX
@@ -54,7 +53,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
                 f"exceeding the {MAX_CONTINUATION_PAYLOAD_BYTES}-byte continuation-payload bound"
             )
         authority_json = None if authority is None else canonical_json(authority)
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             if idempotency_key is not None:
@@ -126,7 +125,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
                 ).fetchone()
                 if row is None:
                     return None
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 action_row = _BackgroundActionColumns(*row)
                 if not action_row.root_id:
                     raise StoreConflict(f"background action {action_row.action_id!r} has no captured root authorization")
@@ -169,7 +168,7 @@ class _BackgroundActionsMixin(_ConnectionStore):
                 UPDATE background_actions SET status = ?, updated_at = ?, error = ?
                 WHERE action_id = ? AND status IN ('pending', 'claimed')
                 """,
-                (status.value, int(time.time() * 1000), error if status is ContinuationStatus.FAILED else None, action_id),
+                (status.value, self._clock.now_ms(), error if status is ContinuationStatus.FAILED else None, action_id),
             )
             if cursor.rowcount == 0:
                 raise StoreConflict(f"background action {action_id!r} is not settleable")

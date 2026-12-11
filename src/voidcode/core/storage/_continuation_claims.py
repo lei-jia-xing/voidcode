@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -86,7 +85,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                 ).fetchall()
                 if not rows:
                     return ()
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 claimed: list[StoredEvent] = []
                 for continuation_id, source, payload_json, role in rows:
                     # The appended event IS the delivery: the message now belongs to this run's
@@ -183,7 +182,7 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     if checkpoint_guard is None
                     else _decode_closed_enum(CheckpointKind, checkpoint_guard.kind, field="kind", record=f"checkpoint of session {session_id!r}")
                 )
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
 
                 c_cursor = self._connection.execute(
                     """

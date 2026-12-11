@@ -109,7 +109,7 @@ class CoreSessionFollowups(CoreLifecycle):
         return self._interactive_ask.resolve_ask_binding(execution, cursor)
 
     def ask_binding_expired(self, binding: AskBinding) -> bool:
-        return is_ask_binding_expired(binding)
+        return is_ask_binding_expired(binding, now_ms=self.now_ms())
 
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None:
         self._interactive_ask.adopt_ask_terminal(execution, binding, outcome)

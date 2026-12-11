@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Literal
@@ -349,7 +348,7 @@ class _DelegationControls(_DelegationWait):
         self.core.ensure_open()
         caller = self.core.session(session_id)
         timestamps = self.core.store.descendant_timestamps(session_id)
-        now_ms = int(time.time() * 1000)
+        now_ms = self.core.now_ms()
         descendants = [child for child in self.core.store.descendant_sessions(session_id) if child.workspace == caller.workspace]
         logical_by_physical = {
             child.session_id: self.core.store.logical_child_id(child.parent_session_id or "", child.session_id) for child in descendants

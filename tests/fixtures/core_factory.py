@@ -17,6 +17,7 @@ from threading import Thread
 from tests.provider_loopback import OpenAILoopbackServer
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
+from voidcode.core.clock import Clock
 from voidcode.core.engine import Core
 
 _CREATED: list[Core] = []
@@ -53,7 +54,7 @@ def discard_core(core: Core) -> None:
         _CREATED.remove(core)
 
 
-def open_core_for_test(tmp_path: Path) -> Core:
+def open_core_for_test(tmp_path: Path, *, clock: Clock | None = None) -> Core:
     """Open a Core at ``tmp_path/workspace`` with state in ``tmp_path/state``.
 
     The workspace is created when absent, so a test with no ``voidcode.toml``
@@ -63,7 +64,7 @@ def open_core_for_test(tmp_path: Path) -> Core:
     """
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    core = open_core(workspace, state_dir=tmp_path / "state")
+    core = open_core(workspace, state_dir=tmp_path / "state", clock=clock)
     _CREATED.append(core)
     return core
 

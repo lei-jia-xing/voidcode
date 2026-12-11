@@ -9,7 +9,6 @@ Atomic activation/adoption transactions live in `activation` and `adoption`.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Mapping
 from uuid import uuid4
 
@@ -55,7 +54,7 @@ class _StateMixin(_ConnectionStore):
         revision_id = uuid4().hex if revision_id is None else revision_id
         if not revision_id:
             raise ValueError("revision id must be a non-empty string")
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             existing = self._connection.execute(
@@ -101,7 +100,7 @@ class _StateMixin(_ConnectionStore):
             raise ValueError(f"unsupported overlay tier: {tier!r}")
         validated = OverlayState(tier="read-only", model=model, reasoning_effort=reasoning_effort)
         reasoning_json = None if validated.reasoning_effort is None else json.dumps(validated.reasoning_effort)
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             read_session(self._connection, session_id)
@@ -211,7 +210,7 @@ class _StateMixin(_ConnectionStore):
         dropped_bytes: int,
     ) -> None:
         """Record the session's verified window projection (one per session, latest wins)."""
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             read_session(self._connection, session_id)
@@ -279,7 +278,7 @@ class _StateMixin(_ConnectionStore):
                 VALUES (?, ?, ?)
                 ON CONFLICT (workspace) DO NOTHING
                 """,
-                (workspace, revision_id, int(time.time() * 1000)),
+                (workspace, revision_id, self._clock.now_ms()),
             )
 
     def plugin_state_rows(self, scope: StateScope, scope_key: str) -> tuple[PluginStateRow, ...]:
@@ -337,7 +336,7 @@ class _StateMixin(_ConnectionStore):
         """Transition a pending confirmation record to allowed, denied, or stale."""
         with self._lock:
             self._check_open()
-            now = int(time.time() * 1000)
+            now = self._clock.now_ms()
             cursor = self._connection.execute(
                 """
                 UPDATE action_confirmations

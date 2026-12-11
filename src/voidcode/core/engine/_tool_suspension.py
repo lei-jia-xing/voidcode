@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from hashlib import sha256
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -113,7 +112,7 @@ def park_suspended_tool(
         media=draft.media,
         timeout_ms=draft.timeout_ms,
     )
-    envelope: dict[str, object] = {"request": request.as_payload(), "parked_at_ms": int(time.time() * 1000)}
+    envelope: dict[str, object] = {"request": request.as_payload(), "parked_at_ms": host.now_ms()}
     if idempotency_key is not None:
         envelope["idempotency_key"] = idempotency_key
     budgets = staged_budget_updates(staged.staged_budget, default_owner=effective.owner)
@@ -180,7 +179,7 @@ def _park_foreground_composition(
         "owner": effective.owner,
         "revision_id": revision_id,
         "draft": draft.as_payload(),
-        "parked_at_ms": int(time.time() * 1000),
+        "parked_at_ms": host.now_ms(),
     }
     if idempotency_key is not None:
         envelope["idempotency_key"] = idempotency_key

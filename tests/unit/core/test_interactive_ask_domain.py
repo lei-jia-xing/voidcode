@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from types import MappingProxyType
 
 from voidcode.core.engine.interactive_ask import (
@@ -76,7 +75,7 @@ def test_is_ask_binding_expired() -> None:
     )
     binding_no_timeout = AskBinding(event=event, request=req_no_timeout, parked_at_ms=1000, idempotency_key=None)
 
-    assert not is_ask_binding_expired(binding_no_timeout)
+    assert not is_ask_binding_expired(binding_no_timeout, now_ms=10**15)
 
     req_with_timeout = AskRequest(
         request_id="req-2",
@@ -89,13 +88,10 @@ def test_is_ask_binding_expired() -> None:
         media=(),
         timeout_ms=100,
     )
-    # Parked in the past
-    binding_expired = AskBinding(event=event, request=req_with_timeout, parked_at_ms=int(time.time() * 1000) - 200, idempotency_key="key1")
-    assert is_ask_binding_expired(binding_expired)
-
-    # Parked in the future
-    binding_fresh = AskBinding(event=event, request=req_with_timeout, parked_at_ms=int(time.time() * 1000) + 10000, idempotency_key="key2")
-    assert not is_ask_binding_expired(binding_fresh)
+    # Deadline is parked_at + timeout, evaluated against the injected now.
+    binding = AskBinding(event=event, request=req_with_timeout, parked_at_ms=1000, idempotency_key="key1")
+    assert not is_ask_binding_expired(binding, now_ms=1100)
+    assert is_ask_binding_expired(binding, now_ms=1101)
 
 
 def test_render_ask_answers() -> None:

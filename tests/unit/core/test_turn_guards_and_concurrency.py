@@ -183,6 +183,9 @@ class _TurnHost:
     def default_abort(self) -> Cancellation:
         return self._default_abort
 
+    def now_ms(self) -> int:
+        return int(time.time() * 1000)
+
     def active_abort(self, session_id: str) -> Cancellation | None:
         _ = session_id
         return None
@@ -471,7 +474,7 @@ class _TurnHost:
         execution.session = replace(execution.session, status=status, last_event_sequence=len(execution.events))
         return tuple(committed)
 
-    def measured_run_elapsed_fields(self, execution: _Execution) -> dict[str, int]:
+    def measured_run_elapsed_fields(self, execution: _Execution, *, now_ms: int) -> dict[str, int]:
         _ = execution
         return {}
 

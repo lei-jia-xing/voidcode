@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
+from ..clock import SYSTEM_CLOCK, Clock
 from ..state_lock import state_directory_lease
 from . import _database
 from ._continuation_claims import _ContinuationClaimsMixin
@@ -173,7 +174,8 @@ class SqliteStore(
 
     _path: Path
 
-    def __init__(self, path: Path | str, *, create: bool = True) -> None:
+    def __init__(self, path: Path | str, *, create: bool = True, clock: Clock | None = None) -> None:
+        self._clock = clock if clock is not None else SYSTEM_CLOCK
         self._lock = threading.RLock()
         #: Optional in-process cancellation fence consulted inside store
         #: transactions (set by DelegationManager). The guard takes a

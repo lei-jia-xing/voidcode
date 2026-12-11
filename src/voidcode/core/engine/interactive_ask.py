@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -116,12 +115,12 @@ class AskExpired:
 type AskOutcome = AskAnswered | AskCancelled | AskExpired
 
 
-def is_ask_binding_expired(binding: AskBinding) -> bool:
+def is_ask_binding_expired(binding: AskBinding, *, now_ms: int) -> bool:
     """Whether the caller-declared deadline passed; None waits indefinitely like approvals."""
     timeout = binding.request.timeout_ms
     if timeout is None:
         return False
-    return int(time.time() * 1000) > binding.parked_at_ms + timeout
+    return now_ms > binding.parked_at_ms + timeout
 
 
 def render_ask_answers(request: AskRequest, values: Mapping[str, object]) -> str:
@@ -193,6 +192,8 @@ class InteractiveAskHost(Protocol):
     def cancellations(self) -> CancellationCoordinator: ...
 
     def check_expected_revision(self, expected_revision: str) -> None: ...
+
+    def now_ms(self) -> int: ...
 
     def ensure_open(self) -> None: ...
 
@@ -276,7 +277,7 @@ class InteractiveAskManager:
 
     def is_ask_binding_expired(self, binding: AskBinding) -> bool:
         """Whether the caller-declared deadline passed; None waits indefinitely like approvals."""
-        return is_ask_binding_expired(binding)
+        return is_ask_binding_expired(binding, now_ms=self._host.now_ms())
 
     def adopt_ask_terminal(
         self,

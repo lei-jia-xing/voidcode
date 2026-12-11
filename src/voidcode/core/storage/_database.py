@@ -23,6 +23,7 @@ from ...sdk.json_values import json_wire_object
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from ..clock import Clock
     from ._values import (
         CheckpointKind,
         ContinuationStatus,
@@ -177,6 +178,7 @@ class _ConnectionStore:
 
     _lock: threading.RLock
     _connection: sqlite3.Connection
+    _clock: Clock
     _closed: bool
     #: Optional in-process cancellation fence (set by DelegationManager).
     _cancel_fence_guard: Callable[[frozenset[str], str | None], str | None] | None

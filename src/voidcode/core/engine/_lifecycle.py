@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, Self
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    from ..clock import Clock
     from ._turn_contracts import CoreRunStatus, TurnExecutionSnapshot
 
 from ...sdk.hooks import ObservedFactKind, StopCause
@@ -112,6 +113,7 @@ class CoreLifecycle(_LifecycleContracts):
     auto_drain: bool
     workspace: Path
     store: SqliteStore
+    _clock: Clock
     _snapshot: _Snapshot
     _closed: bool
     _abort: Cancellation
@@ -158,6 +160,10 @@ class CoreLifecycle(_LifecycleContracts):
     _wakeup_tick_state: WakeupTickStatus
     _wakeup_tick_mode: threading.local
     _resources: ExitStack
+
+    def now_ms(self) -> int:
+        """Current wall-clock milliseconds via the injected clock (see core.clock)."""
+        return self._clock.now_ms()
 
     def _process_spool_dir(self) -> Path:
         """Stable runtime-owned spool ancestor for confined logs: state_dir/process-spool (0700)."""

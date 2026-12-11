@@ -10,7 +10,6 @@ so a racing writer cannot slip a second generation in.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping, Sequence
 
 from ..events import EventType
@@ -68,7 +67,7 @@ class _ActivationMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             with self._atomic():
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
 
                 cursor = self._connection.execute(
                     """
@@ -232,6 +231,7 @@ class _ActivationMixin(_ConnectionStore):
                             replacement=str(projection["replacement"]),
                             covered_bytes=_int_value(projection["covered_bytes"], "covered_bytes"),
                             dropped_bytes=_int_value(projection["dropped_bytes"], "dropped_bytes"),
+                            now_ms=self._clock.now_ms(),
                         )
                     current_seq += 1
                     first_sequence_by_type.setdefault(draft.event_type, current_seq)

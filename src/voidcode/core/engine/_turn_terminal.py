@@ -133,7 +133,7 @@ class TurnTerminalMixin(TurnDriverState):
             "stop_cause": stop_cause,
             "logical_turn": cursor.logical_turn,
             **({"budget_exhaustion": asdict(budget_exhaustion)} if budget_exhaustion is not None else {}),
-            **self._host.measured_run_elapsed_fields(execution),
+            **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
         }
         if bridge_request_id is not None and bridge_action_id is not None and bridge_action_key is not None:
             stop_payload["deferred_request_id"] = bridge_request_id
@@ -266,7 +266,11 @@ class TurnTerminalMixin(TurnDriverState):
                 EventType.RUN_FAILED,
                 "core",
                 "core",
-                {"error": message, "logical_turn": execution.cursor.logical_turn, **self._host.measured_run_elapsed_fields(execution)},
+                {
+                    "error": message,
+                    "logical_turn": execution.cursor.logical_turn,
+                    **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
+                },
             ),
             *self._host.lifecycle_events(execution, self._host.snapshot, "session_end", status="failed", error=message),
             completed_continuation_id=execution.cursor.continuation_id,

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
@@ -37,9 +36,10 @@ def set_window_projection_locked(
     replacement: str,
     covered_bytes: int,
     dropped_bytes: int,
+    now_ms: int,
 ) -> None:
     """Record one verified projection; the caller already verified the session and holds the transaction."""
-    now = int(time.time() * 1000)
+    now = now_ms
     connection.execute(
         """
         INSERT INTO window_projections (

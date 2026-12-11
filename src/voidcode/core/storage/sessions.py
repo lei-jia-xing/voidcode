@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from uuid import uuid4
@@ -80,7 +79,7 @@ class _SessionsMixin(_ConnectionStore):
         requires it to still be the caller's expected revision, so a session created while a
         capability activation commits can never be pinned to the generation that just moved.
         """
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             cursor = self._connection.execute(
@@ -132,7 +131,7 @@ class _SessionsMixin(_ConnectionStore):
         birth_label = birth.get("label")
         if birth_label is not None and (not isinstance(birth_label, str) or len(birth_label.encode("utf-8")) > MAX_CHILD_LABEL_BYTES):
             raise ValueError(f"child birth label must be UTF-8 text within {MAX_CHILD_LABEL_BYTES // 1024} KiB")
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         allowlist_json = None if tool_allowlist is None else json.dumps(list(tool_allowlist))
         with self._lock:
             self._check_open()
@@ -243,7 +242,7 @@ class _SessionsMixin(_ConnectionStore):
                     ).fetchone()
                     if busy is not None:
                         raise StoreConflict(f"session {busy[0]!r} has active work; settle it before archiving")
-                now = int(time.time() * 1000)
+                now = self._clock.now_ms()
                 archived_at = now if archived else None
                 sequence = session.last_event_sequence + 1
                 if not archived:
@@ -517,6 +516,7 @@ class _SessionsMixin(_ConnectionStore):
                 replacement=str(proj[3]),
                 covered_bytes=int(proj[4]),
                 dropped_bytes=int(proj[5]),
+                now_ms=self._clock.now_ms(),
             )
         if parent_session_id is not None:
             core_overlay = self._connection.execute(
@@ -613,7 +613,7 @@ class _SessionsMixin(_ConnectionStore):
             raise ValueError("through_sequence must be a non-negative integer")
         if type(turn_count) is not int or turn_count < 0:
             raise ValueError("turn_count must be a non-negative integer")
-        now = int(time.time() * 1000)
+        now = self._clock.now_ms()
         with self._lock:
             self._check_open()
             with self._atomic():

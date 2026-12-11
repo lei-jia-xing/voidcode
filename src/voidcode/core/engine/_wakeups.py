@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Sequence
 from typing import Literal
 from uuid import uuid4
@@ -44,7 +43,7 @@ class CoreWakeups(CoreLifecycle):
     ) -> None:
         with self._wakeup_tick_lock:
             self._wakeup_tick_state = WakeupTickStatus(
-                at_ms=int(time.time() * 1000),
+                at_ms=self.now_ms(),
                 claimed=tuple(claimed)[:32],
                 skipped=tuple(skipped)[:32],
                 error=None if error is None else error[:500],
@@ -59,7 +58,7 @@ class CoreWakeups(CoreLifecycle):
         or another due session.
         """
         self.ensure_open()
-        now = int(time.time() * 1000) if now_ms is None else now_ms
+        now = self.now_ms() if now_ms is None else now_ms
         if type(now) is not int or now < 0:
             raise ValueError("now_ms must be a non-negative integer")
         async_dispatch = bool(getattr(self._wakeup_tick_mode, "async_dispatch", False))
