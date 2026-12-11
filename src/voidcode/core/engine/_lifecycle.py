@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ from ..workspace_lock import WorkspaceLease
 from ._capability import _Snapshot
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
 from ._lifecycle_contracts import _LifecycleContracts
+from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CommitPipeline
 from .continuation_scheduler import ContinuationScheduler
@@ -121,6 +123,7 @@ class CoreLifecycle(_LifecycleContracts):
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
     _session_reads: SessionReadManager
+    _activation_manager: ActivationManager
     _session_rewind: SessionRewindManager
     _deferred_cancellation: DeferredCancellationManager
     _foreground_composition: ForegroundCompositionManager
@@ -172,7 +175,7 @@ class CoreLifecycle(_LifecycleContracts):
                 self._background_workers.append(worker)
             self._background_workers.append(self._background.start())
 
-    def _wire_background_runtime(self, runtime: PluginRuntime) -> None:
+    def wire_background_runtime(self, runtime: PluginRuntime) -> None:
         """Bind one runtime's background projections to this core's live driver registry."""
         self._background.wire(runtime)
 
@@ -494,6 +497,34 @@ class CoreLifecycle(_LifecycleContracts):
         return self._fact_delivery
 
     @property
+    def activation(self) -> ActivationCoordinator:
+        return self._activation
+
+    @property
+    def session_reads(self) -> SessionReadManager:
+        return self._session_reads
+
+    @property
+    def delegation(self) -> DelegationManager:
+        return self._delegation
+
+    @property
+    def background(self) -> BackgroundActionRegistry:
+        return self._background
+
+    @property
+    def model_query(self) -> ModelQueryRuntime:
+        return self._model_query
+
+    @property
+    def governance(self) -> ToolGovernance:
+        return self._governance
+
+    @property
+    def process_host(self) -> ProcessHost:
+        return self._process_host
+
+    @property
     def state_dir(self) -> Path:
         return self._state_dir
 
@@ -575,6 +606,44 @@ class CoreLifecycle(_LifecycleContracts):
 
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
+
+    def begin_activation(self) -> None:
+        """Enter the dispatch fence after bounded cooperation from long-lived drivers.
+
+        Short dispatches (model turns, tools, commands) are waited out for the drain
+        window so a switch is not refused by a momentarily busy callback; cooperative
+        background drivers observe `activation_requested` and stop starting dispatches.
+        A driver that never yields still refuses the activation after the window.
+        """
+        thread_id = threading.get_ident()
+        deadline = time.monotonic() + 2.0
+        while True:
+            with self._calls_lock:
+                if self._activating_thread is not None:
+                    raise ActivationFenced("another capability activation is already in progress")
+                if not self._active_calls:
+                    self._activating_thread = thread_id
+                    return
+                busy = ", ".join(sorted(call.description for call in self._active_calls.values()))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ActivationFenced(f"capability activation is blocked by in-flight work: {busy}")
+                self._calls_lock.wait(timeout=min(remaining, 0.05))
+
+    def end_activation(self) -> None:
+        self._clear_fence()
+
+    def _clear_fence(self) -> None:
+        with self._calls_lock:
+            self._activating_thread = None
+            self._calls_lock.notify_all()
+
+    def install_snapshot(self, snapshot: _Snapshot) -> None:
+        """Swap the generation pointer and release the fence in one critical section."""
+        with self._calls_lock:
+            self._snapshot = snapshot
+            self._activating_thread = None
+            self._calls_lock.notify_all()
 
     def _drive_pending_activations(self) -> None:
         self._run_coordinator.drive_pending_activations()

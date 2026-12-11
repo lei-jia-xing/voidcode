@@ -12,10 +12,7 @@ if TYPE_CHECKING:
 from ...sdk.services import (
     BudgetExhaustion,
 )
-from ...sdk.tools import ToolCall
 from ..execution import _Execution
-from ..plugins import PluginRuntime, PluginSource
-from ..sandbox import SandboxBackend
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
@@ -70,12 +67,3 @@ class _LifecycleContracts(ABC):
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
     ) -> None: ...
-
-    @abstractmethod
-    def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime: ...
-
-    @abstractmethod
-    def _bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
-
-    @abstractmethod
-    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]: ...

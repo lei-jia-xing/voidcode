@@ -44,7 +44,7 @@ from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewsSnapshot
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig
-from ..activation_coordinator import ActivationCoordinator
+from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
 from ..background_execution import BackgroundExecution
@@ -57,7 +57,7 @@ from ..events import EventType
 from ..execution import RewriteStep, _Cursor, _Execution
 from ..fact_delivery import BirthAuthorization, FactDelivery
 from ..output_projection import ResultProjector
-from ..plugins import EffectiveTool, PluginSource
+from ..plugins import EffectiveTool, PluginRuntime, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_lock import state_directory_lease
@@ -82,9 +82,9 @@ from ..storage.store import (
     StoredEvent,
 )
 from ..workspace_lock import acquire_workspace_lock
-from ._activation import CoreActivation
 from ._capability import _Snapshot
 from ._lifecycle import CoreLifecycle
+from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
@@ -113,7 +113,6 @@ __all__ = (
 
 
 class Core(
-    CoreActivation,
     CoreLifecycle,
 ):
     """Authority for governed runs, dispatch, persistence, and capability generations."""
@@ -201,6 +200,7 @@ class Core(
             self._turn_driver = TurnDriver(self)
             self._run_coordinator = RunCoordinator(self)
             self._session_reads = SessionReadManager(self)
+            self._activation_manager = ActivationManager(self)
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
             self._foreground_composition = ForegroundCompositionManager(self)
@@ -744,7 +744,7 @@ class Core(
     _interrupt_batch = interrupt_batch
 
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
-        return self._bound_target(execution, call)
+        return self._activation_manager.bound_target(execution, call)
 
     def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
         self._settle_parked_cancel(session_id, reason, stop_cause)
@@ -1371,3 +1371,49 @@ class Core(
             checkpoint_payload=checkpoint_payload,
             run_id=run_id,
         )
+
+    # Activation facade: candidate assembly/publication live in
+    # ActivationManager; the fence primitives are lifecycle methods above.
+
+    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]:
+        """Run one capability activation for an already-safe boundary; refusals stay durable outcomes."""
+        return self._activation_manager.activate(session_id=session_id, source=source, request_id=request_id, target_revision_id=target_revision_id)
+
+    def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime:
+        """Assemble one runtime generation with every host callback bound to this core."""
+        return self._activation_manager.build_runtime(sources, revision_id=revision_id, sandbox_backend=sandbox_backend)
+
+    def build_candidate_runtime(self, admission: Admission, target_revision_id: str) -> PluginRuntime:
+        """Assemble one candidate generation with every host callback bound to this core."""
+        return self._activation_manager.build_candidate_runtime(admission, target_revision_id)
+
+    def publish_activation(self, snapshot: ActivationSnapshot, prepared: PreparedActivation) -> None:
+        """Swap the generation pointer, release the fence, and retire the old runtime."""
+        self._activation_manager.publish_activation(snapshot, prepared)
+
+    def activation_checkpoint(self, payload: Mapping[str, object] | None, /, *, source: str, request_id: str) -> Mapping[str, object]:
+        """Carry the session's own cursor across the switch, plus a real resume intent where owed."""
+        return self._activation_manager.activation_checkpoint(payload, source=source, request_id=request_id)
+
+    def record_activation_refusal(
+        self,
+        session_id: str,
+        request_id: str,
+        source: str,
+        error: str,
+        blockers: Sequence[str],
+    ) -> None:
+        """Record why an activation did not happen, on the acting session, without consuming the request."""
+        self._activation_manager.record_activation_refusal(session_id, request_id, source, error, blockers)
+
+    def prepare_activation_target(self) -> tuple[str, Admission]:
+        return self._activation_manager.prepare_activation_target()
+
+    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
+        return self._activation_manager.pending_activation_request(execution)
+
+    def flush_old_generation_facts(self, deferred_to_candidate: frozenset[str]) -> None:
+        self._activation_manager.flush_old_generation_facts(deferred_to_candidate)
+
+    def park_background_drivers(self, reason: str) -> None:
+        self._activation_manager.park_background_drivers(reason)

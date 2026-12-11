@@ -1,99 +1,127 @@
-"""Capability activation: candidate assembly, dispatch fence, and publication.
+"""Capability activation: candidate assembly, fence entry, and publication.
 
-The lifecycle base owns state and shutdown; this mixin owns the generation swap:
-it builds a candidate runtime, waits out cooperative drivers, replaces the
-snapshot pointer, replays deferred facts, and retires the old runtime.
+The lifecycle base owns the dispatch fence state and the generation pointer;
+this manager owns building a candidate runtime with every host callback bound,
+publishing it atomically, and the activation bookkeeping facts.
 """
 
 from __future__ import annotations
 
 import logging
-import threading
-import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Protocol
 
 from ...sdk.codec import encode_tool_call
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall
 from ..activation import Admission
-from ..activation_coordinator import ActivationFenced, ActivationSnapshot, PreparedActivation
+from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
+from ..background_actions import BackgroundActionRegistry
+from ..delegation import DelegationManager
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
+from ..fact_delivery import FactDelivery
 from ..log_context import bind_log_context
 from ..plugins import PluginRuntime, PluginSource
+from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
-from ..storage.store import CheckpointKind, EventDraft, StoreConflict
+from ..storage.store import CheckpointKind, EventDraft, SqliteStore, StoreConflict
 from ._capability import _Snapshot
-from ._lifecycle import CoreLifecycle
+from .commit_pipeline import CommitPipeline
+from .governance import ToolGovernance
+from .model_query import ModelQueryRuntime
+from .session_reads import SessionReadManager
 
 logger = logging.getLogger(__name__)
 
-#: Bounded window for cooperative drivers to release dispatch slots before an activation
-#: fence refuses. Long model turns and tools are already refused by the activation blockers.
-_ACTIVATION_DRAIN_SECONDS = 2.0
+
+class ActivationManagerHost(Protocol):
+    """Core capabilities required to build and publish capability generations."""
+
+    @property
+    def store(self) -> SqliteStore: ...
+
+    @property
+    def workspace(self) -> Path: ...
+
+    @property
+    def state_dir(self) -> Path: ...
+
+    @property
+    def activation(self) -> ActivationCoordinator: ...
+
+    @property
+    def admits(self) -> Callable[..., Admission] | None: ...
+
+    @property
+    def session_reads(self) -> SessionReadManager: ...
+
+    @property
+    def delegation(self) -> DelegationManager: ...
+
+    @property
+    def background(self) -> BackgroundActionRegistry: ...
+
+    @property
+    def model_query(self) -> ModelQueryRuntime: ...
+
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
+    def governance(self) -> ToolGovernance: ...
+
+    @property
+    def fact_delivery(self) -> FactDelivery: ...
+
+    @property
+    def process_host(self) -> ProcessHost: ...
+
+    def install_snapshot(self, snapshot: _Snapshot) -> None: ...
+
+    def wire_background_runtime(self, runtime: PluginRuntime) -> None: ...
+
+    def validate_model_target(self, model: str, *, snapshot: _Snapshot | None = None) -> tuple[str, str]: ...
 
 
-class CoreActivation(CoreLifecycle):
+class ActivationManager:
     """Build, fence, publish, and retire capability generations."""
+
+    def __init__(self, host: ActivationManagerHost) -> None:
+        self._host = host
 
     def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]:
         """Run one capability activation for an already-safe boundary; refusals stay durable outcomes."""
-        return self._activation.activate(
+        return self._host.activation.activate(
             session_id=session_id,
             source=source,
             request_id=request_id,
             target_revision_id=target_revision_id,
         )
 
-    def begin_activation(self) -> None:
-        """Enter the dispatch fence after bounded cooperation from long-lived drivers.
-
-        Short dispatches (model turns, tools, commands) are waited out for the drain
-        window so a switch is not refused by a momentarily busy callback; cooperative
-        background drivers observe `activation_requested` and stop starting dispatches.
-        A driver that never yields still refuses the activation after the window.
-        """
-        thread_id = threading.get_ident()
-        deadline = time.monotonic() + _ACTIVATION_DRAIN_SECONDS
-        while True:
-            with self._calls_lock:
-                if self._activating_thread is not None:
-                    raise ActivationFenced("another capability activation is already in progress")
-                if not self._active_calls:
-                    self._activating_thread = thread_id
-                    return
-                busy = ", ".join(sorted(call.description for call in self._active_calls.values()))
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ActivationFenced(f"capability activation is blocked by in-flight work: {busy}")
-                self._calls_lock.wait(timeout=min(remaining, 0.05))
-
-    def end_activation(self) -> None:
-        self._clear_fence()
-
     def park_background_drivers(self, reason: str) -> None:
-        self._background.park(reason)
+        self._host.background.park(reason)
 
     def flush_old_generation_facts(self, deferred_to_candidate: frozenset[str]) -> None:
-        self._fact_delivery.replay_pending(require_complete=True, defer_to_candidate=deferred_to_candidate)
+        self._host.fact_delivery.replay_pending(require_complete=True, defer_to_candidate=deferred_to_candidate)
 
-    def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime:
+    def build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime:
         """Assemble one runtime generation with every host callback bound to this core."""
+        host = self._host
         return PluginRuntime(
             sources,
-            workspace=self.workspace,
+            workspace=host.workspace,
             revision_id=revision_id,
-            store=self.store,
-            usage_callback=self._session_reads.get_session_usage,
-            budget_callback=self.store.owner_budget,
-            spawn_child_callback=self._delegation.spawn_child_from_request,
-            find_child_callback=self._delegation.find_keyed_child,
-            join_child_callback=lambda parent, child, timeout: self._delegation.join_child(parent, child, timeout_seconds=timeout),
-            wait_children_callback=lambda _owner, parent, children, guard: self._delegation.wait_children(parent, children, admission_guard=guard),
-            acknowledge_child_completion_callback=lambda _owner, parent, child, run: self._delegation.acknowledge_child_completion(
-                parent, child, run
-            ),
-            send_child_callback=lambda parent, child, prompt, label, notify, guard: self._delegation.send_child(
+            store=host.store,
+            usage_callback=host.session_reads.get_session_usage,
+            budget_callback=host.store.owner_budget,
+            spawn_child_callback=host.delegation.spawn_child_from_request,
+            find_child_callback=host.delegation.find_keyed_child,
+            join_child_callback=lambda parent, child, timeout: host.delegation.join_child(parent, child, timeout_seconds=timeout),
+            wait_children_callback=lambda _owner, parent, children, guard: host.delegation.wait_children(parent, children, admission_guard=guard),
+            acknowledge_child_completion_callback=lambda _owner, parent, child, run: host.delegation.acknowledge_child_completion(parent, child, run),
+            send_child_callback=lambda parent, child, prompt, label, notify, guard: host.delegation.send_child(
                 parent,
                 child,
                 prompt,
@@ -101,63 +129,62 @@ class CoreActivation(CoreLifecycle):
                 notify_on_completion=notify,
                 admission_guard=guard,
             ),
-            send_parent_callback=lambda child, prompt, progress, await_reply, guard: self._delegation.send_parent(
+            send_parent_callback=lambda child, prompt, progress, await_reply, guard: host.delegation.send_parent(
                 child,
                 prompt,
                 progress=progress,
                 await_reply=await_reply,
                 admission_guard=guard,
             ),
-            cancel_child_callback=self._delegation.cancel_child,
-            list_descendants_callback=self._delegation.list_descendants,
-            read_child_snapshot_callback=self._delegation.read_child_snapshot,
-            cancel_subtree_callback=lambda bound, target, run, reason: self._delegation.cancel_descendant_subtree(
+            cancel_child_callback=host.delegation.cancel_child,
+            list_descendants_callback=host.delegation.list_descendants,
+            read_child_snapshot_callback=host.delegation.read_child_snapshot,
+            cancel_subtree_callback=lambda bound, target, run, reason: host.delegation.cancel_descendant_subtree(
                 bound, target, expected_run_id=run, reason=reason
             ),
-            cancel_background_action_callback=self._background.cancel_action,
-            model_query_callback=self._model_query.query,
-            model_query_structured_callback=self._model_query.query_structured,
-            progress_callback=self._commit_pipeline.report_progress,
-            tool_definition_callback=self._governance.visible_tool_definition,
-            session_read_only_callback=self._governance.session_read_only,
-            validate_model_callback=self.validate_model_target,
-            artifacts_dir=self._state_dir / "artifacts",
+            cancel_background_action_callback=host.background.cancel_action,
+            model_query_callback=host.model_query.query,
+            model_query_structured_callback=host.model_query.query_structured,
+            progress_callback=host.commit_pipeline.report_progress,
+            tool_definition_callback=host.governance.visible_tool_definition,
+            session_read_only_callback=host.governance.session_read_only,
+            validate_model_callback=host.validate_model_target,
+            artifacts_dir=host.state_dir / "artifacts",
             sandbox_backend=sandbox_backend,
-            process_host=self._process_host,
+            process_host=host.process_host,
         )
 
     def build_candidate_runtime(self, admission: Admission, target_revision_id: str) -> PluginRuntime:
         """Assemble one candidate generation with every host callback bound to this core."""
-        return self._build_runtime(
+        return self.build_runtime(
             admission.plugins,
             revision_id=target_revision_id,
-            sandbox_backend=self._activation.candidate_sandbox_backend(admission),
+            sandbox_backend=self._host.activation.candidate_sandbox_backend(admission),
         )
 
     def publish_activation(self, snapshot: ActivationSnapshot, prepared: PreparedActivation) -> None:
         """Swap the generation pointer, release the fence, and retire the old runtime."""
         admission = prepared.admission
-        with self._calls_lock:
-            self._snapshot = _Snapshot.build(
+        self._host.install_snapshot(
+            _Snapshot.build(
                 revision_id=admission.revision_id,
                 config=admission.config,
                 admission=admission,
                 plugin_runtime=prepared.plugin_runtime,
-                with_reload=self._admits is not None,
+                with_reload=self._host.admits is not None,
             )
-            self._activating_thread = None
-            self._calls_lock.notify_all()
+        )
         # The revision is durable and published: nothing below may escape, and no
-        # failure may leave `_snapshot` pointing at a runtime this method closes.
+        # failure may leave the installed snapshot pointing at a runtime this method closes.
         with bind_log_context(revision_id=admission.revision_id):
             try:
-                self._wire_background_runtime(prepared.plugin_runtime)
-                self._background.notify()
+                self._host.wire_background_runtime(prepared.plugin_runtime)
+                self._host.background.notify()
             except Exception:
                 logger.exception("activation %s: background runtime wiring failed after publication", admission.revision_id)
             # Deliver facts deferred to owners the candidate now registers, under the new runtime.
             try:
-                self._fact_delivery.replay_pending()
+                self._host.fact_delivery.replay_pending()
             except Exception:
                 logger.exception("activation %s: deferred fact replay failed after publication", admission.revision_id)
             try:
@@ -174,7 +201,7 @@ class CoreActivation(CoreLifecycle):
             cursor.resume_intent = request_id
         return json_wire_object(cursor.model_dump())
 
-    def _bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
+    def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
         """The pinned candidate an approval was bound to, if one exists for this exact native call."""
         encoded = encode_tool_call(call)
         target: str | None = None
@@ -188,7 +215,7 @@ class CoreActivation(CoreLifecycle):
                 target = bound
         return target
 
-    def _pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
+    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
         """The newest staged activation request of this run that no answer has consumed yet."""
         request: Mapping[str, object] | None = None
         answered: set[str] = set()
@@ -205,11 +232,6 @@ class CoreActivation(CoreLifecycle):
             return None
         return None if str(request.get("request_id", "")) in answered else request
 
-    def _clear_fence(self) -> None:
-        with self._calls_lock:
-            self._activating_thread = None
-            self._calls_lock.notify_all()
-
     def record_activation_refusal(
         self,
         session_id: str,
@@ -219,14 +241,14 @@ class CoreActivation(CoreLifecycle):
         blockers: Sequence[str],
     ) -> None:
         """Record why an activation did not happen, on the acting session, without consuming the request."""
-        session = self.store.session(session_id)
+        session = self._host.store.session(session_id)
         cursor = _Cursor()
-        checkpoint = self.store.checkpoint(session_id)
+        checkpoint = self._host.store.checkpoint(session_id)
         if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
             cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        execution = _Execution(session, cursor, bound_session_events(self.store, session), session.run_id or request_id)
+        execution = _Execution(session, cursor, bound_session_events(self._host.store, session), session.run_id or request_id)
         try:
-            self._commit_pipeline.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 session.status,
                 checkpoint.kind if checkpoint is not None else CheckpointKind.READY,
@@ -247,7 +269,4 @@ class CoreActivation(CoreLifecycle):
             pass
 
     def prepare_activation_target(self) -> tuple[str, Admission]:
-        return self._activation.prepare_target()
-
-    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
-        return self._pending_activation_request(execution)
+        return self._host.activation.prepare_target()
