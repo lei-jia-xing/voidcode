@@ -64,6 +64,7 @@ from .interactive_ask import InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
 from .session_reads import SessionReadManager
+from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
 
@@ -151,6 +152,7 @@ class CoreLifecycle(_LifecycleContracts):
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
     _session_reads: SessionReadManager
+    _session_rewind: SessionRewindManager
     _background_started: bool
     _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]

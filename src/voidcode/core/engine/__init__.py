@@ -18,6 +18,7 @@ from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.hooks import StopCause
 from ...sdk.maintenance import PrunePlan, StateGcPlan
@@ -72,7 +73,6 @@ from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
-from ._session_rewind import CoreSessionRewind
 from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
@@ -83,6 +83,7 @@ from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
 from .session_reads import SessionReadManager
+from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
 
@@ -99,7 +100,6 @@ __all__ = (
 
 class Core(
     CoreCommands,
-    CoreSessionRewind,
     CoreChildren,
     CoreWakeups,
     CoreForegroundComposition,
@@ -192,6 +192,7 @@ class Core(
             self._turn_driver = TurnDriver(self)
             self._run_coordinator = RunCoordinator(self)
             self._session_reads = SessionReadManager(self)
+            self._session_rewind = SessionRewindManager(self)
             resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
             # A runtime whose registry cannot be published is closed here: nothing may outlive a
@@ -988,3 +989,40 @@ class Core(
         self.ensure_open()
         sid = uuid4().hex if session_id is None else session_id
         return self._create_session_row(sid)
+
+    # Rewind facade: causal fork orchestration lives in SessionRewindManager.
+
+    def claim_reserved_child(self, child_id: str, reason: str) -> bool:
+        return self._delegation._claim_reserved_child(child_id, reason)
+
+    def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
+        """List committed user prompts where ``session_id`` may fork backward."""
+        return self._session_rewind.rewind_points(session_id)
+
+    def rewind_plan(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> RewindPlanReceipt:
+        """Read-only causal effect plan for rewinding ``session_id`` without mutating sessions or processes."""
+        return self._session_rewind.rewind_plan(session_id, before_sequence=before_sequence, through_sequence=through_sequence)
+
+    def rewind_session(
+        self,
+        session_id: str,
+        *,
+        before_sequence: int | None = None,
+        through_sequence: int | None = None,
+        new_session_id: str | None = None,
+        cancel_active: bool = True,
+    ) -> RewindReceipt:
+        """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
+        return self._session_rewind.rewind_session(
+            session_id,
+            before_sequence=before_sequence,
+            through_sequence=through_sequence,
+            new_session_id=new_session_id,
+            cancel_active=cancel_active,
+        )
