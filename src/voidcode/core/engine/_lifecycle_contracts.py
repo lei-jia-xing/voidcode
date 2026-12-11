@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     pass
 
-from ...sdk.hooks import StopCause
 from ...sdk.services import (
     BudgetExhaustion,
 )
@@ -84,28 +83,6 @@ class _LifecycleContracts(ABC):
         budget_exhaustion: BudgetExhaustion | None = None,
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
-    ) -> None: ...
-
-    @abstractmethod
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None: ...
-
-    @abstractmethod
-    def cancel_foreground_tool_requests(
-        self,
-        session_id: str,
-        composition_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
     ) -> None: ...
 
     @abstractmethod

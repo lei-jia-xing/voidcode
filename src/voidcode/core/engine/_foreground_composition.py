@@ -201,7 +201,7 @@ class CoreForegroundComposition(CoreLifecycle):
                 request_status = "interrupted"
                 stop_cause = "shutdown"
                 reason = "Core restarted without a terminal result; the foreground Python frame was not replayed"
-            self.cancel_foreground_tool_requests(
+            self._deferred_cancellation.cancel_foreground_tool_requests(
                 session.session_id,
                 composition_id,
                 status=request_status,
@@ -265,7 +265,7 @@ class CoreForegroundComposition(CoreLifecycle):
         if cursor.foreground_resume_payload is None:
             request_status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"] = "interrupted"
             stop_cause: StopCause = "owner_cancel" if status == "cancelled" else ("error" if status == "failed" else "shutdown")
-            self.cancel_foreground_tool_requests(
+            self._deferred_cancellation.cancel_foreground_tool_requests(
                 record.session_id,
                 composition_id,
                 status=request_status,

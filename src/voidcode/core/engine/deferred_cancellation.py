@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Literal
+from collections.abc import Mapping, Sequence
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.codec import encode_tool_result
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolFailure
+from ..background_execution import BackgroundExecution
 from ..events import EventType
 from ..execution import (
     DeferredToolRequest,
@@ -24,21 +25,64 @@ from ..storage.store import (
     CheckpointKind,
     EventDraft,
     SequenceConflict,
+    SessionRecord,
     SessionStatus,
+    SqliteStore,
     StoreConflict,
 )
-from ._lifecycle import CoreLifecycle
+from ._capability import _Snapshot
+from .governance import GovernanceSnapshot
+
+_DEFERRED_CANCEL_STATUS = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
 
-class CoreDeferredCancellation(CoreLifecycle):
+class DeferredCancellationHost(Protocol):
+    """Core capabilities required by the deferred-request cancellation sweeps."""
+
+    @property
+    def store(self) -> SqliteStore: ...
+
+    @property
+    def snapshot(self) -> _Snapshot: ...
+
+    @property
+    def background_execution(self) -> BackgroundExecution: ...
+
+    def lifecycle_events(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        kind: Literal["session_start", "session_end"],
+        *,
+        status: Literal["completed", "failed", "interrupted", ""] = "",
+        error: str | None = None,
+    ) -> tuple[EventDraft, ...]: ...
+
+    def _commit_tool_wait_events(
+        self,
+        session_id: str,
+        expected_session: SessionRecord,
+        events: Sequence[EventDraft],
+        *,
+        status: SessionStatus | str | None = None,
+        checkpoint_kind: CheckpointKind | str | None = None,
+        checkpoint_payload: Mapping[str, object] | None = None,
+        run_id: str | None = None,
+    ) -> None: ...
+
+
+class DeferredCancellationManager:
     """Cancellation sweeps for deferred tool requests owned by stopped work."""
+
+    def __init__(self, host: DeferredCancellationHost) -> None:
+        self._host = host
 
     def cancel_background_tool_requests(
         self,
         session_id: str,
         action_id: str,
         *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        status: _DEFERRED_CANCEL_STATUS,
         stop_cause: StopCause | None,
         reason: str,
     ) -> None:
@@ -56,7 +100,7 @@ class CoreDeferredCancellation(CoreLifecycle):
         session_id: str,
         composition_id: str,
         *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        status: _DEFERRED_CANCEL_STATUS,
         stop_cause: StopCause | None,
         reason: str,
     ) -> None:
@@ -75,14 +119,14 @@ class CoreDeferredCancellation(CoreLifecycle):
         action_id: str,
         *,
         action_key: Literal["background_action_id", "foreground_composition_id"],
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        status: _DEFERRED_CANCEL_STATUS,
         stop_cause: StopCause | None,
         reason: str,
     ) -> None:
         while True:
-            expected_session = self.store.session(session_id)
-            events = bound_session_events(self.store, expected_session)
-            terminal_request_ids = self._background_execution.terminal_request_ids(events)
+            expected_session = self._host.store.session(session_id)
+            events = bound_session_events(self._host.store, expected_session)
+            terminal_request_ids = self._host.background_execution.terminal_request_ids(events)
             requests = [
                 event
                 for event in events
@@ -119,7 +163,7 @@ class CoreDeferredCancellation(CoreLifecycle):
                 )
             if not terminal_events:
                 return
-            checkpoint = self.store.checkpoint(session_id)
+            checkpoint = self._host.store.checkpoint(session_id)
             checkpoint_payload: Mapping[str, object] | None = None
             checkpoint_kind: CheckpointKind | None = None
             new_status: SessionStatus | None = None
@@ -228,9 +272,9 @@ class CoreDeferredCancellation(CoreLifecycle):
                         terminal_run_id = expected_session.run_id or (checkpoint.run_id if checkpoint is not None else None) or uuid4().hex
                         execution = _Execution(expected_session, cursor, events, terminal_run_id)
                         terminal_events.extend(
-                            self._governance.lifecycle_events(
+                            self._host.lifecycle_events(
                                 execution,
-                                self.snapshot,
+                                self._host.snapshot,
                                 "session_end",
                                 status="interrupted",
                                 error=reason,
@@ -252,7 +296,7 @@ class CoreDeferredCancellation(CoreLifecycle):
                         checkpoint_kind = CheckpointKind.TERMINAL
                         new_status = SessionStatus.INTERRUPTED
             try:
-                self._commit_tool_wait_events(
+                self._host._commit_tool_wait_events(
                     session_id,
                     expected_session,
                     terminal_events,

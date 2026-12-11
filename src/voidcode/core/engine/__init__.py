@@ -84,12 +84,12 @@ from ..storage.store import (
 from ..workspace_lock import acquire_workspace_lock
 from ._activation import CoreActivation
 from ._capability import _Snapshot
-from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
 from ._lifecycle import CoreLifecycle
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
+from .deferred_cancellation import DeferredCancellationManager
 from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
 from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
@@ -114,7 +114,6 @@ __all__ = (
 
 class Core(
     CoreForegroundComposition,
-    CoreDeferredCancellation,
     CoreActivation,
     CoreLifecycle,
 ):
@@ -204,6 +203,7 @@ class Core(
             self._run_coordinator = RunCoordinator(self)
             self._session_reads = SessionReadManager(self)
             self._session_rewind = SessionRewindManager(self)
+            self._deferred_cancellation = DeferredCancellationManager(self)
             self._wakeups = WakeupManager(self)
             resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
@@ -1295,3 +1295,27 @@ class Core(
 
     def notify_child_state_changed(self) -> None:
         self._delegation.notify_child_state_changed()
+
+    # Deferred-cancellation facade: sweeps live in DeferredCancellationManager.
+
+    def cancel_background_tool_requests(
+        self,
+        session_id: str,
+        action_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None:
+        self._deferred_cancellation.cancel_background_tool_requests(session_id, action_id, status=status, stop_cause=stop_cause, reason=reason)
+
+    def cancel_foreground_tool_requests(
+        self,
+        session_id: str,
+        composition_id: str,
+        *,
+        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
+        stop_cause: StopCause | None,
+        reason: str,
+    ) -> None:
+        self._deferred_cancellation.cancel_foreground_tool_requests(session_id, composition_id, status=status, stop_cause=stop_cause, reason=reason)
