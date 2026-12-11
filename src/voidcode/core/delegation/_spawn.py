@@ -134,7 +134,7 @@ class _DelegationSpawn(_DelegationPublication):
             if initial_root_budget is not None:
                 raise ValueError("a finite child budget requires its captured root action identity")
             if idempotency_key is not None:
-                retry_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+                retry_id = self.keyed_child_id(parent_session_id, owner, idempotency_key)
                 retry_birth = self._birth_record(retry_id)
                 if retry_birth is not None:
                     if "root_action_budget" not in retry_birth:
@@ -161,7 +161,7 @@ class _DelegationSpawn(_DelegationPublication):
                         SessionStatus.WAITING,
                     )
                 ):
-                    retry_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+                    retry_id = self.keyed_child_id(parent_session_id, owner, idempotency_key)
                     root_action_id = hashlib.sha256(f"root:{retry_id}".encode()).hexdigest()
                     initial_root_budget = None
                 else:
@@ -213,7 +213,7 @@ class _DelegationSpawn(_DelegationPublication):
             if resolved_keyed is not None:
                 child_id, bound_physical_id = resolved_keyed
             else:
-                child_id = self._keyed_child_id(parent.session_id, owner, idempotency_key)
+                child_id = self.keyed_child_id(parent.session_id, owner, idempotency_key)
                 bound_physical_id = child_id
             existing_birth = self._birth_record(bound_physical_id)
             retry_root_id = None if existing_birth is None else existing_birth.get("root_id")
@@ -381,13 +381,13 @@ class _DelegationSpawn(_DelegationPublication):
         except Exception as exc:
             raise ChildSpawnIncomplete(child_id) from exc
         try:
-            self._start_child_run(parent.session_id, child_id, effective_prompt, max_steps, label, notify_on_completion)
+            self.start_child_run(parent.session_id, child_id, effective_prompt, max_steps, label, notify_on_completion)
         except Exception as exc:
             raise ChildSpawnIncomplete(child_id) from exc
         return child_id
 
     @staticmethod
-    def _keyed_child_id(parent_session_id: str, owner: str, idempotency_key: str) -> str:
+    def keyed_child_id(parent_session_id: str, owner: str, idempotency_key: str) -> str:
         """The deterministic child id for one parent, owner, and key; a core identity, not a plugin hash."""
         encoded = canonical_json({"parent": parent_session_id, "owner": owner, "key": idempotency_key})
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -445,7 +445,7 @@ class _DelegationSpawn(_DelegationPublication):
 
     def _resolve_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> tuple[str, str] | None:
         """Return ``(logical_child_id, physical_child_id)`` for one keyed child on direct or forked parents."""
-        direct_id = self._keyed_child_id(parent_session_id, owner, idempotency_key)
+        direct_id = self.keyed_child_id(parent_session_id, owner, idempotency_key)
         try:
             direct = self.core.store.session(direct_id)
         except KeyError:
@@ -553,7 +553,7 @@ class _DelegationSpawn(_DelegationPublication):
                         raise
                 # Fresh process repairing the crash window; the start claim itself is
                 # atomic, so a retry in the spawning process never starts a second driver.
-                self._start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
+                self.start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
             return child_id
         # Session row without a parent fact: the crash window. Verify the birth record
         # FIRST — even a non-pristine child must prove this owner and spec before it is
@@ -604,10 +604,10 @@ class _DelegationSpawn(_DelegationPublication):
         except StoreConflict:
             if self._spawned_fact(parent_session_id, child_id) is None:
                 raise
-        self._start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
+        self.start_child_run(parent_session_id, target_id, prompt, max_steps, label, notify_on_completion)
         return child_id
 
-    def _start_child_run(
+    def start_child_run(
         self,
         parent_session_id: str,
         child_id: str,
@@ -631,7 +631,7 @@ class _DelegationSpawn(_DelegationPublication):
             if child.status is not SessionStatus.IDLE or child.run_id is not None:
                 return False
             self._started_children.add(child_id)
-        self._driver_executor.submit(self._run_child, parent_session_id, child_id, prompt, max_steps, label, notify_on_completion)
+        self._driver_executor.submit(self.run_child, parent_session_id, child_id, prompt, max_steps, label, notify_on_completion)
         return True
 
     def _child_tool_scope(self, parent: SessionRecord, requested: tuple[str, ...] | None) -> tuple[str, ...] | None:
@@ -650,7 +650,7 @@ class _DelegationSpawn(_DelegationPublication):
                 raise ValueError(f"tool_allowlist widens the parent scope: {widened[0]}")
         return names
 
-    def _run_child(
+    def run_child(
         self,
         parent_session_id: str,
         child_id: str,
@@ -698,7 +698,7 @@ class _DelegationSpawn(_DelegationPublication):
                 except Exception:
                     return
                 if notice is not None:
-                    self._deliver_child_notice(notice[0], notice[1])
+                    self.deliver_child_notice(notice[0], notice[1])
                 return
             status, output, error, stop_cause = "failed", None, f"{type(exc).__name__}: {exc}", "error"
             terminal = True
@@ -708,7 +708,7 @@ class _DelegationSpawn(_DelegationPublication):
             # publishes the real terminal result exactly once; this thread must not guess one.
             self.notify_child_state_changed()
             return
-        self._publish_child_terminal(
+        self.publish_child_terminal(
             parent_session_id,
             child_id,
             run_id=run_id,

@@ -754,7 +754,7 @@ def test_agent_snapshot_refreshes_current_run_after_concurrent_publication(tmp_p
         resume = Event()
         reader: Thread | None = None
         reader_results = []
-        original_list = core._delegation.list_descendants
+        original_list = core.delegation.list_descendants
 
         def gated_list(session_id: str):
             nodes = original_list(session_id)
@@ -778,7 +778,7 @@ def test_agent_snapshot_refreshes_current_run_after_concurrent_publication(tmp_p
 
         server.before_reply = reply_to_second_run
         reader = Thread(target=run_read)
-        with patch.object(core._delegation, "list_descendants", side_effect=gated_list):
+        with patch.object(core.delegation, "list_descendants", side_effect=gated_list):
             reader.start()
             try:
                 assert sampled.wait(timeout=10), "agent read did not take its initial descendant sample"

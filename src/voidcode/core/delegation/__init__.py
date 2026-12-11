@@ -64,6 +64,14 @@ class DelegationManager(_DelegationRecovery):
         #: threads. close() cancels queued work; in-flight drivers run to completion.
         self._driver_executor = ThreadPoolExecutor(max_workers=_DRIVER_MAX_WORKERS, thread_name_prefix="DelegationDriver")
 
+    @property
+    def child_finished_lock(self) -> threading.Condition:
+        return self._child_finished_lock
+
+    @property
+    def driver_executor(self) -> ThreadPoolExecutor:
+        return self._driver_executor
+
     def close(self) -> None:
         with self._child_finished_lock:
             self._child_finished_generation += 1

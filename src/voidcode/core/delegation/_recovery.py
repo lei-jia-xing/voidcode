@@ -112,7 +112,7 @@ class _DelegationRecovery(_DelegationControls):
                 reason = f"spawn mapping could not be recovered: {type(exc).__name__}: {exc}"
             else:
                 try:
-                    self._start_child_run(
+                    self.start_child_run(
                         parent.session_id,
                         child.session_id,
                         recovered.prompt,
@@ -255,7 +255,7 @@ class _DelegationRecovery(_DelegationControls):
             root_id = birth.get("root_id")
             notify = birth.get("notify_on_completion") is True and isinstance(root_id, str) and bool(root_id)
         try:
-            self._publish_child_terminal(
+            self.publish_child_terminal(
                 parent.session_id,
                 child.session_id,
                 run_id=run_id,
@@ -302,7 +302,7 @@ class _DelegationRecovery(_DelegationControls):
                 if facts is None:
                     continue
                 notify = facts.notify
-                self._publish_child_terminal(
+                self.publish_child_terminal(
                     parent_id,
                     session.session_id,
                     run_id=run_id,

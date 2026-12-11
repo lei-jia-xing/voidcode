@@ -34,7 +34,7 @@ from ._outcomes import _utf8_preview
 class _DelegationPublication(_DelegationDelivery):
     """Exactly-once terminal publication: child facts, history artifacts, and notices."""
 
-    def _publish_child_terminal(
+    def publish_child_terminal(
         self,
         parent_session_id: str,
         child_id: str,
@@ -88,7 +88,7 @@ class _DelegationPublication(_DelegationDelivery):
             if notify:
                 notice_root_id = self._captured_child_root_id(child_id)
                 notice_id = child_completion_notice_id(parent_session_id, logical_child_id, run_id)
-            payload = self._child_fact_payload(
+            payload = self.child_fact_payload(
                 child_id,
                 public_child_id=logical_child_id,
                 run_id=run_id,
@@ -136,7 +136,7 @@ class _DelegationPublication(_DelegationDelivery):
                 return
             self._remember_child_outcome(child_id, run_id, payload)
             if deliver and notice_id is not None:
-                self._deliver_child_notice(parent_session_id, notice_id)
+                self.deliver_child_notice(parent_session_id, notice_id)
         except Exception:
             # A failed publication is retried by the next path that observes the terminal child
             # (startup recovery, a later join, or a new run). Never lose the claim for retries.
@@ -151,7 +151,7 @@ class _DelegationPublication(_DelegationDelivery):
                 self._child_finished_lock.notify_all()
                 self._child_finished_generation += 1
 
-    def _child_fact_payload(
+    def child_fact_payload(
         self,
         child_id: str,
         *,

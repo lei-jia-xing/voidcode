@@ -579,7 +579,7 @@ class TurnDriver:
             return False
         return True
 
-    def _concurrent_readonly_prefix(
+    def concurrent_readonly_prefix(
         self,
         execution: _Execution,
         snapshot: TurnExecutionSnapshot,
@@ -1233,7 +1233,7 @@ class TurnDriver:
             if cursor.deferred_sequence is None and cursor.intent_sequence is None and cursor.batch_sequence is not None:
                 batch_turn = decode_provider_result(wire_object(batch.payload["result"], "model turn"))
                 remaining_calls = batch_turn.tool_calls[cursor.next_call :]
-                readonly_prefix = self._concurrent_readonly_prefix(execution, snapshot, remaining_calls) if len(remaining_calls) > 1 else ()
+                readonly_prefix = self.concurrent_readonly_prefix(execution, snapshot, remaining_calls) if len(remaining_calls) > 1 else ()
                 if len(readonly_prefix) > 1:
                     bindings = tuple(self._host.catalog_tool(execution, snapshot, c.tool_name) for c in readonly_prefix)
                     assert all(binding is not None for binding in bindings)

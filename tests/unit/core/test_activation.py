@@ -550,14 +550,14 @@ def test_activation_publication_survives_post_commit_replay_failure(tmp_path: Pa
         old_runtime = core.plugin_runtime
         old_revision = core.revision_id
 
-        original = core._fact_delivery.replay_pending
+        original = core.fact_delivery.replay_pending
 
         def fail_post_commit(*, require_complete: bool = False, defer_to_candidate: frozenset[str] = frozenset()) -> None:
             if not require_complete:
                 raise RuntimeError("forced post-commit replay failure")
             original(require_complete=require_complete, defer_to_candidate=defer_to_candidate)
 
-        monkeypatch.setattr(core._fact_delivery, "replay_pending", fail_post_commit)
+        monkeypatch.setattr(core.fact_delivery, "replay_pending", fail_post_commit)
         outcome = core.activate(session_id=session.session_id, source="client")
 
         assert outcome["activated"] is True

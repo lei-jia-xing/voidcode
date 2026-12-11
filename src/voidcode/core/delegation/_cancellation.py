@@ -109,7 +109,7 @@ class _DelegationCancellation(_DelegationSpawn):
                 if child.parent_session_id is not None and record.run_id and child.run_id == record.run_id:
                     facts = self._reconstruct_child_outcome(child)
                     if facts is not None and not self._child_fact_exists(child.parent_session_id, node_id, record.run_id):
-                        self._publish_child_terminal(
+                        self.publish_child_terminal(
                             child.parent_session_id,
                             node_id,
                             run_id=record.run_id,

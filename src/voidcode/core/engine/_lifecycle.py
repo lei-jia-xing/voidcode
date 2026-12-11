@@ -500,6 +500,22 @@ class CoreLifecycle:
         return self._background_execution
 
     @property
+    def wakeups(self) -> WakeupManager:
+        return self._wakeups
+
+    @property
+    def context_projection(self) -> ContextProjector:
+        return self._context_projection
+
+    @property
+    def tool_execution(self) -> ToolExecutionManager:
+        return self._tool_execution
+
+    @property
+    def turn_driver(self) -> TurnDriver:
+        return self._turn_driver
+
+    @property
     def fact_delivery(self) -> FactDelivery:
         return self._fact_delivery
 

@@ -176,7 +176,7 @@ class _DelegationControls(_DelegationWait):
         started_run: str | None = None
         if not outstanding:
             delivery, started_run = self._claim_message_run(physical_child_id, message_id, chain, noun="follow-up")
-        self._driver_executor.submit(self._deliver_child_messages, physical_child_id, message_id)
+        self._driver_executor.submit(self.deliver_child_messages, physical_child_id, message_id)
         status = "running" if delivery == "started" else self.core.store.session(physical_child_id).status
         self._clear_parent_await(physical_child_id)
         self.notify_child_state_changed()
@@ -268,7 +268,7 @@ class _DelegationControls(_DelegationWait):
             elif not progress:
                 delivery, started_run = self._claim_message_run(parent_id, message_id, chain, noun="parent message")
                 if delivery == "started":
-                    self._driver_executor.submit(self._deliver_child_messages, parent_id, message_id)
+                    self._driver_executor.submit(self.deliver_child_messages, parent_id, message_id)
         status = "running" if delivery == "started" else self.core.store.session(parent_id).status.value
         self.notify_child_state_changed()
         return ParentSendReceipt(
@@ -327,7 +327,7 @@ class _DelegationControls(_DelegationWait):
         if child.parent_session_id is not None and target_run and child.run_id == target_run:
             facts = self._reconstruct_child_outcome(child)
             if facts is not None and not self._child_fact_exists(parent_session_id, physical_id, target_run):
-                self._publish_child_terminal(
+                self.publish_child_terminal(
                     parent_session_id,
                     physical_id,
                     run_id=target_run,

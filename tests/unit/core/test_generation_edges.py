@@ -116,7 +116,7 @@ def test_fact_owners_are_frozen_on_the_event_across_restart_with_changed_source(
         _write(source, OBSERVER.format(facts=("usage",)))
         core = open_core(workspace, state_dir=tmp_path / "state")
         assert core.revision_id == revision
-        assert core._fact_delivery.eligible_observers(old) == ("observer",)
+        assert core.fact_delivery.eligible_observers(old) == ("observer",)
         assert core.run("two", session_id="s").status == "completed"
         events = core.events_after("s")
         new_run = [event for event in events if event.event_type == "core.run_completed"][-1]
@@ -127,8 +127,8 @@ def test_fact_owners_are_frozen_on_the_event_across_restart_with_changed_source(
 
         # A second restart still reads the frozen owners, never the current source.
         core = open_core(workspace, state_dir=tmp_path / "state")
-        assert core._fact_delivery.eligible_observers(old) == ("observer",)
-        assert core._fact_delivery.eligible_observers(new_usage) == ("observer",)
+        assert core.fact_delivery.eligible_observers(old) == ("observer",)
+        assert core.fact_delivery.eligible_observers(new_usage) == ("observer",)
         core.close()
     finally:
         server.shutdown()
@@ -154,13 +154,13 @@ def test_observer_delivery_requires_captured_root_authorization(tmp_path: Path) 
         child = core.session("child")
         child_execution = _Execution(child, _Cursor(), list(core.store.events("child")), "child-run")
         with pytest.raises(FactDeliveryContractError, match="has no captured root authorization") as missing_birth:
-            core._fact_delivery._observer_root_authorization(child_execution)
+            core.fact_delivery._observer_root_authorization(child_execution)
         assert missing_birth.value.session_id == "child"
 
         root = core.create_session("root")
         root_execution = _Execution(root, _Cursor(), [], "root-run")
         with pytest.raises(FactDeliveryContractError, match="has no captured root action identity") as missing_root:
-            core._fact_delivery._observer_root_authorization(root_execution)
+            core.fact_delivery._observer_root_authorization(root_execution)
         assert missing_root.value.session_id == "root"
 
 

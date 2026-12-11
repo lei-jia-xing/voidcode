@@ -319,13 +319,13 @@ def test_ticker_records_bounded_errors_and_keeps_ticking(tmp_path: Path) -> None
         core = open_core_for_test(tmp_path)
 
     calls: list[int] = []
-    real_tick = core._wakeups.tick
+    real_tick = core.wakeups.tick
 
     def _boom(now_ms: int | None = None) -> dict[str, object]:
         calls.append(1)
         raise RuntimeError("x" * 10_000)
 
-    core._wakeups.tick = _boom  # type: ignore[method-assign]
+    core.wakeups.tick = _boom  # type: ignore[method-assign]
     try:
         deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline and len(calls) < 2:
@@ -335,7 +335,7 @@ def test_ticker_records_bounded_errors_and_keeps_ticking(tmp_path: Path) -> None
         assert status.error is not None
         assert len(status.error) <= 500
     finally:
-        core._wakeups.tick = real_tick  # type: ignore[method-assign]
+        core.wakeups.tick = real_tick  # type: ignore[method-assign]
 
 
 def test_staged_wakeup_service_commits_and_rolls_back_with_the_command(tmp_path: Path) -> None:
@@ -413,7 +413,7 @@ def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path
             raise RuntimeError("driver exploded")
 
         monkeypatch.setattr(core, "drive", _boom)
-        core._wakeups.drive_claimed_wakeup_safely(wakeup, session)
+        core.wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED
         assert _wakeup(core, "wake-fail").status == "failed"
@@ -447,7 +447,7 @@ def test_fact_delivery_failure_abandons_the_claim_and_leaves_no_running_session(
             raise RuntimeError("fact delivery exploded")
 
         monkeypatch.setattr(FactDelivery, "deliver", _boom)
-        core._wakeups.drive_claimed_wakeup_safely(wakeup, session)
+        core.wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED
         assert _wakeup(core, "wake-delivery").status == "failed"
@@ -478,10 +478,10 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path) 
             worker = threading.Thread(target=lambda: release.wait(10.0), daemon=True)
             worker.start()
             with core.session_locks_guard:
-                core._wakeups._workers.append(worker)
+                core.wakeups._workers.append(worker)
 
-        core._wakeups._launch_claimed_wakeup = _fake_launch  # type: ignore[method-assign]
-        core._wakeups._tick_mode.async_dispatch = True
+        core.wakeups._launch_claimed_wakeup = _fake_launch  # type: ignore[method-assign]
+        core.wakeups._tick_mode.async_dispatch = True
         try:
             first = real_tick()
             assert len(first.fired_ids) == MAX_ACTIVE_WAKEUP_RUNS
@@ -499,4 +499,4 @@ def test_async_wakeup_dispatch_is_bounded_and_eventually_drains(tmp_path: Path) 
             assert len(started) == total
         finally:
             release.set()
-            core._wakeups._tick_mode.async_dispatch = False
+            core.wakeups._tick_mode.async_dispatch = False

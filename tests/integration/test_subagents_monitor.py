@@ -369,7 +369,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             # fenced send would be refused here, which is a separate invariant.
             at_signal = threading.Event()
             sweep_release = threading.Event()
-            original_bound = core._delegation.core.cancel_session_run
+            original_bound = core.delegation.core.cancel_session_run
 
             def _gated_bound(session_id: str, reason: str, **kwargs: object) -> bool:
                 if session_id == child and not at_signal.is_set():
@@ -377,7 +377,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                     assert sweep_release.wait(timeout=30), "race test never released the sweep gate"
                 return original_bound(session_id, reason, **kwargs)  # ty: ignore[invalid-argument-type]
 
-            core._delegation.core.cancel_session_run = _gated_bound  # type: ignore[method-assign]
+            core.delegation.core.cancel_session_run = _gated_bound  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
@@ -409,7 +409,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
                                 "real newer run RACE-NEWER after census",
                                 session_id=child,
                                 prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,
-                                _root_id=core._delegation._captured_child_root_id(child),
+                                _root_id=core.captured_child_root_id(child),
                             )
                         except Exception as exc:  # noqa: BLE001 - asserted below
                             runner["error"] = exc
@@ -438,7 +438,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             finally:
                 sweep_release.set()
                 release.set()
-                core._delegation.core.cancel_session_run = original_bound  # type: ignore[method-assign]
+                core.delegation.core.cancel_session_run = original_bound  # type: ignore[method-assign]
                 worker.join(timeout=30)
 
 
@@ -503,7 +503,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
                 # let the driver win the race and block at the provider gate.
                 at_claim = threading.Event()
                 claim_release = threading.Event()
-                original_claim = core._delegation._claim_reserved_child
+                original_claim = core.delegation._claim_reserved_child
 
                 def _gated_claim(child_id: str, reason: str) -> bool:
                     if child_id == child and not at_claim.is_set():
@@ -511,7 +511,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
                         assert claim_release.wait(timeout=30), "claim gate never released"
                     return original_claim(child_id, reason)
 
-                core._delegation._claim_reserved_child = _gated_claim  # type: ignore[method-assign]
+                core.delegation._claim_reserved_child = _gated_claim  # type: ignore[method-assign]
                 outcome: dict[str, object] = {}
 
                 def _confirm() -> None:
@@ -541,7 +541,7 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
                 finally:
                     claim_release.set()
                     driver_release.set()
-                    core._delegation._claim_reserved_child = original_claim  # type: ignore[method-assign]
+                    core.delegation._claim_reserved_child = original_claim  # type: ignore[method-assign]
                     worker.join(timeout=30)
             finally:
                 driver_release.set()
@@ -613,7 +613,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             # Gate the tool-execution manager both Core interrupt names delegate to:
             # the parked settle reaches it through the private Core alias, so a
             # public-name-only patch on Core would never be entered.
-            original_interrupt = core._tool_execution.interrupt_batch
+            original_interrupt = core.tool_execution.interrupt_batch
 
             def _gated_interrupt(execution, **kwargs):  # type: ignore[no-untyped-def]
                 if not at_batch.is_set():
@@ -621,7 +621,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                     assert batch_release.wait(timeout=30), "settle gate never released"
                 return original_interrupt(execution, **kwargs)
 
-            core._tool_execution.interrupt_batch = _gated_interrupt  # type: ignore[method-assign]
+            core.tool_execution.interrupt_batch = _gated_interrupt  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
@@ -653,7 +653,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
                             "real newer run PARKED-NEWER",
                             session_id=child,
                             prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,
-                            _root_id=core._delegation._captured_child_root_id(child),
+                            _root_id=core.captured_child_root_id(child),
                         )
                     except Exception as exc:  # noqa: BLE001 - asserted below
                         runner["error"] = exc
@@ -679,7 +679,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             finally:
                 batch_release.set()
                 release.set()
-                core._tool_execution.interrupt_batch = original_interrupt  # type: ignore[method-assign]
+                core.tool_execution.interrupt_batch = original_interrupt  # type: ignore[method-assign]
                 worker.join(timeout=30)
 
 
@@ -698,7 +698,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
             child_run = core.session(child).run_id
             grandchild_run = core.session(grandchild).run_id
             original_commit = core.commit
-            original_deliver = core._delegation._deliver_child_notice
+            original_deliver = core.delegation.deliver_child_notice
 
             def hold_terminal(execution, status, kind, *events, **kwargs):
                 if execution.session.session_id == grandchild and status == "interrupted" and kind == "terminal":
@@ -713,7 +713,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
                         delivered.set()
 
             monkeypatch.setattr(core, "commit", hold_terminal)
-            monkeypatch.setattr(core._delegation, "_deliver_child_notice", observe_delivery)
+            monkeypatch.setattr(core.delegation, "deliver_child_notice", observe_delivery)
             try:
                 receipt = core.cancel_descendant_subtree("root", child, expected_run_id=child_run)
                 assert set(receipt.cancelled) == {child, grandchild}
@@ -871,7 +871,7 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
             old_run = core.session(child).run_id
             delivery_release = threading.Event()
             delivery_done = threading.Event()
-            original_delivery = core._delegation._deliver_child_messages
+            original_delivery = core.delegation.deliver_child_messages
 
             def hold_delivery(*args, **kwargs):
                 try:
@@ -880,7 +880,7 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
                 finally:
                     delivery_done.set()
 
-            monkeypatch.setattr(core._delegation, "_deliver_child_messages", hold_delivery)
+            monkeypatch.setattr(core.delegation, "deliver_child_messages", hold_delivery)
             queued = core.send_child("root", child, "INPUT-FOR-NEXT-RUN", notify_on_completion=False)
             assert queued.delivery == "queued"
             release.set()
@@ -890,7 +890,7 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
             at_merge = threading.Event()
             release_merge = threading.Event()
             original_disarm = core.store.cancel_pending_continuations
-            original_merge = core._delegation._merge_child_messages
+            original_merge = core.delegation.merge_child_messages
             outcome: dict[str, object] = {}
 
             def hold_disarm(*args, **kwargs):
@@ -916,11 +916,11 @@ def test_newer_run_keeps_queued_input_at_the_disarm_boundary(tmp_path: Path, mon
                     "explicit newer turn",
                     session_id=child,
                     prompt_max_bytes=CHILD_PROMPT_MAX_BYTES,
-                    _root_id=core._delegation._captured_child_root_id(child),
+                    _root_id=core.captured_child_root_id(child),
                 )
 
             monkeypatch.setattr(core.store, "cancel_pending_continuations", hold_disarm)
-            monkeypatch.setattr(core._delegation, "_merge_child_messages", hold_merge)
+            monkeypatch.setattr(core.delegation, "merge_child_messages", hold_merge)
             canceller = threading.Thread(target=cancel_old, daemon=True)
             runner = threading.Thread(target=run_new, daemon=True)
             try:
@@ -954,7 +954,7 @@ def test_reserved_cancel_wins_without_exposing_a_fake_run(tmp_path: Path, monkey
         at_driver = threading.Event()
         release_driver = threading.Event()
         driver_done = threading.Event()
-        original_driver = core._delegation._run_child
+        original_driver = core.delegation.run_child
 
         def hold_driver(*args, **kwargs):
             at_driver.set()
@@ -964,7 +964,7 @@ def test_reserved_cancel_wins_without_exposing_a_fake_run(tmp_path: Path, monkey
             finally:
                 driver_done.set()
 
-        monkeypatch.setattr(core._delegation, "_run_child", hold_driver)
+        monkeypatch.setattr(core.delegation, "run_child", hold_driver)
         child = core.spawn_child("root", "original unstarted task", notify_on_completion=False)
         try:
             assert at_driver.wait(timeout=30)

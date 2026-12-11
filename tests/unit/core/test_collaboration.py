@@ -634,7 +634,7 @@ def test_wait_binds_reserved_run_after_child_event_snapshot(tmp_path: Path, monk
         server.before_reply = reply
         core = _open(tmp_path, server)
         core.auto_drain = False
-        original_run_child = core._delegation._run_child
+        original_run_child = core.delegation.run_child
 
         def gate_child_driver(*args, **kwargs):
             driver_entered.set()
@@ -642,7 +642,7 @@ def test_wait_binds_reserved_run_after_child_event_snapshot(tmp_path: Path, monk
                 raise TimeoutError("reserved child driver gate was not released")
             return original_run_child(*args, **kwargs)
 
-        monkeypatch.setattr(core._delegation, "_run_child", gate_child_driver)
+        monkeypatch.setattr(core.delegation, "run_child", gate_child_driver)
         parent = core.create_session("parent").session_id
         created = core.run("create", session_id=parent)
         assert created.status == "completed", created.error
@@ -675,7 +675,7 @@ def test_wait_binds_reserved_run_after_child_event_snapshot(tmp_path: Path, monk
 
         monkeypatch.setattr(core.store, "child_wait_registrations", track_registrations)
         monkeypatch.setattr(core.store, "events", gate_child_snapshot)
-        condition = core._delegation._child_finished_lock
+        condition = core.delegation.child_finished_lock
         original_condition_wait = condition.wait
 
         def observe_condition_wait(timeout: float | None = None):
@@ -757,7 +757,7 @@ def test_core_cancel_wakes_waiting_sdk_child_wait(tmp_path: Path, monkeypatch: p
         child_holder["child"] = child
         assert child_started.wait(timeout=15)
 
-        condition = core._delegation._child_finished_lock
+        condition = core.delegation.child_finished_lock
         original_wait = condition.wait
 
         def observe_condition_wait(timeout: float | None = None):
@@ -892,7 +892,7 @@ def test_user_steering_wins_over_racing_child_completion_without_consuming_it(tm
         run_id = core.session(child).run_id
         assert run_id is not None
 
-        condition = core._delegation._child_finished_lock
+        condition = core.delegation.child_finished_lock
         original_wait = condition.wait
 
         def observe_condition_wait(timeout: float | None = None):
@@ -976,7 +976,7 @@ def test_core_shutdown_wakes_blocked_sdk_child_wait(tmp_path: Path, monkeypatch:
         child_holder["child"] = child
         assert child_started.wait(timeout=15)
 
-        condition = core._delegation._child_finished_lock
+        condition = core.delegation.child_finished_lock
         original_wait = condition.wait
 
         def observe_condition_wait(timeout: float | None = None):
@@ -984,13 +984,13 @@ def test_core_shutdown_wakes_blocked_sdk_child_wait(tmp_path: Path, monkeypatch:
             return original_wait(timeout)
 
         monkeypatch.setattr(condition, "wait", observe_condition_wait)
-        original_close = core._delegation.close
+        original_close = core.delegation.close
 
         def observe_delegation_close() -> None:
             shutdown_entered.set()
             original_close()
 
-        monkeypatch.setattr(core._delegation, "close", observe_delegation_close)
+        monkeypatch.setattr(core.delegation, "close", observe_delegation_close)
         results: list[object] = []
         errors: list[str] = []
 
@@ -1129,7 +1129,7 @@ def test_approval_parked_child_stays_pending_until_authorized_resume(tmp_path: P
         assert wait_pending.status == "waiting", wait_pending
         wait_approval = [event for event in core.store.events(parent) if event.event_type == "core.approval_requested"][-1]
 
-        condition = core._delegation._child_finished_lock
+        condition = core.delegation.child_finished_lock
         original_wait = condition.wait
 
         def observe_condition_wait(timeout: float | None = None):
@@ -1278,7 +1278,7 @@ def test_restart_republishes_an_uncommitted_child_fact_once_without_rerunning(
         parent = core.create_session("parent").session_id
 
         # Simulate a crash after the child's terminal commit and before its parent fact.
-        monkeypatch.setattr(core._delegation, "_publish_child_terminal", lambda *args, **kwargs: None)
+        monkeypatch.setattr(core.delegation, "publish_child_terminal", lambda *args, **kwargs: None)
         child = core.spawn_child(parent, "child prompt", notify_on_completion=True)
         _wait_for(lambda: core.session(child).status == "completed", what="the child's terminal commit")
         run_id = core.session(child).run_id
@@ -1342,7 +1342,7 @@ def test_startup_recovers_an_accepted_spawn_whose_driver_was_cancelled(
             return original_commit(session_id, event, **kwargs)  # ty: ignore[invalid-argument-type]
 
         with monkeypatch.context() as patch:
-            patch.setattr(core._delegation, "_start_child_run", lambda *args, **kwargs: True)
+            patch.setattr(core.delegation, "start_child_run", lambda *args, **kwargs: True)
             patch.setattr(core, "commit_public_fact", skip_spawn_fact)
             child = core.spawn_child(
                 parent,
@@ -1381,7 +1381,7 @@ def test_startup_recovers_an_accepted_spawn_whose_driver_was_cancelled(
             if (messages := request.get("messages")) and isinstance(messages, list) and messages[-1].get("content") == "recovered child"
         ]
         assert len(child_requests) == 1, "exactly one recovered driver dispatched the accepted spawn"
-        reopened._delegation._recover_unstarted_child_drivers()
+        reopened.recover_unstarted_child_drivers()
         assert _child_facts(reopened, parent) == facts, "a later recovery pass never replays the run"
         notice_id = child_completion_notice_id(parent, child, str(fact["run_id"]))
         _wait_for(lambda: reopened.store.continuation_status(notice_id) == "completed", what="the recovered child's notice")
@@ -1393,7 +1393,7 @@ def test_close_cancels_a_queued_child_driver_and_restart_continues_it(tmp_path: 
     with loopback_server(replies) as server:
         core = _open(tmp_path, server)
         parent = core.create_session("parent").session_id
-        executor = core._delegation._driver_executor
+        executor = core.delegation.driver_executor
         release = threading.Event()
         occupied = [threading.Event() for _ in range(executor._max_workers)]
 
@@ -1410,7 +1410,7 @@ def test_close_cancels_a_queued_child_driver_and_restart_continues_it(tmp_path: 
             def capture(fn: object, *args: object, **kwargs: object):
                 assert callable(fn), "executor submit target must be callable"
                 future = original_submit(fn, *args, **kwargs)
-                if getattr(fn, "__name__", "") == "_run_child":
+                if getattr(fn, "__name__", "") == "run_child":
                     submitted.append(future)
                 return future
 
@@ -1471,7 +1471,7 @@ def test_startup_recovery_leaves_started_and_terminal_children_untouched(
         discard_core(core)
 
         reopened = _open(tmp_path, server)
-        reopened._delegation._recover_unstarted_child_drivers()
+        reopened.recover_unstarted_child_drivers()
         assert len(server.requests) == requests_before, "no terminal or parked child was replayed"
         completed_now = reopened.session(completed)
         assert (completed_now.status, completed_now.run_id) == (SessionStatus.COMPLETED, completed_outcome.run_id)
@@ -1489,7 +1489,7 @@ def test_startup_recovery_does_not_start_an_explicitly_cancelled_reservation(
         core = _open(tmp_path, server)
         parent = core.create_session("parent").session_id
         with monkeypatch.context() as patch:
-            patch.setattr(core._delegation, "_start_child_run", lambda *args, **kwargs: True)
+            patch.setattr(core.delegation, "start_child_run", lambda *args, **kwargs: True)
             child = core.spawn_child(parent, "cancelled child", notify_on_completion=False)
         assert core.cancel_child(parent, child, reason="pre-start cancel") is True
         assert core.session(child).status is SessionStatus.INTERRUPTED
@@ -1498,7 +1498,7 @@ def test_startup_recovery_does_not_start_an_explicitly_cancelled_reservation(
         discard_core(core)
 
         reopened = _open(tmp_path, server)
-        reopened._delegation._recover_unstarted_child_drivers()
+        reopened.recover_unstarted_child_drivers()
         cancelled_now = reopened.session(child)
         assert (cancelled_now.status, cancelled_now.run_id) == (SessionStatus.INTERRUPTED, cancel_run_id)
         assert len(server.requests) == 0, "the cancelled reservation never dispatched a provider turn"
@@ -1514,7 +1514,7 @@ def test_startup_recovery_publishes_a_visible_outcome_for_an_unstartable_reserva
         core = _open(tmp_path, server)
         parent = core.create_session("parent").session_id
         with monkeypatch.context() as patch:
-            patch.setattr(core._delegation, "_start_child_run", lambda *args, **kwargs: True)
+            patch.setattr(core.delegation, "start_child_run", lambda *args, **kwargs: True)
             child = core.spawn_child(parent, "malformed child", notify_on_completion=False)
         core.close()
         discard_core(core)
@@ -1540,8 +1540,8 @@ def test_startup_recovery_publishes_a_visible_outcome_for_an_unstartable_reserva
         assert facts[0]["status"] == "failed" and facts[0]["output"] is None
         assert "no recoverable spawn prompt" in str(facts[0]["error"])
         assert len(server.requests) == 0, "the unstartable child never dispatched provider work"
-        assert reopened._delegation._start_child_run(parent, child, "must not start", None, "", False) is False
-        assert reopened._delegation._recover_unstarted_child_drivers() == []
+        assert reopened.delegation.start_child_run(parent, child, "must not start", None, "", False) is False
+        assert reopened.recover_unstarted_child_drivers() == []
         assert _child_facts(reopened, parent) == facts, "the bounded failure outcome is exactly once"
 
 
@@ -1555,7 +1555,7 @@ def test_recovery_publication_surfaces_provider_result_decode_failure(
         core = _open(tmp_path, server)
         parent = core.create_session("parent").session_id
         with monkeypatch.context() as patch:
-            patch.setattr(core._delegation, "_publish_child_terminal", lambda *args, **kwargs: None)
+            patch.setattr(core.delegation, "publish_child_terminal", lambda *args, **kwargs: None)
             child = core.spawn_child(parent, "child prompt", notify_on_completion=False)
             _wait_for(lambda: core.session(child).status == "completed", what="the child's terminal commit")
             run_id = core.session(child).run_id
@@ -1566,7 +1566,7 @@ def test_recovery_publication_surfaces_provider_result_decode_failure(
             raise ValueError("provider result decode failed")
 
         monkeypatch.setattr("voidcode.core.delegation._outcomes.decode_provider_result", fail_decode)
-        core._delegation._recover_child_publications()
+        core.recover_child_publications()
 
         facts = _child_facts(core, parent)
         assert len(facts) == 1 and facts[0]["run_id"] == run_id
@@ -1589,7 +1589,7 @@ def test_child_without_captured_root_fails_publication_visibly(
         parent = core.create_session("parent").session_id
 
         # Real terminal run first (publication stubbed, as in the restart test above).
-        monkeypatch.setattr(core._delegation, "_publish_child_terminal", lambda *args, **kwargs: None)
+        monkeypatch.setattr(core.delegation, "publish_child_terminal", lambda *args, **kwargs: None)
         child = core.spawn_child(parent, "child prompt", notify_on_completion=True)
         _wait_for(lambda: core.session(child).status == "completed", what="the child's terminal commit")
         run_id = core.session(child).run_id
@@ -1602,9 +1602,9 @@ def test_child_without_captured_root_fails_publication_visibly(
         def _missing_root(child_id: str) -> str:
             raise StoreConflict(f"child {child_id!r} has no captured root action identity")
 
-        monkeypatch.setattr(core._delegation, "_captured_child_root_id", _missing_root)
+        monkeypatch.setattr(core.delegation, "_captured_child_root_id", _missing_root)
         with pytest.raises(StoreConflict, match="no captured root action identity"):
-            core._delegation._recover_child_publications()
+            core.recover_child_publications()
         assert _child_facts(core, parent) == []
         assert core.store.continuation_status(child_completion_notice_id(parent, child, run_id)) is None
         assert len(server.requests) == 1, "no notice turn ran and the child never reran"
@@ -1726,7 +1726,7 @@ def _assert_contiguous_prefix(core: Core, session_id: str) -> list[str]:
 def _gated_publication(core: Core, release: threading.Event) -> Generator[threading.Event]:
     """Hold the next real child publication at entry; release it when the test's event fires."""
     ready = threading.Event()
-    original = core._delegation._publish_child_terminal
+    original = core.delegation.publish_child_terminal
     used = False
 
     def gated_publish(*args: object, **kwargs: object) -> None:
@@ -1739,11 +1739,11 @@ def _gated_publication(core: Core, release: threading.Event) -> Generator[thread
         assert release.wait(timeout=30), "publication release never arrived"
         original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-    core._delegation._publish_child_terminal = gated_publish
+    core.delegation.publish_child_terminal = gated_publish
     try:
         yield ready
     finally:
-        core._delegation._publish_child_terminal = original
+        core.delegation.publish_child_terminal = original
 
 
 @contextmanager
@@ -1795,7 +1795,7 @@ def _gated_first_two_calls(store: object, method: str, barrier: threading.Barrie
 def _gated_first_payload(core: Core, release: threading.Event) -> Generator[threading.Event]:
     """Hold the first real fact-payload build (before its history snapshot read) at entry."""
     ready = threading.Event()
-    original = core._delegation._child_fact_payload
+    original = core.delegation.child_fact_payload
     used = False
 
     def gated_payload(*args: object, **kwargs: object) -> dict[str, object]:
@@ -1807,11 +1807,11 @@ def _gated_first_payload(core: Core, release: threading.Event) -> Generator[thre
         assert release.wait(timeout=30), "payload release never arrived"
         return original(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
-    core._delegation._child_fact_payload = gated_payload
+    core.delegation.child_fact_payload = gated_payload
     try:
         yield ready
     finally:
-        core._delegation._child_fact_payload = original
+        core.delegation.child_fact_payload = original
 
 
 def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_path: Path) -> None:
@@ -2711,7 +2711,7 @@ def test_spawn_submit_failure_names_the_durable_child(tmp_path: Path, monkeypatc
             def fail_submit(*args: object, **kwargs: object) -> object:
                 raise RuntimeError("driver executor is closed")
 
-            monkeypatch.setattr(core._delegation._driver_executor, "submit", fail_submit)
+            monkeypatch.setattr(core.delegation.driver_executor, "submit", fail_submit)
             with pytest.raises(ChildSpawnIncomplete) as raised:
                 core.spawn_child(parent, "reserved child", notify_on_completion=False)
             child = raised.value.child_id
@@ -2830,7 +2830,7 @@ def test_restart_recovers_an_older_missing_fact_beside_a_newer_run_without_repla
         assert {str(fact["run_id"]) for fact in _child_facts(reopened, parent)} == {receipt.run_id}, (
             "A's fact is genuinely absent before recovery runs"
         )
-        reopened._delegation._recover_child_publications()
+        reopened.recover_child_publications()
         facts_after = {str(fact["run_id"]): fact for fact in _child_facts(reopened, parent)}
         assert set(facts_after) == {run_a, receipt.run_id}, "A recovered; B untouched"
         assert facts_after[run_a]["output"] == "A answer"

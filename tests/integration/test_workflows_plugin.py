@@ -579,8 +579,8 @@ def test_workflows_causal_rewind_preserves_keyed_child_binding_and_resumes_witho
         assert first_logical_id in forked_logical and second_logical_id in forked_logical
 
         # Keyed lookup resolves cleanly on the forked parent without creating duplicates.
-        assert core._delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:first") == first_logical_id  # noqa: SLF001
-        assert core._delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:second") == second_logical_id  # noqa: SLF001
+        assert core.delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:first") == first_logical_id  # noqa: SLF001
+        assert core.delegation.find_keyed_child(fork_id, "workflows", f"workflow:{run_id}:second") == second_logical_id  # noqa: SLF001
 
         # `cancel_active=True` settled the active waiting second node before fork -> fork child starts interrupted.
         fork_second_phys = core.store.resolve_child_binding(fork_id, second_logical_id)
@@ -597,7 +597,7 @@ def test_workflows_causal_rewind_preserves_keyed_child_binding_and_resumes_witho
         # Steer the forked `second` child using its logical id -> resolves via session_child_bindings and completes it.
         from tests.fixtures.polling import wait_for
 
-        send_receipt = core._delegation.send_child(  # noqa: SLF001
+        send_receipt = core.delegation.send_child(  # noqa: SLF001
             fork_id,
             second_logical_id,
             "finish cleanly without shell",

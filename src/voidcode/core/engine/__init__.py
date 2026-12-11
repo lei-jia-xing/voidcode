@@ -1249,7 +1249,7 @@ class Core(
         return self._delegation._first_child_message(session_id)
 
     def merge_child_messages(self, execution: _Execution) -> None:
-        self._delegation._merge_child_messages(execution)
+        self._delegation.merge_child_messages(execution)
 
     def chain_of(self, session_id: str) -> frozenset[str]:
         return self._delegation._chain_of(session_id)
@@ -1272,7 +1272,7 @@ class Core(
         deliver: bool,
         budget_exhaustion: BudgetExhaustion | None,
     ) -> None:
-        self._delegation._publish_child_terminal(
+        self._delegation.publish_child_terminal(
             parent_session_id,
             child_session_id,
             run_id=run_id,
@@ -1287,7 +1287,7 @@ class Core(
         )
 
     def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None:
-        self._delegation._deliver_child_notice(parent_session_id, notice_id)
+        self._delegation.deliver_child_notice(parent_session_id, notice_id)
 
     def notify_child_state_changed(self) -> None:
         self._delegation.notify_child_state_changed()

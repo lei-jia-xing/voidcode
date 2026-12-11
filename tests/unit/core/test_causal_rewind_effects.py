@@ -783,7 +783,7 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
             events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
             status=SessionStatus.COMPLETED,
         )
-        c1_id = core._delegation._keyed_child_id(root, "workflows", "wf:run-1:a")  # noqa: SLF001
+        c1_id = core.delegation.keyed_child_id(root, "workflows", "wf:run-1:a")  # noqa: SLF001
         core.store.create_child_session(
             c1_id,
             str(workspace),
@@ -896,10 +896,10 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
         assert fork_child_id != c1_id
 
         # Keyed lookup on the forked parent must resolve to the preserved logical child id!
-        found = core._delegation.find_keyed_child("wf-fork", "workflows", "wf:run-1:a")  # noqa: SLF001
+        found = core.delegation.find_keyed_child("wf-fork", "workflows", "wf:run-1:a")  # noqa: SLF001
         assert found == c1_id
         # Reading child snapshot resolves cleanly to fork_child_id's pre-cut output (never corrupted Turn 2).
-        snap = core._delegation.read_child_snapshot("wf-fork", c1_id)  # noqa: SLF001
+        snap = core.delegation.read_child_snapshot("wf-fork", c1_id)  # noqa: SLF001
         assert snap is not None and snap.latest_outcome is not None
         assert snap.latest_outcome.output == "clean-a"
 
@@ -933,7 +933,7 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
             checkpoint_payload={"root_id": "root-act-1", "initial_root_budget": None},
             status=SessionStatus.WAITING,
         )
-        sub_receipt = core._delegation.cancel_descendant_subtree(  # noqa: SLF001
+        sub_receipt = core.delegation.cancel_descendant_subtree(  # noqa: SLF001
             "wf-fork",
             c1_id,
             expected_run_id="cr-waiting",

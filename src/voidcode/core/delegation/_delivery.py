@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 class _DelegationDelivery(_DelegationOutcomes):
     """Child notice and follow-up delivery into the owning session."""
 
-    def _deliver_child_notice(self, session_id: str, continuation_id: str | None = None) -> None:
+    def deliver_child_notice(self, session_id: str, continuation_id: str | None = None) -> None:
         """Wake an idle session; a busy one merges the message at its next batch boundary."""
         if not self.core.auto_drain:
             return
@@ -41,7 +41,7 @@ class _DelegationDelivery(_DelegationOutcomes):
             )
             return
 
-    def _deliver_child_messages(self, session_id: str, continuation_id: str) -> None:
+    def deliver_child_messages(self, session_id: str, continuation_id: str) -> None:
         """Deliver the exact follow-up a send reserved, even if another continuation is older."""
         try:
             self.core.drain_continuations(session_id, limit=1, continuation_id=continuation_id)
@@ -53,7 +53,7 @@ class _DelegationDelivery(_DelegationOutcomes):
                 exc_info=True,
             )
 
-    def _merge_child_messages(self, execution: _Execution) -> int:
+    def merge_child_messages(self, execution: _Execution) -> int:
         """Claim messages into the CURRENT run after a committed batch, before next dispatch."""
         if execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
             return 0

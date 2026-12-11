@@ -645,12 +645,12 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
         )
         with open_core(ws, state_dir=tmp_path / "state") as core:
             # Verify prefix detection directly on TurnDriver against the live runtime
-            driver = core._turn_driver
+            driver = core.turn_driver
             snap = core.snapshot
             sess = core.create_session("sess-mixed")
             ex = _Execution(session=sess, cursor=_Cursor(), events=[], run_id="r0")
             parsed_calls = tuple(_parsed_call(c) for c in calls)
-            prefix_before_write = driver._concurrent_readonly_prefix(ex, snap, parsed_calls)
+            prefix_before_write = driver.concurrent_readonly_prefix(ex, snap, parsed_calls)
             assert [c.tool_call_id for c in prefix_before_write] == ["c0", "c1"]
 
             # Execute real run through open_core with concurrent prefix timing observation

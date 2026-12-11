@@ -286,7 +286,7 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v3-corrected\n"
 
         # Core delegation snapshot + logical binding resolve transparently to fork_child_a's new outcome
-        snap = core._delegation.read_child_snapshot(fork_parent_id, logical_a)  # noqa: SLF001
+        snap = core.delegation.read_child_snapshot(fork_parent_id, logical_a)  # noqa: SLF001
         assert snap is not None and snap.latest_outcome is not None
         assert "clean fix" in (snap.latest_outcome.output or "")
 

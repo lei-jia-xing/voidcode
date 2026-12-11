@@ -356,7 +356,7 @@ def test_delayed_background_spawn_keeps_its_original_root_authorization(tmp_path
         wait_for(lambda: bool(core.list_descendants("parent")), what="delayed child reservation")
         child = core.list_descendants("parent")[0]
         wait_for(lambda: core.session(child.session_id).status == "interrupted", what="old-root child exhaustion")
-        birth = core._delegation._birth_record(child.session_id)  # noqa: SLF001 - assert durable authorization at birth.
+        birth = core.raw_birth_record(child.session_id)  # noqa: SLF001 - assert durable authorization at birth.
         assert birth is not None
         assert birth["root_id"] == original_root_id
         assert birth["root_action_budget"] == 1
@@ -573,19 +573,19 @@ def test_cancel_before_first_run_is_never_started_late(tmp_path: Path, monkeypat
         core = _open(tmp_path, server)
         core.create_session("parent")
         started: list[str] = []
-        original_start = core._delegation._start_child_run
+        original_start = core.delegation.start_child_run
 
         def _hold(parent_id: str, child_id: str, *args: object) -> None:
             started.append(child_id)
 
-        monkeypatch.setattr(core._delegation, "_start_child_run", _hold)
+        monkeypatch.setattr(core.delegation, "start_child_run", _hold)
         child = core.spawn_child("parent", "reserved work", owner=PLUGIN_ID, idempotency_key="reserved-node")
-        monkeypatch.setattr(core._delegation, "_start_child_run", original_start)
+        monkeypatch.setattr(core.delegation, "start_child_run", original_start)
         assert started == [child]
         assert core.cancel_child("parent", child, reason="cancel before start") is True
         assert core.join_child("parent", child, timeout_seconds=10).status == "cancelled"
         # The late driver thread from the spawn races in now: it must refuse to start.
-        core._delegation._run_child("parent", child, "reserved work", 32, "", False)
+        core.delegation.run_child("parent", child, "reserved work", 32, "", False)
         assert [e.event_type for e in core.store.events(child) if e.event_type == "core.user_message"] == []
         assert len(server.requests) == 0
         # An explicit follow-up afterwards is still a legal fresh run.
@@ -600,14 +600,14 @@ def test_concurrent_same_key_spawns_start_exactly_one_initial_run(tmp_path: Path
         core = _open(tmp_path, server)
         core.create_session("parent")
         gate = threading.Barrier(2, timeout=30)
-        original_run_child = core._delegation._run_child
+        original_run_child = core.delegation.run_child
         entered: list[str] = []
 
         def _gated_run_child(parent_id: str, child_id: str, prompt: str, max_steps: int | None, label: str, notify_on_completion: bool) -> None:
             entered.append(child_id)
             return original_run_child(parent_id, child_id, prompt, max_steps, label, notify_on_completion)
 
-        core._delegation._run_child = _gated_run_child  # ty: ignore[invalid-assignment]
+        core.delegation.run_child = _gated_run_child  # ty: ignore[invalid-assignment]
         results: dict[str, str] = {}
         start = threading.Barrier(3, timeout=30)
 
@@ -626,7 +626,7 @@ def test_concurrent_same_key_spawns_start_exactly_one_initial_run(tmp_path: Path
             for thread in threads:
                 thread.join(timeout=30)
         finally:
-            core._delegation._run_child = original_run_child  # type: ignore[method-assign]
+            core.delegation.run_child = original_run_child  # type: ignore[method-assign]
         assert not [thread for thread in threads if thread.is_alive()]
         assert len(results) == 2
         assert set(results.values()) == {core.find_keyed_child("parent", PLUGIN_ID, "race-node")}
@@ -717,7 +717,7 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
             assert isinstance(root_id, str)
             assert core.store.root_budget_state(root_id) == (3, 3)
             for node in nodes:
-                birth = core._delegation._birth_record(node.session_id)
+                birth = core.raw_birth_record(node.session_id)
                 assert birth is not None
                 assert birth["root_id"] == root_id and birth["root_action_budget"] == 3
         finally:

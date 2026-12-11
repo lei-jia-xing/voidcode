@@ -184,7 +184,7 @@ def test_child_submit_result_completes_run_normally_and_serves_agent_json_path(t
         assert len(child_turns) == 2, "child must complete immediately on submit_result without a 3rd LLM turn"
 
         # Follow-up send_child against same child remains valid (trailing batch calls were paired cleanly).
-        snapshot = core._delegation.read_child_snapshot(parent.session_id, child_id)
+        snapshot = core.delegation.read_child_snapshot(parent.session_id, child_id)
         assert snapshot is not None
         assert snapshot.terminal_run is not None and snapshot.terminal_run.accepted_yield is True
         assert snapshot.latest_outcome is not None and snapshot.latest_outcome.accepted_yield is True
@@ -326,6 +326,6 @@ def test_send_parent_progress_and_wait_cycle_detection_and_stalled_waiter(tmp_pa
         with pytest.raises(PermissionError, match="delegated child session"):
             core.send_parent(root.session_id, "hello")
         child = core.spawn_child(root.session_id, "quiet")
-        core._delegation.send_parent(child, "question", await_reply=True)
+        core.delegation.send_parent(child, "question", await_reply=True)
         with pytest.raises(ChildWaitCycleError):
-            core._delegation.wait_children(root.session_id, (child,))
+            core.delegation.wait_children(root.session_id, (child,))

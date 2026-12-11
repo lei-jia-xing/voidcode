@@ -101,13 +101,13 @@ class _Tick(Protocol):
 
 def _explicit_ticker(core: Core) -> _Tick:
     """Pin the core's wall-clock ticker so fire instants are driven by the test."""
-    real_tick = core._wakeups.tick
+    real_tick = core.wakeups.tick
 
     def _idle(now_ms: int | None = None) -> WakeupTickOutcome:
         _ = now_ms
         return WakeupTickOutcome(fired=None)
 
-    core._wakeups.tick = _idle  # type: ignore[method-assign]
+    core.wakeups.tick = _idle  # type: ignore[method-assign]
     return real_tick
 
 
