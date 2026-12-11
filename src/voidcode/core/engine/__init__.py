@@ -19,8 +19,10 @@ from typing import Literal
 
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt
 from ...sdk.hooks import StopCause
-from ...sdk.provider import ImageAttachment
-from ...sdk.services import ArtifactPage, PluginBudget
+from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
+from ...sdk.services import ArtifactPage, BudgetExhaustion, PluginBudget, StructuredModelResult
+from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
+from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
 from ..artifacts import ArtifactStore
@@ -31,10 +33,10 @@ from ..clock import SYSTEM_CLOCK, Clock
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..events import EventType
-from ..execution import _Cursor, _Execution
+from ..execution import RewriteStep, _Cursor, _Execution
 from ..fact_delivery import FactDelivery
 from ..output_projection import ResultProjector
-from ..plugins import PluginSource
+from ..plugins import EffectiveTool, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_lock import state_directory_lease
@@ -45,6 +47,7 @@ from ..storage.store import (
     ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
+    SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
@@ -66,7 +69,6 @@ from ._children import CoreChildren
 from ._commands import CoreCommands
 from ._deferred_cancellation import CoreDeferredCancellation
 from ._foreground_composition import CoreForegroundComposition
-from ._host_adapters import CoreHostAdapters
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
 from ._session_reads import CoreSessionReads
 from ._session_rewind import CoreSessionRewind
@@ -76,11 +78,11 @@ from .command_runtime import CommandRuntime
 from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
 from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
-from .governance import GovernanceSnapshot, ToolGovernance
+from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
-from .tool_execution import ToolExecutionManager
+from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
 
 logger = logging.getLogger(__name__)
@@ -103,7 +105,6 @@ class Core(
     CoreWakeups,
     CoreForegroundComposition,
     CoreDeferredCancellation,
-    CoreHostAdapters,
     CoreActivation,
     CoreLifecycle,
 ):
@@ -562,3 +563,269 @@ class Core(
             channel=channel,
             text_delta=text_delta,
         )
+
+    # Governance facade: decisions live in ToolGovernance; these Core methods
+    # are the surface turn/tool host protocols bind to.
+
+    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
+        return self._governance.denial(call, definition, read_only=read_only)
+
+    def gate_denial(self, execution: _Execution, snapshot: GovernanceSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
+        return self._governance.gate_denial(execution, snapshot, call, readonly=readonly)
+
+    def gate_decision(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        *,
+        readonly: bool,
+        allow_rewrite: bool,
+    ) -> GateOutcome:
+        return self._governance.gate_decision(execution, snapshot, call, readonly=readonly, allow_rewrite=allow_rewrite)
+
+    def needs_approval(self, definition: ToolDefinition) -> bool:
+        return self._governance.needs_approval(definition)
+
+    def catalog_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        return self._governance.catalog_tool(execution, snapshot, name)
+
+    def effective_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
+        return self._governance.effective_tool(execution, snapshot, name)
+
+    def visible_tools(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        *,
+        refresh: bool = False,
+    ) -> tuple[ToolDefinition, ...]:
+        return self._governance.visible_tools(execution, snapshot, refresh=refresh)
+
+    def post_tool_hooks(
+        self,
+        execution: _Execution,
+        snapshot: ToolExecutionSnapshot,
+        call: ToolCall,
+        result: ToolResult,
+    ) -> ToolResult:
+        return self._governance.post_tool_hooks(execution, snapshot, call, result)
+
+    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
+        return self._governance.visible_tool_names_for_session(session_id, snapshot)
+
+    def session_read_only(self, session_id: str) -> bool:
+        """Effective read-only for one session: the frozen core policy OR owner overlays."""
+        return self._governance.session_read_only(session_id)
+
+    # Tool/turn facade: invocation and reporting live in ToolExecutionManager,
+    # turn outcomes in TurnDriver, projections in their projectors.
+
+    def stop(
+        self,
+        execution: _Execution,
+        reason: str,
+        *,
+        stop_cause: StopCause = "user_stop",
+        budget_exhaustion: BudgetExhaustion | None = None,
+    ) -> CoreResult:
+        return self._turn_driver.stop(execution, reason, stop_cause=stop_cause, budget_exhaustion=budget_exhaustion)
+
+    def result(
+        self,
+        execution: _Execution,
+        *,
+        output: str | None = None,
+        error: str | None = None,
+        pending_approval: Mapping[str, object] | None = None,
+        pending_composition: Mapping[str, object] | None = None,
+        pending_ask: Mapping[str, object] | None = None,
+        stop_cause: StopCause | None = None,
+        budget_exhaustion: BudgetExhaustion | None = None,
+    ) -> CoreResult:
+        return self._turn_driver.result(
+            execution,
+            output=output,
+            error=error,
+            pending_approval=pending_approval,
+            pending_composition=pending_composition,
+            pending_ask=pending_ask,
+            stop_cause=stop_cause,
+            budget_exhaustion=budget_exhaustion,
+        )
+
+    def drive(self, execution: _Execution) -> CoreResult:
+        return self._turn_driver.drive(execution)
+
+    def invoke(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        effective: EffectiveTool,
+        *,
+        original_call: ToolCall | None = None,
+        rewrites: tuple[RewriteStep, ...] = (),
+    ) -> CoreResult | None:
+        return self._tool_execution.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
+
+    def invoke_readonly_batch(
+        self,
+        execution: _Execution,
+        calls: tuple[ToolCall, ...],
+        bindings: tuple[EffectiveTool, ...],
+    ) -> CoreResult | None:
+        return self._tool_execution.invoke_readonly_batch(execution, calls, bindings)
+
+    def report(
+        self,
+        execution: _Execution,
+        call: ToolCall,
+        result: ToolResult,
+        *,
+        interrupted: bool = False,
+        staged_state: tuple[StagedStateUpdate, ...] = (),
+        staged_events: tuple[EventDraft, ...] = (),
+        staged_conts: tuple[StagedContinuationDraft, ...] = (),
+        staged_cancels: tuple[StagedCancellation, ...] = (),
+        staged_budget: PluginBudget | None | Literal["clear"] = None,
+        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
+        staged_wakeups: tuple[StagedWakeup, ...] = (),
+        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
+        budget_exhaustion: BudgetExhaustion | None = None,
+        staged_observations: tuple[Change, ...] = (),
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+        prefix_events: tuple[EventDraft, ...] = (),
+        ask_answer_guard: str | None = None,
+    ) -> None:
+        self._tool_execution.report(
+            execution,
+            call,
+            result,
+            interrupted=interrupted,
+            staged_state=staged_state,
+            staged_events=staged_events,
+            staged_conts=staged_conts,
+            staged_cancels=staged_cancels,
+            staged_budget=staged_budget,
+            staged_receipts=staged_receipts,
+            staged_wakeups=staged_wakeups,
+            staged_wakeup_cancels=staged_wakeup_cancels,
+            budget_exhaustion=budget_exhaustion,
+            staged_observations=staged_observations,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+            prefix_events=prefix_events,
+            ask_answer_guard=ask_answer_guard,
+        )
+
+    def interrupt_batch(
+        self,
+        execution: _Execution,
+        *,
+        budget_exhaustion: BudgetExhaustion | None = None,
+        pinned_run_id: str | None = None,
+        enforce_pin: bool = False,
+    ) -> None:
+        self._tool_execution.interrupt_batch(
+            execution,
+            budget_exhaustion=budget_exhaustion,
+            pinned_run_id=pinned_run_id,
+            enforce_pin=enforce_pin,
+        )
+
+    _interrupt_batch = interrupt_batch
+
+    def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
+        return self._bound_target(execution, call)
+
+    def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
+        self._settle_parked_cancel(session_id, reason, stop_cause)
+
+    def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]:
+        return self._projection.prepare_report(result)
+
+    def project_messages(
+        self,
+        execution: _Execution,
+        *,
+        model: str = "",
+        tool_schema_characters: int = 0,
+        allow_pending: bool = False,
+    ) -> tuple[ProviderMessage, ...]:
+        return self._context_projection.messages(
+            execution,
+            model=model,
+            tool_schema_characters=tool_schema_characters,
+            allow_pending=allow_pending,
+        )
+
+    def messages(self, execution: _Execution, *, completed_only: bool, model: str) -> tuple[ProviderMessage, ...]:
+        return self._context_projection.messages(execution, completed_only=completed_only, model=model)
+
+    def settle_unsettled_dispatches(self, execution: _Execution) -> None:
+        self._fact_delivery.settle_unsettled_dispatches(execution)
+
+    # Model-query and session-store facade: side turns live in
+    # ModelQueryRuntime; overlay reads delegate straight to the store.
+
+    def governed_model_query(
+        self,
+        session_id: str,
+        prompt: str,
+        model: str | None = None,
+        max_output_tokens: int | None = None,
+        include_context: bool = False,
+        owner: str | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> str:
+        """A tool-free side turn, optionally reading the current conversation window.
+
+        Actual provider usage is recorded against the invoking ``owner`` and the
+        session, but the question and answer never extend the conversation.
+        """
+        return self._model_query.query(
+            session_id,
+            prompt,
+            model=model,
+            max_output_tokens=max_output_tokens,
+            include_context=include_context,
+            owner=owner,
+            abort_signal=abort_signal,
+        )
+
+    def governed_model_query_structured(
+        self,
+        session_id: str,
+        prompt: str,
+        result_schema: Mapping[str, object],
+        model: str | None = None,
+        max_output_tokens: int | None = None,
+        include_context: bool = False,
+        owner: str | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> StructuredModelResult:
+        """A tool-free side turn parsed and validated against ``result_schema``.
+
+        Same dispatch, abort, usage event, and tool-calls guard as
+        ``governed_model_query``.
+        """
+        return self._model_query.query_structured(
+            session_id,
+            prompt,
+            result_schema,
+            model=model,
+            max_output_tokens=max_output_tokens,
+            include_context=include_context,
+            owner=owner,
+            abort_signal=abort_signal,
+        )
+
+    def session_overlay_records(self, session_id: str) -> tuple[SessionOverlayRecord, ...]:
+        """Typed active overlay rows for one session."""
+        return self.store.session_overlay_records(session_id)
+
+    def overlay_active(self, session_id: str, owner: str) -> bool:
+        """Whether one owner's read-only overlay is active on this session."""
+        self.ensure_open()
+        return self.store.session_overlay(session_id, owner) is not None

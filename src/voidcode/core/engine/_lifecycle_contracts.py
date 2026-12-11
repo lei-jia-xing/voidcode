@@ -11,20 +11,16 @@ if TYPE_CHECKING:
     pass
 
 from ...sdk.hooks import StopCause
-from ...sdk.provider import ProviderAbortSignal
 from ...sdk.services import (
     BudgetExhaustion,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildSendReceipt,
     DescendantNode,
-    PluginBudget,
     SessionUsageReport,
-    StructuredModelResult,
 )
 from ...sdk.tools import ToolCall
 from ...sdk.trace import SessionTraceReport
-from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..child_contracts import ChildRunStatus, ChildSpawnRequest
 from ..execution import _Execution
 from ..plugins import PluginRuntime, PluginSource
@@ -60,9 +56,6 @@ class _LifecycleContracts(ABC):
     def _get_session_usage(
         self, session_id: str, since_sequence: int = 0, until_sequence: int | None = None, *, session: SessionRecord | None = None
     ) -> SessionUsageReport: ...
-
-    @abstractmethod
-    def _get_owner_budget(self, session_id: str, owner: str) -> PluginBudget | None: ...
 
     @abstractmethod
     def _spawn_child_callback(self, request: ChildSpawnRequest) -> str: ...
@@ -133,31 +126,6 @@ class _LifecycleContracts(ABC):
     ) -> None: ...
 
     @abstractmethod
-    def governed_model_query(
-        self,
-        session_id: str,
-        prompt: str,
-        model: str | None = None,
-        max_output_tokens: int | None = None,
-        include_context: bool = False,
-        owner: str | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> str: ...
-
-    @abstractmethod
-    def governed_model_query_structured(
-        self,
-        session_id: str,
-        prompt: str,
-        result_schema: Mapping[str, object],
-        model: str | None = None,
-        max_output_tokens: int | None = None,
-        include_context: bool = False,
-        owner: str | None = None,
-        abort_signal: ProviderAbortSignal | None = None,
-    ) -> StructuredModelResult: ...
-
-    @abstractmethod
     def _commit(
         self,
         execution: _Execution,
@@ -191,12 +159,6 @@ class _LifecycleContracts(ABC):
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
     ) -> None: ...
-
-    @abstractmethod
-    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]: ...
-
-    @abstractmethod
-    def session_read_only(self, session_id: str) -> bool: ...
 
     @abstractmethod
     def _wakeup_loop(self) -> None: ...

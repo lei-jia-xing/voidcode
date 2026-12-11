@@ -154,14 +154,14 @@ class CoreCommands(CoreLifecycle):
             descriptor = self._snapshot.command_of(name)
             if descriptor is None:
                 raise ValueError(f"Unknown command: {name}")
-            read_only = self.session_read_only(session_id)
+            read_only = self._governance.session_read_only(session_id)
             core_command = descriptor.owner == "core"
             root_action_id: str | None = None
             initial_root_budget: int | None = None
             origin_visible_tools: tuple[str, ...] | None = None
             if not core_command:
                 root_action_id, initial_root_budget = self.capture_root_authorization(session)
-                origin_visible_tools = self.visible_tool_names_for_session(session_id, self._snapshot)
+                origin_visible_tools = self._governance.visible_tool_names_for_session(session_id, self._snapshot)
             plan = CommandPlan(
                 descriptor=descriptor,
                 arguments=arguments,
