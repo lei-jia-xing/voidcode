@@ -488,7 +488,7 @@ def _stored_oauth_resolution(
     """
     explicit_base_url = None if entry is None else entry.base_url
     entry_extra: Mapping[str, object] = {} if entry is None else entry.extra
-    if name == "google":
+    if name in ("google", "google-vertex"):
         return None, {"auth": {"method": "oauth", "access_token": credential.access}}, None
     if name == "github-copilot":
         if explicit_base_url is not None:

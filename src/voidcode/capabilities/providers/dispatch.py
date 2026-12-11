@@ -50,7 +50,7 @@ DECLARED_PROVIDER_NAMES: tuple[str, ...] = tuple(sorted(row.id for row in PROVID
 #: Vendors whose configuration nests its credential under ``auth``. The core's
 #: provider entry carries a flat credential + endpoint, so the plugin maps that
 #: pair into the vendor's own shape before the shape parser validates it.
-_CREDENTIAL_FIELD_BY_PROVIDER: Mapping[str, str] = {"google": "api_key", "github-copilot": "token"}
+_CREDENTIAL_FIELD_BY_PROVIDER: Mapping[str, str] = {"google": "api_key", "google-vertex": "api_key", "github-copilot": "token"}
 
 
 def _entry_payload(provider_name: str, entry: Mapping[str, object]) -> dict[str, object]:
@@ -63,7 +63,7 @@ def _entry_payload(provider_name: str, entry: Mapping[str, object]) -> dict[str,
         if credential is not None:
             raise ValueError(f"provider '{provider_name}' must not combine api_key with explicit auth")
         return payload
-    auth: dict[str, object] = {"method": "api_key" if provider_name == "google" else "token"}
+    auth: dict[str, object] = {"method": "api_key" if provider_name in ("google", "google-vertex") else "token"}
     if credential is not None:
         auth[_CREDENTIAL_FIELD_BY_PROVIDER[provider_name]] = credential
     payload["auth"] = auth
@@ -130,10 +130,10 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             from .native.openai_native import OpenAIChatCompletionsProvider
 
             return OpenAIChatCompletionsProvider(config=entry)
-        case "google" if entry is None or isinstance(entry, GoogleProviderConfig):
+        case "google" | "google-vertex" if entry is None or isinstance(entry, GoogleProviderConfig):
             from .native.google_native import GoogleGenAIProvider
 
-            return GoogleGenAIProvider(config=entry)
+            return GoogleGenAIProvider(name=provider_name, config=entry)
         case "github-copilot" if entry is None or isinstance(entry, CopilotProviderConfig):
             from .native.oauth_copilot import COPILOT_CHAT_HEADERS
             from .native.openai_native import OpenAIChatCompletionsProvider

@@ -214,6 +214,27 @@ def test_stored_key_for_custom_provider_uses_toml_base_url(monkeypatch: pytest.M
     assert providers["my-gateway"] == {"api_key": "stored-key", "base_url": "http://127.0.0.1:4000/v1"}
 
 
+def test_google_vertex_resolves_like_google_with_env_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode.capabilities.providers.dispatch import provider_configs
+
+    _clear_provider_env(monkeypatch, "google-vertex")
+    monkeypatch.setenv("GOOGLE_CLOUD_API_KEY", "vertex-key")
+    providers = resolve_providers(parse_config({"providers": {"google-vertex": {"project": "p1", "region": "us-central1"}}}))
+    resolved = as_mapping(providers["google-vertex"], what="google-vertex")
+    assert resolved["api_key"] == "vertex-key"
+    configs = provider_configs({"providers": providers})
+    entry = configs.entry("google-vertex")
+    assert entry is not None and entry.auth is not None  # type: ignore[attr-defined]
+    assert entry.auth.method == "api_key" and entry.auth.api_key == "vertex-key"
+    assert entry.project == "p1"
+
+
+def test_local_engine_row_resolves_keyless_from_toml_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_env(monkeypatch, "ollama")
+    providers = resolve_providers(parse_config({"providers": {"ollama": {}}}))
+    assert providers["ollama"] == {"api_key": None, "base_url": "http://127.0.0.1:11434/v1"}
+
+
 def test_live_admission_captures_stored_key_but_recorded_admission_ignores_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from voidcode.bootstrap import admit_live, bundled_sources
 

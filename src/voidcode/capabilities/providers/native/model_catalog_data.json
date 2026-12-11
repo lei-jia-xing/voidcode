@@ -13600,6 +13600,1153 @@
       "supports_vision": true
     }
   },
+  "google-vertex": {
+    "claude-fable-5-1@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 2.5e-07,
+      "cost_per_cache_write_token": 1.25e-05,
+      "cost_per_input_token": 1e-05,
+      "cost_per_output_token": 5e-05,
+      "display_name": "Claude Fable 5.1",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-fable-5-2@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_cache_write_token": 1e-05,
+      "cost_per_input_token": 8e-06,
+      "cost_per_output_token": 4e-05,
+      "display_name": "Claude Fable 5.2",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-fable-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 1e-06,
+      "cost_per_cache_write_token": 1.25e-05,
+      "cost_per_input_token": 1e-05,
+      "cost_per_output_token": 5e-05,
+      "display_name": "Claude Fable 5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-haiku-4-5@20251001": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 200000,
+      "cost_per_cache_read_token": 1.0000000000000001e-07,
+      "cost_per_cache_write_token": 1.25e-06,
+      "cost_per_input_token": 1e-06,
+      "cost_per_output_token": 5e-06,
+      "display_name": "Claude Haiku 4.5",
+      "max_output_tokens": 64000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_thinking_budget": true,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-haiku-5-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_price_tiers": [
+        {
+          "cache_read": 5.0000000000000004e-08,
+          "cache_write": 6.25e-07,
+          "input": 5e-07,
+          "output": 2.5e-06,
+          "threshold": 100000
+        }
+      ],
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 1e-08,
+      "cost_per_cache_write_token": 1.25e-07,
+      "cost_per_input_token": 1.0000000000000001e-07,
+      "cost_per_output_token": 5e-07,
+      "display_name": "Claude Haiku 5.5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-opus-4-6@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_cache_write_token": 6.25e-06,
+      "cost_per_input_token": 5e-06,
+      "cost_per_output_token": 2.5e-05,
+      "display_name": "Claude Opus 4.6",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_thinking_budget": true,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-opus-4-7@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_cache_write_token": 6.25e-06,
+      "cost_per_input_token": 5e-06,
+      "cost_per_output_token": 2.5e-05,
+      "display_name": "Claude Opus 4.7",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-opus-4-8@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_cache_write_token": 6.25e-06,
+      "cost_per_input_token": 5e-06,
+      "cost_per_output_token": 2.5e-05,
+      "display_name": "Claude Opus 4.8",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-opus-5-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_cache_write_token": 5e-06,
+      "cost_per_input_token": 4e-06,
+      "cost_per_output_token": 2e-05,
+      "display_name": "Claude Opus 5.5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-opus-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_cache_write_token": 6.25e-06,
+      "cost_per_input_token": 5e-06,
+      "cost_per_output_token": 2.5e-05,
+      "display_name": "Claude Opus 5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-sonnet-4-6@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 3e-07,
+      "cost_per_cache_write_token": 3.75e-06,
+      "cost_per_input_token": 3e-06,
+      "cost_per_output_token": 1.5e-05,
+      "display_name": "Claude Sonnet 4.6",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_thinking_budget": true,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-sonnet-5-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 1.0000000000000001e-07,
+      "cost_per_cache_write_token": 2.5e-06,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 1e-05,
+      "display_name": "Claude Sonnet 5.5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "claude-sonnet-5@default": {
+      "api": "@ai-sdk/google-vertex/anthropic",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_cache_write_token": 2.5e-06,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 1e-05,
+      "display_name": "Claude Sonnet 5",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "codestral-2": {
+      "api": "@ai-sdk/mistral",
+      "context_window": 128000,
+      "cost_per_input_token": 3e-07,
+      "cost_per_output_token": 9.000000000000001e-07,
+      "display_name": "Codestral 2",
+      "max_output_tokens": 8192,
+      "modalities_input": [
+        "text"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": false
+    },
+    "deepseek-ai/deepseek-v4.1-flash-1017-maas": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 6e-09,
+      "cost_per_input_token": 3e-07,
+      "cost_per_output_token": 1.2e-06,
+      "display_name": "DeepSeek V4.1 Flash 1017",
+      "max_output_tokens": 384000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "deepseek-ai/deepseek-v4.1-flash-maas": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 3e-08,
+      "cost_per_input_token": 3e-07,
+      "cost_per_output_token": 1.2e-06,
+      "display_name": "DeepSeek V4.1 Flash",
+      "max_output_tokens": 384000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3-flash-preview": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 5.0000000000000004e-08,
+      "cost_per_input_token": 5e-07,
+      "cost_per_output_token": 3e-06,
+      "display_name": "Gemini 3 Flash Preview",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supported_effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.1-flash-lite": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.5000000000000002e-08,
+      "cost_per_input_token": 2.5e-07,
+      "cost_per_output_token": 1.5e-06,
+      "display_name": "Gemini 3.1 Flash Lite",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.1-flash-lite-image": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 65536,
+      "cost_per_cache_read_token": 2.5000000000000002e-08,
+      "cost_per_input_token": 2.5e-07,
+      "cost_per_output_token": 1.5e-06,
+      "display_name": "Nano Banana 2 Lite",
+      "max_output_tokens": 4096,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text",
+        "image"
+      ],
+      "supported_effort_levels": [
+        "minimal",
+        "high"
+      ],
+      "supports_json_mode": false,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.1-pro-preview": {
+      "api": "@ai-sdk/google-vertex",
+      "context_price_tiers": [
+        {
+          "cache_read": 4.0000000000000003e-07,
+          "input": 4e-06,
+          "output": 1.8e-05,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 1.2e-05,
+      "display_name": "Gemini 3.1 Pro Preview",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.1-pro-preview-customtools": {
+      "api": "@ai-sdk/google-vertex",
+      "context_price_tiers": [
+        {
+          "cache_read": 4.0000000000000003e-07,
+          "input": 4e-06,
+          "output": 1.8e-05,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 1.2e-05,
+      "display_name": "Gemini 3.1 Pro Preview Custom Tools",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.5-flash": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 1.5e-07,
+      "cost_per_input_token": 1.5e-06,
+      "cost_per_output_token": 9e-06,
+      "display_name": "Gemini 3.5 Flash",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.5-flash-lite": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 3e-08,
+      "cost_per_input_token": 3e-07,
+      "cost_per_output_token": 2.5e-06,
+      "display_name": "Gemini 3.5 Flash Lite",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-3.8-flash": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 7.5e-08,
+      "cost_per_input_token": 7.5e-07,
+      "cost_per_output_token": 3.75e-06,
+      "display_name": "Gemini 3.8 Flash",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-4-argon": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 4e-06,
+      "cost_per_output_token": 2e-05,
+      "display_name": "Gemini 4 Argon",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-4-carbon": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 4e-06,
+      "cost_per_output_token": 2e-05,
+      "display_name": "Gemini 4 Carbon",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-4-hydrogen": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 7.5e-08,
+      "cost_per_input_token": 1.5e-06,
+      "cost_per_output_token": 7.5e-06,
+      "display_name": "Gemini 4 Hydrogen",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "gemini-4-neon": {
+      "api": "@ai-sdk/google-vertex",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 1.5e-07,
+      "cost_per_input_token": 3e-06,
+      "cost_per_output_token": 1.5e-05,
+      "display_name": "Gemini 4 Neon",
+      "max_output_tokens": 65536,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "google/gemma-4-26b-a4b-it-maas": {
+      "api": "openai-completions",
+      "context_window": 262144,
+      "cost_per_cache_read_token": 1.5e-08,
+      "cost_per_input_token": 1.5e-07,
+      "cost_per_output_token": 6e-07,
+      "display_name": "Gemma 4 26B A4B IT",
+      "max_output_tokens": 128000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "alpha",
+      "reasoning_content_field": "reasoning_content",
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "meta/llama-4-maverick-17b-128e-instruct-maas": {
+      "api": "openai-completions",
+      "context_window": 524288,
+      "cost_per_input_token": 3.5e-07,
+      "cost_per_output_token": 1.15e-06,
+      "display_name": "Llama 4 Maverick 17B 128E Instruct",
+      "max_output_tokens": 8192,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "meta/llama-4-scout-17b-16e-instruct-maas": {
+      "api": "openai-completions",
+      "context_window": 1310720,
+      "cost_per_input_token": 2.5e-07,
+      "cost_per_output_token": 7e-07,
+      "display_name": "Llama 4 Scout 17B Instruct",
+      "max_output_tokens": 8192,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "mistral-medium-3": {
+      "api": "@ai-sdk/mistral",
+      "context_window": 131072,
+      "cost_per_input_token": 4.0000000000000003e-07,
+      "cost_per_output_token": 2e-06,
+      "display_name": "Mistral Medium 3",
+      "max_output_tokens": 131072,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "mistral-small-2503": {
+      "api": "@ai-sdk/mistral",
+      "context_window": 128000,
+      "cost_per_input_token": 1.0000000000000001e-07,
+      "cost_per_output_token": 3e-07,
+      "display_name": "Mistral Small 3.1 24B",
+      "max_output_tokens": 16384,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "openai/gpt-oss-120b-maas": {
+      "api": "openai-completions",
+      "context_window": 131072,
+      "cost_per_input_token": 9e-08,
+      "cost_per_output_token": 3.6e-07,
+      "display_name": "GPT OSS 120B",
+      "max_output_tokens": 131072,
+      "modalities_input": [
+        "text"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": false
+    },
+    "xai/grok-4.20-non-reasoning": {
+      "api": "openai-completions",
+      "context_price_tiers": [
+        {
+          "cache_read": 4.0000000000000003e-07,
+          "input": 2.5e-06,
+          "output": 5e-06,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 2000000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 1.25e-06,
+      "cost_per_output_token": 2.5e-06,
+      "display_name": "Grok 4.20 (Non-Reasoning)",
+      "max_output_tokens": 30000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "xai/grok-4.20-reasoning": {
+      "api": "openai-completions",
+      "context_price_tiers": [
+        {
+          "cache_read": 4.0000000000000003e-07,
+          "input": 2.5e-06,
+          "output": 5e-06,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 2000000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 1.25e-06,
+      "cost_per_output_token": 2.5e-06,
+      "display_name": "Grok 4.20 (Reasoning)",
+      "max_output_tokens": 30000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "xai/grok-4.3": {
+      "api": "openai-completions",
+      "context_window": 200000,
+      "cost_per_cache_read_token": 2.0000000000000002e-07,
+      "cost_per_input_token": 1.25e-06,
+      "cost_per_output_token": 2.5e-06,
+      "display_name": "Grok 4.3",
+      "max_output_tokens": 30000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "xai/grok-4.6": {
+      "api": "openai-completions",
+      "context_price_tiers": [
+        {
+          "cache_read": 1e-06,
+          "input": 4e-06,
+          "output": 1.2e-05,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 524288,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 6e-06,
+      "display_name": "Grok 4.6",
+      "max_output_tokens": 500000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "xai/grok-4.7": {
+      "api": "openai-completions",
+      "context_price_tiers": [
+        {
+          "cache_read": 1e-06,
+          "input": 4e-06,
+          "output": 1.2e-05,
+          "threshold": 200000
+        }
+      ],
+      "context_window": 524288,
+      "cost_per_cache_read_token": 5e-07,
+      "cost_per_input_token": 2e-06,
+      "cost_per_output_token": 6e-06,
+      "display_name": "Grok 4.7",
+      "max_output_tokens": 500000,
+      "modalities_input": [
+        "text",
+        "image"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "supported_effort_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "zai-org/glm-5.2-maas": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 1.4e-07,
+      "cost_per_input_token": 1.4e-06,
+      "cost_per_output_token": 4.4e-06,
+      "display_name": "GLM-5.2",
+      "max_output_tokens": 64000,
+      "modalities_input": [
+        "text"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "model_status": "beta",
+      "reasoning_content_field": "reasoning_content",
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": false
+    }
+  },
   "groq": {
     "openai/gpt-oss-120b": {
       "api": "@ai-sdk/groq",
@@ -25148,6 +26295,98 @@
       "cost_per_cache_write_token": 4e-06,
       "cost_per_input_token": 4e-06,
       "cost_per_output_token": 2e-05,
+      "display_name": "Kimi K3.1 Pro Highspeed",
+      "max_output_tokens": 1048576,
+      "modalities_input": [
+        "text",
+        "image",
+        "video"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    }
+  },
+  "moonshotai-cn": {
+    "kimi-k3": {
+      "api": "openai-completions",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 2.988e-07,
+      "cost_per_cache_write_token": 2.9879e-06,
+      "cost_per_input_token": 2.9879e-06,
+      "cost_per_output_token": 1.49395e-05,
+      "display_name": "Kimi K3",
+      "max_output_tokens": 1048576,
+      "modalities_input": [
+        "text",
+        "image",
+        "video"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "kimi-k3.1-pro": {
+      "api": "openai-completions",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 1.944e-07,
+      "cost_per_cache_write_token": 1.9437e-06,
+      "cost_per_input_token": 1.9437e-06,
+      "cost_per_output_token": 1.01671e-05,
+      "display_name": "Kimi K3.1 Pro",
+      "max_output_tokens": 1048576,
+      "modalities_input": [
+        "text",
+        "image",
+        "video"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "kimi-k3.1-pro-highspeed": {
+      "api": "openai-completions",
+      "context_window": 1048576,
+      "cost_per_cache_read_token": 1.944e-07,
+      "cost_per_cache_write_token": 3.8874e-06,
+      "cost_per_input_token": 3.8874e-06,
+      "cost_per_output_token": 2.03342e-05,
       "display_name": "Kimi K3.1 Pro Highspeed",
       "max_output_tokens": 1048576,
       "modalities_input": [
@@ -48276,6 +49515,98 @@
       "reasoning_content_field": "reasoning_content",
       "supports_reasoning": true,
       "supports_reasoning_effort": false,
+      "supports_tools": true,
+      "supports_vision": true
+    }
+  },
+  "zai-coding-cn": {
+    "glm-5.3": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 0.0,
+      "cost_per_cache_write_token": 0.0,
+      "cost_per_input_token": 0.0,
+      "cost_per_output_token": 0.0,
+      "display_name": "GLM-5.3",
+      "max_output_tokens": 131072,
+      "modalities_input": [
+        "text"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": false
+    },
+    "glm-5.3-flash": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 0.0,
+      "cost_per_cache_write_token": 0.0,
+      "cost_per_input_token": 0.0,
+      "cost_per_output_token": 0.0,
+      "display_name": "GLM-5.3-Flash",
+      "max_output_tokens": 131072,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
+      "supports_tools": true,
+      "supports_vision": true
+    },
+    "glm-5.4": {
+      "api": "openai-completions",
+      "context_window": 1000000,
+      "cost_per_cache_read_token": 0.0,
+      "cost_per_cache_write_token": 0.0,
+      "cost_per_input_token": 0.0,
+      "cost_per_output_token": 0.0,
+      "display_name": "GLM-5.4",
+      "max_output_tokens": 131072,
+      "modalities_input": [
+        "text",
+        "image",
+        "video",
+        "pdf"
+      ],
+      "modalities_output": [
+        "text"
+      ],
+      "reasoning_content_field": "reasoning_content",
+      "supported_effort_levels": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supports_json_mode": true,
+      "supports_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_reasoning_off": false,
       "supports_tools": true,
       "supports_vision": true
     }

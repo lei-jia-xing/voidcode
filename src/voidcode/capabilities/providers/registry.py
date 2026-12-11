@@ -748,6 +748,233 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"),
             models_dev_keys=("vercel",),
         ),
+        # OMP addition; probe: unauthenticated GET /api/v2/models -> 401 JSON unauthorized
+        # (api.arkanecloud.com itself failed TLS). omp discovery base; runtime-only (no
+        # models.dev key).
+        ProviderTableRow(
+            id="arkanecloud",
+            label="ArkaneCloud",
+            wire="openai-completions",
+            default_base_url="https://console.arkanecloud.com/api/v2",
+            env_vars=("ARKANECLOUD_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /v1/models -> 200 JSON listing (allow-
+        # unauthenticated gateway). Runtime-only: omp deliberately keeps it out of generated
+        # catalogs.
+        ProviderTableRow(
+            id="charm-hyper",
+            label="Charm Hyper",
+            wire="openai-completions",
+            default_base_url="https://hyper.charm.land/v1",
+            env_vars=("CHARM_HYPER_API_KEY", "HYPER_API_KEY"),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /models -> 401 API-key-required JSON on the
+        # fireworks host. Dedicated fpk_ keys never authorize /models (omp seed is
+        # authoritative). Runtime-only.
+        ProviderTableRow(
+            id="firepass",
+            label="FirePass",
+            wire="openai-completions",
+            default_base_url="https://api.fireworks.ai/inference/v1",
+            env_vars=("FIREPASS_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe inconclusive (TLS EOF on unauthenticated /v1/models); omp seed
+        # base-url. Runtime-only.
+        ProviderTableRow(
+            id="helmcode",
+            label="Helmcode",
+            wire="openai-completions",
+            default_base_url="https://api.helmcode.com/v1",
+            env_vars=("HELMCODE_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; omp seed base on the anthropic wire (probe inconclusive, TLS EOF).
+        # Separate coding-plan credential from the minimax PAYG row. Runtime-only.
+        ProviderTableRow(
+            id="minimax-code",
+            label="MiniMax Code",
+            wire="anthropic-messages",
+            default_base_url="https://api.minimax.io/anthropic",
+            env_vars=("MINIMAX_CODE_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /anthropic/v1/models -> 401
+        # authentication_error JSON. Separate coding-plan credential from minimax-cn. Runtime-
+        # only.
+        ProviderTableRow(
+            id="minimax-code-cn",
+            label="MiniMax Code CN",
+            wire="anthropic-messages",
+            default_base_url="https://api.minimaxi.com/anthropic",
+            env_vars=("MINIMAX_CODE_CN_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP/pi addition; probe: unauthenticated GET /models -> 401 incorrect-api-key JSON.
+        # models.dev key moonshotai-cn (6 models). Sibling of moonshot (global).
+        ProviderTableRow(
+            id="moonshotai-cn",
+            label="Moonshot AI (China)",
+            wire="openai-completions",
+            default_base_url="https://api.moonshot.cn/v1",
+            env_vars=("MOONSHOT_API_KEY",),
+            models_dev_keys=("moonshotai-cn",),
+        ),
+        # OMP addition; probe: unauthenticated GET /models -> 200 JSON listing at omp's default
+        # base. Runtime-only.
+        ProviderTableRow(
+            id="nanogpt",
+            label="NanoGPT",
+            wire="openai-completions",
+            default_base_url="https://nano-gpt.com/api/v1",
+            env_vars=("NANO_GPT_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe inconclusive (TLS EOF); omp OTARI_US_BASE_URL. Workspace-scoped
+        # gateway: roster is per-key, runtime discovery only.
+        ProviderTableRow(
+            id="otari",
+            label="Otari",
+            wire="openai-completions",
+            default_base_url="https://api.otari.ai/api/v1",
+            env_vars=("OTARI_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /models -> 429 OverRateLimit JSON (endpoint
+        # exists, rate-limited unauthenticated). Runtime-only.
+        ProviderTableRow(
+            id="qianfan",
+            label="Qianfan",
+            wire="openai-completions",
+            default_base_url="https://qianfan.baidubce.com/v2",
+            env_vars=("QIANFAN_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe inconclusive (TLS EOF); omp openai-completions descriptor base.
+        # Portal host deliberately distinct from the qwen dashscope row. omp's Qwen OAuth login
+        # is not ported; env token only.
+        ProviderTableRow(
+            id="qwen-portal",
+            label="Qwen Portal",
+            wire="openai-completions",
+            default_base_url="https://portal.qwen.ai/v1",
+            env_vars=("QWEN_OAUTH_TOKEN", "QWEN_PORTAL_API_KEY"),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /v1/models -> 401 Invalid API key JSON. Pay-
+        # as-you-go gateway; runtime discovery only (per-key roster).
+        ProviderTableRow(
+            id="singularityapi-dev",
+            label="SingularityAPI",
+            wire="openai-completions",
+            default_base_url="https://api.singularityapi.dev/v1",
+            env_vars=("SINGULARITYAPI_DEV_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /v1/models -> 401 no-api-key JSON. Reserved-
+        # lane gateway; a valid key without a slot answers 403 at inference.
+        ProviderTableRow(
+            id="singularityapi-tech",
+            label="SingularityAPI Tech",
+            wire="openai-completions",
+            default_base_url="https://api.singularityapi.tech/v1",
+            env_vars=("SINGULARITYAPI_TECH_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; omp anthropic-messages descriptor at the root base (/anthropic/v1/models
+        # is 404 upstream; /v1/models probe inconclusive). Runtime-only.
+        ProviderTableRow(
+            id="umans",
+            label="Umans AI",
+            wire="anthropic-messages",
+            default_base_url="https://api.code.umans.ai",
+            env_vars=("UMANS_AI_CODING_PLAN_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP addition; probe: unauthenticated GET /v1/models -> 403 Cloudflare HTML. omp seed
+        # documentation is the base source. Runtime-only.
+        ProviderTableRow(
+            id="yolo-auto",
+            label="Yolo-Auto",
+            wire="openai-completions",
+            default_base_url="https://yolo-auto.com/v1",
+            env_vars=("YOLO_AUTO_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP/pi addition; probe inconclusive (TLS EOF); models.dev zai-coding-plan api matches
+        # this path exactly (8 models).
+        ProviderTableRow(
+            id="zai-coding-cn",
+            label="Z.AI Coding Plan (CN)",
+            wire="openai-completions",
+            default_base_url="https://api.z.ai/api/coding/paas/v4",
+            env_vars=("ZAI_CODING_CN_API_KEY",),
+            models_dev_keys=("zai-coding-plan",),
+        ),
+        # OMP addition; coding-plan path variant of the zhipuai host (general PAYG row stays
+        # zhipuai). Probe inconclusive (TLS EOF); omp seed base. Runtime-only.
+        ProviderTableRow(
+            id="zhipu-coding-plan",
+            label="Zhipu Coding Plan",
+            wire="openai-completions",
+            default_base_url="https://open.bigmodel.cn/api/coding/paas/v4",
+            env_vars=("ZHIPU_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP/pi addition; root GET /v1/models -> 404 HTML expected (vertex lists live under a
+        # project path). Shares the google provider shape: configure project/region explicitly,
+        # never ambient ADC after admission.
+        ProviderTableRow(
+            id="google-vertex",
+            label="Google Vertex AI",
+            wire="google-generative-ai",
+            default_base_url="https://aiplatform.googleapis.com",
+            env_vars=("GOOGLE_CLOUD_API_KEY",),
+            models_dev_keys=("google-vertex",),
+        ),
+        # OMP local addition; omp default http://127.0.0.1:11434 (its wire adds /v1; the SDK
+        # base carries /v1 here). Keyless by default; configure [providers.ollama] and discover
+        # via live /models. Not probed (no local engine running).
+        ProviderTableRow(
+            id="ollama",
+            label="Ollama",
+            wire="openai-completions",
+            default_base_url="http://127.0.0.1:11434/v1",
+            env_vars=("OLLAMA_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP local addition; keyless by default. Configure [providers.lm-studio] and discover
+        # via live /models. Not probed (no local engine running).
+        ProviderTableRow(
+            id="lm-studio",
+            label="LM Studio",
+            wire="openai-completions",
+            default_base_url="http://127.0.0.1:1234/v1",
+            env_vars=("LM_STUDIO_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP local addition; omp default http://127.0.0.1:8080 (+/v1 here for the SDK). Keyless
+        # unless the server requires auth. Not probed (no local engine running).
+        ProviderTableRow(
+            id="llama.cpp",
+            label="llama.cpp",
+            wire="openai-completions",
+            default_base_url="http://127.0.0.1:8080/v1",
+            env_vars=("LLAMA_CPP_API_KEY",),
+            models_dev_keys=(),
+        ),
+        # OMP local addition; omp default http://127.0.0.1:8000/v1. Keyless when the server is
+        # unauthenticated. Not probed (no local engine running).
+        ProviderTableRow(
+            id="vllm",
+            label="vLLM",
+            wire="openai-completions",
+            default_base_url="http://127.0.0.1:8000/v1",
+            env_vars=("VLLM_API_KEY",),
+            models_dev_keys=(),
+        ),
     )
 )
 

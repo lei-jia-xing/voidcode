@@ -104,7 +104,11 @@ class ProviderConfigsPayload(_ProviderPayloadModel):
     anthropic: _AnthropicProviderConfigPayload | None = None
     kimi_code: _AnthropicProviderConfigPayload | None = Field(default=None, alias="kimi-code")
     minimax_cn: _AnthropicProviderConfigPayload | None = Field(default=None, alias="minimax-cn")
+    minimax_code: _AnthropicProviderConfigPayload | None = Field(default=None, alias="minimax-code")
+    minimax_code_cn: _AnthropicProviderConfigPayload | None = Field(default=None, alias="minimax-code-cn")
+    umans: _AnthropicProviderConfigPayload | None = None
     google: _GoogleProviderConfigPayload | None = None
+    google_vertex: _GoogleProviderConfigPayload | None = Field(default=None, alias="google-vertex")
     github_copilot: _CopilotProviderConfigPayload | None = Field(default=None, alias="github-copilot")
     endpoint: _ProviderEndpointConfigPayload | None = None
     opencode_zen: _ProviderEndpointConfigPayload | None = Field(default=None, alias="opencode-zen")
@@ -161,6 +165,24 @@ class ProviderConfigsPayload(_ProviderPayloadModel):
     synthetic: _OpenAICompatibleProviderConfigPayload | None = None
     verda: _OpenAICompatibleProviderConfigPayload | None = None
     vercel_ai_gateway: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="vercel-ai-gateway")
+    arkanecloud: _OpenAICompatibleProviderConfigPayload | None = None
+    charm_hyper: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="charm-hyper")
+    firepass: _OpenAICompatibleProviderConfigPayload | None = None
+    helmcode: _OpenAICompatibleProviderConfigPayload | None = None
+    nanogpt: _OpenAICompatibleProviderConfigPayload | None = None
+    otari: _OpenAICompatibleProviderConfigPayload | None = None
+    qianfan: _OpenAICompatibleProviderConfigPayload | None = None
+    qwen_portal: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="qwen-portal")
+    singularityapi_dev: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="singularityapi-dev")
+    singularityapi_tech: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="singularityapi-tech")
+    yolo_auto: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="yolo-auto")
+    zhipu_coding_plan: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="zhipu-coding-plan")
+    moonshotai_cn: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="moonshotai-cn")
+    zai_coding_cn: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="zai-coding-cn")
+    ollama: _OpenAICompatibleProviderConfigPayload | None = None
+    lm_studio: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="lm-studio")
+    llama_cpp: _OpenAICompatibleProviderConfigPayload | None = Field(default=None, alias="llama.cpp")
+    vllm: _OpenAICompatibleProviderConfigPayload | None = None
     custom: dict[str, _ProviderEndpointConfigPayload] = Field(default_factory=dict)
 
 
@@ -444,7 +466,11 @@ class ProviderConfigs:
     anthropic: AnthropicProviderConfig | None = None
     kimi_code: AnthropicProviderConfig | None = None
     minimax_cn: AnthropicProviderConfig | None = None
+    minimax_code: AnthropicProviderConfig | None = None
+    minimax_code_cn: AnthropicProviderConfig | None = None
+    umans: AnthropicProviderConfig | None = None
     google: GoogleProviderConfig | None = None
+    google_vertex: GoogleProviderConfig | None = None
     github_copilot: CopilotProviderConfig | None = None
     endpoint: ProviderEndpointConfig | None = None
     opencode_zen: ProviderEndpointConfig | None = None
@@ -501,6 +527,24 @@ class ProviderConfigs:
     synthetic: OpenAICompatibleProviderConfig | None = None
     verda: OpenAICompatibleProviderConfig | None = None
     vercel_ai_gateway: OpenAICompatibleProviderConfig | None = None
+    arkanecloud: OpenAICompatibleProviderConfig | None = None
+    charm_hyper: OpenAICompatibleProviderConfig | None = None
+    firepass: OpenAICompatibleProviderConfig | None = None
+    helmcode: OpenAICompatibleProviderConfig | None = None
+    nanogpt: OpenAICompatibleProviderConfig | None = None
+    otari: OpenAICompatibleProviderConfig | None = None
+    qianfan: OpenAICompatibleProviderConfig | None = None
+    qwen_portal: OpenAICompatibleProviderConfig | None = None
+    singularityapi_dev: OpenAICompatibleProviderConfig | None = None
+    singularityapi_tech: OpenAICompatibleProviderConfig | None = None
+    yolo_auto: OpenAICompatibleProviderConfig | None = None
+    zhipu_coding_plan: OpenAICompatibleProviderConfig | None = None
+    moonshotai_cn: OpenAICompatibleProviderConfig | None = None
+    zai_coding_cn: OpenAICompatibleProviderConfig | None = None
+    ollama: OpenAICompatibleProviderConfig | None = None
+    lm_studio: OpenAICompatibleProviderConfig | None = None
+    llama_cpp: OpenAICompatibleProviderConfig | None = None
+    vllm: OpenAICompatibleProviderConfig | None = None
     custom: dict[str, ProviderEndpointConfig] = field(default_factory=dict)
 
     def entry(self, provider_name: str) -> ProviderConfigEntry | None:
