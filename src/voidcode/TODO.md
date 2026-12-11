@@ -38,7 +38,7 @@
 
 ### 编辑器/OMP 借鉴候选（第二、三档，调研后分级，待触发）
 
-> 基线：Emacs（apropos/describe 家族）、Neovim（help 聚合、checkhealth、augroup 自省）、oh-my-pi（provider fallback）。第一档已落地：`tool://`/`docs://` 的 enumerable/searchable caps（apropos + helpgrep 同一机制，复用既有 `search_resource` 契约）。以下均不先行，各自触发成立时再议：
+> 基线：Emacs（apropos/describe 家族）、Neovim（help 聚合、checkhealth、augroup 自省）、oh-my-pi（provider fallback）。已落地：`tool://`/`docs://` 的 enumerable/searchable caps（apropos + helpgrep 同一机制，复用既有 `search_resource` 契约）；`docs://commands` 与 `docs://resources` live 目录页；`docs://plugin-authoring` 自举段改写为双触发路径 + 生命周期清单（依据 dogfood 确定性测试）。以下均不先行，各自触发成立时再议：
 
 - **owner/where-is 投影**：已落地——`CatalogSnapshot.tool_owners` + `tool_owner()` 服务面（静态/原生工具；动态贡献工具 v1 返回 None）、`docs://tools` owner 列、`tool://` 页 owner 行与 body 字段、保留命令 `/help <name>` 详情投影（数据单源于 `CommandDescriptor`，未知命令可见失败并给出相近名）。`tool://` 对 invisible 工具仍返回无页，不泄漏不可见工具的存在。
 - **订阅自省枚举**：已落地——`CatalogSnapshot` 补 observers/hooks（owner + kinds/hook 面单），`ToolServices.list_observers()` / `list_hooks()` 只读枚举；只借 augroup 的可列举、不借运行时动态注销。通配订阅本身仍按 Batch 3 触发。
