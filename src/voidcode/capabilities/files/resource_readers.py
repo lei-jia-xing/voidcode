@@ -1,4 +1,4 @@
-"""Default ``tool://``, ``artifact://``, and ``transcript://`` readers.
+"""Default ``tool://``, ``artifact://``, ``transcript://``, and ``docs://`` readers.
 
 Ordinary bundled capability adapters registered by the files plugin: they
 parse their own URI, choose their own defaults, and render bounded pages
@@ -22,6 +22,7 @@ from urllib.parse import parse_qs
 from voidcode.capabilities.resource_pages import format_resource_text, raise_if_cancelled, render_stored_artifact_page
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import (
+    DOCS_BODY_TYPE,
     MAX_RESOURCE_PAGE_BYTES,
     MAX_RESOURCE_PAGE_ITEMS,
     TOOL_DOCUMENTATION_BODY_TYPE,
@@ -277,10 +278,163 @@ def read_transcript_resource(request: ResourceReadRequest, caller: ResourceReadC
     )
 
 
+_DOCS_INDEX_TEXT = """Available documentation pages (read with the read tool, e.g. path="docs://services"):
+
+- docs://tools — every tool admitted in the active revision that this session may
+  see: name, description, effects. (Individual tool docs: tool://<name>.)
+- docs://services — the plugin-services surface grouped by protocol, generated
+  live from the SDK protocols so names cannot drift.
+- docs://plugin-authoring — how to write a plugin: create_plugin, the Plugin
+  fields, hooks, state lifecycle transforms, self-bootstrap staging.
+- docs://eval — the eval tool: persistent cells and tool() nested calls.
+
+Unknown pages return no page. Documentation pages are single documents:
+offset/limit/byte cursors are rejected, exactly like tool://.
+"""
+
+_PLUGIN_AUTHORING_TEXT = """Writing a VoidCode plugin (distilled contract; prose contracts live in
+docs/contracts/plugin-authoring.md and hot-activation.md in the source tree).
+
+A plugin is a directory whose __init__.py exports create_plugin(config) -> Plugin.
+Discovery: bundled list, workspace .voidcode/plugins/<id>/ auto-discovery, or an
+explicit plugins.<id>.path in voidcode.toml. Plugins are trusted in-process code;
+admission validates names/schemas and freezes one immutable generation. The
+reserved core surface (reload/resume/help commands and tool names) can never be
+shadowed.
+
+Plugin fields (all optional except as noted):
+- tools: Tool objects (definition + invoke(call, *, context, services)).
+  ToolDefinition carries name, description, input_schema, output_schema,
+  effects (READ/WRITE/EXECUTE/... drive governance), deferred (advertise a
+  stub until the model reads tool://<name>), replay_policy.
+- tool_source: passive callback (context, services) -> ToolContribution tuple,
+  composed fresh at every dispatch (how MCP surfaces remote tools).
+- commands: slash commands; providers: model backends; views: declarative UI.
+- queries: read-only named cross-plugin questions (services.query; typed via
+  TypedQuery bind/ask in capabilities). resource_readers: scheme:// handlers.
+- context / context_transform: per-turn text contributions; only the dynamic
+  segment is transformable, the static system prefix is not.
+- observer + observed_facts: typed fact subscriptions (closed fact kinds).
+- pre_tool (fail-closed, may rewrite args), post_tool (may replace output text),
+  session_start/session_end lifecycle notes.
+- state=StateSchema(version, schema): owner state is schema-checked at
+  activation. migrate_state(payload) (arity 1, pure, candidate-side) converts
+  older stored copies during activation; prepare_deactivate(payload, scope,
+  scope_key, tip) (arity 4, pure, current-side) runs when the owner is dropped;
+  prepare_fork / inspect_fork_effects / settle_fork_effects handle rewind forks.
+- config_schema: JSON Schema for this plugin's own config section. The product
+  layer injects config["providers"] into every factory; strict parsers accept
+  and ignore it. Never publish credentials into state, events, or views.
+
+Self-bootstrap: write the plugin source (e.g. under .voidcode/plugins/<id>/),
+then call services.request_activation(reason) from a tool. The switch applies
+at the next safe turn boundary as one atomic generation swap, or is refused
+durably with blockers recorded. Read-only and hook leases cannot stage it.
+
+Introspection from inside a tool: services.list_tools(), list_commands(),
+list_providers(), list_views(), list_queries(), tool_definition_status(name)
+(visible/invisible/unknown), tool_definition(name), query(name, arguments),
+trace() for the calling session's span projection.
+"""
+
+_EVAL_TEXT = """The eval tool runs one Python cell per call in the session's persistent
+namespace, inside a generation-owned worker process. Cells share globals
+across calls within the namespace_key; JSON-serializable globals persist in
+plugin state across calls and generations, other values are volatile.
+
+Inside a cell, tool(name, arguments) invokes another governed tool through
+the same admission pipeline (honoring the cell's tool_allowlist when set).
+Use that to inspect or drive the system: e.g.
+tool("read", {"path": "docs://services"}) reads these pages, and
+tool("read", {"path": "tool://<name>"}) reads one tool's full documentation.
+"""
+
+
+def _docs_tools_page(services: ResourceReaderServices) -> str:
+    lines = ["# Admitted tools visible to this session", ""]
+    total = 0
+    for definition in services.list_tools():
+        description = definition.description.splitlines()[0][:120] if definition.description else ""
+        effects = ", ".join(sorted(effect.value for effect in definition.effects))
+        line = f"- {definition.name} — {description} [{effects}]"
+        total += len(line.encode("utf-8")) + 1
+        if total > MAX_RESOURCE_PAGE_BYTES:
+            lines.append("- (truncated: more tools exist)")
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _docs_services_page() -> str:
+    import inspect
+
+    from voidcode.sdk import services as sdk_services
+
+    protocol_names = (
+        "HistoryServices",
+        "ToolServices",
+        "ArtifactServices",
+        "BudgetServices",
+        "StateServices",
+        "ChildServices",
+        "ScheduledWorkServices",
+        "ProcessServices",
+        "SuspendServices",
+    )
+    blocks: list[str] = ["# PluginServices surface (live protocol introspection)", ""]
+    for protocol_name in protocol_names:
+        protocol = getattr(sdk_services, protocol_name, None)
+        if protocol is None:
+            continue
+        lines = [f"## {protocol_name}"]
+        for name in sorted(member for member in dir(protocol) if not member.startswith("_")):
+            member = getattr(protocol, name)
+            if not callable(member):
+                continue
+            doc = inspect.getdoc(member) or ""
+            first = doc.splitlines()[0] if doc else ""
+            lines.append(f"- {name}: {first}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def read_docs_page(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
+    """Serve the distilled SDK reference: static pages plus live catalog listings."""
+    del caller
+    _reject_byte_args(request, scheme_label="docs://")
+    if request.offset != 1:
+        raise ValueError("offset is not supported for docs:// URIs")
+    if request.limit is not None:
+        raise ValueError("limit is not supported for docs:// URIs")
+    page = request.uri[len("docs://") :].strip().strip("/")
+    if page in ("", "index"):
+        content = _DOCS_INDEX_TEXT
+        page_name = "index"
+    elif page == "tools":
+        content = _docs_tools_page(services)
+        page_name = page
+    elif page == "services":
+        content = _docs_services_page()
+        page_name = page
+    elif page == "plugin-authoring":
+        content = _PLUGIN_AUTHORING_TEXT
+        page_name = page
+    elif page == "eval":
+        content = _EVAL_TEXT
+        page_name = page
+    else:
+        return None
+    return ResourcePage(
+        output=format_resource_text(f"Read docs page {page_name}.", raw_content=content),
+        body={"path": request.uri, "type": DOCS_BODY_TYPE, "page": page_name, "raw_content": content},
+    )
+
+
 def create_resource_readers() -> tuple[ResourceReader, ...]:
     """The default resource namespaces the files plugin serves."""
     return (
         ResourceReader("tool", read_tool_documentation),
+        ResourceReader("docs", read_docs_page),
         ResourceReader(
             scheme="artifact",
             handler=read_artifact_resource,

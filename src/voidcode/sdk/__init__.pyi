@@ -214,6 +214,7 @@ from .resources import (
     ResourceSearchRequest as ResourceSearchRequest,
     ResourceUnavailable as ResourceUnavailable,
     ResourceUnsupported as ResourceUnsupported,
+    DOCS_BODY_TYPE as DOCS_BODY_TYPE,
     TOOL_DOCUMENTATION_BODY_TYPE as TOOL_DOCUMENTATION_BODY_TYPE,
     documented_tool_name as documented_tool_name,
 )

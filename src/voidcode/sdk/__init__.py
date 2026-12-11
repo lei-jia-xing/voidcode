@@ -182,6 +182,7 @@ _EXPORTS = {
     "ResourceSearchRequest": "resources",
     "ResourceUnavailable": "resources",
     "ResourceUnsupported": "resources",
+    "DOCS_BODY_TYPE": "resources",
     "TOOL_DOCUMENTATION_BODY_TYPE": "resources",
     "documented_tool_name": "resources",
     "ToolBodyValidationError": "result_schema",

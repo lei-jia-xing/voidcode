@@ -49,6 +49,10 @@ MAX_RESOURCE_PAGE_BYTES: Final[int] = TOOL_OUTPUT_BYTES - 4096
 #: the core — depend on this SDK-level contract, never on a producer's internals.
 TOOL_DOCUMENTATION_BODY_TYPE: Final = "tool_documentation"
 
+#: Body ``type`` marker of a ``docs://`` reference page (see the files capability
+#: docs reader): static SDK/authoring reference plus live catalog listings.
+DOCS_BODY_TYPE: Final = "docs_page"
+
 
 def documented_tool_name(body: object) -> str | None:
     """The tool a documentation page body documents, or None for any other body."""
@@ -366,6 +370,10 @@ class ResourceReaderServices(Protocol):
 
     def tool_definition(self, name: str) -> ToolDefinition | None:
         """The definition of ``name`` with this session's visibility applied."""
+        ...
+
+    def list_tools(self) -> tuple[ToolDefinition, ...]:
+        """Every admitted tool definition visible to the bound session, in catalog order."""
         ...
 
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
