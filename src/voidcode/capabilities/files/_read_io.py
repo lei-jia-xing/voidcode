@@ -10,9 +10,9 @@ from typing import NoReturn
 
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     RASTER_IMAGE_MIMES,
     AttachmentOutput,
-    ConfirmedStop,
     OpaqueToolBody,
     OutputBounds,
     TextOutput,
@@ -165,7 +165,7 @@ def _read_text_page(
                 limit=limit,
             )
     except _ReadCancelled:
-        return ToolFailure("read", error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+        return ToolFailure("read", error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
 
     if eof and page.total_lines < offset and not (page.total_lines == 0 and offset == 1):
         raise_tool_diagnostic(
@@ -192,7 +192,7 @@ def _hash_regular_file(candidate: Path, *, relative_path: str, context: ToolCont
     with candidate.open("rb") as source:
         while True:
             if context.abort_signal is not None and context.abort_signal.cancelled:
-                return ToolFailure("read", error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+                return ToolFailure("read", error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
             chunk = source.read(DEFAULT_BUFFER_SIZE)
             if not chunk:
                 break

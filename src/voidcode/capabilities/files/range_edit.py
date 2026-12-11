@@ -14,13 +14,15 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest, PositionEncoding
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices, QueryContractError, QueryUnavailable
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
+    Change,
     ConfirmedStop,
     OutputBounds,
     TextOutput,
@@ -34,7 +36,6 @@ from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, raise_tool_d
 from ._common import (
     PathEscapesWorkspaceError,
     encode_line_endings,
-    make_file_change,
     normalize_line_endings,
     resolve_workspace_path,
     summarize_diff,
@@ -179,7 +180,7 @@ def _cancelled() -> ToolFailure:
     return ToolFailure(
         tool_name=_TOOL_NAME,
         error="edit range cancelled before committing files",
-        execution=ConfirmedStop(cancellation_signalled=True),
+        execution=CONFIRMED_CANCELLED_STOP,
     )
 
 
@@ -415,7 +416,7 @@ def apply_range_edits(
             error=message,
             output=TextOutput(message, bounds=OutputBounds(partial=True)),
             body=RangeEditResultBody(paths=tuple(applied_paths), files=tuple(applied_files)),
-            changes=tuple(make_file_change(item.path, content_hash=item.content_hash) for item in applied_files),
+            changes=tuple(Change(item.path, content_hash=item.content_hash) for item in applied_files),
             execution=ConfirmedStop(cancellation_signalled=cancelled),
         )
 
@@ -428,7 +429,7 @@ def apply_range_edits(
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),
-        changes=tuple(make_file_change(path, content_hash=applied_files_by_path[path].content_hash) for path in ordered_paths),
+        changes=tuple(Change(path, content_hash=applied_files_by_path[path].content_hash) for path in ordered_paths),
         body=RangeEditResultBody(
             paths=ordered_paths,
             files=tuple(applied_files_by_path[path] for path in ordered_paths),

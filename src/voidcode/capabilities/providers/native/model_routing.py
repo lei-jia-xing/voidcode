@@ -72,8 +72,6 @@ class RoutedTurnProvider:
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:
         """Advertised limits for one model, resolved through this gateway's model map."""
-        if not isinstance(model_name, str) or not model_name.strip():
-            return None
         return catalog_model_limits(self.routing.provider, self.model_map.get(model_name) or model_name)
 
     def _dispatch(self, request: ProviderTurnRequest) -> tuple[StreamableTurnProvider, ProviderTurnRequest]:

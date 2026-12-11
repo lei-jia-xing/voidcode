@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
-from .json_values import own_json_object
+from pydantic import TypeAdapter
+
+from .json_values import decode_payload, own_json_object
 from .provider import ProviderTokenUsage
 from .services import BudgetExhaustion
-from .services.common import ContributionCacheScope
+from .services.common import SHA256_PATTERN, ContributionCacheScope
 from .tools import (
     AttachmentOutput,
     Change,
@@ -311,30 +313,6 @@ class ToolOutputReplacement:
 type PostToolDecision = str | None | ToolOutputReplacement
 
 
-def _measured_int(value: object, field: str) -> int:
-    if type(value) is not int or value < 0:
-        raise ValueError(f"measured window field {field} must be a non-negative integer")
-    return value
-
-
-def _measured_optional_int(value: object, field: str) -> int | None:
-    if value is None:
-        return None
-    if type(value) is not int or value < 0:
-        raise ValueError(f"measured window field {field} must be a non-negative integer or None")
-    return value
-
-
-def _measured_cache_scope(value: object) -> ContributionCacheScope | None:
-    if value is None:
-        return None
-    if value == "static":
-        return "static"
-    if value == "dynamic":
-        return "dynamic"
-    raise ValueError("measured window field cache_scope must be 'static', 'dynamic', or None")
-
-
 @dataclass(frozen=True, slots=True)
 class WindowSegment:
     """One measured segment of a dispatched provider request.
@@ -359,8 +337,12 @@ class WindowSegment:
     def __post_init__(self) -> None:
         if not isinstance(self.role, str) or not self.role:
             raise ValueError("window segment role must be a non-empty string")
-        if type(self.characters) is not int or self.characters < 0:
-            raise ValueError("window segment characters must be a non-negative integer")
+        if not isinstance(self.sha256, str) or SHA256_PATTERN.fullmatch(self.sha256) is None:
+            raise ValueError("window segment sha256 must be a lowercase sha256 digest")
+        for name in ("characters", "tool_calls", "reasoning_characters"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"window segment {name} must be a non-negative integer")
         for name in ("image_count", "image_bytes"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 0):
@@ -383,17 +365,7 @@ class WindowSegment:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> WindowSegment:
-        return WindowSegment(
-            role=str(payload["role"]),
-            characters=_measured_int(payload.get("characters"), "characters"),
-            sha256=str(payload["sha256"]),
-            tool_calls=_measured_int(payload.get("tool_calls", 0), "tool_calls"),
-            tool_name=None if payload.get("tool_name") is None else str(payload.get("tool_name")),
-            reasoning_characters=_measured_int(payload.get("reasoning_characters", 0), "reasoning_characters"),
-            image_count=_measured_optional_int(payload.get("image_count"), "image_count"),
-            image_bytes=_measured_optional_int(payload.get("image_bytes"), "image_bytes"),
-            cache_scope=_measured_cache_scope(payload.get("cache_scope")),
-        )
+        return decode_payload(_WINDOW_SEGMENT_ADAPTER, payload, "window segment")
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,6 +394,10 @@ class RequestWindow:
         ):
             if type(value) is not int or value < 0:
                 raise ValueError(f"request window {name} must be a non-negative integer")
+        if not isinstance(self.segments, tuple):
+            object.__setattr__(self, "segments", tuple(self.segments))
+        if any(not isinstance(segment, WindowSegment) for segment in self.segments):
+            raise ValueError("request window segments must be WindowSegment values")
 
     @property
     def total_characters(self) -> int:
@@ -447,20 +423,11 @@ class RequestWindow:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RequestWindow:
-        raw_segments = payload.get("segments")
-        # Core-side payloads keep arrays as tuples (own_json_object), while a payload that
-        # crossed the wire arrives as a list; both are the same decoded array.
-        segments = tuple(
-            WindowSegment.from_payload(segment)
-            for segment in (raw_segments if isinstance(raw_segments, (tuple, list)) else ())
-            if isinstance(segment, Mapping)
-        )
-        return RequestWindow(
-            message_characters=_measured_int(payload.get("message_characters"), "message_characters"),
-            tool_schema_characters=_measured_int(payload.get("tool_schema_characters"), "tool_schema_characters"),
-            segments=segments,
-            tool_count=_measured_int(payload.get("tool_count", 0), "tool_count"),
-        )
+        return decode_payload(_REQUEST_WINDOW_ADAPTER, payload, "request window")
+
+
+_WINDOW_SEGMENT_ADAPTER: TypeAdapter[WindowSegment] = TypeAdapter(WindowSegment)
+_REQUEST_WINDOW_ADAPTER: TypeAdapter[RequestWindow] = TypeAdapter(RequestWindow)
 
 
 @dataclass(frozen=True, slots=True)

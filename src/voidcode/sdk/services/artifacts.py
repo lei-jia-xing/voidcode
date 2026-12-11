@@ -31,6 +31,13 @@ class ArtifactReference:
     def as_payload(self) -> dict[str, object]:
         return {"sha256": self.sha256, "bytes": self.bytes, "media_type": self.media_type}
 
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> ArtifactReference:
+        return decode_payload(_ARTIFACT_REFERENCE_ADAPTER, payload, "artifact reference")
+
+
+_ARTIFACT_REFERENCE_ADAPTER: TypeAdapter[ArtifactReference] = TypeAdapter(ArtifactReference)
+
 
 @dataclass(frozen=True, slots=True)
 class ArtifactPage:

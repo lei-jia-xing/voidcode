@@ -1,5 +1,6 @@
 """Declarative UI contracts and builders for plugin views."""
 
+from dataclasses import asdict
 from typing import Literal
 
 from ._ui_nodes import (
@@ -202,8 +203,6 @@ def ui_view(
     placement: Literal["auto", "live", "overlay", "statusline"] = "auto",
 ):
     """Build a validated ``PluginViewDescriptor`` backed by a declarative UI tree."""
-    from dataclasses import asdict
-
     from .views import PluginViewDescriptor
 
     data = asdict(UiViewData(root=root, style=style, actions=actions))
@@ -228,8 +227,6 @@ def ui_presentation(
     refresh_after_ms: int | None = None,
 ):
     """Build a validated ``CommandPresentation`` backed by a declarative UI tree."""
-    from dataclasses import asdict
-
     from .commands import CommandPresentation
 
     data = asdict(UiViewData(root=root, style=style, actions=actions))

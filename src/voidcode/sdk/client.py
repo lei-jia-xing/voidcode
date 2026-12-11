@@ -10,8 +10,6 @@ from __future__ import annotations
 
 # ruff: noqa: F401 - compatibility re-exports are the point of this facade.
 from ._client_common import (
-    SESSION_ID_MAX_LENGTH,
-    SESSION_ID_PATTERN,
     ArtifactPageWire,
     CoreClientError,
     ErrorEnvelope,
@@ -20,7 +18,6 @@ from ._client_common import (
     SessionId,
     SessionRow,
     StreamEvent,
-    _decode,
     validated_session_id,
 )
 from ._client_frames import (
@@ -47,7 +44,6 @@ from ._client_run_models import (
     CLIENT_PROMPT_MAX_BYTES,
     MAX_PROMPT_BYTES,
     MAX_PROMPT_CHARS,
-    MAX_SQLITE_INTEGER,
     ApprovalDecision,
     ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt,
@@ -61,25 +57,23 @@ from ._client_run_models import (
     RootActionExtension,
     RunResult,
     RunSpec,
-    _validated_prompt,
-    _validated_root_action_budget,
-    _validated_steps,
 )
 from ._client_stream import StreamCancellation
 from .commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from .json_values import own_json_object
-from .maintenance import PrunePlan, StateGcPlan
 from .provider import ImageAttachment
 from .services import ArtifactPage, BudgetExhaustion, ContinuationResult, SessionUsageReport
 from .trace import SessionTraceReport, TraceSpan, TraceSpanKind, TraceSpanStatus, TruncationMetrics
-from .transcript import ContextHistory, TranscriptEntryWire, TranscriptPage
+from .transcript import ContextHistory, TranscriptPage
 from .views import ViewsSnapshot
 
 __all__ = [
     "ApprovalPolicyListReceipt",
     "ApprovalPolicyRevokeReceipt",
     "ApprovalPolicyRule",
+    "ArtifactPageWire",
     "BudgetExhaustion",
+    "CLIENT_PROMPT_MAX_BYTES",
     "CancelReceipt",
     "ClientCapabilities",
     "ClientCapability",
@@ -110,6 +104,7 @@ __all__ = [
     "RunResult",
     "RunSpec",
     "SessionClient",
+    "SessionId",
     "SessionRow",
     "SessionTraceReport",
     "SessionFrame",
@@ -120,4 +115,5 @@ __all__ = [
     "TraceSpanStatus",
     "TruncationMetrics",
     "parse_session_frame",
+    "validated_session_id",
 ]

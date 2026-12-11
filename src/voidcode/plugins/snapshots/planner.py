@@ -7,8 +7,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk import ui
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.services import (
     ArtifactReadLimitExceeded,
     ArtifactReadStalled,

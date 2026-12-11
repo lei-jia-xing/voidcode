@@ -271,7 +271,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("KIMI_CODING_API_KEY",),
             models_dev_keys=(),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.aiand.com/v1/models` -> 200 (JSON listing `data[11]`). Re-run it before
         # enabling anything that assumes this host. pi attests api=openai-completions (pi-
         # provider-table.md).
@@ -283,7 +283,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("AIAND_API_KEY",),
             models_dev_keys=("aiand",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET https://token-plan.ap-
+        # Probe: unauthenticated `GET https://token-plan.ap-
         # southeast-1.maas.aliyuncs.com/compatible-mode/v1/models` -> 401 (JSON error
         # `{"request_id": "8baeb3bb-7244-4a77-94f6-3aba67452fcc", "code`). Re-run it before
         # enabling anything that assumes this host. upstream api matches pi exactly; key
@@ -296,7 +296,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("ALIBABA_TOKEN_PLAN_API_KEY",),
             models_dev_keys=("alibaba-token-plan",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://inference.baseten.co/v1/models` -> 401 (non-json body). Re-run it before
         # enabling anything that assumes this host. pi attests api=openai-completions (pi-
         # provider-table.md).
@@ -308,7 +308,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("BASETEN_API_KEY",),
             models_dev_keys=("baseten",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.cline.bot/api/v1/models` -> 200 (JSON listing `data[458]`). Re-run it
         # before enabling anything that assumes this host. pi attests api=openai-completions
         # (pi-provider-table.md).
@@ -320,7 +320,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("CLINE_API_KEY",),
             models_dev_keys=("cline-pass",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.inference.wandb.ai/v1/models` -> 403 (JSON error `{"error": {"code":
         # "unsupported_country_region_territory", "`). Re-run it before enabling anything that
         # assumes this host. upstream key wandb (29 models); upstream env WANDB_API_KEY kept as
@@ -333,7 +333,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("COREWEAVE_API_KEY", "WANDB_API_KEY"),
             models_dev_keys=("wandb",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET https://api.gmi-
+        # Probe: unauthenticated `GET https://api.gmi-
         # serving.com/v1/models` -> 401 (JSON error `{"group": "api_key", "message": "API key is
         # required."}`). Re-run it before enabling anything that assumes this host. upstream key
         # gmicloud (15 models); upstream env GMICLOUD_API_KEY kept as the fallback.
@@ -345,7 +345,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("GMI_API_KEY", "GMICLOUD_API_KEY"),
             models_dev_keys=("gmicloud",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://router.huggingface.co/v1/models` -> 200 (JSON listing `data[136]`). Re-run it
         # before enabling anything that assumes this host. upstream env HF_TOKEN kept as the
         # fallback after pi's HUGGINGFACE_HUB_TOKEN.
@@ -357,7 +357,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"),
             models_dev_keys=("huggingface",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.kilo.ai/api/gateway/v1/models` -> 200 (JSON listing `data[394]`). Re-run
         # it before enabling anything that assumes this host. pi attests api=openai-completions
         # (pi-provider-table.md).
@@ -369,7 +369,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("KILO_API_KEY",),
             models_dev_keys=("kilo",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.novita.ai/openai/v1/models` -> 200 (JSON listing `data[122]`). Re-run it
         # before enabling anything that assumes this host. pi attests .../openai/v1 (pi-
         # provider-table.md) while upstream spells the same host without the segment.
@@ -381,7 +381,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("NOVITA_API_KEY",),
             models_dev_keys=("novita-ai",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://integrate.api.nvidia.com/v1/models` -> 200 (JSON listing `data[82]`). Re-run
         # it before enabling anything that assumes this host. pi attests api=openai-completions
         # (pi-provider-table.md).
@@ -393,7 +393,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("NVIDIA_API_KEY",),
             models_dev_keys=("nvidia",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.venice.ai/api/v1/models` -> 200 (JSON listing `data[123]`). Re-run it
         # before enabling anything that assumes this host. upstream carries no api, the host is
         # pi's (pi-provider-table.md).
@@ -405,7 +405,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("VENICE_API_KEY",),
             models_dev_keys=("venice",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://pass.wafer.ai/v1/models` -> 200 (JSON listing `data[8]`). Re-run it before
         # enabling anything that assumes this host. upstream key wafer.ai (5 models); upstream
         # env WAFER_API_KEY kept as the fallback.
@@ -417,7 +417,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("WAFER_SERVERLESS_API_KEY", "WAFER_API_KEY"),
             models_dev_keys=("wafer.ai",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.xiaomimimo.com/v1/models` -> 401 (JSON error `{"error": {"message":
         # "Invalid API Key", "param": "Please pr`). Re-run it before enabling anything that
         # assumes this host. pi attests api=openai-completions (pi-provider-table.md).
@@ -429,7 +429,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("XIAOMI_API_KEY",),
             models_dev_keys=("xiaomi",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET https://token-plan-
+        # Probe: unauthenticated `GET https://token-plan-
         # ams.xiaomimimo.com/v1/models` -> 401 (JSON error `{"error": {"message": "Invalid API
         # Key", "param": "Please pr`). Re-run it before enabling anything that assumes this
         # host. upstream env XIAOMI_API_KEY kept as the fallback.
@@ -441,7 +441,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-ams",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET https://token-plan-
+        # Probe: unauthenticated `GET https://token-plan-
         # cn.xiaomimimo.com/v1/models` -> 401 (JSON error `{"error": {"message": "Invalid API
         # Key", "param": "Please pr`). Re-run it before enabling anything that assumes this
         # host. upstream env XIAOMI_API_KEY kept as the fallback.
@@ -453,7 +453,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("XIAOMI_TOKEN_PLAN_CN_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-cn",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET https://token-plan-
+        # Probe: unauthenticated `GET https://token-plan-
         # sgp.xiaomimimo.com/v1/models` -> 401 (JSON error `{"error": {"message": "Invalid API
         # Key", "param": "Please pr`). Re-run it before enabling anything that assumes this
         # host. upstream env XIAOMI_API_KEY kept as the fallback.
@@ -465,7 +465,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("XIAOMI_TOKEN_PLAN_SGP_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-sgp",),
         ),
-        # W6 addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://zenmux.ai/api/v1/models` -> 200 (JSON listing `data[203]`). Re-run it before
         # enabling anything that assumes this host. This build only verified the chat-
         # completions listing, so dispatch stays on the row's own wire and the catalog's `api`
@@ -479,7 +479,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("ZENMUX_API_KEY",),
             models_dev_keys=("zenmux",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.aimlapi.com/v1/models` -> 200 (JSON listing). Re-run it before enabling
         # anything that assumes this host. Upstream models.dev key aimlapi (149 models).
         ProviderTableRow(
@@ -490,7 +490,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("AIMLAPI_API_KEY",),
             models_dev_keys=("aimlapi",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET https://coding-
+        # Probe: unauthenticated `GET https://coding-
         # intl.dashscope.aliyuncs.com/v1/models` -> 200 (JSON listing). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key alibaba-coding-plan
         # (6 models).
@@ -502,7 +502,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("ALIBABA_CODING_PLAN_API_KEY",),
             models_dev_keys=("alibaba-coding-plan",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.cerebras.ai/v1/models` -> 403 (JSON `Not authenticated`). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key cerebras (2 models).
         ProviderTableRow(
@@ -513,7 +513,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("CEREBRAS_API_KEY",),
             models_dev_keys=("cerebras",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://llm.chutes.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling
         # anything that assumes this host. Upstream models.dev key chutes (27 models).
         ProviderTableRow(
@@ -524,7 +524,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("CHUTES_API_KEY",),
             models_dev_keys=("chutes",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.commandcode.ai/provider/v1/models` -> 403 (Cloudflare challenge HTML). Re-
         # run it before enabling anything that assumes this host. Upstream models.dev key
         # commandcode (90 models).
@@ -536,7 +536,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"),
             models_dev_keys=("commandcode",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://inference.coralbricks.ai/v1/models` -> 200 (JSON listing). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key coralbricks (4
         # models).
@@ -548,7 +548,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("CORAL_API_KEY", "CORALBRICKS_API_KEY"),
             models_dev_keys=("coralbricks",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.deepinfra.com/v1/openai/models` -> 200 (JSON listing). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key deepinfra (81
         # models).
@@ -560,7 +560,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("DEEPINFRA_API_KEY",),
             models_dev_keys=("deepinfra",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.inceptionlabs.ai/v1/models` -> 200 (JSON listing). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key inception (4
         # models).
@@ -572,7 +572,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("INCEPTION_API_KEY",),
             models_dev_keys=("inception",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://router.inference.ai.exchange/v1/models` -> 200 (JSON listing). Re-run it
         # before enabling anything that assumes this host. Upstream models.dev key liquid (8
         # models).
@@ -584,7 +584,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("LIQUID_API_KEY",),
             models_dev_keys=("liquid",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.meta.ai/v1/models` -> 401 (JSON `invalid_api_key`). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key meta (8 models).
         ProviderTableRow(
@@ -595,7 +595,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MODEL_API_KEY", "META_API_KEY", "META_MODEL_API_KEY"),
             models_dev_keys=("meta",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET https://inference.us-
+        # Probe: unauthenticated `GET https://inference.us-
         # west.modal.direct/v1/models` -> 401 (JSON `invalid proxy auth credentials`; dedicated
         # endpoints override base_url). Re-run it before enabling anything that assumes this
         # host. Upstream models.dev key modal (10 models).
@@ -607,7 +607,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MODAL_PROXY_TOKEN",),
             models_dev_keys=("modal",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.modular.com/v1/models` -> 401 (Client authentication failed). Re-run it
         # before enabling anything that assumes this host. Upstream models.dev key modular (8
         # models).
@@ -619,7 +619,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MODULAR_API_KEY",),
             models_dev_keys=("modular",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://ollama.com/v1/models` -> 200 (JSON listing). Re-run it before enabling
         # anything that assumes this host. Upstream models.dev key ollama-cloud (30 models).
         ProviderTableRow(
@@ -630,7 +630,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"),
             models_dev_keys=("ollama-cloud",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.refuseless.com/v1/models` -> 403 (HTML challenge page). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key refuseless (5
         # models).
@@ -642,7 +642,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("REFUSELESS_API_KEY",),
             models_dev_keys=("refuseless",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.sakana.ai/v1/models` -> 401 (JSON `Missing API key`). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key sakana (4 models).
         ProviderTableRow(
@@ -653,7 +653,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SAKANA_API_KEY", "FUGU_API_KEY"),
             models_dev_keys=("sakana",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.sambanova.ai/v1/models` -> 200 (JSON listing). Re-run it before enabling
         # anything that assumes this host. Upstream models.dev key sambanova (4 models).
         ProviderTableRow(
@@ -664,7 +664,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SAMBANOVA_API_KEY",),
             models_dev_keys=("sambanova",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.scaleway.ai/v1/models` -> 401 (JSON missing Authorization header). Re-run
         # it before enabling anything that assumes this host. Upstream models.dev key scaleway
         # (17 models).
@@ -676,7 +676,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SCW_SECRET_KEY", "SCW_API_KEY", "SCALEWAY_API_KEY"),
             models_dev_keys=("scaleway",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.siliconflow.com/v1/models` -> 401 (JSON token invalid (code 30014)). Re-
         # run it before enabling anything that assumes this host. Upstream models.dev key
         # siliconflow (57 models).
@@ -688,7 +688,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SILICONFLOW_API_KEY",),
             models_dev_keys=("siliconflow",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.siliconflow.cn/v1/models` -> 401 (JSON token invalid (code 30014)). Re-run
         # it before enabling anything that assumes this host. Upstream models.dev key
         # siliconflow-cn (39 models).
@@ -700,7 +700,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SILICONFLOW_CN_API_KEY",),
             models_dev_keys=("siliconflow-cn",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.stepfun.com/v1/models` -> 401 (JSON `Incorrect API key provided`). Re-run
         # it before enabling anything that assumes this host. Upstream models.dev key stepfun
         # (10 models).
@@ -712,7 +712,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("STEPFUN_API_KEY",),
             models_dev_keys=("stepfun",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://api.synthetic.new/openai/v1/models` -> 200 (JSON listing). Re-run it before
         # enabling anything that assumes this host. Upstream models.dev key synthetic (7
         # models).
@@ -724,7 +724,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SYNTHETIC_API_KEY",),
             models_dev_keys=("synthetic",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET
+        # Probe: unauthenticated `GET
         # https://inference.verda.com/v1/models` -> 401 (JSON `invalid_api_key`). Re-run it
         # before enabling anything that assumes this host. Upstream models.dev key verda (3
         # models).
@@ -736,7 +736,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("VERDA_INFERENCE_API_KEY",),
             models_dev_keys=("verda",),
         ),
-        # OMP addition; shipped-table probe record: unauthenticated `GET https://ai-
+        # Probe: unauthenticated `GET https://ai-
         # gateway.vercel.sh/v1/models` -> 200 (JSON listing at /v1/models (root /models is 404);
         # pi declares the root base and adds /v1 itself). Re-run it before enabling anything
         # that assumes this host. Upstream models.dev key vercel (425 models).
@@ -748,7 +748,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"),
             models_dev_keys=("vercel",),
         ),
-        # OMP addition; probe: unauthenticated GET /api/v2/models -> 401 JSON unauthorized
+        # Probe: unauthenticated GET /api/v2/models -> 401 JSON unauthorized
         # (api.arkanecloud.com itself failed TLS). omp discovery base; runtime-only (no
         # models.dev key).
         ProviderTableRow(
@@ -759,7 +759,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("ARKANECLOUD_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /v1/models -> 200 JSON listing (allow-
+        # Probe: unauthenticated GET /v1/models -> 200 JSON listing (allow-
         # unauthenticated gateway). Runtime-only: omp deliberately keeps it out of generated
         # catalogs.
         ProviderTableRow(
@@ -770,7 +770,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("CHARM_HYPER_API_KEY", "HYPER_API_KEY"),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /models -> 401 API-key-required JSON on the
+        # Probe: unauthenticated GET /models -> 401 API-key-required JSON on the
         # fireworks host. Dedicated fpk_ keys never authorize /models (omp seed is
         # authoritative). Runtime-only.
         ProviderTableRow(
@@ -781,7 +781,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("FIREPASS_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe inconclusive (TLS EOF on unauthenticated /v1/models); omp seed
+        # Probe inconclusive (TLS EOF on unauthenticated /v1/models); omp seed
         # base-url. Runtime-only.
         ProviderTableRow(
             id="helmcode",
@@ -791,7 +791,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("HELMCODE_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; omp seed base on the anthropic wire (probe inconclusive, TLS EOF).
+        # Addition; omp seed base on the anthropic wire (probe inconclusive, TLS EOF).
         # Separate coding-plan credential from the minimax PAYG row. Runtime-only.
         ProviderTableRow(
             id="minimax-code",
@@ -801,7 +801,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MINIMAX_CODE_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /anthropic/v1/models -> 401
+        # Probe: unauthenticated GET /anthropic/v1/models -> 401
         # authentication_error JSON. Separate coding-plan credential from minimax-cn. Runtime-
         # only.
         ProviderTableRow(
@@ -812,7 +812,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MINIMAX_CODE_CN_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP/pi addition; probe: unauthenticated GET /models -> 401 incorrect-api-key JSON.
+        # Probe: unauthenticated GET /models -> 401 incorrect-api-key JSON.
         # models.dev key moonshotai-cn (6 models). Sibling of moonshot (global).
         ProviderTableRow(
             id="moonshotai-cn",
@@ -822,7 +822,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("MOONSHOT_API_KEY",),
             models_dev_keys=("moonshotai-cn",),
         ),
-        # OMP addition; probe: unauthenticated GET /models -> 200 JSON listing at omp's default
+        # Probe: unauthenticated GET /models -> 200 JSON listing at omp's default
         # base. Runtime-only.
         ProviderTableRow(
             id="nanogpt",
@@ -832,7 +832,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("NANO_GPT_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe inconclusive (TLS EOF); omp OTARI_US_BASE_URL. Workspace-scoped
+        # Probe inconclusive (TLS EOF); omp OTARI_US_BASE_URL. Workspace-scoped
         # gateway: roster is per-key, runtime discovery only.
         ProviderTableRow(
             id="otari",
@@ -842,7 +842,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("OTARI_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /models -> 429 OverRateLimit JSON (endpoint
+        # Probe: unauthenticated GET /models -> 429 OverRateLimit JSON (endpoint
         # exists, rate-limited unauthenticated). Runtime-only.
         ProviderTableRow(
             id="qianfan",
@@ -852,7 +852,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("QIANFAN_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe inconclusive (TLS EOF); omp openai-completions descriptor base.
+        # Probe inconclusive (TLS EOF); omp openai-completions descriptor base.
         # Portal host deliberately distinct from the qwen dashscope row. omp's Qwen OAuth login
         # is not ported; env token only.
         ProviderTableRow(
@@ -863,7 +863,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("QWEN_OAUTH_TOKEN", "QWEN_PORTAL_API_KEY"),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /v1/models -> 401 Invalid API key JSON. Pay-
+        # Probe: unauthenticated GET /v1/models -> 401 Invalid API key JSON. Pay-
         # as-you-go gateway; runtime discovery only (per-key roster).
         ProviderTableRow(
             id="singularityapi-dev",
@@ -873,7 +873,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SINGULARITYAPI_DEV_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /v1/models -> 401 no-api-key JSON. Reserved-
+        # Probe: unauthenticated GET /v1/models -> 401 no-api-key JSON. Reserved-
         # lane gateway; a valid key without a slot answers 403 at inference.
         ProviderTableRow(
             id="singularityapi-tech",
@@ -883,7 +883,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("SINGULARITYAPI_TECH_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; omp anthropic-messages descriptor at the root base (/anthropic/v1/models
+        # Addition; omp anthropic-messages descriptor at the root base (/anthropic/v1/models
         # is 404 upstream; /v1/models probe inconclusive). Runtime-only.
         ProviderTableRow(
             id="umans",
@@ -893,7 +893,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("UMANS_AI_CODING_PLAN_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /v1/models -> 403 Cloudflare HTML. omp seed
+        # Probe: unauthenticated GET /v1/models -> 403 Cloudflare HTML. omp seed
         # documentation is the base source. Runtime-only.
         ProviderTableRow(
             id="yolo-auto",
@@ -903,7 +903,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("YOLO_AUTO_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP/pi addition; probe inconclusive (TLS EOF); models.dev zai-coding-plan api matches
+        # Probe inconclusive (TLS EOF); models.dev zai-coding-plan api matches
         # this path exactly (8 models).
         ProviderTableRow(
             id="zai-coding-cn",
@@ -913,7 +913,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("ZAI_CODING_CN_API_KEY",),
             models_dev_keys=("zai-coding-plan",),
         ),
-        # OMP addition; coding-plan path variant of the zhipuai host (general PAYG row stays
+        # Addition; coding-plan path variant of the zhipuai host (general PAYG row stays
         # zhipuai). Probe inconclusive (TLS EOF); omp seed base. Runtime-only.
         ProviderTableRow(
             id="zhipu-coding-plan",
@@ -934,7 +934,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("GOOGLE_CLOUD_API_KEY",),
             models_dev_keys=("google-vertex",),
         ),
-        # OMP local addition; omp default http://127.0.0.1:11434 (its wire adds /v1; the SDK
+        # Local addition; omp default http://127.0.0.1:11434 (its wire adds /v1; the SDK
         # base carries /v1 here). Keyless by default; configure [providers.ollama] and discover
         # via live /models. Not probed (no local engine running).
         ProviderTableRow(
@@ -945,7 +945,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("OLLAMA_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP local addition; keyless by default. Configure [providers.lm-studio] and discover
+        # Local addition; keyless by default. Configure [providers.lm-studio] and discover
         # via live /models. Not probed (no local engine running).
         ProviderTableRow(
             id="lm-studio",
@@ -955,7 +955,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("LM_STUDIO_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP local addition; omp default http://127.0.0.1:8080 (+/v1 here for the SDK). Keyless
+        # Local addition; omp default http://127.0.0.1:8080 (+/v1 here for the SDK). Keyless
         # unless the server requires auth. Not probed (no local engine running).
         ProviderTableRow(
             id="llama.cpp",
@@ -965,7 +965,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("LLAMA_CPP_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP local addition; omp default http://127.0.0.1:8000/v1. Keyless when the server is
+        # Local addition; omp default http://127.0.0.1:8000/v1. Keyless when the server is
         # unauthenticated. Not probed (no local engine running).
         ProviderTableRow(
             id="vllm",
@@ -975,7 +975,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("VLLM_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP local-gateway addition; omp default http://localhost:4000/v1 (LITELLM_BASE_URL
+        # Local-gateway addition; omp default http://localhost:4000/v1 (LITELLM_BASE_URL
         # overrides). A self-hosted proxy deployment, like the custom endpoint row with a named
         # default. Not probed (no local proxy running).
         ProviderTableRow(
@@ -986,7 +986,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("LITELLM_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP local-gateway addition; omp default http://localhost:8080/v1 (BIFROST_BASE_URL
+        # Local-gateway addition; omp default http://localhost:8080/v1 (BIFROST_BASE_URL
         # overrides). A self-hosted gateway deployment. Not probed (no local gateway running).
         ProviderTableRow(
             id="bifrost",
@@ -996,7 +996,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
             env_vars=("BIFROST_API_KEY",),
             models_dev_keys=(),
         ),
-        # OMP addition; probe: unauthenticated GET /v1/models -> 401 missing_api_key JSON.
+        # Probe: unauthenticated GET /v1/models -> 401 missing_api_key JSON.
         # Responses-only gateway (omp seed api=openai-responses): dispatch pins api=responses
         # for this row; the bundled fallback models are not catalogued here, discovery is
         # runtime-only.

@@ -27,7 +27,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessHandle, ProcessResult, ProcessStream
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     EmptyOutput,
     OutputBounds,
     PydanticTool,
@@ -237,7 +237,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             )
         timeout_seconds = args.timeout
 
-        if args.auto_background and _supports_supervised_handoff(services):
+        if args.auto_background:
             return self._run_supervised_foreground(
                 command_text=command_text,
                 description=args.description or "",
@@ -526,7 +526,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 error=headline,
                 output=EmptyOutput(presentation=presentation, bounds=partial_bounds),
                 body=bg_body,
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
                 timeout_seconds=timeout_seconds,
             )
         return ToolSuccess(
@@ -534,20 +534,6 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             output=EmptyOutput(presentation=presentation, bounds=partial_bounds),
             body=bg_body,
         )
-
-
-def _supports_supervised_handoff(services: object) -> bool:
-    return all(
-        callable(getattr(services, name, None))
-        for name in (
-            "spawn_process",
-            "read_process_output",
-            "list_processes",
-            "get_state",
-            "replace_state",
-            "spill_artifact_stream",
-        )
-    )
 
 
 def _format_prefix_preview(stdout_chunks: list[bytes], stderr_chunks: list[bytes], *, max_bytes: int = 1024) -> str:

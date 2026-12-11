@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -136,15 +137,15 @@ def _identity_record(
     return record
 
 
-def _evicted_jobs_map(services: object) -> dict[str, EvictedJob]:
-    """Query host LRU eviction tombstones only when the runtime exposes them."""
-    getter = getattr(services, "list_evicted_processes", None)
-    if not callable(getter):
-        return {}
-    result = getter()
-    if not isinstance(result, tuple):
-        return {}
-    return {item.process_id: item for item in result if isinstance(item, EvictedJob)}
+class _EvictedJobsSource(Protocol):
+    """Services facet exposing host LRU eviction tombstones."""
+
+    def list_evicted_processes(self) -> tuple[EvictedJob, ...]: ...
+
+
+def _evicted_jobs_map(services: _EvictedJobsSource) -> dict[str, EvictedJob]:
+    """Host LRU eviction tombstones by process id."""
+    return {item.process_id: item for item in services.list_evicted_processes()}
 
 
 def _live_handle(services: ProcessServices, process_id: str) -> ProcessHandle | None:

@@ -101,6 +101,24 @@ class SessionRow:
     forked_through_sequence: int | None = None
     archived_at: int | None = None
 
+    def __post_init__(self) -> None:
+        for name in ("session_id", "workspace", "status", "active_revision_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"session row requires a non-empty {name}")
+        for name in ("turn", "last_event_sequence"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"session row {name} must be a non-negative integer")
+        for name in ("summary", "forked_from_session_id"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"session row {name} must be a string or null")
+        for name in ("created_at", "updated_at", "forked_through_sequence", "archived_at"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"session row {name} must be a non-negative integer or null")
+
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionRow:
         return _decode(_SESSION_ROW_ADAPTER, payload, "session")
@@ -173,6 +191,14 @@ class HealthStatus:
     model: HealthModel | None = None
 
     def __post_init__(self) -> None:
+        for name in ("status", "stage", "workspace", "revision_id", "core_version"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"health status requires a non-empty {name}")
+        for name in ("pid", "launch_protocol", "generation"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"health status {name} must be a non-negative integer")
         if self.active_upgrade is not None:
             object.__setattr__(self, "active_upgrade", own_json_object(self.active_upgrade))
 

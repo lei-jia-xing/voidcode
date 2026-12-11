@@ -38,6 +38,7 @@ from .native.config import (
     parse_provider_configs_payload,
 )
 from .native.naming import UnknownProviderIdError, canonical_provider_id
+from .native.openai_native import OpenAIChatCompletionsProvider
 from .native.provider_config import copilot_provider_config, endpoint_provider_config, vendor_endpoint_config
 from .pricing import price_event, price_result
 from .registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
@@ -127,8 +128,6 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
 
             return OpenCodeZenModelProvider(config=entry).turn_provider()
         case "openai" if entry is None or isinstance(entry, OpenAIProviderConfig):
-            from .native.openai_native import OpenAIChatCompletionsProvider
-
             return OpenAIChatCompletionsProvider(config=entry)
         case "google" | "google-vertex" if entry is None or isinstance(entry, GoogleProviderConfig):
             from .native.google_native import GoogleGenAIProvider
@@ -136,7 +135,6 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             return GoogleGenAIProvider(name=provider_name, config=entry)
         case "github-copilot" if entry is None or isinstance(entry, CopilotProviderConfig):
             from .native.oauth_copilot import COPILOT_CHAT_HEADERS
-            from .native.openai_native import OpenAIChatCompletionsProvider
 
             return OpenAIChatCompletionsProvider(
                 name=provider_name, config=copilot_provider_config(entry), extra_request_headers=dict(COPILOT_CHAT_HEADERS)
@@ -146,13 +144,9 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             # and this named row pins it (a completions request would 404/400).
             from dataclasses import replace
 
-            from .native.openai_native import OpenAIChatCompletionsProvider
-
             endpoint = replace(vendor_endpoint_config(entry, base_url=PROVIDER_TABLE_BY_ID["abliteration"].default_base_url), api="responses")
             return OpenAIChatCompletionsProvider(name=provider_name, config=endpoint)
         case "endpoint" if entry is None or isinstance(entry, ProviderEndpointConfig):
-            from .native.openai_native import OpenAIChatCompletionsProvider
-
             return OpenAIChatCompletionsProvider(name=provider_name, config=endpoint_provider_config(entry))
         case "openrouter" if entry is None or isinstance(entry, ProviderEndpointConfig):
             from .native.openrouter import OpenRouterModelProvider
@@ -171,13 +165,9 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
 
             return AnthropicMessagesProvider(name=provider_name, config=entry)
         if wire.shape == "openai_compatible" and (entry is None or isinstance(entry, OpenAICompatibleProviderConfig)):
-            from .native.openai_native import OpenAIChatCompletionsProvider
-
             return OpenAIChatCompletionsProvider(name=provider_name, config=openai_compatible_endpoint_config(provider_name, entry))
         raise ValueError(f"provider configuration has the wrong type for {provider_name!r}")
     if isinstance(entry, ProviderEndpointConfig):
-        from .native.openai_native import OpenAIChatCompletionsProvider
-
         return OpenAIChatCompletionsProvider(name=provider_name, config=endpoint_provider_config(entry))
     raise UnknownProviderIdError(provider_name)
 
@@ -265,8 +255,6 @@ class RegisteredProvider:
         if _entry_for(self._configs, self._name) is None:
             return None
         provider = self._provider_for(self._name)
-        from .native.openai_native import OpenAIChatCompletionsProvider
-
         return provider.list_models() if isinstance(provider, OpenAIChatCompletionsProvider) else None
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:

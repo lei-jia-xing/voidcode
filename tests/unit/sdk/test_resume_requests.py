@@ -3,7 +3,8 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from voidcode.sdk.client import MAX_SQLITE_INTEGER, ApprovalDecision, ResumeRequest, ResumeSpec, RootActionExtension
+from voidcode.sdk.client import ApprovalDecision, ResumeRequest, ResumeSpec, RootActionExtension
+from voidcode.sdk.services import SQLITE_INT_MAX
 
 
 def test_resume_defaults_and_typed_groups() -> None:
@@ -57,7 +58,7 @@ def test_resume_rejects_mismatched_fields(fields: dict[str, object]) -> None:
         {"max_steps": 0},
         {"extend_root_actions": True},
         {"extend_root_actions": 0},
-        {"extend_root_actions": MAX_SQLITE_INTEGER + 1},
+        {"extend_root_actions": SQLITE_INT_MAX + 1},
         {"grant_session_policy": 1},
         {"decision": "maybe"},
         {"interaction": "automatic"},

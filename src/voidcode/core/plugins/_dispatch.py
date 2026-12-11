@@ -44,6 +44,7 @@ from voidcode.sdk.services import (
 )
 from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     ConfirmedStop,
     TextOutput,
     Tool,
@@ -361,7 +362,7 @@ class PluginDispatch(PluginLeases):
                     tool_name=call.tool_name,
                     error=f"Tool {call.tool_name} of {tool_owner} was cancelled",
                     output=TextOutput(text=f"Tool {call.tool_name} was cancelled"),
-                    execution=ConfirmedStop(cancellation_signalled=True),
+                    execution=CONFIRMED_CANCELLED_STOP,
                 )
                 return ToolInvocationOutcome(result=cancelled_result)
             (

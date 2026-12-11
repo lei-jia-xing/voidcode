@@ -16,10 +16,16 @@ from .oauth_common import (
     LoginOptions,
     OAuthFlowDef,
     OAuthLoginError,
+    PollComplete,
+    PollFailed,
+    PollOutcome,
+    PollPending,
+    PollSlowDown,
     _now_ms,
     error_detail,
     http_form,
     poll_device_flow,
+    slow_down_interval,
     trusted_http_url,
 )
 
@@ -70,31 +76,30 @@ def _login(interaction: AuthInteraction, _options: LoginOptions) -> OAuthCredent
     )
     interaction.notify_device_code(user_code=user_code, verification_uri=verification)
 
-    def poll() -> tuple[str, object]:
+    def poll() -> PollOutcome[OAuthCredential]:
         poll_status, poll_body = http_form(
             f"{host}/api/oauth/token",
             {"client_id": _CLIENT_ID, "device_code": device_code, "grant_type": "urn:ietf:params:oauth:grant-type:device_code"},
             timeout=_REQUEST_TIMEOUT,
         )
         if poll_status >= 500:
-            return "failed", f"Kimi Code device token request failed with status {poll_status}"
+            return PollFailed(f"Kimi Code device token request failed with status {poll_status}")
         if poll_status == 200 and isinstance(poll_body.get("access_token"), str):
             try:
-                return "complete", _parse_token(poll_body, "poll")
+                return PollComplete(_parse_token(poll_body, "poll"))
             except OAuthLoginError as exc:
-                return "failed", str(exc)
+                return PollFailed(str(exc))
         error = poll_body.get("error")
         if error == "authorization_pending":
-            return "pending", None
+            return PollPending()
         if error == "slow_down":
-            slow_interval = poll_body.get("interval")
-            return "slow_down", float(slow_interval) if isinstance(slow_interval, (int, float)) and not isinstance(slow_interval, bool) else None
+            return PollSlowDown(slow_down_interval(poll_body))
         if error == "expired_token":
-            return "failed", "Kimi Code device authorization expired. Please restart login."
+            return PollFailed("Kimi Code device authorization expired. Please restart login.")
         if error == "access_denied":
-            return "failed", "Kimi Code login was denied."
+            return PollFailed("Kimi Code login was denied.")
         detail = error_detail(poll_body)
-        return "failed", f"Kimi Code device token request failed (status {poll_status}){f': {detail}' if detail and isinstance(error, str) else ''}"
+        return PollFailed(f"Kimi Code device token request failed (status {poll_status}){f': {detail}' if detail and isinstance(error, str) else ''}")
 
     return poll_device_flow(interval_seconds=interval, expires_in_seconds=expires_in, wait_before_first_poll=True, poll=poll)
 

@@ -21,7 +21,6 @@ from voidcode.sdk.client import (
     ContinuationResult,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
-    PrunePlan,
     ResumeSpec,
     RewindEffectSummary,
     RewindPlanReceipt,
@@ -32,11 +31,11 @@ from voidcode.sdk.client import (
     SessionRow,
     SessionTraceReport,
     SessionUsageReport,
-    StateGcPlan,
     StreamCancellation,
     StreamEvent,
     TranscriptPage,
 )
+from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import ViewsSnapshot
 from voidcode.tui.term import Terminal

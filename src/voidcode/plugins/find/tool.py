@@ -19,7 +19,7 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import PluginServices, QueryContractError, QueryUnavailable
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     OutputBounds,
     PydanticTool,
     TextOutput,
@@ -131,7 +131,7 @@ class FindTool(PydanticTool[FindArgs]):
             tool_name=self.definition.name,
             error=error,
             output=TextOutput(error, bounds=OutputBounds(partial=True)),
-            execution=ConfirmedStop(cancellation_signalled=True),
+            execution=CONFIRMED_CANCELLED_STOP,
         )
 
     # --- literal path: grep only, no model calls ---

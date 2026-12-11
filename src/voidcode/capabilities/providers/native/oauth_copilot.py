@@ -16,7 +16,22 @@ import time
 import urllib.parse
 
 from .credentials import OAuthCredential
-from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, http_form, http_get_json, poll_device_flow, trusted_http_url
+from .oauth_common import (
+    AuthInteraction,
+    LoginOptions,
+    OAuthFlowDef,
+    OAuthLoginError,
+    PollComplete,
+    PollFailed,
+    PollOutcome,
+    PollPending,
+    PollSlowDown,
+    http_form,
+    http_get_json,
+    poll_device_flow,
+    slow_down_interval,
+    trusted_http_url,
+)
 
 _CLIENT_ID = "Iv1.b507a08c87ecfe98"
 COPILOT_HEADERS = {
@@ -173,25 +188,25 @@ def _login(interaction: AuthInteraction, _options: LoginOptions) -> OAuthCredent
     interval = float(interval_raw) if isinstance(interval_raw, (int, float)) and not isinstance(interval_raw, bool) else None
     interaction.notify_device_code(user_code=user_code, verification_uri=verification_uri)
 
-    def poll() -> tuple[str, object]:
+    def poll() -> PollOutcome[str]:
         poll_status, poll_body = http_form(
             access_token_url,
             {"client_id": _CLIENT_ID, "device_code": device_code, "grant_type": "urn:ietf:params:oauth:grant-type:device_code"},
             headers={"User-Agent": COPILOT_HEADERS["User-Agent"]},
         )
-        if poll_status == 200 and isinstance(poll_body.get("access_token"), str) and poll_body["access_token"]:
-            return "complete", poll_body["access_token"]
+        access_token = poll_body.get("access_token")
+        if poll_status == 200 and isinstance(access_token, str) and access_token:
+            return PollComplete(access_token)
         error = poll_body.get("error")
         if error == "authorization_pending":
-            return "pending", None
+            return PollPending()
         if error == "slow_down":
-            slow_interval = poll_body.get("interval")
-            return "slow_down", float(slow_interval) if isinstance(slow_interval, (int, float)) and not isinstance(slow_interval, bool) else None
+            return PollSlowDown(slow_down_interval(poll_body))
         if isinstance(error, str):
             description = poll_body.get("error_description")
             suffix = f": {description}" if isinstance(description, str) and description else ""
-            return "failed", f"Device flow failed: {error}{suffix}"
-        return "failed", "Invalid device token response"
+            return PollFailed(f"Device flow failed: {error}{suffix}")
+        return PollFailed("Invalid device token response")
 
     github_token = poll_device_flow(interval_seconds=interval, expires_in_seconds=float(expires_in), wait_before_first_poll=True, poll=poll)
     credential = _exchange(github_token, enterprise_domain)

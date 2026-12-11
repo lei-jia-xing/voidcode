@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 from .credentials import OAuthCredential
-from .oauth_common import AuthInteraction, LoginOptions, OAuthFlowDef, OAuthLoginError, _now_ms, http_form, poll_device_flow, trusted_http_url
+from .oauth_common import (
+    AuthInteraction,
+    LoginOptions,
+    OAuthFlowDef,
+    OAuthLoginError,
+    PollComplete,
+    PollFailed,
+    PollOutcome,
+    PollPending,
+    PollSlowDown,
+    _now_ms,
+    http_form,
+    poll_device_flow,
+    slow_down_interval,
+    trusted_http_url,
+)
 
 _CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 _SCOPE = "openid profile email offline_access grok-cli:access api:access"
@@ -70,7 +85,7 @@ def _login(interaction: AuthInteraction, _options: LoginOptions) -> OAuthCredent
     expires_in = _positive_number(body, "expires_in")
     interaction.notify_device_code(user_code=user_code, verification_uri=verification_complete or trusted)
 
-    def poll() -> tuple[str, object]:
+    def poll() -> PollOutcome[OAuthCredential]:
         poll_status, poll_body = http_form(
             _TOKEN_URL,
             {
@@ -81,20 +96,19 @@ def _login(interaction: AuthInteraction, _options: LoginOptions) -> OAuthCredent
         )
         if poll_status == 200:
             try:
-                return "complete", _credentials_from(poll_body)
+                return PollComplete(_credentials_from(poll_body))
             except OAuthLoginError as exc:
-                return "failed", str(exc)
+                return PollFailed(str(exc))
         error = poll_body.get("error")
         if error == "authorization_pending":
-            return "pending", None
+            return PollPending()
         if error == "slow_down":
-            slow_interval = poll_body.get("interval")
-            return "slow_down", float(slow_interval) if isinstance(slow_interval, (int, float)) and not isinstance(slow_interval, bool) else None
+            return PollSlowDown(slow_down_interval(poll_body))
         if error in ("access_denied", "authorization_denied"):
-            return "failed", "xAI device authorization was denied"
+            return PollFailed("xAI device authorization was denied")
         if error == "expired_token":
-            return "failed", "xAI device code expired"
-        return "failed", str(_failure("device token polling", poll_status, poll_body))
+            return PollFailed("xAI device code expired")
+        return PollFailed(str(_failure("device token polling", poll_status, poll_body)))
 
     return poll_device_flow(interval_seconds=interval, expires_in_seconds=expires_in, wait_before_first_poll=True, poll=poll)
 

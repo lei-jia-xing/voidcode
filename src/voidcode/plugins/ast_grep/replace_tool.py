@@ -13,8 +13,8 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices, ProcessResult
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     Change,
-    ConfirmedStop,
     OpaqueToolBody,
     OutputBounds,
     PydanticTool,
@@ -528,7 +528,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                     details={"stage": "replace apply", "changed": bool(changes)},
                     guidance="Verify current file contents with read before retrying.",
                 ),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
                 changes=tuple(changes),
             )
         if applied.timed_out:
@@ -591,7 +591,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                     details={"stage": "replace apply", "changed": bool(changes)},
                     guidance="Verify the file's current contents with read before retrying.",
                 ),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
                 changes=changes,
             )
         if applied.timed_out:

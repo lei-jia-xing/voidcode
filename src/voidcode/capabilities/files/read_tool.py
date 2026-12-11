@@ -14,7 +14,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceContractError, ResourcePage, ResourceReadRequest, ResourceUnavailable
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     EmptyOutput,
     OpaqueToolBody,
     PydanticTool,
@@ -139,7 +139,7 @@ class ReadTool(PydanticTool[ReadArgs]):
     @expected_failures
     def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: ArtifactStreamSink) -> ToolResult:
         if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
 
         if args.hash_only:
             return self._invoke_hash_only(args, context=context)
@@ -217,7 +217,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 context=context,
             )
         except _ReadCancelled, CancelledError:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
         except OSError as exc:
             _read_failure(self.definition.name, relative_path, exc)
         return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
@@ -259,7 +259,7 @@ class ReadTool(PydanticTool[ReadArgs]):
         try:
             outcome = _hash_regular_file(candidate, relative_path=relative_path, context=context)
         except _ReadCancelled, CancelledError:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
         except OSError as exc:
             _read_failure(self.definition.name, relative_path, exc)
         return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
@@ -316,7 +316,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 details={"uri": args.path},
             )
         except CancelledError:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=ConfirmedStop(cancellation_signalled=True))
+            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
         except OSError as exc:
             raise_tool_diagnostic(
                 message=f"read failed while reading {args.path}: {exc}",

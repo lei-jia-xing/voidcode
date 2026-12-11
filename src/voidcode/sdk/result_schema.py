@@ -24,15 +24,6 @@ class ToolBodyValidationError(ValueError):
         super().__init__(f"tool {tool_name} body failed validation at {path or '$'}: {message}")
 
 
-def resolve_output_schema(definition: ToolDefinition) -> Mapping[str, object] | None:
-    """The body contract a tool declares, or ``None`` when it declares none.
-
-    ``None`` is unknown — the caller must treat the body as unvalidated, never
-    as valid.
-    """
-    return definition.output_schema
-
-
 def validate_json_against_schema(schema: Mapping[str, object], payload: object) -> None:
     """Raise jsonschema.ValidationError unless the payload satisfies the schema.
 
@@ -71,7 +62,7 @@ def try_validate_tool_body(definition: ToolDefinition, result: ToolResult) -> di
     ``None`` means only "this tool declares no contract". A declared contract
     that fails still raises ``ToolBodyValidationError`` — never ``None``.
     """
-    schema = resolve_output_schema(definition)
+    schema = definition.output_schema
     if schema is None:
         return None
     return validate_tool_body(schema, result)

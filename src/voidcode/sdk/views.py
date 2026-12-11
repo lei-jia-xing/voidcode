@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter
 
+from ._tool_outputs import normalized_table
 from .codec import decode_payload
 from .commands import CommandCatalog, ConfirmationUIType
 from .json_values import json_wire_object, own_json_object
@@ -187,36 +188,9 @@ class TableViewData:
     style: ComponentStyle | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.columns, tuple):
-            try:
-                object.__setattr__(self, "columns", tuple(self.columns))
-            except TypeError:
-                raise ValueError("table columns must be a sequence of strings") from None
-        if not isinstance(self.rows, tuple):
-            try:
-                object.__setattr__(self, "rows", tuple(self.rows))
-            except TypeError:
-                raise ValueError("table rows must be a sequence of rows") from None
-        normalized: list[tuple[str, ...]] = []
-        for row in self.rows:
-            if isinstance(row, tuple):
-                normalized.append(row)
-            elif isinstance(row, list):
-                normalized.append(tuple(row))
-            else:
-                raise ValueError("table row must be a sequence of strings")
-        object.__setattr__(self, "rows", tuple(normalized))
-        if not self.columns:
-            raise ValueError("table requires at least one column")
-        for column in self.columns:
-            if not isinstance(column, str):
-                raise ValueError("table column must be a string")
-        for row in self.rows:
-            if len(row) != len(self.columns):
-                raise ValueError("table row length must match columns")
-            for cell in row:
-                if not isinstance(cell, str):
-                    raise ValueError("table cell must be a string")
+        columns, rows = normalized_table(self.columns, self.rows)
+        object.__setattr__(self, "columns", columns)
+        object.__setattr__(self, "rows", rows)
         if self.total_rows is not None:
             if type(self.total_rows) is not int or self.total_rows < 0:
                 raise ValueError("table total_rows must be a non-negative integer or null")

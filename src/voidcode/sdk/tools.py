@@ -285,6 +285,9 @@ class UnconfirmedStop:
 
 type ExecutionObservation = ConfirmedStop | UnconfirmedStop
 
+#: The one confirmed-stop observation every cancelled tool result reports.
+CONFIRMED_CANCELLED_STOP = ConfirmedStop(cancellation_signalled=True)
+
 
 @dataclass(frozen=True, slots=True)
 class ReadObservation:

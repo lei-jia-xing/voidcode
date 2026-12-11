@@ -13,6 +13,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import EvictedJob, PluginServices, ProcessAlreadyRunningError, ProcessHandle
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     ConfirmedStop,
     OutputBounds,
     PydanticTool,
@@ -54,6 +55,7 @@ from .background_render import (
 from .background_scan import _scan_stream, _wait_for_exit, _wait_for_ready, detect_restart_orphan, scan_notify_lines
 from .background_state import (
     _evicted_jobs_map,
+    _EvictedJobsSource,
     _identity_record,
     _live_handle,
     _ProcessRecord,
@@ -103,7 +105,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                 tool_name=self.definition.name,
                 error=message,
                 output=TextOutput(message),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         if isinstance(args, _StartArgs):
             return self._start(
@@ -281,7 +283,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                 f"background_process start was cancelled after starting {handle.process_id} (pid={handle.pid}); "
                 "the process and its group were stopped."
             )
-            execution: ConfirmedStop | UnconfirmedStop = ConfirmedStop(cancellation_signalled=True)
+            execution: ConfirmedStop | UnconfirmedStop = CONFIRMED_CANCELLED_STOP
             reason = "start_cancelled"
         elif not current.running:
             message = (
@@ -382,7 +384,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                     details={"reason": "wait_cancelled", "process_id": args.process_id},
                     guidance="The process was not stopped. Use ps to check its state; wait again or use stop if termination is wanted.",
                 ),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         if wait.status == "timed_out":
             message = f"Wait timed out after {args.timeout_seconds}s; background process {args.process_id} is still running."
@@ -593,7 +595,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                     details={"reason": "send_cancelled", "process_id": args.process_id, "written_bytes": 0},
                     guidance="No input was written; retry if input is still required.",
                 ),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         try:
             written = services.write_process(args.process_id, payload)
@@ -631,7 +633,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                     },
                     guidance="Only the reported bytes reached the process; retry the remaining input if it is still required.",
                 ),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         if written < requested:
             message = f"{_PARTIAL_WRITE_MESSAGE}: wrote {written} of {requested} UTF-8 bytes to background process {args.process_id}"
@@ -707,7 +709,7 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
         records: Mapping[str, _ProcessRecord],
         process_id: str,
         session_id: str,
-        services: object | None = None,
+        services: _EvictedJobsSource | None = None,
     ) -> ToolResult:
         """Refuse an id this host does not supervise, naming an unknown or foreign one as unknown."""
         record = records.get(process_id)
@@ -740,10 +742,9 @@ def exec_context_contributor(context: ToolContext, services: PluginServices) -> 
     session_id = context.session_id
     if not session_id:
         return None
-    try:
-        records, _ = _read_records(services)
-    except Exception:
-        return None
+    # Corrupt persisted state fails visibly (core wraps contributor failures);
+    # silently returning None would disable notifications forever, unreported.
+    records, _ = _read_records(services)
     notify_records = {pid: record for pid, record in records.items() if record.origin_session_id == session_id and record.notify_pattern}
     if not notify_records:
         return None

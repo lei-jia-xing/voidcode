@@ -24,7 +24,6 @@ from ._anthropic_wire import AnthropicMessagesTransport, AnthropicWireCodec, _ap
 from ._schema import strip_dollar_schema
 from ._wire_common import (
     DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS,
-    DEFAULT_TIMEOUT_SECONDS,
     OUTPUT_CAP_WHEN_UNKNOWN,
     OwnedResource,
     ProviderErrorSource,
@@ -40,6 +39,7 @@ from ._wire_common import (
     open_event_stream,
     parse_tool_arguments,
     resolve_extra_request_headers,
+    resolve_timeout,
     response_metadata,
     tool_name_maps,
 )
@@ -88,8 +88,6 @@ class AnthropicMessagesProvider:
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:
         """Advertised limits for one model; gateway aliases resolve before dispatch."""
-        if not isinstance(model_name, str) or not model_name.strip():
-            return None
         return catalog_model_limits(self.name, model_name)
 
     def close(self) -> None:
@@ -383,7 +381,7 @@ class AnthropicMessagesProvider:
             raise self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="api") from exc
 
     def _timeout(self) -> float:
-        return DEFAULT_TIMEOUT_SECONDS if self.config is None or self.config.timeout_seconds is None else self.config.timeout_seconds
+        return resolve_timeout(None if self.config is None else self.config.timeout_seconds)
 
     def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
         provider_name = request.provider_name or self.name

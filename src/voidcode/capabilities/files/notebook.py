@@ -11,17 +11,16 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import ConfirmedStop, TextOutput, ToolResult, ToolSuccess
+from voidcode.sdk.tools import CONFIRMED_CANCELLED_STOP, Change, TextOutput, ToolResult, ToolSuccess
 
 from ..tool_errors import raise_tool_diagnostic
 from ._common import (
     PathEscapesWorkspaceError,
     encode_line_endings,
-    make_file_change,
     normalize_line_endings,
     resolve_workspace_path,
     summarize_diff,
@@ -297,7 +296,7 @@ def apply_notebook_edits(
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(lines)),
-        changes=(make_file_change(display_path, content_hash=final_hash),),
+        changes=(Change(display_path, content_hash=final_hash),),
         body=NotebookEditResultBody(
             path=display_path,
             content_hash=final_hash,
@@ -315,5 +314,5 @@ def ToolFailure_cancelled() -> ToolResult:
     return ToolFailure(
         tool_name=_TOOL_NAME,
         error="edit notebook cancelled before committing file",
-        execution=ConfirmedStop(cancellation_signalled=True),
+        execution=CONFIRMED_CANCELLED_STOP,
     )

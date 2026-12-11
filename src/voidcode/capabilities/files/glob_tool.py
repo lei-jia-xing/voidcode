@@ -13,7 +13,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     OutputBounds,
     PydanticTool,
     TextOutput,
@@ -227,7 +227,7 @@ class GlobTool(PydanticTool[GlobArgs]):
                 tool_name=self.definition.name,
                 error="glob search cancelled",
                 output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
 
         if effective_root == workspace_root:

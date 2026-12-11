@@ -35,6 +35,7 @@ from ._wire_common import (
     iter_stream_with_timeout,
     normalize_tool_call_id,
     resolve_extra_request_headers,
+    resolve_timeout,
 )
 from .config import GoogleProviderConfig
 from .errors import provider_execution_error_from_payload
@@ -128,8 +129,6 @@ class GoogleGenAIProvider:
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:
         """Advertised limits for one model; gateway aliases resolve before dispatch."""
-        if not isinstance(model_name, str) or not model_name.strip():
-            return None
         return catalog_model_limits(self.name, model_name)
 
     def _client(self, *, provider_name: str, model_name: str) -> Any:
@@ -474,7 +473,7 @@ class GoogleGenAIProvider:
         )
 
     def _timeout(self) -> float:
-        return self.config.timeout_seconds if self.config is not None and self.config.timeout_seconds is not None else 300.0
+        return resolve_timeout(None if self.config is None else self.config.timeout_seconds)
 
     def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
         provider_name = request.provider_name or self.name

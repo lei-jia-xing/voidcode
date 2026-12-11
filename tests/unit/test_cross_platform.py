@@ -17,6 +17,7 @@ import psutil
 import pytest
 
 from voidcode.bootstrap import state_directory
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.exec.shell_exec import shell_argv
 from voidcode.capabilities.providers.native import trace as provider_trace
 from voidcode.capabilities.worktrees import (
@@ -30,7 +31,6 @@ from voidcode.core import workspace_lock
 from voidcode.core.processes import _background as bg_mod
 from voidcode.core.processes import _procfs as procfs_mod
 from voidcode.plugins.hooks import hook_executor
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.tui import clipboard_image, themes
 
 

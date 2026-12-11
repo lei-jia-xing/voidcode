@@ -365,7 +365,9 @@ def _content_wire_to_domain(
         )
     if isinstance(wire, TranscriptInterruptedContentWire):
         return TranscriptInterrupted()
-    return TranscriptChild(wire.body.child_session_id)
+    if isinstance(wire, TranscriptChildContentWire):
+        return TranscriptChild(wire.body.child_session_id)
+    raise ValueError(f"transcript content wire has invalid type: {type(wire).__name__}")
 
 
 def decode_transcript_entry(payload: Mapping[str, object]) -> TranscriptEntry:

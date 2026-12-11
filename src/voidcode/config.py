@@ -653,7 +653,7 @@ def _update_config_section(workspace: Path, section_name: str, field: str, value
     payload[section_name] = section
     config = parse_config(payload)
     content = dumps_toml(payload).encode("utf-8")
-    from .sdk.atomic_file import replace_file
+    from .capabilities.atomic_file import replace_file
 
     replace_file(path, content, expected_content=expected)
     return config

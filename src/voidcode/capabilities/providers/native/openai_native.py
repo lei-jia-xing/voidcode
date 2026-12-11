@@ -23,7 +23,6 @@ from voidcode.sdk.provider import (
 )
 
 from ._wire_common import (
-    DEFAULT_TIMEOUT_SECONDS,
     PLACEHOLDER_API_KEY,
     OwnedResource,
     Transport,
@@ -31,6 +30,7 @@ from ._wire_common import (
     abort_signal_cancelled,
     cancelled_events,
     decode_response_payload,
+    resolve_timeout,
 )
 from .config import OpenAIProviderConfig, ProviderEndpointConfig
 from .model_catalog import catalog_model_limits
@@ -180,8 +180,6 @@ class OpenAIChatCompletionsProvider:
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:
         """Advertised limits for one model, resolved through this endpoint's model map."""
-        if not isinstance(model_name, str) or not model_name.strip():
-            return None
         endpoint = self._endpoint_config()
         model_map = endpoint.model_map if endpoint is not None else {}
         return catalog_model_limits(self.name, model_map.get(model_name) or model_name)
@@ -301,8 +299,7 @@ class OpenAIChatCompletionsProvider:
         )
 
     def _timeout(self) -> float:
-        configured = None if self.config is None else self.config.timeout_seconds
-        return DEFAULT_TIMEOUT_SECONDS if configured is None else configured
+        return resolve_timeout(None if self.config is None else self.config.timeout_seconds)
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
         provider_name = request.provider_name or self.name

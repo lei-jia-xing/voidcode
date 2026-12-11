@@ -6,11 +6,8 @@ import difflib
 import re
 from io import StringIO
 from pathlib import Path, PurePath
-from typing import Literal
 
 from pydantic import ValidationInfo
-
-from voidcode.sdk.tools import Change
 
 #: Upper bound for an explicit ``limit`` so one call cannot materialize an
 #: unbounded match list.
@@ -132,24 +129,6 @@ def resolve_workspace_path(
     return candidate, display_path
 
 
-def make_file_change(
-    path: str,
-    operation: Literal["create", "update", "delete", "move"] = "update",
-    *,
-    old_path: str | None = None,
-    content_hash: str | None = None,
-    scratch: bool = False,
-) -> Change:
-    """Create a typed filesystem Change fact."""
-    return Change(
-        path=path,
-        operation=operation,
-        old_path=old_path,
-        content_hash=content_hash,
-        scratch=scratch,
-    )
-
-
 def summarize_diff(*, path: Path | str, before: str, after: str) -> tuple[str, int, int]:
     """Calculate unified diff and line addition/deletion counts between two text states."""
     lines = list(
@@ -196,7 +175,6 @@ __all__ = [
     "has_hidden_component",
     "is_default_ignored",
     "line_ending_kinds",
-    "make_file_change",
     "normalize_line_endings",
     "resolve_workspace_path",
     "summarize_diff",

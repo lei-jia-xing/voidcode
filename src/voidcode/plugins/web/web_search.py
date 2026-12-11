@@ -17,7 +17,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     OutputBounds,
     PydanticTool,
     TextOutput,
@@ -496,7 +496,7 @@ def _cancelled(tool_name: str, source: str) -> ToolFailure:
         tool_name=tool_name,
         error=message,
         output=TextOutput(message, bounds=OutputBounds(partial=True, source=source)),
-        execution=ConfirmedStop(cancellation_signalled=True),
+        execution=CONFIRMED_CANCELLED_STOP,
     )
 
 

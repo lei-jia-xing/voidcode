@@ -25,7 +25,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Protocol, cast
+from typing import Protocol
 
 from .credentials import OAuthCredential
 
@@ -435,9 +435,43 @@ def wait_callback_or_manual(
 # Device-code polling (RFC 8628)
 # ---------------------------------------------------------------------------
 
-type PollOutcome = tuple[str, object]
+
+@dataclass(frozen=True, slots=True)
+class PollComplete[T]:
+    """The vendor issued the credential."""
+
+    value: T
+
+
+@dataclass(frozen=True, slots=True)
+class PollPending:
+    """Still waiting for the user to authorize."""
+
+
+@dataclass(frozen=True, slots=True)
+class PollSlowDown:
+    """Vendor asked for a longer interval (suggested seconds, when it sent one)."""
+
+    suggested_interval: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class PollFailed:
+    """Terminal refusal with its user-facing message."""
+
+    message: str
+
+
+type PollOutcome[T] = PollComplete[T] | PollPending | PollSlowDown | PollFailed
+
 _MIN_INTERVAL = 1.0
 _DEFAULT_INTERVAL = 5.0
+
+
+def slow_down_interval(body: Mapping[str, object]) -> float | None:
+    """The vendor-suggested poll interval from a slow_down body, strictly read."""
+    raw = body.get("interval")
+    return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
 
 
 def poll_device_flow[T](
@@ -445,10 +479,10 @@ def poll_device_flow[T](
     interval_seconds: float | None,
     expires_in_seconds: float | None,
     wait_before_first_poll: bool,
-    poll: Callable[[], PollOutcome],
+    poll: Callable[[], PollOutcome[T]],
     sleep: Callable[[float], None] | None = None,
 ) -> T:
-    """Poll until ``complete``; ``poll`` returns pending/slow_down/complete/failed tuples."""
+    """Poll until ``PollComplete``; unknown outcomes fail instead of looping as pending."""
     if sleep is None:
         sleep = time.sleep
     interval = max(_MIN_INTERVAL, interval_seconds or _DEFAULT_INTERVAL)
@@ -460,15 +494,17 @@ def poll_device_flow[T](
         sleep(interval if remaining is None else min(interval, remaining))
     slow_downs = 0
     while True:
-        kind, value = poll()
-        if kind == "complete":
-            return cast(T, value)
-        if kind == "failed":
-            raise OAuthLoginError(str(value))
-        if kind == "slow_down":
+        outcome = poll()
+        if isinstance(outcome, PollComplete):
+            return outcome.value
+        if isinstance(outcome, PollFailed):
+            raise OAuthLoginError(outcome.message)
+        if isinstance(outcome, PollSlowDown):
             slow_downs += 1
-            suggested = value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+            suggested = outcome.suggested_interval
             interval = max(_MIN_INTERVAL, float(suggested)) if suggested is not None else interval + _DEFAULT_INTERVAL
+        elif not isinstance(outcome, PollPending):
+            raise OAuthLoginError(f"device flow poll returned an unknown outcome: {outcome!r}")
         remaining = _remaining(deadline)
         if remaining is not None and remaining <= 0:
             detail = " after one or more slow_down responses (this often means clock drift in a VM; sync the clock and retry)" if slow_downs else ""

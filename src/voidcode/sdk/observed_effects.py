@@ -120,7 +120,7 @@ class ObservedEffects:
 
     @classmethod
     def from_payload(cls, payload: object) -> ObservedEffects:
-        if not isinstance(payload, dict):
+        if not isinstance(payload, Mapping):
             raise ValueError("observed effects must be an object")
         unknown = sorted(set(payload) - {"changes", "denials", "network", "backend", "helper", "truncated"})
         if unknown:
@@ -135,11 +135,14 @@ class ObservedEffects:
         truncated = payload.get("truncated", False)
         if type(truncated) is not bool:
             raise ValueError("observed effects truncated must be a boolean")
+        helper = payload.get("helper", "")
+        if not isinstance(helper, str):
+            raise ValueError("observed effects helper must be a string")
         return cls(
             changes=tuple(Change.from_payload(item) for item in changes),
             denials=tuple(ObservedDenial.from_payload(item) for item in denials),
             network=None if network is None else NetworkObservation.from_payload(network),
             backend=required_str(payload.get("backend"), "backend"),
-            helper=payload.get("helper", "") if isinstance(payload.get("helper", ""), str) else "",
+            helper=helper,
             truncated=truncated,
         )

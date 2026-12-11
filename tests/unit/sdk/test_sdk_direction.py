@@ -58,6 +58,20 @@ def test_sdk_exports_match_static_re_exports() -> None:
     assert all(namespace[name] is value for name, value in exports.items())
 
 
+def test_client_facade_imports_stay_within_public_surface() -> None:
+    """Every name the sdk.client facade imports is top-level exported or in its __all__.
+
+    Private helpers (_decode/_validated_*) must not leak through the public facade;
+    promoted cross-layer names belong in the lazy table instead.
+    """
+    from voidcode.sdk import client as client_facade
+
+    tree = ast.parse(Path(client_facade.__file__).read_text(encoding="utf-8"))
+    imported = {(alias.asname or alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names}
+    allowed = set(sdk.__all__) | set(client_facade.__all__)
+    assert not (imported - allowed - {"annotations"}), sorted(imported - allowed)
+
+
 def test_sdk_json_import_leaves_other_contracts_unloaded() -> None:
     source = Path(__file__).resolve().parents[3] / "src"
     script = """\

@@ -29,11 +29,14 @@ from .client import (
     ApprovalPolicyListReceipt as ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt as ApprovalPolicyRevokeReceipt,
     ApprovalPolicyRule as ApprovalPolicyRule,
+    ArtifactPageWire as ArtifactPageWire,
     BudgetExhaustion as BudgetExhaustion,
+    CLIENT_PROMPT_MAX_BYTES as CLIENT_PROMPT_MAX_BYTES,
     CancelReceipt as CancelReceipt,
     ClientCapabilities as ClientCapabilities,
     ClientCapability as ClientCapability,
     CoreClientError as CoreClientError,
+    DEFAULT_HEAD_TAIL_LIMIT as DEFAULT_HEAD_TAIL_LIMIT,
     ErrorEnvelope as ErrorEnvelope,
     ErrorFrame as ErrorFrame,
     EventFrame as EventFrame,
@@ -41,6 +44,7 @@ from .client import (
     FollowupWithdrawReceipt as FollowupWithdrawReceipt,
     ForkedChildReceipt as ForkedChildReceipt,
     HeadFrame as HeadFrame,
+    HeadHydration as HeadHydration,
     HealthModel as HealthModel,
     HealthStatus as HealthStatus,
     IrreversibleEffectSummary as IrreversibleEffectSummary,
@@ -58,10 +62,12 @@ from .client import (
     RunSpec as RunSpec,
     SessionClient as SessionClient,
     SessionFrame as SessionFrame,
+    SessionId as SessionId,
     SessionRow as SessionRow,
     StreamCancellation as StreamCancellation,
     StreamEvent as StreamEvent,
     parse_session_frame as parse_session_frame,
+    validated_session_id as validated_session_id,
 )
 from .codec import (
     decode_message as decode_message,
@@ -200,7 +206,6 @@ from .resources import (
 )
 from .result_schema import (
     ToolBodyValidationError as ToolBodyValidationError,
-    resolve_output_schema as resolve_output_schema,
     try_validate_tool_body as try_validate_tool_body,
     validate_tool_body as validate_tool_body,
 )
@@ -276,6 +281,7 @@ from .tools import (
     AttachmentOutput as AttachmentOutput,
     Change as Change,
     CompositeOutput as CompositeOutput,
+    CONFIRMED_CANCELLED_STOP as CONFIRMED_CANCELLED_STOP,
     ConfirmedStop as ConfirmedStop,
     ContentPart as ContentPart,
     EmptyOutput as EmptyOutput,

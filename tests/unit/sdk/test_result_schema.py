@@ -4,12 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from voidcode.sdk.result_schema import (
-    ToolBodyValidationError,
-    resolve_output_schema,
-    try_validate_tool_body,
-    validate_tool_body,
-)
+from voidcode.sdk.result_schema import ToolBodyValidationError, try_validate_tool_body, validate_tool_body
 from voidcode.sdk.tools import (
     EmptyOutput,
     OpaqueToolBody,
@@ -35,12 +30,11 @@ def _success(body: OpaqueToolBody | None) -> ToolSuccess[OpaqueToolBody]:
     return ToolSuccess(tool_name="finder", output=EmptyOutput(), body=body)
 
 
-def test_resolve_returns_none_when_undeclared() -> None:
-    assert resolve_output_schema(_definition(None)) is None
-
-
-def test_resolve_returns_declared_schema() -> None:
-    assert dict(resolve_output_schema(_definition(dict(_SCHEMA))) or {})["type"] == "object"
+def test_undeclared_schema_is_none_not_valid() -> None:
+    # None means "no contract declared": try_validate returns None (unvalidated),
+    # never a fabricated success.
+    assert _definition(None).output_schema is None
+    assert try_validate_tool_body(_definition(None), _success(OpaqueToolBody({"anything": 1}))) is None
 
 
 def test_validate_accepts_good_body() -> None:

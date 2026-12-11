@@ -10,7 +10,7 @@ import pytest
 from voidcode.capabilities.exec.shell_exec import SHELL_EXEC_RESULT_SCHEMA, ShellExecResultBody, ShellExecTool
 from voidcode.sdk.codec import decode_tool_result, encode_tool_result
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.result_schema import ToolBodyValidationError, resolve_output_schema, try_validate_tool_body
+from voidcode.sdk.result_schema import ToolBodyValidationError, try_validate_tool_body
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, ToolFailure, ToolSuccess
 
@@ -38,7 +38,7 @@ def _peer_roundtrip(body: ShellExecResultBody) -> ToolSuccess[OpaqueToolBody]:
 
 
 def test_pilot_schema_is_declared_and_valid() -> None:
-    assert resolve_output_schema(ShellExecTool.definition) is not None
+    assert ShellExecTool.definition.output_schema is not None
     jsonschema.Draft202012Validator.check_schema(json_wire_object(SHELL_EXEC_RESULT_SCHEMA))
 
 

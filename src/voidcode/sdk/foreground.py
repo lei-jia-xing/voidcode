@@ -107,8 +107,8 @@ _COMPOSITION_DRAFT_ADAPTER: TypeAdapter[CompositionDraft] = TypeAdapter(Composit
 
 @runtime_checkable
 class ForegroundContext(Protocol):
-    """Driver handle for one claimed foreground composition. Mirrors BackgroundContext
-    (sdk/services.py:773-808); the driver thread holds this, never a lease, across waits."""
+    """Driver handle for one claimed foreground composition. Mirrors BackgroundContext;
+    the driver thread holds this, never a lease, across waits."""
 
     @property
     def composition_id(self) -> str: ...
@@ -126,7 +126,7 @@ class ForegroundContext(Protocol):
 
     @property
     def abort_signal(self) -> threading.Event:
-        """Set on cancel/shutdown; the driver polls it (cf. sdk/services.py:787-790)."""
+        """Set on cancel/shutdown; the driver polls it."""
         ...
 
     def invoke[T](self, callback: Callable[[ToolContext, PluginServices], T]) -> T:
@@ -135,9 +135,8 @@ class ForegroundContext(Protocol):
         ...
 
     def wait_tool(self, receipt: ToolInvocationReceipt) -> ToolAwaitResult:
-        """Wait unleased for this composition's exact deferred request. Reuses ToolAwaitResult
-        (sdk/services.py:644-710) verbatim — no forked outcome type. Refused on any leased or
-        dispatch thread (engine.py:972-979 discipline)."""
+        """Wait unleased for this composition's exact deferred request (ToolAwaitResult
+        verbatim). Refused on any leased or dispatch thread."""
         ...
 
     def cancel_service_process(self, process_id: str) -> None:

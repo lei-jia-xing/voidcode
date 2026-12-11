@@ -2387,12 +2387,12 @@ def test_shared_primitives_path_and_diff(tmp_path: Path) -> None:
     from voidcode.capabilities.files._common import (
         encode_line_endings,
         line_ending_kinds,
-        make_file_change,
         normalize_line_endings,
         resolve_workspace_path,
         summarize_diff,
         to_display_path,
     )
+    from voidcode.sdk.tools import Change
 
     sub = tmp_path / "sub"
     sub.mkdir()
@@ -2421,7 +2421,7 @@ def test_shared_primitives_path_and_diff(tmp_path: Path) -> None:
     assert "-    return 1" in diff
     assert "+    return 2" in diff
 
-    change = make_file_change("sub/file.txt", "update", content_hash="abc")
+    change = Change(path="sub/file.txt", operation="update", content_hash="abc")
     assert change.path == "sub/file.txt"
     assert change.operation == "update"
     assert change.content_hash == "abc"

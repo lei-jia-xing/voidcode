@@ -23,7 +23,7 @@ from voidcode.sdk.resources import (
     ResourceUnsupported,
 )
 from voidcode.sdk.tools import (
-    ConfirmedStop,
+    CONFIRMED_CANCELLED_STOP,
     OutputBounds,
     PydanticTool,
     TextOutput,
@@ -293,7 +293,7 @@ class GrepTool(PydanticTool[GrepArgs]):
             tool_name="grep",
             error="grep search cancelled",
             output=TextOutput("grep search cancelled", bounds=OutputBounds(partial=True)),
-            execution=ConfirmedStop(cancellation_signalled=True),
+            execution=CONFIRMED_CANCELLED_STOP,
         )
 
     @staticmethod

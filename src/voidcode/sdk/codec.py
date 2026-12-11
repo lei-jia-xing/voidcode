@@ -268,7 +268,14 @@ def encode_tool_result(result: ToolResult | Mapping[str, object]) -> dict[str, o
             "bounds": encoded_bounds,
         }
     else:
-        output_type = "text" if isinstance(output, TextOutput) else "empty" if isinstance(output, EmptyOutput) else "attachment"
+        if isinstance(output, TextOutput):
+            output_type = "text"
+        elif isinstance(output, EmptyOutput):
+            output_type = "empty"
+        elif isinstance(output, AttachmentOutput):
+            output_type = "attachment"
+        else:
+            raise ValueError(f"tool output has invalid type: {type(output).__name__}")
         output_payload = {"type": output_type, **_encode(output)}
     payload = {
         "status": result.status,

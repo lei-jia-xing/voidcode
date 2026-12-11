@@ -152,6 +152,13 @@ def resolve_extra_request_headers(declared: Mapping[str, str], session_id: str |
 DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS = 300.0
 #: Fallback per-request timeout when the provider configuration sets none.
 DEFAULT_TIMEOUT_SECONDS = 300.0
+
+
+def resolve_timeout(configured: float | None) -> float:
+    """One timeout resolution rule for every native adapter's ``_timeout``."""
+    return DEFAULT_TIMEOUT_SECONDS if configured is None else configured
+
+
 #: Output cap when the model catalog reports no maximum output.
 OUTPUT_CAP_WHEN_UNKNOWN = 64000
 #: Satisfies an SDK's "credential required" construction check without sending

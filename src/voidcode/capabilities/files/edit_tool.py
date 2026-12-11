@@ -6,14 +6,15 @@ from typing import ClassVar
 
 from pydantic import Field, TypeAdapter
 
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     ApprovalPreviewSpec,
-    ConfirmedStop,
+    Change,
     PydanticTool,
     TextOutput,
     ToolDefinition,
@@ -27,7 +28,6 @@ from ..tool_errors import ToolDiagnosticError, expected_failures, raise_tool_dia
 from ._common import (
     PathEscapesWorkspaceError,
     encode_line_endings,
-    make_file_change,
     normalize_line_endings,
     resolve_workspace_path,
     summarize_diff,
@@ -226,7 +226,7 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
                 return ToolFailure(
                     self.definition.name,
                     error="edit cancelled before committing file",
-                    execution=ConfirmedStop(cancellation_signalled=True),
+                    execution=CONFIRMED_CANCELLED_STOP,
                 )
             try:
                 next_content, match_count = _replace(
@@ -282,7 +282,7 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
             return ToolFailure(
                 self.definition.name,
                 error="edit cancelled before committing file",
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         replace_file(candidate, final_bytes, expected_content=state.raw)
 
@@ -303,7 +303,7 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
         return ToolSuccess(
             self.definition.name,
             output=TextOutput(content, presentation=presentation),
-            changes=(make_file_change(display_path, content_hash=final_disk_hash),),
+            changes=(Change(display_path, content_hash=final_disk_hash),),
             body=EditResultBody(
                 path=display_path,
                 additions=additions,

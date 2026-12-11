@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -100,6 +101,39 @@ class MediaPart:
             raise ValueError("media part presentation must be a non-empty string")
 
 
+def normalized_table(columns: Sequence[str], rows: Sequence[Sequence[str]]) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]:
+    """Validate/normalize a string matrix. ``str``/``bytes`` are never sequences here."""
+    if isinstance(columns, (str, bytes)):
+        raise ValueError("table columns must be a sequence of strings")
+    try:
+        cols = tuple(columns)
+    except TypeError:
+        raise ValueError("table columns must be a sequence of strings") from None
+    if not cols:
+        raise ValueError("table requires at least one column")
+    for column in cols:
+        if not isinstance(column, str):
+            raise ValueError("table column must be a string")
+    if isinstance(rows, (str, bytes)):
+        raise ValueError("table rows must be a sequence of rows")
+    try:
+        raw_rows = tuple(rows)
+    except TypeError:
+        raise ValueError("table rows must be a sequence of rows") from None
+    normalized: list[tuple[str, ...]] = []
+    for row in raw_rows:
+        if isinstance(row, (str, bytes)) or not isinstance(row, (tuple, list)):
+            raise ValueError("table row must be a sequence of strings")
+        cells = tuple(row)
+        if len(cells) != len(cols):
+            raise ValueError("table row length must match columns")
+        for cell in cells:
+            if not isinstance(cell, str):
+                raise ValueError("table cell must be a string")
+        normalized.append(cells)
+    return cols, tuple(normalized)
+
+
 @dataclass(frozen=True, slots=True)
 class TablePart:
     """One ordered string-matrix segment; truncation requires a complete-data reference."""
@@ -111,36 +145,9 @@ class TablePart:
     presentation: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.columns, tuple):
-            try:
-                object.__setattr__(self, "columns", tuple(self.columns))
-            except TypeError:
-                raise ValueError("table columns must be a sequence of strings") from None
-        if not isinstance(self.rows, tuple):
-            try:
-                object.__setattr__(self, "rows", tuple(self.rows))
-            except TypeError:
-                raise ValueError("table rows must be a sequence of rows") from None
-        normalized: list[tuple[str, ...]] = []
-        for row in self.rows:
-            if isinstance(row, tuple):
-                normalized.append(row)
-            elif isinstance(row, list):
-                normalized.append(tuple(row))
-            else:
-                raise ValueError("table row must be a sequence of strings")
-        object.__setattr__(self, "rows", tuple(normalized))
-        if not self.columns:
-            raise ValueError("table requires at least one column")
-        for column in self.columns:
-            if not isinstance(column, str):
-                raise ValueError("table column must be a string")
-        for row in self.rows:
-            if len(row) != len(self.columns):
-                raise ValueError("table row length must match columns")
-            for cell in row:
-                if not isinstance(cell, str):
-                    raise ValueError("table cell must be a string")
+        columns, rows = normalized_table(self.columns, self.rows)
+        object.__setattr__(self, "columns", columns)
+        object.__setattr__(self, "rows", rows)
         if self.total_rows is not None:
             if type(self.total_rows) is not int or self.total_rows < 0:
                 raise ValueError("table total_rows must be a non-negative integer or null")

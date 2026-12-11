@@ -11,14 +11,15 @@ from typing import ClassVar
 
 from pydantic import Field
 
+from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.atomic_file import replace_file
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
+    CONFIRMED_CANCELLED_STOP,
     ApprovalPreviewSpec,
-    ConfirmedStop,
+    Change,
     PydanticTool,
     TextOutput,
     ToolDefinition,
@@ -32,7 +33,6 @@ from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._common import (
     MAX_MUTATION_CONTENT_BYTES,
     PathEscapesWorkspaceError,
-    make_file_change,
     resolve_workspace_path,
     summarize_diff,
 )
@@ -173,7 +173,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
             return ToolFailure(
                 self.definition.name,
                 error="write cancelled before committing the file",
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
 
         workspace = context.require_workspace().resolve()
@@ -233,7 +233,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
             return ToolFailure(
                 self.definition.name,
                 error="write cancelled before committing the file",
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
 
         try:
@@ -275,7 +275,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
             return ToolFailure(
                 self.definition.name,
                 error="write cancelled before committing the file",
-                execution=ConfirmedStop(cancellation_signalled=True),
+                execution=CONFIRMED_CANCELLED_STOP,
             )
         except FileExistsError:
             raise_tool_diagnostic(
@@ -315,5 +315,5 @@ class WriteTool(PydanticTool[_WriteArgs]):
             self.definition.name,
             output=TextOutput(output_text, presentation=presentation),
             body=body,
-            changes=(make_file_change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash),),
+            changes=(Change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash),),
         )

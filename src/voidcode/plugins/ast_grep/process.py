@@ -9,7 +9,7 @@ from typing import Any, Final, Literal
 
 from voidcode.capabilities.tool_errors import raise_tool_diagnostic
 from voidcode.sdk.services import ArtifactReference, ArtifactServices, PluginServices, ProcessResult, ProcessServices
-from voidcode.sdk.tools import ConfirmedStop, OutputBounds, TextOutput, ToolDiagnostics, ToolFailure
+from voidcode.sdk.tools import CONFIRMED_CANCELLED_STOP, OutputBounds, TextOutput, ToolDiagnostics, ToolFailure
 
 #: ast-grep emits one JSON object per match; this leaves room for tens of thousands of
 #: matches before the runtime has to return a partial artifact instead of complete data.
@@ -125,7 +125,7 @@ def _stop_failure(
                 details={"stage": stage},
                 guidance="Retry the operation if it was cancelled unintentionally.",
             ),
-            execution=ConfirmedStop(cancellation_signalled=True),
+            execution=CONFIRMED_CANCELLED_STOP,
         )
     if completed.timed_out:
         message = f"ast-grep {stage} timed out after {timeout_seconds}s.{artifact_line}"
