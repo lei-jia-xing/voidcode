@@ -16,8 +16,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
 
-from ...sdk._client_run_models import ApprovalPolicyRule
+from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt
 from ...sdk.hooks import StopCause
+from ...sdk.provider import ImageAttachment
 from ...sdk.services import ArtifactPage, PluginBudget
 from ..activation import Admission, ExecutionConfig
 from ..activation_coordinator import ActivationCoordinator
@@ -48,7 +49,6 @@ from ._foreground_composition import CoreForegroundComposition
 from ._host_adapters import CoreHostAdapters
 from ._lifecycle import CoreLifecycle, WakeupTickStatus
 from ._persistence import CorePersistence
-from ._session_followups import CoreSessionFollowups
 from ._session_reads import CoreSessionReads
 from ._session_rewind import CoreSessionRewind
 from ._session_run import CoreSessionRun
@@ -56,9 +56,9 @@ from ._wakeups import CoreWakeups
 from .command_runtime import CommandRuntime
 from .commit_pipeline import CommitPipeline
 from .continuation_scheduler import ContinuationScheduler
-from .followup import FollowupManager
+from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
 from .governance import ToolGovernance
-from .interactive_ask import InteractiveAskManager
+from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
 from .tool_execution import ToolExecutionManager
@@ -80,7 +80,6 @@ class Core(
     CoreSessionRun,
     CoreSessionRewind,
     CoreSessionReads,
-    CoreSessionFollowups,
     CoreChildren,
     CoreWakeups,
     CoreForegroundComposition,
@@ -298,3 +297,37 @@ class Core(
 
     def create_session_row(self, session_id: str) -> SessionRecord:
         return self._create_session_row(session_id)
+
+    # Follow-up queue and ask facade: logic lives in FollowupManager and
+    # InteractiveAskManager.
+
+    def list_followups(self, session_id: str) -> FollowupListReceipt:
+        return self._followup.list_followups(session_id)
+
+    def withdraw_followup(self, session_id: str, continuation_id: str, *, expected_revision: str) -> FollowupWithdrawReceipt:
+        return self._followup.withdraw_followup(session_id, continuation_id, expected_revision=expected_revision)
+
+    def queue_followup(
+        self,
+        session: SessionRecord,
+        prompt: str,
+        max_steps: int | None,
+        *,
+        images: tuple[ImageAttachment, ...] = (),
+    ) -> CoreResult:
+        return self._followup.queue_followup(session, FollowupSubmission(prompt=prompt, max_steps=max_steps, images=images))
+
+    def execute_claimed_followup(self, session_id: str, claim: ClaimedFollowup) -> CoreResult:
+        return self._followup.execute_claimed_followup(session_id, claim)
+
+    def claim_pending_followup(self, session_id: str) -> ClaimedFollowup | None:
+        return self._followup.claim_pending_followup(session_id)
+
+    def ask_binding(self, execution: _Execution, cursor: _Cursor) -> AskBinding:
+        return self._interactive_ask.resolve_ask_binding(execution, cursor)
+
+    def ask_binding_expired(self, binding: AskBinding) -> bool:
+        return self._interactive_ask.is_ask_binding_expired(binding)
+
+    def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None:
+        self._interactive_ask.adopt_ask_terminal(execution, binding, outcome)

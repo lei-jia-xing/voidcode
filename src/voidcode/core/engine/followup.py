@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
+from ...sdk._client_run_models import FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ..artifacts import SHA256_PATTERN, ArtifactStore
@@ -111,7 +112,11 @@ class FollowupHost(Protocol):
         start_turn: bool = False,
     ) -> tuple[StoredEvent, ...]: ...
 
-    def record_followup_event(self, session_id: str, event: EventDraft, *, run_id: str | None = None) -> None: ...
+    def session(self, session_id: str) -> SessionRecord: ...
+
+    def check_expected_revision(self, expected_revision: str) -> None: ...
+
+    def notify_commit(self) -> None: ...
 
     def drive(self, execution: _Execution) -> CoreResult: ...
 
@@ -190,6 +195,73 @@ class FollowupManager:
             rehydrated.append(ImageAttachment(media_type, base64.b64encode(content).decode("ascii"), sha))
         return tuple(rehydrated)
 
+    def list_followups(self, session_id: str) -> FollowupListReceipt:
+        """List pending user follow-ups for one session in FIFO order."""
+        self._host.ensure_open()
+        self._host.session(session_id)
+        rows = self._host.store.pending_followups(session_id)
+        return FollowupListReceipt(
+            session_id=session_id,
+            revision_id=self._host.revision_id,
+            followups=tuple(
+                QueuedFollowup(
+                    continuation_id=row.continuation_id,
+                    prompt=row.prompt,
+                    revision_id=row.revision_id,
+                    created_at=row.created_at,
+                    max_steps=row.max_steps,
+                    image_count=row.image_count,
+                )
+                for row in rows
+            ),
+        )
+
+    def withdraw_followup(
+        self,
+        session_id: str,
+        continuation_id: str,
+        *,
+        expected_revision: str,
+    ) -> FollowupWithdrawReceipt:
+        """Withdraw one pending user follow-up before claim, bound to the displayed revision."""
+        self._host.ensure_open()
+        self._host.check_expected_revision(expected_revision)
+        if not isinstance(continuation_id, str) or not continuation_id.strip() or "\0" in continuation_id:
+            raise ValueError("continuation_id must be nonempty text without NUL")
+        self._host.session(session_id)
+        record = self._host.store.withdraw_pending_followup(
+            session_id,
+            continuation_id,
+            expected_revision=expected_revision,
+            revision_id=self._host.revision_id,
+        )
+        self._host.notify_commit()
+        self._host.notify_child_state_changed()
+        return FollowupWithdrawReceipt(
+            session_id=session_id,
+            continuation_id=record.continuation_id,
+            revision_id=self._host.revision_id,
+            prompt=record.prompt,
+            max_steps=record.max_steps,
+            image_count=record.image_count,
+            withdrawn=True,
+        )
+
+    def record_followup_event(
+        self,
+        session_id: str,
+        event: EventDraft,
+        *,
+        run_id: str | None = None,
+    ) -> None:
+        self._host.store.append_session_event_at_tip(
+            session_id,
+            revision_id=self._host.revision_id,
+            event=event,
+            run_id=run_id,
+        )
+        self._host.notify_commit()
+
     def queue_followup(
         self,
         session: SessionRecord,
@@ -237,7 +309,7 @@ class FollowupManager:
         }
         if sub.max_steps is not None:
             queued_payload["max_steps"] = sub.max_steps
-        self._host.record_followup_event(
+        self.record_followup_event(
             session.session_id,
             EventDraft(EventType.FOLLOWUP_QUEUED, "core", "user", queued_payload),
             run_id=session.run_id or cid,
