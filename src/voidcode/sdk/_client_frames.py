@@ -5,14 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Final, Literal
+from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import TypeAdapter
 
 from ._client_common import SessionRow, StreamEvent, _decode
-from .json_values import own_json_object
+from .json_values import decode_payload
 from .services import SessionUsageReport
-from .transcript import TranscriptEntryWire
 
 DEFAULT_HEAD_TAIL_LIMIT: Final[int] = 200
 
@@ -61,42 +60,10 @@ class HeadHydration:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> HeadHydration:
-        if not isinstance(payload, Mapping):
-            raise ValueError("head hydration payload must be an object")
-        raw_obj = own_json_object(payload)
-        allowed = {"through_sequence", "skipped_events", "prefix_usage", "latest_input_tokens", "latest_output_tps", "recent_prompts"}
-        unknown = sorted(set(raw_obj) - allowed)
-        if unknown:
-            raise ValueError(f"head hydration contains unknown field(s): {', '.join(unknown)}")
-        if "through_sequence" not in raw_obj:
-            raise ValueError("head hydration is missing required field 'through_sequence'")
-        raw_usage = raw_obj.get("prefix_usage")
-        usage: SessionUsageReport | None = None
-        if raw_usage is not None:
-            if not isinstance(raw_usage, Mapping):
-                raise ValueError("head hydration prefix_usage must be an object or null")
-            usage = SessionUsageReport.from_payload(raw_usage)
-        raw_prompts = raw_obj.get("recent_prompts", ())
-        if not isinstance(raw_prompts, (list, tuple)) or not all(isinstance(p, str) for p in raw_prompts):
-            raise ValueError("head hydration recent_prompts must be a list of strings")
-        raw_through = raw_obj["through_sequence"]
-        raw_skipped = raw_obj.get("skipped_events", 0)
-        raw_in = raw_obj.get("latest_input_tokens")
-        raw_tps = raw_obj.get("latest_output_tps")
-        if type(raw_through) is not int or type(raw_skipped) is not int:
-            raise ValueError("head hydration through_sequence and skipped_events must be integers")
-        if raw_in is not None and type(raw_in) is not int:
-            raise ValueError("head hydration latest_input_tokens must be an integer or null")
-        if raw_tps is not None and (isinstance(raw_tps, bool) or not isinstance(raw_tps, (int, float))):
-            raise ValueError("head hydration latest_output_tps must be a number or null")
-        return HeadHydration(
-            through_sequence=raw_through,
-            skipped_events=raw_skipped,
-            prefix_usage=usage,
-            latest_input_tokens=raw_in,
-            latest_output_tps=None if raw_tps is None else float(raw_tps),
-            recent_prompts=tuple(raw_prompts),
-        )
+        return decode_payload(_HEAD_HYDRATION_ADAPTER, payload, "head hydration")
+
+
+_HEAD_HYDRATION_ADAPTER: TypeAdapter[HeadHydration] = TypeAdapter(HeadHydration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +101,7 @@ class EventFrame:
 
     session_id: str
     event: StreamEvent
+    kind: Literal["event"] = "event"
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> EventFrame:
@@ -154,6 +122,7 @@ class ErrorFrame:
 
     session_id: str
     error: str
+    kind: Literal["error"] = "error"
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ErrorFrame:
@@ -169,6 +138,7 @@ class RestartFrame:
 
     session_id: str
     cursor: int
+    kind: Literal["server_restart"] = "server_restart"
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RestartFrame:
@@ -196,61 +166,3 @@ def parse_session_frame(payload: Mapping[str, object]) -> SessionFrame:
     if kind == "server_restart":
         return RestartFrame.from_payload(body)
     raise ValueError(f"unknown session event frame kind: {kind!r}")
-
-
-class ClientWireModel(BaseModel):
-    """Strict wire-model base for the client-visible session event/OpenAPI schemas."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class StreamEventWire(ClientWireModel):
-    """One stored session event as session event frames carry it; payload stays dynamic."""
-
-    session_id: str
-    sequence: int
-    type: str
-    run_id: str
-    revision_id: str
-    source: str
-    actor: str
-    payload: dict[str, Any]
-    transcript: TranscriptEntryWire | None = None
-
-
-class HeadHydrationWire(ClientWireModel):
-    through_sequence: int
-    skipped_events: int = 0
-    prefix_usage: SessionUsageReport | None = None
-    latest_input_tokens: int | None = None
-    latest_output_tps: float | None = None
-    recent_prompts: list[str] = Field(default_factory=list)
-
-
-class HeadFrameWire(ClientWireModel):
-    """First frame of every stream; head iff the frame carries events."""
-
-    session: SessionRow
-    events: list[StreamEventWire]
-    hydration: HeadHydrationWire | None = None
-
-
-class EventFrameWire(ClientWireModel):
-    kind: Literal["event"]
-    session_id: str
-    event: StreamEventWire
-
-
-class ErrorFrameWire(ClientWireModel):
-    kind: Literal["error"]
-    session_id: str
-    error: str
-
-
-class RestartFrameWire(ClientWireModel):
-    kind: Literal["server_restart"]
-    session_id: str
-    cursor: int
-
-
-SessionFrameWire = Annotated[HeadFrameWire | EventFrameWire | ErrorFrameWire | RestartFrameWire, Field(union_mode="left_to_right")]

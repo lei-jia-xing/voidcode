@@ -21,7 +21,7 @@ from voidcode import __version__
 from voidcode.bootstrap import open_core
 from voidcode.core.engine import Core
 from voidcode.core.storage.store import DATABASE_FILENAME, inspect_existing_workspace
-from voidcode.sdk.client import HealthStatus, SessionFrameWire
+from voidcode.sdk.client import HealthStatus, SessionFrame
 from voidcode.sdk.views import (
     ChoicesViewData,
     ConfirmationViewData,
@@ -85,7 +85,7 @@ def rpc_schema_document() -> dict[str, Any]:
     methods = {name: (method.params, method.result) for name, method in METHODS.items()} | CONNECTION_METHODS
     for params, result in methods.values():
         declarations.extend([(params.__name__, params), (result.__name__, result)])
-    declarations.append(("SessionFrameWire", SessionFrameWire))
+    declarations.append(("SessionFrame", SessionFrame))
     notifications = {"session.frame": SessionFrameParams, "subscription.closed": SubscriptionClosedParams}
     declarations.extend((cls.__name__, cls) for cls in notifications.values())
     for name, cls in declarations:

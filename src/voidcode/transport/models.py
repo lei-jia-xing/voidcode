@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.core.artifacts import MAX_PAGE_BYTES
 from voidcode.sdk.client import ResumeRequest as ResumeRequest
-from voidcode.sdk.client import RewindPoint, SessionFrameWire, SessionId, SessionRow
+from voidcode.sdk.client import RewindPoint, SessionFrame, SessionId, SessionRow
 from voidcode.sdk.services import ContinuationResult
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 from voidcode.sdk.transcript import TranscriptEntryWire
@@ -263,7 +263,7 @@ class ShowBody(RpcModel):
 
 class SessionFrameParams(RpcModel):
     subscription_id: str
-    frame: SessionFrameWire
+    frame: SessionFrame
 
 
 class SubscriptionClosedParams(RpcModel):
