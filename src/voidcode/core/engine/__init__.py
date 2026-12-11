@@ -288,8 +288,6 @@ class Core(
         """Cancel one owner action and only its own queued or in-flight tool requests."""
         return self._background.cancel_action(session_id, owner, action_id, reason)
 
-    _drive_pending = drive_pending
-
     # Approval-policy and session-store facade: policy logic lives in
     # ToolGovernance; the rest delegates straight to the store/projection.
 
@@ -531,8 +529,6 @@ class Core(
 
     def commit_control_event(self, session_id: str, event: EventDraft) -> None:
         return self._commit_pipeline.commit_control_event(session_id, event)
-
-    _commit_control_event = commit_control_event
 
     def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
         return self._commit_pipeline.commit_hook_events(execution, events)

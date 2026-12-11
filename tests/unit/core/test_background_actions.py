@@ -316,7 +316,7 @@ def test_keyed_retry_on_notify_less_spawn_fact_fails_loudly(tmp_path: Path) -> N
         keyless = dict(facts[0])
         del keyless["notify_on_completion"]
         before = len(core.store.events("parent"))
-        core._commit_control_event("parent", EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", keyless))
+        core.commit_control_event("parent", EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", keyless))
         assert len(core.store.events("parent")) == before + 1
         with pytest.raises(KeyError, match="notify_on_completion"):
             core.spawn_child("parent", "child work", owner=PLUGIN_ID, idempotency_key="node-repair")

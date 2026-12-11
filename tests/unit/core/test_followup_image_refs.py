@@ -213,7 +213,7 @@ def test_missing_artifact_bytes_fail_visibly(tmp_path: Path) -> None:
                 role="user",
             )
             with pytest.raises(StoreConflict, match="missing or unreadable"):
-                core._drive_pending(session_id)
+                core.drive_pending(session_id)
             assert core.store.continuation_status(cid) == "failed"
             events = core.store.events(session_id)
             assert [e for e in events if e.event_type == "core.user_message"] == []
@@ -244,7 +244,7 @@ def test_legacy_inline_entry_fails_visibly(tmp_path: Path) -> None:
                 role="user",
             )
             with pytest.raises(StoreConflict, match="invalid artifact reference"):
-                core._drive_pending(session_id)
+                core.drive_pending(session_id)
             assert core.store.continuation_status(cid) == "failed"
             events = core.store.events(session_id)
             assert [e for e in events if e.event_type == "core.user_message"] == []

@@ -1633,7 +1633,7 @@ def test_child_spawn_fact_commit_failure_is_visible(tmp_path: Path, monkeypatch:
             raise StoreConflict("forced diagnostic conflict")
 
         monkeypatch.setattr(core.store, "commit_staged", fail_diagnostic)
-        core._commit_control_event(parent, EventDraft(EventType.MODEL_QUERY, "core", "plugin", {}))
+        core.commit_control_event(parent, EventDraft(EventType.MODEL_QUERY, "core", "plugin", {}))
 
 
 def test_send_authorization_follows_the_current_stance(tmp_path: Path) -> None:
