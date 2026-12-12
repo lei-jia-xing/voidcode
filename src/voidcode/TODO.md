@@ -1,57 +1,81 @@
 # VoidCode TODO
 
-## 明确不做（附重启触发条件）
+## 让 Agent 自己发现、组合和复用能力
+
+给一个空白会话一项任务和一个入口 `info://`。Agent 应当能找到可用能力，读懂契约，直接把一个工具返回的 URI 交给下一个工具。需要扩展时，选择符合任务的最小实现。
+
+### URI 约定
+
+| 入口 | 用途 |
+| --- | --- |
+| `info://` | 可搜索的手册首页，链接到主题和当前可用的资源目录 |
+| `info://plugin` | 写插件。给出最小可运行示例、批准与加载、验证和停用方法 |
+| `info://services` | 从 SDK 协议生成插件服务说明 |
+| `info://resources`、`info://commands`、`info://config` | 从当前准入结果生成资源能力、命令和脱敏配置 |
+| `tool://` | 列出或搜索当前可见工具 |
+| `tool://<name>` | 读取一个工具的完整参数、效果和所属插件。通过 `tool://eval` 了解会话内组合与状态寿命 |
+
+- [ ] 一次切换 reader、内部链接、提示、示例和测试。移除 `docs://` 和 `plugin-authoring` 旧页名，不注册别名或重定向。工具清单和 eval 说明只保留在 `tool://` 下。已提交的历史事件原样保留。
+- [ ] 用同一组页面定义生成首页、单页、枚举和搜索结果。手册页的格式归提供它的插件，移除 SDK 的 `DOCS_BODY_TYPE`。
+- [ ] 每个 `ResourceReader` 都能生成 `ResourceSchemeCaps`，包括只支持读取的 reader。scheme 只填一次，从已注册的枚举和搜索函数推导对应能力。分页支持、目录 URI 和说明由作者声明。
+- [ ] 让 `glob` 使用已有的 `enumerate_resource`，与 `grep` 的 `search_resource`、`read` 的 `read_resource` 配套。`glob(path="tool://", pattern="*")` 返回的 URI 可直接传给 `read`。保留续页游标，区分能力缺失、操作不支持、资源不存在、契约错误和执行失败。
+- [ ] 读取 URI 不触发写入、执行或批准。实时状态用 `proc://`、`agent://` 等地址，需要以后核对的内容引用不可变的 `artifact://<sha256>`。权限在每次访问时按调用方检查。
+
+### SDK 和 Core 的边界
+
+- [ ] 统一工具目录。沿用 `ToolGovernance` 组合和过滤后的绑定，模型、单查、列表、搜索、所属插件和延迟加载共用同一批次的可见性与版本。删除独立的 `tool_definition_callback`，内部目录快照移回 Core。按绑定摘要识别已读说明，读过旧版本不能解锁同名新绑定。
+- [ ] 统一资源调用。读、列、搜共用调用方上下文和只读子租约，传递原始可见范围、只读限制和取消信号。SDK 只定义契约，页面内容与具体 scheme 由插件负责。
+- [ ] `CompositionDraft` 只保留通用的 `action`、`payload` 和 `tool_allowlist`。沿用 MCP 的组合机制，把 `cell_source` 和 `namespace_key` 的解释、校验和工作进程状态留给 eval 插件。
+- [ ] Core 保留事件提交、检查点、恢复、调用授权、预算和取消。会话展示与速率统计归现有 `projections/`。内部调用直达已有 manager，减少只做转发的 Core 方法。
+- [ ] 重复失败判断使用 `ToolDiagnostics`，移除对英文报错的匹配。参数相似度和引导文案归产品层。预算耗尽等强制停止条件由 Core 执行。
+- [ ] Core 记录哪些子会话在等回复。`task(operation="send")` 的使用提示交给 `subagents`，避免给没有这个工具的会话推荐无法执行的操作。
+
+### 复用方式
+
+| 需求 | 存放位置与生命周期 |
+| --- | --- |
+| 当前任务里重复计算 | `eval` 的普通 Python 函数，随会话内的工作进程消失。只恢复可序列化数据，不重放定义单元 |
+| 新会话也要知道何时、如何处理 | 工作区技能 `skill://<name>`，包含适用条件、脚本或步骤、输入输出样例和验证方法 |
+| 需要独立参数、权限或供其他工具调用 | 已准入插件通过 `Plugin.tool_source` 返回 `ToolContribution`，或直接声明工具。修改插件代码走现有批准和整代 `reload` |
+
+三种用途独立选择。一个只调用一次但需要独立授权的操作也应当是工具。一个反复用来整理当前输入的函数可以一直留在 `eval`。不引入 User Function 注册表、按调用次数晋升或向每轮提示注入函数源码。嵌套调用仍受原始范围、当前权限和显式允许列表共同约束。
+
+### Dogfood 验收
+
+- [ ] **目录一致性**。复用[动态工具用例](../../tests/integration/test_dynamic_tools.py)。普通会话里的 `mcp__demo__echo` 目前能直接读取，却无法列出或搜索，所属插件为空。验收时模型可见、目录可列、搜索可命中、单页标出 `dynamic-fixture`。只读会话与受限子会话均不能通过 URI 发现被隐藏的写工具。
+- [ ] **跨工具传递**。给出测试日志的 `artifact://`，用 `grep` 找出失败项，直接把命中 URI 和字节位置交给 `read`。验证分页、截断、取消、禁用 reader，不复制整份日志或另存临时文件。
+- [ ] **跨会话复用**。真实模型在隔离工作区按失败原因分组，按需保存工作区技能。换一份输入，启动空白会话，只给任务和手册入口。不给技能名、源码或调用顺序，验证能找到已有做法、算出正确结果且没有重复造工具。
+- [ ] **插件生命周期**。保留[确定性回归](../../tests/unit/core/test_self_bootstrap.py)。另用真实模型从 `info://plugin` 自主完成新增、使用、升级、坏版本拒绝和停用。人工批准敏感操作，检查失败后旧版本仍可用，停用后目录和调用入口同时消失。
+
+## 暂缓事项
 
 > 基线：oh-my-pi（can1357/oh-my-pi）。已有等价实现不重复造：eval 工具桥、task worktree+类型化 yield、shell 自动后台、roles 基础路由、WS RPC/CLI/TUI 入口。无触发条件不重启被否决项。
 
-### 短期明确不做（附重启触发条件）
+### 等待实际使用证据
 
 - **TTSR 流规则**：需改 core 流式管线（中断/注入/重试语义），与 provider turn 风险面叠加。触发：出现可复现的规则注入场景且现有 `_loop_guard` + hooks 规则不足以覆盖。
 - **Hashline 编辑**：read/grep/edit 三面改造，OMP 收益为自报且第三方复现结论不一。触发：离线回放测评证明行级锚点优于现 `expectedHash`（整文件）方案。
 - **DAP 调试器**：新协议客户端 + 适配器矩阵，与编码主循环无关、成本高。触发：真实调试（断点/单步）成为高频诉求。
-- **跨会话 memory**：脱敏、注入与 prompt-cache 前缀面大；会话内已有 compaction。触发：出现明确的跨会话复用诉求。
-- **eval user function（会话函数晋升为 governed tool）**：已调研 Emacs/Neovim 后否决当前形态——会话内函数复用 eval 持久命名空间已可达，持久改造走自举插件路线；晋升机制（命名空间/schema 生成/恢复语义）的成本需重复率证据回本。触发：dogfood 实证同一过程在会话内重复调用 ≥3 次普遍成立，或自举插件路径摩擦被实证为瓶颈。重启时按已调研结论评审：默认共享 define 时的 `namespace_key`、schema 在 define 时 host AST 生成并存注册记录、effects 恒 EXECUTE。
+- **自动跨会话记忆**。先验证显式保存、可检查的工作区技能。若仍有需要自动保留的上下文，再评审脱敏、注入和缓存成本。
 - **LSP format-on-write**：独立 formatter 插件曾被主动删除（见 CHANGELOG），无新证据不回滚；`willRenameFiles` 自动接线同理，仅在真实误改案例出现后再议。
 - **ACP / stdio NDJSON RPC**：WS RPC + `SessionClient` 已覆盖程序化接入，现无编辑器集成诉求。触发：出现确定的编辑器宿主需求。
-- **Engine mixin 架构迁移（已完成）**：14 个 Core cluster mixin + TurnDriver 内部 mixin 链全部溶解。现行形态：`Core` = `CoreLifecycle`（状态/锁/fence/会话原语）+ 本体（构造与门面委托），全部职责逻辑在 manager 对象（窄 `*Host` 协议），`_LifecycleContracts` 已删（38 抽象→0）。模式：逻辑进 manager，门面进 `Core` 本体，lifecycle 只留状态原语（session/archive/create-row/fence/install_snapshot）。重启触发：无——迁移已收口；新集群继续走 manager + 窄 Host 协议，禁止新增 mixin。
 
-## 自进化 / 自举 SDK 路线（调研后立项，待开工）
+### 其他候选
 
-> 基线：Pi（earendil-works/pi，扩展控制面五语义 observe/modify/block/inject/replace；`registerTool` 立即生效、`/reload` 受限一等命令、`agent_settled` 边界 shim）与 Neovim（句柄对象模型、`nvim_get_api_info` 自描述、namespace 隔离、autocmd 事件完备性、约定目录发现）。VoidCode 已有等价强项不重造：整代事务热激活（强于两者）、事件流+会话树、治理化 pre_tool fail-closed、deferred 工具、bind/ask 查询、resource readers、views。缺口按杠杆排序分三批；自举必须走批准+世代事务，不学无事务重源（Neovim 叠加 handler）与无沙箱自由执行。
-
-### Batch 1 — 自省面（目录枚举 + trace 服务）
-
-- **目录枚举服务**：`PluginServices` 增加 list tools/commands/providers/views/queries/readers（带会话可见性语义；未知与不可见须可区分，取代 `tool_definition` 单查同为 None 的含糊）。对标 Neovim `nvim_get_api_info` / Pi `getAllTools()`。
-- **`trace()` 服务方法**：把 Core/客户端面 `SessionTraceReport` 开放给插件（现仅 Core 门面）。触发：无——Batch 1 首项，与枚举服务同批。
-
-### Batch 2 — 自举回路核心（运行时准入 + 状态迁移钩）
-
-- **运行时准入服务**：`PluginServices` 增加请求激活面（写文件后经服务触发，仍走批准门 + 整代原子切换；或扩展保留 `reload` 工具参数指定启用集）。禁止绕过批准的自由注册（不学 Pi/Neovim 无门加载）。触发：Batch 1 完成。
-- **`migrate_state` 钩**：`Plugin` 增加可选纯函数迁移（同 owner 跨版本状态变换），与现有"版本精确匹配拒绝"契约对齐（声明迁移才允许版本差）。触发：与运行时准入同批——自写新版插件改状态形状即需要。
-- **dogfood 验证**：确定性版已落地（`tests/unit/core/test_self_bootstrap.py::test_agent_self_bootstrap_full_lifecycle_discovered_plugin`：discovered 插件经 `reload` 工具激活→使用→v2+migrate→坏版本拒绝且旧世代存活→禁用+`prepare_deactivate`）。剩余 live 版：真实模型在 scratch 工作区仅靠 `docs://plugin-authoring` 自主完成同一生老病死，人在场批准，记录卡点回折文档/测试。触发：排期一次真实会话（需真实 provider 配置）。
-
-### Batch 3 — 语义补齐（事件总线 / provider 观察钩 / 工具字段）
-
-- **开放事件订阅**：观察者事实从闭集 8 类扩展为 owner 命名空间通配订阅（`plugin.<owner>.*`），对标 Neovim `User` 事件。触发：Batch 2 dogfood 出现跨插件事件需求，或届时评审。
-- **Provider 请求观察钩**：先只读观察（请求头/响应状态），payload 改写面单独立项评审（触碰静态系统前缀不可达的刻意设计）。触发：出现可复现的请求改写场景。
-- **工具 guidelines 字段**：`ToolDefinition` 增加扁平规则条目（进系统提示 `<rules>` 段，须自带工具名），对标 Pi `promptGuidelines`；`deferred` 启用须有内置 dogfood 证据再推广。触发：Batch 2 dogfood 时按需。
-
-### 编辑器/OMP 借鉴候选（第二、三档，调研后分级，待触发）
-
-> 基线：Emacs（apropos/describe 家族）、Neovim（help 聚合、checkhealth、augroup 自省）、oh-my-pi（provider fallback）。已落地：`tool://`/`docs://` 的 enumerable/searchable caps（apropos + helpgrep 同一机制，复用既有 `search_resource` 契约）；`docs://commands` 与 `docs://resources` live 目录页；`docs://plugin-authoring` 自举段改写为双触发路径 + 生命周期清单（依据 dogfood 确定性测试）。以下均不先行，各自触发成立时再议：
-
-- **owner/where-is 投影**：已落地——`CatalogSnapshot.tool_owners` + `tool_owner()` 服务面（静态/原生工具；动态贡献工具 v1 返回 None）、`docs://tools` owner 列、`tool://` 页 owner 行与 body 字段、保留命令 `/help <name>` 详情投影（数据单源于 `CommandDescriptor`，未知命令可见失败并给出相近名）。`tool://` 对 invisible 工具仍返回无页，不泄漏不可见工具的存在。
-- **订阅自省枚举**：已落地——`CatalogSnapshot` 补 observers/hooks（owner + kinds/hook 面单），`ToolServices.list_observers()` / `list_hooks()` 只读枚举；只借 augroup 的可列举、不借运行时动态注销。通配订阅本身仍按 Batch 3 触发。
+- **开放事件订阅**。若跨插件协作确实需要现有类型化事实和查询无法表达的通知，再评审 owner 命名空间订阅。
+- **Provider 请求观察钩**。出现可复现的请求诊断需求时，先评估只读的请求头和响应状态。改写请求另行评审。
+- **工具 guidelines 字段**。仅在真实使用证明工具说明和按需加载仍不足时评审，避免扩大每轮固定提示。
 - **斜杠补全扩展到第二参数位**：现有 enum/布尔补全仅首参。触发：出现真实的双 enum 自然文本斜杠命令（表单面未覆盖时）。
 - **离线 doctor 预检面**（Neovim `:checkhealth` 类比）：不开 core 的只读聚合——配置解析、sandbox 后端探测、凭据在场性（脱敏）、存储 schema 版本与容量、准入阻塞项；与 catalog（需开 core）、auth check（单凭据）、trace（运行时遥测）、transport health（HTTP 面）分工。注意 legacy doctor 曾被删除，复活须说明定位差异。触发：下一次"配置错/sandbox 缺失要连查六条命令"类事件。
-- **`docs://` 插件贡献页聚合**（helptags 类比）：插件向 docs 命名空间贡献页面并自动并入 index；需先设计聚合机制（现为 files 能力硬编码页）。触发：首个自举/外部插件需要文档却无法进入规范文档面时。
-- **插件 `config_schema` 发现面**：`docs://config` 执行配置页已落地（`ConfigSummary`：model/policy/配额/已准入插件源，密钥构造性排除）；剩余缺口是各插件自身 config 键的发现（bundled 零声明、目录快照不带 schemas）。触发：插件作者反复询问配置键、或"该值从哪来"排障高频。
+- **插件手册聚合**。等外部插件确实需要加入 `info://` 首页时再评估。已有资源可直接链接其 URI。
+- **插件配置发现**。若插件作者反复询问配置键，再从已声明的 `config_schema` 提供键说明，禁止回显凭据。
+- **手册模糊搜索**。当页面数增长到现有 `grep` 难以定位主题时再评估。
 - **provider fallback chain**（OMP）：per-role 有序故障转移列表 + 同 provider 多凭证轮换，切换须落审计事件；先记录真实 429/配额撞墙次数。触发：撞墙记录成立（弱成立，不先行）。
-- **文档模糊查找**：`:help` 式主题模糊匹配打分。触发：docs 贡献页面数超过约 20 页（届时复用 path fuzzy 排序语义）。
 - **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://` 单个只读 reader、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
 
-### 明确不做（附重启触发条件）
+### 已排除的方案
 
+- **Engine mixin**。继续使用职责单一的 manager 和窄 Host 协议。`CoreLifecycle` 只保留状态、锁与会话原语。
 - **单插件热替换 / 无事务重源**：与不可变快照+整代原子切换模型冲突；Neovim 重源叠加是反面教材。触发：整代切换成本被实证为自举频率瓶颈且事务替代方案成熟。
 - **无沙箱自由代码执行**（`exec_lua` 式后门）：自举代码必须过准入与批准门。触发：无（治理模型是产品根基）。
 - **项目信任门第二套体系**（Pi `trust.json`）：工作区准入+记录配置已覆盖加载面。触发：插件分发出现多来源信任分级需求。
