@@ -268,6 +268,7 @@ def test_bad_arguments_fail_without_spawning(tmp_path: Path, arguments: Mapping[
 
 
 def test_missing_git_repository_is_refused(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
     plain = tmp_path / "plain"
     plain.mkdir()
     services = FakeServices()
@@ -277,6 +278,20 @@ def test_missing_git_repository_is_refused(tmp_path: Path) -> None:
     assert result.status == "error"
     assert result.error == "review requires a Git repository"
     assert services.spawn_calls == []
+
+
+def test_broken_worktree_gitfile_preserves_git_error(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("gitdir: missing\n", encoding="utf-8")
+    workspace = tmp_path / "sub"
+    workspace.mkdir()
+    (workspace / ".git").mkdir()
+
+    snapshot = git_status_snapshot(workspace)
+
+    assert snapshot.state == "git_error"
+    assert snapshot.error
+    result = _review(FakeServices(), workspace, {"target": "base_branch"})
+    assert result.error == "base branch target requires a branch name"
 
 
 def test_rev_parse_failure_is_a_repo_error_without_stderr_classification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

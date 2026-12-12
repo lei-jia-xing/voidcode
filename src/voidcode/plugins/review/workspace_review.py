@@ -93,29 +93,22 @@ def _bounded_git_detail(*candidates: str) -> str | None:
 
 
 def _has_git_metadata(workspace: Path) -> bool:
-    """Whether the workspace or an ancestor carries a ``.git`` entry.
-
-    This is a structural probe, not message parsing: Git returns 128 for both
-    "no repository" and a broken repository, so the marker is what separates
-    them without reading the refusal text.
-    """
-    current = workspace
-    while True:
-        if (current / ".git").exists():
+    """Ignore empty .git directories while looking for repository metadata."""
+    for directory in (workspace, *workspace.parents):
+        try:
+            with os.scandir(directory / ".git") as entries:
+                if next(entries, None) is not None:
+                    return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # A worktree gitfile or inaccessible metadata warrants Git's diagnostic.
             return True
-        parent = current.parent
-        if parent == current:
-            return False
-        current = parent
+    return False
 
 
 def git_status_snapshot(workspace: Path) -> GitStatusSnapshot:
-    """Resolve the repository root while preserving bounded Git diagnostics.
-
-    Git exits 128 for every fatal ``rev-parse`` failure, so the refusal text is
-    its only diagnostic. A failure below a ``.git`` marker is a broken
-    repository; any other failure means this workspace has no repository.
-    """
+    """Resolve the root and distinguish missing metadata from a failed Git inspection."""
     resolved = workspace.resolve()
     try:
         result = _run_git(resolved, "rev-parse", "--show-toplevel")

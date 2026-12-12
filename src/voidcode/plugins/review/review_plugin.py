@@ -108,11 +108,6 @@ def _sha256(text: str) -> str:
 
 def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | None) -> ReviewPrompt:
     """Build one prompt whose Git diff is clearly delimited as untrusted data."""
-    service = WorkspaceReviewService(workspace=workspace)
-    git = git_status_snapshot(workspace)
-    if git.state == "git_error":
-        raise ValueError(git.error or "git repository inspection failed")
-
     if target.type == "base_branch" and not target.branch:
         raise ValueError("base branch target requires a branch name")
     if target.type == "commit" and not target.sha:
@@ -120,6 +115,10 @@ def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | N
     instructions = (target.instructions or focus or "").strip()
     if target.type == "custom" and not instructions:
         raise ValueError("custom review instructions must not be empty")
+    git = git_status_snapshot(workspace)
+    if git.state == "git_error":
+        raise ValueError(git.error or "git repository inspection failed")
+    service = WorkspaceReviewService(workspace=workspace)
     diff = _review_diff(service, git, target)
     diff_text = diff.diff or ""
     diff_sha256 = _sha256(diff_text)
