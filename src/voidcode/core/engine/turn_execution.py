@@ -208,7 +208,7 @@ class TurnDriver:
         self,
         execution: _Execution,
         message: str,
-        *,
+        *events: EventDraft,
         stop_cause: StopCause = "user_stop",
         budget_exhaustion: BudgetExhaustion | None = None,
     ) -> CoreResult:
@@ -252,7 +252,7 @@ class TurnDriver:
         if cursor.composition_id is not None:
             stop_payload["foreground_composition_id"] = cursor.composition_id
         stop_event = EventDraft(EventType.RUN_INTERRUPTED, "core", "core", stop_payload)
-        terminal_events: list[EventDraft] = []
+        terminal_events = list(events)
         if decision.emit_bridge_cancellation and bridge_request is not None and bridge_action_id is not None and bridge_request_id is not None:
             terminal_events.append(
                 deferred_cancellation_draft(
@@ -367,12 +367,13 @@ class TurnDriver:
             budget_exhaustion=budget_exhaustion,
         )
 
-    def fail(self, execution: _Execution, message: str) -> CoreResult:
+    def fail(self, execution: _Execution, message: str, *events: EventDraft) -> CoreResult:
         execution.cursor.stop_cause = "error"
         self._host.commit_pipeline.commit(
             execution,
             SessionStatus.FAILED,
             CheckpointKind.TERMINAL,
+            *events,
             EventDraft(
                 EventType.RUN_FAILED,
                 "core",
@@ -922,58 +923,27 @@ class TurnDriver:
             else:
                 turn = dispatch_snapshot.plugin_runtime.propose_turn(request, provider=provider_name)
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-        except ProviderExecutionError as exc:
-            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.INTERRUPTED,
-                CheckpointKind.INTERRUPTED,
-                EventDraft(
-                    EventType.PROVIDER_INTERRUPTED,
-                    "core",
-                    "core",
-                    {
-                        "error": str(exc),
-                        "unknown_usage": True,
-                        "dispatch_sequence": intent_seq,
-                        "dispatch_id": dispatch_id,
-                        "elapsed_ms": elapsed_ms,
-                        "provider": provider_name,
-                        "model": model_name,
-                    },
-                ),
-            )
-            # Only a real cancellation may report a user decision; a provider
-            # failure is a service failure, never a user stop.
-            if effective_abort.cancelled:
-                return self.stop(
-                    execution,
-                    str(exc),
-                    stop_cause=effective_abort.stop_cause or "user_stop",
-                )
-            return self.fail(execution, f"provider failed: {exc}")
         except Exception as exc:
-            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.INTERRUPTED,
-                CheckpointKind.INTERRUPTED,
-                EventDraft(
-                    EventType.PROVIDER_INTERRUPTED,
-                    "core",
-                    "core",
-                    {
-                        "error": str(exc),
-                        "unknown_usage": True,
-                        "dispatch_sequence": intent_seq,
-                        "dispatch_id": dispatch_id,
-                        "elapsed_ms": elapsed_ms,
-                        "provider": provider_name,
-                        "model": model_name,
-                    },
-                ),
+            # A join observing the first interrupted checkpoint must already
+            # know why the run stopped. Commit the dispatch and run together.
+            interrupted = EventDraft(
+                EventType.PROVIDER_INTERRUPTED,
+                "core",
+                "core",
+                {
+                    "error": str(exc),
+                    "unknown_usage": True,
+                    "dispatch_sequence": intent_seq,
+                    "dispatch_id": dispatch_id,
+                    "elapsed_ms": max(0, int((time.monotonic() - t0) * 1000)),
+                    "provider": provider_name,
+                    "model": model_name,
+                },
             )
-            return self.fail(execution, f"provider failed: {type(exc).__name__}: {exc}")
+            if isinstance(exc, ProviderExecutionError) and effective_abort.cancelled:
+                return self.stop(execution, str(exc), interrupted, stop_cause=effective_abort.stop_cause)
+            detail = str(exc) if isinstance(exc, ProviderExecutionError) else f"{type(exc).__name__}: {exc}"
+            return self.fail(execution, f"provider failed: {detail}", interrupted)
 
         return (turn, elapsed_ms)
 
@@ -1009,43 +979,15 @@ class TurnDriver:
         }
         if first_token_ms:
             model_turn_payload["ttft_ms"] = first_token_ms[0]
+        model_turn = EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload)
         if effective_abort.cancelled and turn.done_reason == "cancelled":
-            # A provider may acknowledge cancellation with a typed result
-            # instead of raising. Preserve its measured result/usage, then
-            # settle the actual user stop rather than inventing a failure.
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.INTERRUPTED,
-                CheckpointKind.INTERRUPTED,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-            )
-            return self.stop(
-                execution,
-                effective_abort.reason or "run cancelled",
-                stop_cause=effective_abort.stop_cause or "user_stop",
-            )
+            return self.stop(execution, effective_abort.reason or "run cancelled", model_turn, stop_cause=effective_abort.stop_cause)
 
         if has_duplicate_or_missing_ids:
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.FAILED,
-                CheckpointKind.TERMINAL,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-                completed_continuation_id=execution.cursor.continuation_id,
-                completed_continuation_status=ContinuationStatus.FAILED,
-            )
-            return self.fail(execution, "provider returned missing/duplicate native call identities")
+            return self.fail(execution, "provider returned missing/duplicate native call identities", model_turn)
 
         if invalid_done_reason:
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.FAILED,
-                CheckpointKind.TERMINAL,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-                completed_continuation_id=execution.cursor.continuation_id,
-                completed_continuation_status=ContinuationStatus.FAILED,
-            )
-            return self.fail(execution, f"provider did not complete its turn: {turn.done_reason}")
+            return self.fail(execution, f"provider did not complete its turn: {turn.done_reason}", model_turn)
 
         if turn.tool_calls:
             # A native batch starts at its first member, and the checkpoint
@@ -1057,27 +999,14 @@ class TurnDriver:
                 execution,
                 SessionStatus.RUNNING,
                 CheckpointKind.READY,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
+                model_turn,
                 checkpoint_bindings=(CheckpointBinding("batch_sequence", EventType.MODEL_TURN),),
             )
         elif turn.done_reason == "pause_turn":
             execution.paused_turn_continuations += 1
             if execution.paused_turn_continuations > MAX_PAUSED_TURN_CONTINUATIONS:
-                self._host.commit_pipeline.commit(
-                    execution,
-                    SessionStatus.FAILED,
-                    CheckpointKind.TERMINAL,
-                    EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-                    completed_continuation_id=execution.cursor.continuation_id,
-                    completed_continuation_status=ContinuationStatus.FAILED,
-                )
-                return self.fail(execution, "provider exceeded pause_turn continuation limit")
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.RUNNING,
-                CheckpointKind.READY,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-            )
+                return self.fail(execution, "provider exceeded pause_turn continuation limit", model_turn)
+            self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
             return "continue"
         else:
             execution.paused_turn_continuations = 0
@@ -1086,12 +1015,7 @@ class TurnDriver:
             ]
             if pending_awaits and (cursor.max_steps is None or cursor.step < cursor.max_steps):
                 execution.reminded_parent_awaits.update(msg_id for _, msg_id, _ in pending_awaits)
-                self._host.commit_pipeline.commit(
-                    execution,
-                    SessionStatus.RUNNING,
-                    CheckpointKind.READY,
-                    EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-                )
+                self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
                 details = "; ".join(f"{child_id} ({preview})" for child_id, _msg_id, preview in pending_awaits)
                 execution.ephemeral_steering.append(
                     f"[Stalled child notice: delegated child session(s) awaiting your reply: {details}. "
@@ -1102,7 +1026,7 @@ class TurnDriver:
                 execution,
                 SessionStatus.COMPLETED,
                 CheckpointKind.TERMINAL,
-                EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
+                model_turn,
                 EventDraft(
                     EventType.RUN_COMPLETED,
                     "core",
@@ -1368,10 +1292,8 @@ class TurnDriver:
             # The process abort stays on self; the live run abort lives in the registry.
             session_abort = self._host.active_abort(execution.session.session_id)
             default_abort = self._host.default_abort
-            if (session_abort and session_abort.cancelled) or default_abort.cancelled:
-                cause = (session_abort.stop_cause if session_abort and session_abort.cancelled else "shutdown") or "user_stop"
-                reason = (session_abort.reason if session_abort and session_abort.cancelled else default_abort.reason) or "cancelled"
-                return self.stop(execution, reason, stop_cause=cause)
+            if stopped := self.abort_stop(execution, session_abort):
+                return stopped
             snapshot = self._host.snapshot
             cursor = execution.cursor
             if cursor.batch_sequence is None and cursor.deferred_sequence is None:
@@ -1482,10 +1404,8 @@ class TurnDriver:
                         continue
                     if settled is not None:
                         return settled
-                    if default_abort.cancelled or (session_abort and session_abort.cancelled):
-                        cause = (session_abort.stop_cause if session_abort and session_abort.cancelled else "shutdown") or "user_stop"
-                        reason = (session_abort.reason if session_abort and session_abort.cancelled else default_abort.reason) or "cancelled"
-                        return self.stop(execution, reason, stop_cause=cause)
+                    if stopped := self.abort_stop(execution, session_abort):
+                        return stopped
 
             batch, call = pending_tool_call(execution)
             outcome = self._drive_one_tool_call(execution, snapshot, session_abort, batch, call)

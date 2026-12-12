@@ -757,6 +757,17 @@ def test_core_cancel_wakes_waiting_sdk_child_wait(tmp_path: Path, monkeypatch: p
         child_holder["child"] = child
         assert child_started.wait(timeout=15)
 
+        # Observe the first committed interruption, before the child driver can
+        # append anything else. A join at that point must already know the cause.
+        observed: list[ChildOutcome] = []
+        notify = core.notify_commit
+
+        def observe_commit() -> None:
+            notify()
+            if core.store.session(child).status is SessionStatus.INTERRUPTED:
+                observed.append(core.join_child(parent, child, timeout_seconds=0))
+
+        monkeypatch.setattr(core, "notify_commit", observe_commit)
         condition = core.delegation.child_finished_lock
         original_wait = condition.wait
 
@@ -789,6 +800,8 @@ def test_core_cancel_wakes_waiting_sdk_child_wait(tmp_path: Path, monkeypatch: p
             parent_thread.join(timeout=30)
         cancelled = core.join_child(parent, child, timeout_seconds=15)
         assert cancelled.status == "cancelled"
+        wait_for(lambda: bool(observed), what="a join at the first committed child interruption")
+        assert (observed[0].status, observed[0].stop_cause) == ("cancelled", "user_stop")
         stop_event = next(event for event in core.store.events(child) if event.event_type == "core.run_interrupted")
         assert not core.store.has_observer_receipt(child, stop_event.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
 
