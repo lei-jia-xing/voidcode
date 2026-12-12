@@ -1,22 +1,17 @@
-"""Unit tests for turn execution domain (TurnDriver, CoreResult, tool call extractors)."""
+"""Unit tests for turn execution, stream aggregation and terminal decisions."""
 
 from __future__ import annotations
 
-import json
+from unittest.mock import MagicMock
 
 import pytest
 
 from voidcode.core.budget import budget_block
-from voidcode.core.engine.turn_execution import (
-    CoreResult,
-    TurnDriver,
-    _tool_call_from_entry,
-    _tool_calls_from_content,
-)
+from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution, pending_tool_call
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent
-from voidcode.sdk.provider import ProviderExecutionError
+from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
 from voidcode.sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from voidcode.sdk.tools import ToolCall
 
@@ -65,61 +60,48 @@ def test_core_result_dataclass_and_payload() -> None:
     }
 
 
-def test_tool_calls_from_content_valid() -> None:
-    items = [
-        {"tool_name": "bash", "arguments": {"command": "ls"}, "tool_call_id": "call-1"},
-        {"tool_name": "read_file", "arguments": {"path": "a.txt"}},
-    ]
-    calls = _tool_calls_from_content(json.dumps({"tool_calls": items}), provider_name="p", model_name="m")
-    assert len(calls) == 2
-    assert calls[0] == ToolCall(tool_name="bash", arguments={"command": "ls"}, tool_call_id="call-1")
-    assert calls[1] == ToolCall(tool_name="read_file", arguments={"path": "a.txt"}, tool_call_id=None)
+def _stream_calls(*events: ProviderStreamEvent) -> tuple[ToolCall, ...]:
+    snapshot = MagicMock()
+    snapshot.plugin_runtime.stream_turn.return_value = iter((*events, ProviderStreamEvent(kind="done", done_reason="tool_calls")))
+    turn = TurnDriver(MagicMock()).stream_provider_turn(
+        snapshot, MagicMock(), ProviderTurnRequest(messages=(), model_name="m"), provider_name="p", dispatch_id="d", dispatch_sequence=1
+    )
+    return turn.tool_calls
 
 
-def test_tool_calls_from_content_malformed() -> None:
-    # Not JSON
-    with pytest.raises(ProviderExecutionError, match="provider stream tool content was not JSON"):
-        _tool_calls_from_content("invalid json", provider_name="p", model_name="m")
-
-    # Top-level is list, not object
-    with pytest.raises(ProviderExecutionError, match="provider stream tool content was not an object"):
-        _tool_calls_from_content(json.dumps([1, 2]), provider_name="p", model_name="m")
-
-    # Item missing tool_name
-    with pytest.raises(ProviderExecutionError, match="provider stream tool content was malformed"):
-        _tool_calls_from_content(json.dumps({"tool_calls": [{"arguments": {}}]}), provider_name="p", model_name="m")
-
-    # Item with non-dict arguments
-    with pytest.raises(ProviderExecutionError, match="provider stream tool content arguments were not an object"):
-        _tool_calls_from_content(
-            json.dumps({"tool_calls": [{"tool_name": "bash", "arguments": 123}]}),
-            provider_name="p",
-            model_name="m",
-        )
-
-    # Item with invalid tool_call_id
-    with pytest.raises(ProviderExecutionError, match="provider stream tool content id was malformed"):
-        _tool_calls_from_content(
-            json.dumps({"tool_calls": [{"tool_name": "bash", "arguments": {}, "tool_call_id": 999}]}),
-            provider_name="p",
-            model_name="m",
-        )
+def test_streamed_calls_follow_provider_ordinals_even_when_completion_order_differs() -> None:
+    calls = _stream_calls(
+        ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_ordinal=1),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=4, tool_name="second", tool_call_id="b", parsed_arguments={}),
+        ProviderStreamEvent(
+            kind="tool_call_end", channel="tool", tool_call_ordinal=1, tool_name="first", tool_call_id="a", parsed_arguments={"x": 1}
+        ),
+    )
+    assert calls == (ToolCall("first", {"x": 1}, "a"), ToolCall("second", {}, "b"))
 
 
-def test_tool_call_from_entry_valid() -> None:
-    entry = {"tool_name": "edit", "arguments": {"file": "x.py"}, "tool_call_id": "c1"}
-    call = _tool_call_from_entry(entry)
-    assert call.tool_name == "edit"
-    assert call.arguments == {"file": "x.py"}
-    assert call.tool_call_id == "c1"
+@pytest.mark.parametrize(
+    "event",
+    [
+        ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="a"),
+        ProviderStreamEvent(kind="tool_call_delta", channel="tool", tool_call_ordinal=0, arguments_delta="{"),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="a"),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="", parsed_arguments={}),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="", parsed_arguments={}),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_name="read", tool_call_id="a", parsed_arguments={}),
+        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=-1, tool_name="read", tool_call_id="a", parsed_arguments={}),
+    ],
+)
+def test_malformed_tool_stream_fails_without_inventing_a_call(event: ProviderStreamEvent) -> None:
+    with pytest.raises(ProviderExecutionError, match="tool call") as error:
+        _stream_calls(event)
+    assert (error.value.provider_name, error.value.model_name, error.value.retryable) == ("p", "m", False)
 
 
-def test_tool_call_from_entry_malformed() -> None:
-    with pytest.raises(ProviderExecutionError, match="provider stream ended with an incomplete tool call"):
-        _tool_call_from_entry({"tool_name": "", "arguments": {}})
-
-    with pytest.raises(ProviderExecutionError, match="provider stream tool call id was malformed"):
-        _tool_call_from_entry({"tool_name": "cmd", "arguments": {}, "tool_call_id": ""})
+def test_duplicate_streamed_call_cannot_overwrite_a_completed_call() -> None:
+    event = ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=1, tool_name="read", tool_call_id="a", parsed_arguments={})
+    with pytest.raises(ProviderExecutionError, match="completed tool call"):
+        _stream_calls(event, event)
 
 
 def _report(

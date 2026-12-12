@@ -229,8 +229,6 @@ class ToolAccumulator:
     tool_call_id: str | None = None
     tool_name: str | None = None
     fragments: list[str] = field(default_factory=list)
-    explicit_streaming: bool = False
-    started: bool = False
 
     @property
     def arguments(self) -> str:

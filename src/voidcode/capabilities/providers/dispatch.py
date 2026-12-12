@@ -23,6 +23,7 @@ from voidcode.sdk.provider import (
     TurnProvider,
 )
 
+from .native._wire_common import cancelled_events
 from .native.config import (
     PROVIDER_CONFIG_PAYLOAD_KEYS,
     PROVIDER_WIRES,
@@ -297,6 +298,11 @@ class RegisteredProvider:
             for event in provider.stream_turn(request):
                 yield price_event(request, event)
         except ProviderExecutionError as exc:
+            # An abort while the transport is blocked has the same terminal
+            # events as one observed between chunks.
+            if exc.kind == "cancelled":
+                yield from cancelled_events()
+                return
             raise _redacted_execution_error(exc, self._configs.credential_values()) from None
 
     def close(self) -> None:

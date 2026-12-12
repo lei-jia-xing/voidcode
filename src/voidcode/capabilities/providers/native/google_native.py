@@ -554,8 +554,7 @@ class GoogleGenAIProvider:
         except ProviderExecutionError as exc:
             if exc.kind != "cancelled":
                 raise
-            yield ProviderStreamEvent(kind="error", channel="error", error=exc.message, error_kind="cancelled")
-            yield ProviderStreamEvent(kind="done", done_reason="cancelled")
+            yield from cancelled_events()
         except Exception as exc:
             raise self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="stream") from exc
 

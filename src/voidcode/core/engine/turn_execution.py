@@ -6,7 +6,6 @@ and the drive loop, over the TurnExecutionHost contract.
 
 from __future__ import annotations
 
-import json
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -163,92 +162,6 @@ def decide_tool_approval(state: ToolApprovalState) -> ToolApprovalAction:
     if state.interaction == "unattended":
         return ToolApprovalAction.REFUSE_UNATTENDED
     return ToolApprovalAction.REQUEST
-
-
-"""Provider turn streaming: aggregate events, decode tool calls, retry before first byte."""
-
-
-def _tool_calls_from_content(content: str, *, provider_name: str, model_name: str) -> tuple[ToolCall, ...]:
-    """Decode one whole-message tool content event into turn tool calls."""
-    try:
-        payload = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise ProviderExecutionError(
-            kind="provider_error",
-            provider_name=provider_name,
-            model_name=model_name,
-            message="provider stream tool content was not JSON",
-            retryable=False,
-        ) from exc
-    if isinstance(payload, Mapping) and isinstance(payload.get("tool_calls"), list):
-        items = payload["tool_calls"]
-    elif isinstance(payload, Mapping):
-        items = [payload]
-    else:
-        raise ProviderExecutionError(
-            kind="provider_error",
-            provider_name=provider_name,
-            model_name=model_name,
-            message="provider stream tool content was not an object",
-            retryable=False,
-        )
-    calls: list[ToolCall] = []
-    for item in items:
-        if not isinstance(item, Mapping) or not isinstance(item.get("tool_name"), str) or not item["tool_name"]:
-            raise ProviderExecutionError(
-                kind="provider_error",
-                provider_name=provider_name,
-                model_name=model_name,
-                message="provider stream tool content was malformed",
-                retryable=False,
-            )
-        arguments = item.get("arguments", {})
-        if not isinstance(arguments, Mapping):
-            raise ProviderExecutionError(
-                kind="provider_error",
-                provider_name=provider_name,
-                model_name=model_name,
-                message="provider stream tool content arguments were not an object",
-                retryable=False,
-            )
-        call_id = item.get("tool_call_id")
-        if call_id is not None and (not isinstance(call_id, str) or not call_id):
-            raise ProviderExecutionError(
-                kind="provider_error",
-                provider_name=provider_name,
-                model_name=model_name,
-                message="provider stream tool content id was malformed",
-                retryable=False,
-            )
-        calls.append(ToolCall(tool_name=item["tool_name"], arguments=dict(arguments), tool_call_id=call_id))
-    return tuple(calls)
-
-
-def _tool_call_from_entry(entry: Mapping[str, object]) -> ToolCall:
-    """One aggregated lifecycle entry into its turn tool call; malformed entries fail the turn."""
-    name = entry.get("tool_name")
-    arguments = entry.get("arguments")
-    call_id = entry.get("tool_call_id")
-    if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
-        raise ProviderExecutionError(
-            kind="provider_error",
-            provider_name="",
-            model_name="",
-            message="provider stream ended with an incomplete tool call",
-            retryable=False,
-        )
-    if call_id is not None and (not isinstance(call_id, str) or not call_id):
-        raise ProviderExecutionError(
-            kind="provider_error",
-            provider_name="",
-            model_name="",
-            message="provider stream tool call id was malformed",
-            retryable=False,
-        )
-    return ToolCall(tool_name=name, arguments=dict(arguments), tool_call_id=call_id)
-
-
-"""Governed drive loop: provider dispatch, native batches, approvals, and stops."""
 
 
 MAX_PAUSED_TURN_CONTINUATIONS = 4
@@ -641,12 +554,18 @@ class TurnDriver:
         Once any bytes or tokens flow, retries are forbidden to prevent duplicate outputs.
         """
         session_id = execution.session.session_id
+
+        def malformed(message: str) -> ProviderExecutionError:
+            return ProviderExecutionError(
+                kind="provider_error", provider_name=provider_name, model_name=request.model_name or "unknown", message=message, retryable=False
+            )
+
         for attempt in range(1, MAX_ATTEMPTS + 1):
             numbered = replace(request, attempt=attempt)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
-            calls: dict[int, dict[str, object]] = {}
-            contents: list[str] = []
+            calls: dict[int, ToolCall] = {}
+            pending: set[int] = set()
             metadata: dict[str, object] = {}
             usage = None
             done_reason: ProviderDoneReason = "unknown"
@@ -664,52 +583,44 @@ class TurnDriver:
 
             try:
                 for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
-                    if event.kind == "delta" and event.text:
+                    if saw_done:
+                        raise malformed("provider stream continued after its terminal event")
+                    if event.kind == "delta":
+                        if event.channel not in ("text", "reasoning"):
+                            raise malformed("provider stream delta requires a text or reasoning channel")
+                        if not event.text:
+                            continue
                         _mark_first_byte()
-                        if event.channel == "reasoning":
-                            reasoning_parts.append(event.text)
-                            self._host.report_provider_progress(
-                                session_id,
-                                run_id=execution.run_id,
-                                dispatch_id=dispatch_id,
-                                dispatch_sequence=dispatch_sequence,
-                                channel="reasoning",
-                                text_delta=event.text,
-                            )
-                        else:
-                            text_parts.append(event.text)
-                            self._host.report_provider_progress(
-                                session_id,
-                                run_id=execution.run_id,
-                                dispatch_id=dispatch_id,
-                                dispatch_sequence=dispatch_sequence,
-                                channel="text",
-                                text_delta=event.text,
-                            )
-                    elif event.kind == "tool_call_start":
-                        # Do not set bytes_flowed on bare tool_call_start: if the stream
-                        # drops before any delta or content arrives, pre-first-byte retry is safe.
-                        ordinal = event.tool_call_ordinal if event.tool_call_ordinal is not None else len(calls)
-                        calls[ordinal] = {
-                            "tool_call_id": event.tool_call_id,
-                            "tool_name": event.tool_name,
-                            "arguments": {},
-                        }
-                    elif event.kind == "tool_call_delta":
-                        if event.arguments_delta:
-                            _mark_first_byte()
-                    elif event.kind == "tool_call_end":
+                        parts = reasoning_parts if event.channel == "reasoning" else text_parts
+                        parts.append(event.text)
+                        self._host.report_provider_progress(
+                            session_id,
+                            run_id=execution.run_id,
+                            dispatch_id=dispatch_id,
+                            dispatch_sequence=dispatch_sequence,
+                            channel=event.channel,
+                            text_delta=event.text,
+                        )
+                    elif event.kind in ("tool_call_start", "tool_call_delta", "tool_call_end"):
+                        ordinal = event.tool_call_ordinal
+                        if type(ordinal) is not int or ordinal < 0:
+                            raise malformed("provider stream requires a non-negative tool call ordinal")
+                        if ordinal in calls:
+                            raise malformed("provider stream continued a completed tool call")
+                        if event.kind != "tool_call_end":
+                            # A bare start still permits a pre-first-byte retry.
+                            pending.add(ordinal)
+                            if event.arguments_delta:
+                                _mark_first_byte()
+                            continue
                         _mark_first_byte()
-                        ordinal = event.tool_call_ordinal if event.tool_call_ordinal is not None else len(calls)
-                        entry = calls.setdefault(ordinal, {})
-                        if event.tool_call_id is not None:
-                            entry["tool_call_id"] = event.tool_call_id
-                        if event.tool_name is not None:
-                            entry["tool_name"] = event.tool_name
-                        entry["arguments"] = dict(event.parsed_arguments or {})
-                    elif event.kind == "content" and event.channel == "tool" and event.text:
-                        _mark_first_byte()
-                        contents.append(event.text)
+                        name, arguments, call_id = event.tool_name, event.parsed_arguments, event.tool_call_id
+                        if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
+                            raise malformed("provider stream ended with an incomplete tool call")
+                        if call_id is not None and (not isinstance(call_id, str) or not call_id):
+                            raise malformed("provider stream tool call id was malformed")
+                        calls[ordinal] = ToolCall(name, arguments, call_id)
+                        pending.discard(ordinal)
                     elif event.kind == "error":
                         raise ProviderExecutionError(
                             kind=event.error_kind or "provider_error",
@@ -728,6 +639,8 @@ class TurnDriver:
                         if event.metadata:
                             metadata.update(event.metadata)
                             finish_reason_reported = bool(event.metadata.get("finish_reason_reported", finish_reason_reported))
+                    else:
+                        raise malformed(f"unknown provider stream event: {event.kind!r}")
                 if not saw_done:
                     raise ProviderExecutionError(
                         kind="provider_error",
@@ -736,20 +649,10 @@ class TurnDriver:
                         message="provider stream ended without a terminal event",
                         retryable=not bytes_flowed,
                     )
-                try:
-                    tool_calls = tuple(_tool_call_from_entry(entry) for _, entry in sorted(calls.items()))
-                except ProviderExecutionError as exc:
-                    raise ProviderExecutionError(
-                        kind=exc.kind,
-                        provider_name=provider_name,
-                        model_name=request.model_name or "unknown",
-                        message=exc.message,
-                        retryable=False,
-                    ) from exc
-                for content in contents:
-                    tool_calls += _tool_calls_from_content(content, provider_name=provider_name, model_name=request.model_name or "unknown")
+                if pending:
+                    raise malformed("provider stream ended with an incomplete tool call")
                 return ProviderTurnResult(
-                    tool_calls=tool_calls,
+                    tool_calls=tuple(calls[index] for index in sorted(calls)),
                     output="".join(text_parts),
                     reasoning="".join(reasoning_parts) or None,
                     usage=usage,

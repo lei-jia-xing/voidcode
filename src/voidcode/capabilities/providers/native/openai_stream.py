@@ -188,22 +188,11 @@ def stream_turn_events(
                     )
                 if isinstance(raw_arguments, str):
                     fragment = raw_arguments
-            complete_first = False
-            if fragment and not previous.fragments:
-                try:
-                    complete_first = isinstance(json.loads(fragment), dict)
-                except json.JSONDecodeError:
-                    # Deliberate probe, not swallowed failure: an incomplete
-                    # fragment is exactly the answer "this is a delta".
-                    pass
-            explicit = previous.explicit_streaming or (isinstance(raw_id, str) and bool(raw_id) and not complete_first)
-            started = previous.started
-            if explicit and name is not None and not started:
+            if name is not None and previous.tool_name is None:
                 yield ProviderStreamEvent(
                     kind="tool_call_start", channel="tool", tool_call_id=tool_id, tool_name=reverse.get(name, name), tool_call_ordinal=index
                 )
-                started = True
-            if explicit and fragment:
+            if fragment:
                 yield ProviderStreamEvent(
                     kind="tool_call_delta",
                     channel="tool",
@@ -216,8 +205,6 @@ def stream_turn_events(
             previous.tool_name = name
             if fragment is not None:
                 previous.fragments.append(fragment)
-            previous.explicit_streaming = explicit
-            previous.started = started
     if not finish_reason_reported:
         raise ProviderExecutionError(
             kind="provider_error",
@@ -227,7 +214,10 @@ def stream_turn_events(
             retryable=False,
             details={"source": "stream", "reason": "missing_terminal_event"},
         )
-    completed: list[tuple[int, ToolAccumulator, dict[str, object], str]] = []
+    if raw_finish_reason_token is not None:
+        if done_reason == "error":
+            raise_finish_reason_error(raw_finish_reason_token, provider_name=provider_name, model_name=model_name)
+        metadata["finish_reason_raw"] = raw_finish_reason_token
     for index, accumulator in sorted(accumulators.items()):
         if accumulator.tool_name is None:
             raise ProviderExecutionError(
@@ -258,43 +248,14 @@ def stream_turn_events(
                 retryable=False,
                 details={"source": "stream", "reason": "malformed_tool_call_arguments"},
             )
-        runtime_name = reverse.get(accumulator.tool_name, accumulator.tool_name)
-        completed.append((index, accumulator, parsed, runtime_name))
-    if raw_finish_reason_token is not None:
-        if done_reason == "error":
-            raise_finish_reason_error(raw_finish_reason_token, provider_name=provider_name, model_name=model_name)
-        metadata["finish_reason_raw"] = raw_finish_reason_token
-    if any(accumulator.explicit_streaming for _index, accumulator, _parsed, _name in completed):
-        for index, accumulator, parsed, runtime_name in completed:
-            if accumulator.explicit_streaming:
-                tool_id = normalize_tool_call_id(
-                    accumulator.tool_call_id,
-                    fallback=f"tool_call_{index + 1}",
-                )
-                yield ProviderStreamEvent(
-                    kind="tool_call_end",
-                    channel="tool",
-                    tool_call_id=tool_id,
-                    tool_name=runtime_name,
-                    tool_call_ordinal=index,
-                    parsed_arguments=parsed,
-                )
-        completed = [entry for entry in completed if not entry[1].explicit_streaming]
-    if completed:
-        event_calls: list[dict[str, object]] = []
-        for index, accumulator, parsed, runtime_name in completed:
-            event_calls.append(
-                {
-                    "tool_name": runtime_name,
-                    "arguments": parsed,
-                    "tool_call_id": normalize_tool_call_id(
-                        accumulator.tool_call_id,
-                        fallback=f"tool_call_{index + 1}",
-                    ),
-                }
-            )
-        event_payload: dict[str, object] = event_calls[0] if len(event_calls) == 1 else {"tool_calls": event_calls}
-        yield ProviderStreamEvent(kind="content", channel="tool", text=json.dumps(event_payload))
+        yield ProviderStreamEvent(
+            kind="tool_call_end",
+            channel="tool",
+            tool_call_id=normalize_tool_call_id(accumulator.tool_call_id, fallback=f"tool_call_{index + 1}"),
+            tool_name=reverse.get(accumulator.tool_name, accumulator.tool_name),
+            tool_call_ordinal=index,
+            parsed_arguments=parsed,
+        )
     metadata["finish_reason_reported"] = finish_reason_reported
     yield ProviderStreamEvent(kind="done", done_reason=done_reason, metadata=metadata, usage=latest_usage)
     write_provider_trace(

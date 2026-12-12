@@ -28,7 +28,7 @@ from .services.common import (
 )
 from .tools import ToolCall, ToolDefinition
 
-type ProviderStreamEventKind = Literal["delta", "content", "tool_call_start", "tool_call_delta", "tool_call_end", "error", "done"]
+type ProviderStreamEventKind = Literal["delta", "tool_call_start", "tool_call_delta", "tool_call_end", "error", "done"]
 type ProviderStreamChannel = Literal["text", "tool", "reasoning", "error"]
 type ProviderCacheRetention = Literal["none", "short", "long"]
 # Provider-native finish reasons are preserved at the adapter boundary.
@@ -236,9 +236,8 @@ class ProviderStreamEvent:
     error_kind: ProviderErrorKind | None = None
     done_reason: ProviderDoneReason | None = None
     usage: ProviderTokenUsage | None = None
-    # Tool-call lifecycle fields are deliberately separate from ``text``. An
-    # arguments delta is an opaque JSON fragment; only the turn producer may
-    # aggregate and validate it into a ToolCall at the end of a turn.
+    # Every call has a stable ordinal. Only tool_call_end supplies the complete
+    # name, identity and parsed arguments used for execution.
     tool_call_id: str | None = None
     tool_name: str | None = None
     arguments_delta: str | None = None

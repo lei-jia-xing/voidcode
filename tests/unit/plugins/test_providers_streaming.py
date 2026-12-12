@@ -303,6 +303,22 @@ def test_tool_call_fragments_are_reported_in_order_and_parsed_at_the_end(start_s
     assert all(event.text is None for event in events)
 
 
+def test_complete_and_fragmented_tool_calls_keep_their_wire_order(start_sse_server: Callable[..., _SseLoopback]) -> None:
+    first = {"index": 0, "id": "a", "type": "function", "function": {"name": "first", "arguments": '{"x":1}'}}
+    second = {"index": 1, "id": "b", "type": "function", "function": {"name": "second", "arguments": '{"y":'}}
+    tail = {"index": 1, "function": {"arguments": "2}"}}
+    frames = [(0.0, _chunk({"tool_calls": [part]})) for part in (first, second, tail)]
+    server = start_sse_server([[*frames, (0.0, _chunk({}, "tool_calls")), (0.0, _DONE_FRAME)]])
+
+    events = list(_streaming_provider(server.base_url).stream_turn(_request()))
+
+    assert [(e.tool_call_ordinal, e.tool_call_id, e.tool_name, e.parsed_arguments) for e in events if e.kind == "tool_call_end"] == [
+        (0, "a", "first", {"x": 1}),
+        (1, "b", "second", {"y": 2}),
+    ]
+    assert all(event.text is None for event in events)
+
+
 def test_an_unrecognized_finish_reason_stays_unknown_never_completed(start_sse_server: Callable[..., _SseLoopback]) -> None:
     server = start_sse_server([[(0.0, _chunk({"role": "assistant", "content": "odd"}, "something-new")), (0.0, _DONE_FRAME)]])
     provider = _streaming_provider(server.base_url)
@@ -433,11 +449,10 @@ def test_a_stalled_chunk_with_a_pending_abort_is_cancelled_not_transient(start_s
     assert next(stream).text == "partial"
 
     abort.set_cancelled(True, reason="user")
-    with pytest.raises(ProviderExecutionError) as excinfo:
-        list(stream)
+    remaining = list(stream)
 
-    assert excinfo.value.kind == "cancelled"
-    assert excinfo.value.retryable is False
+    assert _lifecycle(remaining) == [("error", "cancelled", None), ("done", None, "cancelled")]
+    assert remaining[0].retryable is False
 
 
 def test_streaming_and_non_streaming_report_the_same_turn_facts(
@@ -510,8 +525,13 @@ def test_streamed_tool_calls_carry_the_same_facts_as_a_non_streamed_turn(
         "call-9",
         {"path": "a.txt"},
     )
-    tool_event = next(event for event in streamed_events if event.channel == "tool")
-    assert json.loads(tool_event.text or "") == {"tool_name": "read", "arguments": {"path": "a.txt"}, "tool_call_id": "call-9"}
+    (tool_event,) = (event for event in streamed_events if event.kind == "tool_call_end")
+    assert (tool_event.tool_call_ordinal, tool_event.tool_name, tool_event.tool_call_id, tool_event.parsed_arguments) == (
+        0,
+        direct.tool_calls[0].tool_name,
+        direct.tool_calls[0].tool_call_id,
+        direct.tool_calls[0].arguments,
+    )
     assert streamed_events[-1].done_reason == direct.done_reason == "tool_calls"
 
 

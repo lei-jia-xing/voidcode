@@ -377,8 +377,8 @@ def strip_base_url(base_url: str | None, default: str) -> str:
 
 
 def cancelled_events() -> Generator[ProviderStreamEvent]:
-    """The abort-error prelude a cancelled stream yields instead of opening."""
-    yield ProviderStreamEvent(kind="error", channel="error", error="provider stream cancelled", error_kind="cancelled")
+    """The terminal sequence for a cancelled provider stream."""
+    yield ProviderStreamEvent(kind="error", channel="error", error="provider stream cancelled", error_kind="cancelled", retryable=False)
     yield ProviderStreamEvent(kind="done", done_reason="cancelled")
 
 
