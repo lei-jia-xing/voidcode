@@ -319,21 +319,19 @@ def test_notify_pattern_wait_wakeup_and_incremental_context_alerts(tmp_path: Pat
 
 def test_detect_restart_orphan_uses_psutil_identity_and_session_env() -> None:
     env = {**os.environ, "VOIDCODE_SESSION_EXEC": "session-orphan-test"}
-    proc = subprocess.Popen(
-        _python("import time; time.sleep(30)"),
+    with subprocess.Popen(
+        _python("import sys", "print('ready', flush=True)", "sys.stdin.read()"),
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        assert proc.stdout is not None and proc.stdout.readline() == "ready\n"
         identity = process_start_identity(proc.pid)
         assert identity != ""
         assert detect_restart_orphan(proc.pid, identity, "session-orphan-test") is True
         assert detect_restart_orphan(proc.pid, "wrong-start", "session-orphan-test") is False
         assert detect_restart_orphan(proc.pid, identity, "other-session") is False
-    finally:
-        proc.terminate()
-        proc.wait(timeout=5)
     assert detect_restart_orphan(proc.pid, identity, "session-orphan-test") is False
 
 
