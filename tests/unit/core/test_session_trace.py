@@ -7,7 +7,7 @@ from pathlib import Path
 
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
-from voidcode.core.trace import TraceProjector
+from voidcode.projections.trace import TraceProjector
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
 from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.services import ArtifactReference

@@ -25,16 +25,7 @@ from .config import (
     parse_config,
     resolve_providers,
 )
-from .core.activation import (
-    PRIVATE_DIR_NAME,
-    Admission,
-    ExecutionConfig,
-    ExecutionPolicy,
-    SandboxPolicy,
-    load_private_snapshot,
-    plan_state_copies,
-    write_private_snapshot,
-)
+from .core.activation import PRIVATE_DIR_NAME, Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy, plan_state_copies
 from .core.clock import Clock
 from .core.engine import Core
 from .core.events import EventType
@@ -52,6 +43,9 @@ from .core.storage.store import (
     inspect_existing_workspace,
 )
 from .core.workspace_lock import workspace_lease as _workspace_lease
+from .private_snapshots import FilePrivateSnapshotStore
+from .projections.trace import TraceProjector
+from .projections.usage import UsageProjector
 from .sdk.json_values import json_wire_object
 from .sdk.plugin import StateScope
 
@@ -578,14 +572,15 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             use_environment=snapshot is None,
         )
 
+    snapshots = FilePrivateSnapshotStore(state_dir)
     if current_revision is None:
         config = load_config(workspace, allow_missing=fresh_first_adoption)
         admission = admit_callback(config=config)
-        write_private_snapshot(state_dir, admission.revision_id, admission.private_snapshot)
+        snapshots.write(admission.revision_id, admission.private_snapshot)
     else:
         if current_payload is None or recorded_schema is None:
             raise ValueError(f"workspace revision {current_revision} disappeared from the database")
-        snapshot = load_private_snapshot(state_dir, current_revision)
+        snapshot = snapshots.load(current_revision)
         config = config_from_snapshot(snapshot)
         admission = restore_admission(
             current_payload,
@@ -610,6 +605,9 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         admission=admission,
         admits=admit_callback,
         sandbox_backend=sandbox_backend_for(config=config, workspace=workspace, state_dir=state_dir, admission=admission),
+        private_snapshot_store=snapshots,
+        usage_projector_factory=UsageProjector,
+        trace_projector_factory=TraceProjector,
         process_host=process_host,
         config_filename=CONFIG_FILE_NAME,
         clock=clock,
@@ -671,7 +669,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                 if session.workspace != str(workspace):
                     raise ValueError("session belongs to another workspace")
                 session.require_unarchived()
-            snapshot = load_private_snapshot(state_dir, expected_revision)
+            snapshot = FilePrivateSnapshotStore(state_dir).load(expected_revision)
             config = config_from_snapshot(snapshot)
             plugins_sources = bundled_sources()
             admission = admit_live(config, workspace=workspace, bundled_sources=plugins_sources, revision_id=uuid4().hex, use_environment=False)
@@ -716,7 +714,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                 if candidate_runtime is not None:
                     candidate_runtime.close()
 
-            write_private_snapshot(state_dir, admission.revision_id, admission.private_snapshot)
+            FilePrivateSnapshotStore(state_dir).write(admission.revision_id, admission.private_snapshot)
 
             checkpoint = store.checkpoint(session_id) if session_id is not None else None
             checkpoint_payload = None

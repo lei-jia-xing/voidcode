@@ -27,6 +27,8 @@ if TYPE_CHECKING:
         RunLifecycle,
         ToolIntent,
         ToolOutcome,
+        ToolPolicyDecision,
+        ToolPolicyIntent,
     )
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.plugin import Plugin, PluginQueryCaller, SessionForkContext, StateSchema, StateScope
@@ -128,6 +130,10 @@ class PluginRuntimeState:
     _pre_tool_hooks: list[
         tuple[Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
     ]
+    _tool_policy: (
+        tuple[Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision], tuple[str, ...], frozenset[ToolEffect] | None, str]
+        | None
+    )
     _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
     _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]
     _background_actions: dict[str, Callable[[BackgroundContext], None]]

@@ -17,6 +17,11 @@ from voidcode.sdk.hooks import (
     ToolIntent,
     ToolOutcome,
     ToolOutputReplacement,
+    ToolPolicyAllow,
+    ToolPolicyAsk,
+    ToolPolicyDecision,
+    ToolPolicyDeny,
+    ToolPolicyIntent,
     ToolRewrite,
 )
 from voidcode.sdk.invocation import ToolContext
@@ -190,6 +195,57 @@ class PluginLifecycle(PluginFacts):
                     raise ValueError(f"pre_tool gate of {plugin_id} must return a non-empty reason, a ToolRewrite, or None")
                 return decision
             return None
+        finally:
+            self._revoke_lease(lease)
+
+    def tool_policy(
+        self: PluginRuntime,
+        owner: str,
+        intent: ToolPolicyIntent,
+        *,
+        session_id: str,
+        run_id: str,
+        readonly: bool,
+        logical_turn: str = "",
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> ToolPolicyDecision:
+        """Ask the generation's tool policy to rule on one effective call.
+
+        Runs under a hook lease (observe-only, like a pre-tool gate). The caller
+        is responsible for treating a failure here as a refusal (fail-closed).
+        """
+        lease = self._open_lease(
+            owner=owner,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=uuid4().hex,
+            readonly=readonly,
+            actor="plugin",
+            hook=True,
+            abort_signal=abort_signal,
+        )
+        context = ToolContext(
+            workspace=self.workspace,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=lease.identity.invocation_id,
+            revision_id=self.revision_id,
+            actor="plugin",
+            logical_turn=logical_turn,
+            abort_signal=abort_signal,
+        )
+        services = RuntimeServices(self, lease)
+        try:
+            if self._tool_policy is None or self._tool_policy[3] != owner:
+                raise ValueError(f"tool policy of {owner} is not admitted in this generation")
+            callback = self._tool_policy[0]
+            try:
+                decision = callback(intent, context, services)
+            except Exception as exc:
+                raise RuntimeError(f"Tool policy failed: {type(exc).__name__}: {exc}") from exc
+            if not isinstance(decision, (ToolPolicyAllow, ToolPolicyAsk, ToolPolicyDeny)):
+                raise ValueError(f"tool policy of {owner} must return a ToolPolicyAllow, ToolPolicyAsk, or ToolPolicyDeny")
+            return decision
         finally:
             self._revoke_lease(lease)
 

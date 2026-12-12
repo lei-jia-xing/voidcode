@@ -20,7 +20,7 @@ from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, config_from_snapshot
 from voidcode.config import dumps_toml
-from voidcode.core.activation import load_private_snapshot, snapshot_path
+from voidcode.private_snapshots import FilePrivateSnapshotStore
 from voidcode.sdk.json_values import json_wire_object
 
 PROVIDER_NAME = "vendor-passthrough"
@@ -222,10 +222,11 @@ def test_vendor_fields_reach_only_the_declaring_plugin(tmp_path: Path) -> None:
         }
 
     # The credential-bearing snapshot is private, and it is where the fields live.
-    location = snapshot_path(state, revision_id)
+    store = FilePrivateSnapshotStore(state)
+    location = store.path(revision_id)
     assert stat.S_IMODE(location.stat().st_mode) == 0o600
     assert stat.S_IMODE(location.parent.stat().st_mode) == 0o700
-    snapshot = load_private_snapshot(state, revision_id)
+    snapshot = store.load(revision_id)
     snapshot_providers = as_mapping(snapshot["providers"], what="snapshot providers")
     assert snapshot_providers[PROVIDER_NAME] == {"api_key": API_KEY, "base_url": base_url, **VENDOR_FIELDS}
 

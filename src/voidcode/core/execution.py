@@ -211,6 +211,10 @@ class ApprovalRequestPayload:
     target_id: str
     original_call: Mapping[str, object] | None = None
     rewrites: tuple[RewriteStep, ...] = ()
+    #: Admitted tool-policy owner whose ``Ask`` parked this call, with its question/preview.
+    policy_owner: str | None = None
+    policy_question: str | None = None
+    policy_preview: str | None = None
 
     def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
         expected = self.original_call if self.original_call is not None else self.encoded_call
@@ -235,6 +239,15 @@ class ApprovalRequestPayload:
             raise ValueError("pending approval rewrites and original call must travel together")
         if rewrites and rewrites[-1].arguments != encoded_call.get("arguments"):
             raise ValueError("pending approval effective call does not match its last rewrite step")
+        raw_policy_owner = payload.get("policy_owner")
+        raw_policy_question = payload.get("policy_question")
+        raw_policy_preview = payload.get("policy_preview")
+        if raw_policy_owner is not None and (not isinstance(raw_policy_owner, str) or not raw_policy_owner.strip()):
+            raise ValueError("pending approval policy owner must be a non-empty string")
+        if raw_policy_owner is not None and (not isinstance(raw_policy_question, str) or not raw_policy_question.strip()):
+            raise ValueError("pending approval policy question must be a non-empty string")
+        if raw_policy_preview is not None and not isinstance(raw_policy_preview, str):
+            raise ValueError("pending approval policy preview must be a string")
         return ApprovalRequestPayload(
             request_id=raw_request_id,
             batch_sequence=raw_batch_sequence,
@@ -243,6 +256,9 @@ class ApprovalRequestPayload:
             target_id=raw_target if isinstance(raw_target, str) else "",
             original_call=original_call,
             rewrites=rewrites,
+            policy_owner=raw_policy_owner if isinstance(raw_policy_owner, str) else None,
+            policy_question=raw_policy_question if isinstance(raw_policy_question, str) else None,
+            policy_preview=raw_policy_preview if isinstance(raw_policy_preview, str) else None,
         )
 
 

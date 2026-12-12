@@ -19,6 +19,7 @@ from .tools import (
     EmptyOutput,
     ReadObservation,
     TextOutput,
+    ToolDefinition,
     ToolEffect,
     ToolOutput,
 )
@@ -465,6 +466,80 @@ class ToolIntent:
     def __post_init__(self) -> None:
         if not isinstance(self.tool_name, str) or not self.tool_name:
             raise ValueError("tool intent tool_name must be a non-empty string")
+
+
+#: Whether a policy decision is the first ruling on a call or the deny-only re-ask
+#: after the user approved a policy ``Ask``.
+ToolPolicyPhase = Literal["initial", "resume"]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyIntent:
+    """One effective tool call offered to the admitted ``tool_policy``.
+
+    Carries the admitted definition and its owner so a policy never has to trust
+    the tool's self-declared effects alone, plus the session's restrictive stance
+    and whether this is the initial ruling or the post-approval re-ask.
+    """
+
+    tool_name: str
+    tool_call_id: str | None
+    arguments: Mapping[str, object]
+    definition: ToolDefinition
+    owner: str
+    restrictive: bool
+    phase: ToolPolicyPhase = "initial"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tool_name, str) or not self.tool_name:
+            raise ValueError("tool policy intent needs a non-empty tool name")
+        if self.definition.name != self.tool_name:
+            raise ValueError("tool policy intent definition must match its tool name")
+        if not isinstance(self.owner, str) or not self.owner.strip():
+            raise ValueError("tool policy intent needs a non-empty owner")
+        if type(self.restrictive) is not bool:
+            raise ValueError("tool policy intent restrictive must be a boolean")
+        if self.phase not in ("initial", "resume"):
+            raise ValueError("tool policy intent phase must be 'initial' or 'resume'")
+        object.__setattr__(self, "arguments", own_json_object(self.arguments))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyAllow:
+    """Run the call now, without the core approval park (schema and restrictive stance still apply)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyDeny:
+    """Refuse the call; ``reason`` is reported to the model verbatim."""
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ValueError("tool policy denial needs a non-empty reason")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyAsk:
+    """Park the call for a user decision; the question and preview ride the approval payload."""
+
+    question: str
+    preview: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.question, str) or not self.question.strip():
+            raise ValueError("tool policy ask needs a non-empty question")
+        if len(self.question.encode("utf-8")) > 8192:
+            raise ValueError("tool policy ask question exceeds 8192 bytes")
+        if self.preview is not None:
+            if not isinstance(self.preview, str):
+                raise ValueError("tool policy ask preview must be text or None")
+            if len(self.preview.encode("utf-8")) > 8192:
+                raise ValueError("tool policy ask preview exceeds 8192 bytes")
+
+
+type ToolPolicyDecision = ToolPolicyAllow | ToolPolicyDeny | ToolPolicyAsk
 
 
 @dataclass(frozen=True, slots=True)

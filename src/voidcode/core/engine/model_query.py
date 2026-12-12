@@ -39,12 +39,12 @@ from ...sdk.services import (
     StructuredModelResult,
     StructuredQueryParseError,
 )
+from ..budget import budget_block
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..plugins import PluginRuntime
 from ..storage.store import EventDraft, SqliteStore
-from ..usage import budget_block
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
 

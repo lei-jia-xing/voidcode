@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Literal, Protocol
 
-from ...sdk.hooks import StopCause
+from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
 from ...sdk.observed_effects import Change
 from ...sdk.provider import ImageAttachment, ProviderMessage
 from ...sdk.services import BudgetExhaustion, ContinuationResult, PluginBudget
@@ -279,6 +279,17 @@ class RunCoordinatorHost(Protocol):
     def visible_tools(self, execution: _Execution, snapshot: TurnExecutionSnapshot) -> tuple[ToolDefinition, ...]: ...
     def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
     def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None: ...
+    def tool_policy_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        definition: ToolDefinition,
+        effective: EffectiveTool,
+        *,
+        restrictive: bool,
+        phase: ToolPolicyPhase,
+    ) -> tuple[str, ToolPolicyDecision] | None: ...
     def gate_decision(
         self,
         execution: _Execution,

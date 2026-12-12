@@ -63,6 +63,7 @@ from ..storage.store import (
 )
 from ._arguments import HelpCommandArgs, ResumeCommandArgs
 from ._capability import RELOAD_COMMAND_NAME
+from .pending import PENDING_SPECS, PendingKind
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -519,7 +520,7 @@ class CommandRuntime:
             status=latest.status,
             events=(
                 EventDraft(
-                    EventType.CONFIRMATION_REQUESTED,
+                    PENDING_SPECS[PendingKind.CONFIRMATION].event_type,
                     f"plugin.{plan.descriptor.owner}",
                     "client",
                     request.as_payload(),

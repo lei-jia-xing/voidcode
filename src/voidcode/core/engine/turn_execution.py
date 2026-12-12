@@ -16,7 +16,7 @@ from typing import Literal
 from uuid import uuid4
 
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call, encode_tool_result
-from ...sdk.hooks import StopCause
+from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolicyDeny
 from ...sdk.provider import (
     ProviderDoneReason,
     ProviderExecutionError,
@@ -27,6 +27,7 @@ from ...sdk.provider import (
 )
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
+from ..budget import budget_block
 from ..cancellation import Cancellation
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
@@ -53,10 +54,10 @@ from ..storage.store import (
     StoreConflict,
     StoredEvent,
 )
-from ..usage import budget_block
 from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
 from .governance import request_window, tool_schema_characters
+from .pending import PENDING_SPECS, PendingKind, commit_pending_park
 
 """Terminal turn outcomes: cancellation stop, failure, and result construction."""
 
@@ -588,6 +589,8 @@ class TurnDriver:
             if matcher(call.tool_name, frozenset(definition.effects)):
                 return False
         elif any(call.tool_name in hook[1] or "*" in hook[1] for hook in snapshot.plugin_runtime.pre_tool_hooks):
+            return False
+        if snapshot.plugin_runtime.tool_policy_owner_for(call.tool_name, frozenset(definition.effects)) is not None:
             return False
         if self._host.needs_approval(definition) and not self._host.has_approval_policy(
             execution.session.session_id,
@@ -1340,10 +1343,26 @@ class TurnDriver:
             late_abort = self.abort_stop(execution, session_abort)
             if late_abort is not None:
                 return late_abort
+        policy_owner: str | None = None
+        policy_decision: ToolPolicyDecision | None = None
+        if denial is None and cursor.intent_sequence is None:
+            ruled = self._host.tool_policy_decision(
+                execution, snapshot, call, definition, effective, restrictive=effective_read_only, phase="initial"
+            )
+            if ruled is not None:
+                policy_owner, policy_decision = ruled
+                if isinstance(policy_decision, ToolPolicyDeny):
+                    denial = f"tool policy {policy_owner} denied the call: {policy_decision.reason}"
         if denial:
             self._host.report(execution, original_call, ToolFailure(original_call.tool_name, denial))
             return "continue"
-        approval_required = cursor.intent_sequence is None and self._host.needs_approval(definition)
+        policy_ask = policy_decision if isinstance(policy_decision, ToolPolicyAsk) else None
+        approval_required = policy_ask is not None or (
+            policy_decision is None and cursor.intent_sequence is None and self._host.needs_approval(definition)
+        )
+        # Session grants satisfy only the core approval decision. A policy Ask is
+        # the policy's own ruling: it always parks (and refuses while unattended),
+        # never silently executes under a grant written for the core decision.
         approval_policy_satisfied = (
             self._host.has_approval_policy(
                 execution.session.session_id,
@@ -1352,7 +1371,7 @@ class TurnDriver:
                 definition_digest=effective.digest,
                 target_id=effective.target_id,
             )
-            if approval_required
+            if approval_required and policy_decision is None
             else False
         )
         approval_action = decide_tool_approval(
@@ -1385,6 +1404,11 @@ class TurnDriver:
             if rewrites:
                 payload["original_call"] = encode_tool_call(original_call)
                 payload["rewrites"] = [step.as_payload() for step in rewrites]
+            if policy_ask is not None:
+                payload["policy_owner"] = policy_owner
+                payload["policy_question"] = policy_ask.question
+                if policy_ask.preview is not None:
+                    payload["policy_preview"] = policy_ask.preview
             if definition.approval_preview is not None:
                 preview = extract_diff_preview(call.arguments, spec=definition.approval_preview)
                 if preview is not None:
@@ -1396,14 +1420,14 @@ class TurnDriver:
                 target_revision_id, _admission = self._host.prepare_activation_target()
                 payload["target_revision_id"] = target_revision_id
                 payload["activation_pending"] = True
-            self._host.commit(
+            return commit_pending_park(
+                self._host,
                 execution,
-                SessionStatus.WAITING,
-                CheckpointKind.APPROVAL_WAIT,
-                EventDraft(EventType.APPROVAL_REQUESTED, "core", "plugin" if cursor.deferred_sequence is not None else "model", payload),
-                checkpoint_bindings=(("approval_sequence", EventType.APPROVAL_REQUESTED),),
+                PENDING_SPECS[PendingKind.APPROVAL],
+                payload,
+                actor="plugin" if cursor.deferred_sequence is not None else "model",
+                make_result=lambda env: self.result(execution, pending_approval=env),
             )
-            return self.result(execution, pending_approval=payload)
         stopped = self._host.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
         if stopped is not None:
             return stopped

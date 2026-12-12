@@ -15,16 +15,12 @@ from ...sdk.foreground import CompositionDraft, CompositionNestedRefused
 from ...sdk.suspend import SuspendPark
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
-from ..events import EventType
 from ..execution import RewriteStep, _Execution, wire_object
 from ..plugins import EffectiveTool, ToolSuspension
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
     BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
-    CheckpointKind,
-    EventDraft,
-    SessionStatus,
     StagedContinuationDraft,
     canonical_json,
 )
@@ -36,6 +32,7 @@ from ._tool_contracts import (
     staged_budget_updates,
 )
 from ._tool_reporting import report_staged_failure, report_tool_result
+from .pending import PENDING_SPECS, PendingKind, commit_pending_park
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -117,12 +114,14 @@ def park_suspended_tool(
         envelope["idempotency_key"] = idempotency_key
     budgets = staged_budget_updates(staged.staged_budget, default_owner=effective.owner)
     cursor.ask_request_id = request_id
-    host.commit(
+    return commit_pending_park(
+        host,
         execution,
-        SessionStatus.WAITING,
-        CheckpointKind.READY,
-        EventDraft(EventType.ASK_REQUESTED, "core", "plugin" if cursor.deferred_sequence is not None else "model", envelope),
-        *staged.staged_events,
+        PENDING_SPECS[PendingKind.ASK],
+        envelope,
+        actor="plugin" if cursor.deferred_sequence is not None else "model",
+        make_result=lambda env: host.result(execution, pending_ask=env),
+        staged_events=staged.staged_events,
         staged_state=staged.staged_state,
         staged_continuations=staged.staged_continuations,
         staged_cancellations=staged.staged_cancellations,
@@ -130,9 +129,7 @@ def park_suspended_tool(
         staged_wakeup_cancels=staged.staged_wakeup_cancels,
         staged_budgets=budgets,
         observer_receipts=staged.staged_observer_receipts,
-        checkpoint_bindings=(("ask_sequence", EventType.ASK_REQUESTED),),
     )
-    return host.result(execution, pending_ask=envelope)
 
 
 def _park_foreground_composition(
@@ -231,17 +228,14 @@ def _park_foreground_composition(
     budgets = staged_budget_updates(staged.staged_budget, default_owner=effective.owner)
     cursor.composition_id = composition_id
     cursor.composition_owner = effective.owner
-    host.commit(
+    return commit_pending_park(
+        host,
         execution,
-        SessionStatus.WAITING,
-        CheckpointKind.READY,
-        EventDraft(
-            EventType.COMPOSITION_REQUESTED,
-            "core",
-            "plugin" if cursor.deferred_sequence is not None else "model",
-            envelope,
-        ),
-        *staged.staged_events,
+        PENDING_SPECS[PendingKind.FOREGROUND],
+        envelope,
+        actor="plugin" if cursor.deferred_sequence is not None else "model",
+        make_result=lambda env: host.result(execution, pending_composition=env),
+        staged_events=staged.staged_events,
         staged_state=staged.staged_state,
         staged_continuations=(*staged.staged_continuations, composition_action),
         staged_cancellations=staged.staged_cancellations,
@@ -249,6 +243,4 @@ def _park_foreground_composition(
         staged_wakeup_cancels=staged.staged_wakeup_cancels,
         staged_budgets=budgets,
         observer_receipts=staged.staged_observer_receipts,
-        checkpoint_bindings=(("composition_sequence", EventType.COMPOSITION_REQUESTED),),
     )
-    return host.result(execution, pending_composition=envelope)

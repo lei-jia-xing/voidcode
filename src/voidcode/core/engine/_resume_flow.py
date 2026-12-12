@@ -10,11 +10,11 @@ from uuid import uuid4
 
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.codec import decode_tool_call
+from ...sdk.hooks import ToolPolicyAsk, ToolPolicyDeny
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
-from ..delegation import _child_run_status, _terminal_run_result
-from ..events import EventType, child_completion_notice_id
+from ..events import EventType
 from ..execution import (
     ApprovalRequestPayload,
     ToolIntentPayload,
@@ -28,7 +28,6 @@ from ..plugins import EffectiveTool
 from ..storage.store import (
     CheckpointKind,
     EventDraft,
-    SessionRecord,
     SessionStatus,
     StoreConflict,
 )
@@ -40,6 +39,7 @@ from ._run_contracts import (
     decide_resumed_approval,
 )
 from .interactive_ask import AskExpired, is_parked_intervening
+from .pending import SettlementHooks, finish_resumed_settlement, iter_session_pages, publish_resumed_child
 from .turn_execution import CoreResult
 
 logger = logging.getLogger(__name__)
@@ -115,6 +115,22 @@ def _apply_resumed_approval(
                 static_denial = host.denial(approved_call, effective.definition, read_only=resume_read_only)
                 if static_denial is None:
                     gate_denial = host.gate_denial(execution, host.snapshot, approved_call, readonly=resume_read_only)
+                if static_denial is None and gate_denial is None and approval_payload.policy_owner is not None:
+                    ruled = host.tool_policy_decision(
+                        execution,
+                        host.snapshot,
+                        approved_call,
+                        effective.definition,
+                        effective,
+                        restrictive=resume_read_only,
+                        phase="resume",
+                    )
+                    if ruled is not None:
+                        policy_owner, policy_decision = ruled
+                        if isinstance(policy_decision, ToolPolicyDeny):
+                            gate_denial = f"tool policy {policy_owner} denied the call: {policy_decision.reason}"
+                        elif isinstance(policy_decision, ToolPolicyAsk):
+                            gate_denial = f"tool policy {policy_owner} still requires approval after approval"
     outcome_decision = decide_resumed_approval(
         decision=resumed_decision,
         reason=reason,
@@ -130,29 +146,16 @@ def _apply_resumed_approval(
     return host.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
 
 
-def _publish_resumed_child(host: RunCoordinatorHost, session: SessionRecord, result: CoreResult) -> tuple[str, str] | None:
-    if session.parent_session_id is None or not _terminal_run_result(result):
-        return None
-    child_now = host.store.session(session.session_id)
-    notify = host.notify_requested(child_now, host.store.events(session.session_id))
-    host.publish_child_terminal(
-        session.parent_session_id,
-        session.session_id,
-        run_id=result.run_id,
-        status=_child_run_status(result),
-        output=result.output,
-        error=result.error,
-        stop_cause=result.stop_cause,
-        label="",
-        notify=notify,
-        deliver=False,
-        budget_exhaustion=result.budget_exhaustion,
-    )
-    if not notify:
-        return None
-    return (
-        session.parent_session_id,
-        child_completion_notice_id(session.parent_session_id, session.session_id, result.run_id),
+def _settlement_hooks(host: RunCoordinatorHost, session_id: str, drive_pending: Callable[[str], None]) -> SettlementHooks:
+    return SettlementHooks(
+        store=host.store,
+        notify_requested=host.notify_requested,
+        publish_child_terminal=host.publish_child_terminal,
+        deliver_child_notice=host.deliver_child_notice,
+        drain_deferred=lambda: host.drain_deferred_requests(session_id),
+        drain_background=lambda: host.background_drain_pending(session_id),
+        drive_pending=lambda: drive_pending(session_id),
+        notify_child_state_changed=host.notify_child_state_changed,
     )
 
 
@@ -297,19 +300,13 @@ def execute_resume(
                     host.interrupt_batch(execution)
                 # A safe read reuses the durable invocation identity below.
             result = stopped_result if stopped_result is not None else host.drive(execution)
-            resumed_notice = _publish_resumed_child(host, session, result)
+            resumed_notice = publish_resumed_child(_settlement_hooks(host, session_id, drive_pending), session, result)
         finally:
             try:
                 host.unregister_run(session_id)
             finally:
                 log_scope.close()
-    if resumed_notice is not None:
-        host.deliver_child_notice(*resumed_notice)
-    host.drain_deferred_requests(session_id)
-    host.background_drain_pending(session_id)
-    drive_pending(session_id)
-    if session.parent_session_id is not None:
-        host.notify_child_state_changed()
+    finish_resumed_settlement(_settlement_hooks(host, session_id, drive_pending), session=session, notice=resumed_notice)
     return result
 
 
@@ -320,7 +317,9 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
     claimed here: they stay durable until a user run or explicit drain.
     """
     try:
-        for session in host.store.sessions(workspace=str(host.workspace), limit=None, include_archived=False):
+        for session in iter_session_pages(host.store, str(host.workspace)):
+            if session.archived_at is not None:
+                continue
             if host.closed:
                 return
             host.background_reconcile_lost(session.session_id)
@@ -361,7 +360,9 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
             return
         host.deliver_child_notice(parent_id, notice_id)
     # Queued follow-ups and notices are durable messages: deliver each exact identity once.
-    for session in host.store.sessions(workspace=str(host.workspace), limit=None, include_archived=False):
+    for session in iter_session_pages(host.store, str(host.workspace)):
+        if session.archived_at is not None:
+            continue
         if host.closed:
             return
         if not host.admits_fresh_work(session):

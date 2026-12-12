@@ -215,6 +215,31 @@ untransformed window, records one durable `core.hook_invoked` event (kind
 model via steering that the window was sent untransformed. Durable history and
 continuation/wakeup messages are never transform inputs.
 
+### Tool policy: replacing the approval decision
+
+A plugin may declare `Plugin.tool_policy(intent, context, services)` — the
+generation's single tool policy (admission refuses a second one). It receives a
+`ToolPolicyIntent` (effective call arguments, the admitted `ToolDefinition`, the
+tool's owner, the restrictive stance, and `phase` — `"initial"` or the
+post-approval `"resume"` re-ask) under a hook lease, and returns exactly one
+`ToolPolicyAllow`, `ToolPolicyDeny(reason)`, or `ToolPolicyAsk(question,
+preview=None)`. Match it with `tool_policy_match` / `tool_policy_effects` like a
+pre-tool gate. A failure or malformed return denies fail-closed.
+
+Order per call: schema validation and restrictive-stance denial (core) →
+pre-tool gates → tool policy → execution. The policy replaces only the core
+*approval* decision for matching tools: `Allow` runs without the approval park
+even under `ask` mode; `Deny` reports the reason to the model; `Ask` parks
+through the same durable approval machinery (payload carries `policy_owner`,
+`policy_question`, and `policy_preview`) — session grants satisfy only the
+core approval decision and never short-circuit a policy `Ask`, and an
+unattended run refuses it with the typed unsupported failure. Native tools
+(such as `reload`) are exempt: the policy never rules on them, so their core
+approval and candidate pinning always apply. On resume after the user allows, the policy is re-asked
+deny-only (`phase="resume"`): `Deny` — or another `Ask` — refuses the call.
+With no tool policy admitted, the configured `approval_mode` decides as before.
+The policy lease observes only (`get_state` reads included); it cannot stage
+state, start work, or park anything itself — parking is the core's.
 
 ## 4. Commands: revision binding, busy gate
 

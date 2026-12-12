@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from voidcode.core.budget import budget_block
 from voidcode.core.engine.turn_execution import (
     CoreResult,
     TurnDriver,
@@ -15,7 +16,6 @@ from voidcode.core.engine.turn_execution import (
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution, pending_tool_call
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent
-from voidcode.core.usage import budget_block
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from voidcode.sdk.tools import ToolCall

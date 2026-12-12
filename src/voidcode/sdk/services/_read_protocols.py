@@ -163,7 +163,7 @@ class ObserverCatalogEntry:
 
 @dataclass(frozen=True, slots=True)
 class HookCatalogEntry:
-    """One plugin's admitted hook surfaces (pre_tool, post_tool, context, lifecycle)."""
+    """One plugin's admitted hook surfaces (pre_tool, post_tool, tool_policy, context, lifecycle)."""
 
     owner: str
     hooks: tuple[str, ...]

@@ -21,7 +21,7 @@ from uuid import uuid4
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
-from ...sdk.hooks import StopCause
+from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
 from ...sdk.invocation import ToolContext
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
@@ -43,7 +43,7 @@ from ...sdk.trace import SessionTraceReport
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewsSnapshot
 from .._snapshot_contracts import ToolVisibilitySnapshot
-from ..activation import Admission, ExecutionConfig
+from ..activation import Admission, ExecutionConfig, PrivateSnapshotStore
 from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
@@ -95,7 +95,7 @@ from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
-from .session_reads import SessionReadManager
+from .session_reads import SessionReadManager, TraceProjectorPort, UsageProjectorPort
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
@@ -130,6 +130,9 @@ class Core(
         admission: Admission | None = None,
         admits: Callable[..., Admission] | None = None,
         sandbox_backend: SandboxBackend | None = None,
+        private_snapshot_store: PrivateSnapshotStore | None = None,
+        usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort] | None = None,
+        trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort] | None = None,
         process_host: ProcessHost | None = None,
         # Product-owned config filename (e.g. voidcode.toml): the product layer
         # passes its own name in; the core never spells it, only guards it.
@@ -172,6 +175,7 @@ class Core(
         state_dir = state_dir.resolve()
         self._state_dir = state_dir
         self._admits = admits
+        self.private_snapshot_store = private_snapshot_store
         self._delegation = DelegationManager(self)
         self._artifacts = ArtifactStore(state_dir / "artifacts")
         with ExitStack() as resources:
@@ -199,7 +203,11 @@ class Core(
             self._continuation_scheduler = ContinuationScheduler(self)
             self._turn_driver = TurnDriver(self)
             self._run_coordinator = RunCoordinator(self)
-            self._session_reads = SessionReadManager(self)
+            self._session_reads = SessionReadManager(
+                self,
+                usage_projector=usage_projector_factory(self.store) if usage_projector_factory is not None else None,
+                trace_projector=trace_projector_factory(self.store) if trace_projector_factory is not None else None,
+            )
             self._activation_manager = ActivationManager(self)
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
@@ -545,6 +553,19 @@ class Core(
 
     def needs_approval(self, definition: ToolDefinition) -> bool:
         return self._governance.needs_approval(definition)
+
+    def tool_policy_decision(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        definition: ToolDefinition,
+        effective: EffectiveTool,
+        *,
+        restrictive: bool,
+        phase: ToolPolicyPhase,
+    ) -> tuple[str, ToolPolicyDecision] | None:
+        return self._governance.tool_policy_decision(execution, snapshot, call, definition, effective, restrictive=restrictive, phase=phase)
 
     def catalog_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
         return self._governance.catalog_tool(execution, snapshot, name)

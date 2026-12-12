@@ -25,10 +25,14 @@ def write_seam_plugin(
     *,
     plugin_id: str = PLUGIN_ID,
     hooks: bool = False,
+    policy: bool = False,
 ) -> Path:
     """Write (or rewrite) the plugin source directory; returns the source."""
     source.mkdir(parents=True, exist_ok=True)
-    (source / "__init__.py").write_text(_MODULE_CODE.replace("__HOOKS__", repr(hooks)).replace("__PLUGIN_ID__", plugin_id), encoding="utf-8")
+    (source / "__init__.py").write_text(
+        _MODULE_CODE.replace("__HOOKS__", repr(hooks)).replace("__POLICY__", repr(policy)).replace("__PLUGIN_ID__", plugin_id),
+        encoding="utf-8",
+    )
     return source
 
 
@@ -43,6 +47,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.hooks import ToolPolicyAllow, ToolPolicyAsk, ToolPolicyDeny
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
@@ -329,11 +334,29 @@ def _post_tool(outcome, context, services):
     )
 
 
+def _tool_policy(intent, context, services):
+    """Rule driven by the call's own ``policy`` argument, so tests can name the ruling they want."""
+    mode = intent.arguments.get("policy")
+    if mode == "deny":
+        return ToolPolicyDeny("seam policy refused this call")
+    if mode == "ask":
+        if intent.phase == "initial":
+            return ToolPolicyAsk("seam policy approval required", preview="seam preview")
+        return ToolPolicyAllow()
+    if mode == "ask_resume_deny":
+        if intent.phase == "initial":
+            return ToolPolicyAsk("seam policy approval required")
+        return ToolPolicyDeny("seam policy still refuses after approval")
+    return ToolPolicyAllow()
+
+
 _HOOKS = __HOOKS__
+_POLICY = __POLICY__
 
 
 def create_plugin(config):
     hooks = _HOOKS
+    policy = _POLICY
     return Plugin(
         tools=(SessionProbe(), SessionWrite()),
         commands=(InvokeCommand(),),
@@ -341,5 +364,7 @@ def create_plugin(config):
         pre_tool_match=(PROBE_TOOL, WRITE_TOOL) if hooks else ("*",),
         post_tool=_post_tool if hooks else None,
         post_tool_match=(PROBE_TOOL, WRITE_TOOL) if hooks else ("*",),
+        tool_policy=_tool_policy if policy else None,
+        tool_policy_match=(WRITE_TOOL,) if policy else ("*",),
     )
 '''

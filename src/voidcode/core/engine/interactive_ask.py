@@ -26,8 +26,7 @@ from ...sdk.services import BudgetExhaustion
 from ...sdk.suspend import ParkRevisionError
 from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 from ..cancellation import Cancellation, CancellationCoordinator
-from ..delegation import _child_run_status, _terminal_run_result
-from ..events import EventType, child_completion_notice_id
+from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
     AskAnswerConflict,
@@ -40,6 +39,7 @@ from ..storage.store import (
     StoredEvent,
     WaitingAskPark,
 )
+from .pending import SettlementHooks, finish_resumed_settlement, publish_resumed_child, sweep_pending
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -388,6 +388,16 @@ class InteractiveAskManager:
         *,
         reset_abort: bool = True,
     ) -> tuple[CoreResult, bool]:
+        hooks = SettlementHooks(
+            store=self._host.store,
+            notify_requested=self._host.notify_requested,
+            publish_child_terminal=self._host.publish_child_terminal,
+            deliver_child_notice=self._host.deliver_child_notice,
+            drain_deferred=lambda: self._host.drain_deferred_requests(session_id),
+            drain_background=lambda: self._host.drain_background_pending(session_id),
+            drive_pending=lambda: self._host.drive_pending(session_id),
+            notify_child_state_changed=self._host.notify_child_state_changed,
+        )
         with self._host.session_lock(session_id):
             self._host.ensure_open()
             if reset_abort:
@@ -403,36 +413,10 @@ class InteractiveAskManager:
                 outcome = AskExpired() if expired else outcome_resolver(binding)
                 self.adopt_ask_terminal(execution, binding, outcome)
                 result = self._host.drive(execution)
-                if session.parent_session_id is not None and _terminal_run_result(result):
-                    child_now = self._host.store.session(session_id)
-                    notify = self._host.notify_requested(child_now, self._host.store.events(session_id))
-                    self._host.publish_child_terminal(
-                        session.parent_session_id,
-                        session_id,
-                        run_id=result.run_id,
-                        status=_child_run_status(result),
-                        output=result.output,
-                        error=result.error,
-                        stop_cause=result.stop_cause,
-                        label="",
-                        notify=notify,
-                        deliver=False,
-                        budget_exhaustion=result.budget_exhaustion,
-                    )
-                    if notify:
-                        resumed_notice = (
-                            session.parent_session_id,
-                            child_completion_notice_id(session.parent_session_id, session_id, result.run_id),
-                        )
+                resumed_notice = publish_resumed_child(hooks, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)
-        if resumed_notice is not None:
-            self._host.deliver_child_notice(*resumed_notice)
-        self._host.drain_deferred_requests(session_id)
-        self._host.drain_background_pending(session_id)
-        self._host.drive_pending(session_id)
-        if session.parent_session_id is not None:
-            self._host.notify_child_state_changed()
+        finish_resumed_settlement(hooks, session=session, notice=resumed_notice)
         return result, expired
 
     def answer_ask(
@@ -490,6 +474,16 @@ class InteractiveAskManager:
         quietly; anything else fails loudly per session in the sweep caller.
         """
         session_id = candidate.session_id
+        hooks = SettlementHooks(
+            store=self._host.store,
+            notify_requested=self._host.notify_requested,
+            publish_child_terminal=self._host.publish_child_terminal,
+            deliver_child_notice=self._host.deliver_child_notice,
+            drain_deferred=lambda: self._host.drain_deferred_requests(session_id),
+            drain_background=lambda: self._host.drain_background_pending(session_id),
+            drive_pending=lambda: self._host.drive_pending(session_id),
+            notify_child_state_changed=self._host.notify_child_state_changed,
+        )
         with self._host.session_lock(session_id):
             self._host.ensure_open()
             abort = Cancellation()
@@ -508,38 +502,12 @@ class InteractiveAskManager:
                 self.adopt_ask_terminal(execution, binding, AskExpired())
                 result = self._host.drive(execution)
                 settled = True
-                if session.parent_session_id is not None and _terminal_run_result(result):
-                    child_now = self._host.store.session(session_id)
-                    notify = self._host.notify_requested(child_now, self._host.store.events(session_id))
-                    self._host.publish_child_terminal(
-                        session.parent_session_id,
-                        session_id,
-                        run_id=result.run_id,
-                        status=_child_run_status(result),
-                        output=result.output,
-                        error=result.error,
-                        stop_cause=result.stop_cause,
-                        label="",
-                        notify=notify,
-                        deliver=False,
-                        budget_exhaustion=result.budget_exhaustion,
-                    )
-                    if notify:
-                        resumed_notice = (
-                            session.parent_session_id,
-                            child_completion_notice_id(session.parent_session_id, session_id, result.run_id),
-                        )
+                resumed_notice = publish_resumed_child(hooks, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)
             if not settled:
                 return
-        if resumed_notice is not None:
-            self._host.deliver_child_notice(*resumed_notice)
-        self._host.drain_deferred_requests(session_id)
-        self._host.drain_background_pending(session_id)
-        self._host.drive_pending(session_id)
-        if session.parent_session_id is not None:
-            self._host.notify_child_state_changed()
+        finish_resumed_settlement(hooks, session=session, notice=resumed_notice)
 
     def sweep_expired_asks(self) -> None:
         """Settle caller-declared ask expiries due now; one bad session never stops the sweep."""
@@ -548,10 +516,10 @@ class InteractiveAskManager:
         except Exception:
             logger.exception("ask expiry sweep failed to list parked asks")
             return
-        for candidate in candidates:
-            if self._host.closed:
-                return
-            try:
-                self.settle_expired_ask_candidate(candidate)
-            except Exception:
-                logger.exception("ask expiry sweep failed for session %s", candidate.session_id)
+        sweep_pending(
+            candidates,
+            self.settle_expired_ask_candidate,
+            is_closed=lambda: self._host.closed,
+            label="ask expiry",
+            describe=lambda candidate: candidate.session_id,
+        )

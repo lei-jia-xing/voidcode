@@ -29,6 +29,8 @@ from .hooks import (
     RunLifecycle,
     ToolIntent,
     ToolOutcome,
+    ToolPolicyDecision,
+    ToolPolicyIntent,
 )
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
@@ -202,6 +204,14 @@ class Plugin:
     pre_tool_effects: tuple[ToolEffect, ...] | None = None
     #: Whether the gate may mutate the workspace while deciding.
     pre_tool_mutating: bool = False
+    #: The generation's single tool policy: allow, deny, or ask per effective call.
+    #: Replaces the core approval decision for matching tools (schema validation and
+    #: the restrictive read-only stance still apply); admission refuses a second one.
+    tool_policy: Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision] | None = None
+    #: Tool names this policy matches; ignored when ``tool_policy`` is absent.
+    tool_policy_match: tuple[str, ...] = ("*",)
+    #: Optional effect filter: policy only fires for tools sharing at least one effect.
+    tool_policy_effects: tuple[ToolEffect, ...] | None = None
     #: Post-tool hook (successful results, pre-commit): note, or ``ToolOutputReplacement``.
     post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision] | None = None
     #: Tool names this hook matches; ignored when ``post_tool`` is absent.
@@ -239,8 +249,10 @@ class Plugin:
                 raise ValueError(f"invalid observed fact kind: {fact!r}")
         object.__setattr__(self, "observed_facts", facts)
         object.__setattr__(self, "pre_tool_match", _validated_match(self.pre_tool_match, field_name="pre_tool_match"))
+        object.__setattr__(self, "tool_policy_match", _validated_match(self.tool_policy_match, field_name="tool_policy_match"))
         object.__setattr__(self, "post_tool_match", _validated_match(self.post_tool_match, field_name="post_tool_match"))
         object.__setattr__(self, "pre_tool_effects", _validated_effects(self.pre_tool_effects, field_name="pre_tool_effects"))
+        object.__setattr__(self, "tool_policy_effects", _validated_effects(self.tool_policy_effects, field_name="tool_policy_effects"))
         object.__setattr__(self, "post_tool_effects", _validated_effects(self.post_tool_effects, field_name="post_tool_effects"))
         for name in ("pre_tool_mutating", "post_tool_mutating"):
             if type(getattr(self, name)) is not bool:

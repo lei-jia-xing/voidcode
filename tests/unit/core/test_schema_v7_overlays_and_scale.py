@@ -16,8 +16,9 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
-from voidcode.core.trace import TraceProjector
-from voidcode.core.usage import UsageProjector
+from voidcode.private_snapshots import FilePrivateSnapshotStore
+from voidcode.projections.trace import TraceProjector
+from voidcode.projections.usage import UsageProjector
 from voidcode.sdk import OverlayState, validate_reasoning_effort
 from voidcode.tui.local_client import CoreLocalClient
 
@@ -352,6 +353,9 @@ def test_child_birth_model_beats_overlay_and_overlay_beats_config(tmp_path: Path
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
+        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
+        usage_projector_factory=UsageProjector,
+        trace_projector_factory=TraceProjector,
         config=admission.config,
         plugins=admission.plugins,
         revision_id=admission.revision_id,
@@ -447,6 +451,9 @@ def test_session_metas_batch_projection_and_index_plan(tmp_path: Path) -> None:
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
+        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
+        usage_projector_factory=UsageProjector,
+        trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),
         plugins=(),
         revision_id=rev,
@@ -729,6 +736,9 @@ def test_session_fork_origins_batch_projection_and_client_lineage(tmp_path: Path
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "core_state",
+        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "core_state"),
+        usage_projector_factory=UsageProjector,
+        trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),
         plugins=(),
         revision_id="rev-lineage",

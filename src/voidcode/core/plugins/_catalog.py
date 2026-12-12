@@ -203,6 +203,14 @@ class PluginCatalog(PluginState):
             self._pre_tool_hooks.append(
                 (plugin_instance.pre_tool, plugin_instance.pre_tool_match, plugin_instance.pre_tool_mutating, plugin_id, pre_effects)
             )
+        if plugin_instance.tool_policy is not None:
+            _check_arity(plugin_instance.tool_policy, 3, f"Plugin {plugin_id} tool_policy callback")
+            if self._tool_policy is not None:
+                raise ValueError(
+                    f"Plugin {plugin_id} registers a duplicate tool policy; {self._tool_policy[3]} already owns the generation's tool policy"
+                )
+            policy_effects = frozenset(plugin_instance.tool_policy_effects) if plugin_instance.tool_policy_effects is not None else None
+            self._tool_policy = (plugin_instance.tool_policy, plugin_instance.tool_policy_match, policy_effects, plugin_id)
         if plugin_instance.prepare_deactivate is not None:
             _check_arity(plugin_instance.prepare_deactivate, 4, f"Plugin {plugin_id} prepare_deactivate callback")
             self._state_deactivators[plugin_id] = plugin_instance.prepare_deactivate
@@ -431,6 +439,22 @@ class PluginCatalog(PluginState):
     def pre_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         """Declared pre-tool gates matching ``tool_name`` and optional declared tool effects."""
         return self._filter_tool_hooks(list(self._pre_tool_hooks), tool_name, effects)
+
+    @property
+    def tool_policy_entry(self) -> tuple[str, tuple[str, ...]] | None:
+        """The generation's single tool policy as ``(owner, tool match patterns)``, or None."""
+        if self._tool_policy is None:
+            return None
+        return self._tool_policy[3], self._tool_policy[1]
+
+    def tool_policy_owner_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> str | None:
+        """The tool-policy owner matching ``tool_name`` and optional declared tool effects, or None."""
+        if self._tool_policy is None:
+            return None
+        _, match, req_effects, plugin_id = self._tool_policy
+        if (tool_name in match or "*" in match) and (req_effects is None or (effects is not None and bool(effects & req_effects))):
+            return plugin_id
+        return None
 
     def background_driver(self, owner: str) -> Callable[[BackgroundContext], None] | None:
         """The background driver one owner registered, or None when it declares none."""

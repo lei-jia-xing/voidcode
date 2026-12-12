@@ -1,9 +1,11 @@
-"""Core capability generation, activation, state copies, and private snapshot storage."""
+"""Core capability generation, activation, and state copies.
+
+Private snapshot files are product-layer IO behind `PrivateSnapshotStore`;
+the core keeps only the layout name and the admission types that carry them.
+"""
 
 from __future__ import annotations
 
-import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,24 +17,19 @@ from ..sdk.json_values import json_wire_object, own_json_object
 from ..sdk.plugin import StateSchema, StateScope
 from ..sdk.provider import ProviderReasoningEffort
 from .plugins import PluginSource
-from .storage.store import (
-    PluginStateRow,
-    SessionRecord,
-    StagedStateUpdate,
-    canonical_json,
-)
+from .storage.store import PluginStateRow, SessionRecord, StagedStateUpdate
 
 __all__ = [
     "Admission",
     "ExecutionConfig",
     "ExecutionPolicy",
+    "PRIVATE_DIR_NAME",
+    "PrivateSnapshotStore",
+    "SandboxPolicy",
     "StateCopyPlan",
     "StateCopySource",
-    "load_private_snapshot",
     "plan_state_copies",
-    "snapshot_path",
     "validate_state_payload",
-    "write_private_snapshot",
 ]
 
 PRIVATE_DIR_NAME = "private"
@@ -100,48 +97,16 @@ class Admission:
         return frozenset(plugin.plugin_id for plugin in self.plugins)
 
 
-def snapshot_path(state_dir: Path, revision_id: str) -> Path:
-    return state_dir / PRIVATE_DIR_NAME / f"{revision_id}.json"
+class PrivateSnapshotStore(Protocol):
+    """Credential-bearing configuration snapshots, owned by the product layer.
 
+    The core names the layout (`PRIVATE_DIR_NAME`) and consumes snapshots through
+    this protocol; file IO, permissions, and write-once semantics live outside.
+    """
 
-def write_private_snapshot(state_dir: Path, revision_id: str, snapshot: Mapping[str, object]) -> Path:
-    """Persist credential-bearing configuration once per revision identity, never overwriting one."""
-    directory = state_dir / PRIVATE_DIR_NAME
-    directory.mkdir(parents=True, exist_ok=True)
-    os.chmod(directory, 0o700)
-    target = snapshot_path(state_dir, revision_id)
-    text = canonical_json(snapshot)
-    if target.exists():
-        if target.read_text(encoding="utf-8") != text:
-            raise ValueError(f"private configuration snapshot for revision {revision_id} already exists with other content")
-        return target
-    temporary = directory / f".{revision_id}.{os.getpid()}.tmp"
-    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        try:
-            os.link(temporary, target)
-        except FileExistsError as exc:
-            if target.read_text(encoding="utf-8") != text:
-                raise ValueError(f"private configuration snapshot for revision {revision_id} already exists with other content") from exc
-    finally:
-        temporary.unlink(missing_ok=True)
-    return target
+    def write(self, revision_id: str, snapshot: Mapping[str, object]) -> Path: ...
 
-
-def load_private_snapshot(state_dir: Path, revision_id: str) -> Mapping[str, object]:
-    """Load the private configuration a stored revision was admitted with, or fail visibly."""
-    path = snapshot_path(state_dir, revision_id)
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"private configuration snapshot is missing for the active revision {revision_id} ({path}); "
-            "restore it from backup or start a fresh state directory"
-        )
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"private configuration snapshot {path} is not an object")
-    return json_wire_object(payload)
+    def load(self, revision_id: str) -> Mapping[str, object]: ...
 
 
 def validate_state_payload(payload: Mapping[str, object], state: StateSchema | None) -> Mapping[str, object]:

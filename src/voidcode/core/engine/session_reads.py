@@ -24,9 +24,28 @@ from ..plugins import PluginRuntime
 from ..state_gc import collect_state_garbage
 from ..storage.prune_plan import inspect_prune_plan
 from ..storage.store import SessionRecord, SqliteStore, StoredEvent
-from ..trace import TraceProjector
-from ..usage import UsageProjector
 from ._capability import _Snapshot
+
+
+class UsageProjectorPort(Protocol):
+    """The product-layer usage projection the core reads through."""
+
+    def report(self, session: SessionRecord, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
+
+    def committed_prefix_report(self, session: SessionRecord, *, through_sequence: int) -> SessionUsageReport: ...
+
+
+class TraceProjectorPort(Protocol):
+    """The product-layer trace projection the core reads through."""
+
+    def report(
+        self,
+        session: SessionRecord,
+        *,
+        since_sequence: int = 0,
+        until_sequence: int | None = None,
+        include_children: bool = True,
+    ) -> SessionTraceReport: ...
 
 
 class SessionReadHost(Protocol):
@@ -82,6 +101,8 @@ def _hook_entries(runtime: PluginRuntime) -> tuple[HookCatalogEntry, ...]:
         add(owner, "pre_tool")
     for owner, _match, _mutating in runtime.post_tool_hooks:
         add(owner, "post_tool")
+    if (entry := runtime.tool_policy_entry) is not None:
+        add(entry[0], "tool_policy")
     for owner, hook in (*runtime.context_hooks, *runtime.lifecycle_hooks):
         add(owner, hook)
     return tuple(
@@ -96,10 +117,26 @@ def _hook_entries(runtime: PluginRuntime) -> tuple[HookCatalogEntry, ...]:
 class SessionReadManager:
     """Read-only session projections over the store and its projectors."""
 
-    def __init__(self, host: SessionReadHost) -> None:
+    def __init__(
+        self,
+        host: SessionReadHost,
+        *,
+        usage_projector: UsageProjectorPort | None = None,
+        trace_projector: TraceProjectorPort | None = None,
+    ) -> None:
         self._host = host
-        self._usage = UsageProjector(host.store)
-        self._trace = TraceProjector(host.store)
+        self._usage = usage_projector
+        self._trace = trace_projector
+
+    def _require_usage(self) -> UsageProjectorPort:
+        if self._usage is None:
+            raise RuntimeError("session usage requires an injected usage projector (open the core through open_core)")
+        return self._usage
+
+    def _require_trace(self) -> TraceProjectorPort:
+        if self._trace is None:
+            raise RuntimeError("session trace requires an injected trace projector (open the core through open_core)")
+        return self._trace
 
     def config_summary(self) -> ConfigSummary:
         """The active revision's effective execution configuration (secrets excluded)."""
@@ -261,13 +298,13 @@ class SessionReadManager:
         session: SessionRecord | None = None,
     ) -> SessionUsageReport:
         resolved = self._host.session(session_id) if session is None else session
-        return self._usage.report(resolved, since_sequence=since_sequence, until_sequence=until_sequence)
+        return self._require_usage().report(resolved, since_sequence=since_sequence, until_sequence=until_sequence)
 
     def prefix_usage(self, session_id: str, *, through_sequence: int) -> SessionUsageReport:
         """Compute cumulative usage for completion/query events at or before ``through_sequence``."""
         self._host.ensure_open()
         session = self._host.session(session_id)
-        return self._usage.committed_prefix_report(session, through_sequence=through_sequence)
+        return self._require_usage().committed_prefix_report(session, through_sequence=through_sequence)
 
     def trace(
         self,
@@ -280,7 +317,7 @@ class SessionReadManager:
         """Project immutable session events into a hierarchical Span tree and truncation metrics."""
         self._host.ensure_open()
         session = self._host.session(session_id)
-        return self._trace.report(
+        return self._require_trace().report(
             session,
             since_sequence=since_sequence,
             until_sequence=until_sequence,

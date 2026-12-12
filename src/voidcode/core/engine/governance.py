@@ -18,7 +18,16 @@ from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ...sdk._client_run_models import ApprovalPolicyRule
 from ...sdk.codec import encode_tool_definition
-from ...sdk.hooks import RequestWindow, ToolOutputReplacement, ToolRewrite, WindowSegment
+from ...sdk.hooks import (
+    RequestWindow,
+    ToolOutputReplacement,
+    ToolPolicyDecision,
+    ToolPolicyDeny,
+    ToolPolicyIntent,
+    ToolPolicyPhase,
+    ToolRewrite,
+    WindowSegment,
+)
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object, own_json_object
 from ...sdk.provider import ProviderAbortSignal, ProviderMessage
@@ -497,6 +506,54 @@ class ToolGovernance:
         if mode == "yolo":
             return False
         return not (mode == "write" and effects and effects <= {ToolEffect.READ, ToolEffect.WRITE})
+
+    def tool_policy_decision(
+        self,
+        execution: _Execution,
+        snapshot: GovernanceSnapshot,
+        call: ToolCall,
+        definition: ToolDefinition,
+        effective: EffectiveTool,
+        *,
+        restrictive: bool,
+        phase: ToolPolicyPhase,
+    ) -> tuple[str, ToolPolicyDecision] | None:
+        """Rule on one effective call via the admitted tool policy, or None when it does not match.
+
+        A policy failure is a denial decision (fail-closed, like a gate failure);
+        schema validation and the restrictive stance remain the core's, applied
+        by the caller before and after this ruling. Native tools are exempt:
+        the reserved ``reload`` tool keeps its core approval park and candidate
+        pinning, which a policy ``Allow`` would otherwise skip.
+        """
+        if call.tool_name in snapshot.native_tools:
+            return None
+        owner = snapshot.plugin_runtime.tool_policy_owner_for(call.tool_name, frozenset(definition.effects))
+        if owner is None:
+            return None
+        abort_signal = self._hook_abort_signal(execution.session.session_id)
+        try:
+            intent = ToolPolicyIntent(
+                tool_name=call.tool_name,
+                tool_call_id=call.tool_call_id,
+                arguments=call.arguments,
+                definition=definition,
+                owner=effective.owner,
+                restrictive=restrictive,
+                phase=phase,
+            )
+            decision = snapshot.plugin_runtime.tool_policy(
+                owner,
+                intent,
+                session_id=execution.session.session_id,
+                run_id=execution.run_id,
+                readonly=restrictive,
+                logical_turn=execution.cursor.logical_turn,
+                abort_signal=abort_signal,
+            )
+        except Exception as exc:
+            return owner, ToolPolicyDeny(f"tool policy {owner} failed: {type(exc).__name__}: {exc}")
+        return owner, decision
 
     def has_approval_policy(
         self,

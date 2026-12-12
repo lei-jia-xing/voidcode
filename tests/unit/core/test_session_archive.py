@@ -17,6 +17,9 @@ from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import APPLICATION_ID, ForeignDatabaseError, SessionArchived, SessionStatus, SqliteStore, StoreConflict
+from voidcode.private_snapshots import FilePrivateSnapshotStore
+from voidcode.projections.trace import TraceProjector
+from voidcode.projections.usage import UsageProjector
 
 
 @pytest.fixture
@@ -26,6 +29,9 @@ def core(tmp_path: Path) -> Iterator[Core]:
     with Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
+        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
+        usage_projector_factory=UsageProjector,
+        trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),
         plugins=(),
         revision_id="archive-revision",

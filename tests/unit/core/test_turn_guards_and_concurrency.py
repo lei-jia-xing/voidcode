@@ -59,6 +59,7 @@ from voidcode.core.storage.store import (
     WindowProjectionRecord,
 )
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
+from voidcode.sdk.hooks import ToolPolicyDecision, ToolPolicyPhase
 from voidcode.sdk.observed_effects import Change
 from voidcode.sdk.provider import (
     ModelContextLimits,
@@ -267,6 +268,20 @@ class _TurnHost:
     def needs_approval(self, definition: ToolDefinition) -> bool:
         _ = definition
         return False
+
+    def tool_policy_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        definition: ToolDefinition,
+        effective: EffectiveTool,
+        *,
+        restrictive: bool,
+        phase: ToolPolicyPhase,
+    ) -> tuple[str, ToolPolicyDecision] | None:
+        _ = execution, snapshot, call, definition, effective, restrictive, phase
+        return None
 
     def has_approval_policy(
         self,

@@ -9,7 +9,7 @@ from typing import Literal, Protocol
 
 from jsonschema.protocols import Validator
 
-from ...sdk.hooks import StopCause
+from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import Change
 from ...sdk.provider import ProviderMessage
@@ -132,6 +132,17 @@ class TurnExecutionHost(Protocol):
         allow_rewrite: bool,
     ) -> GateOutcome: ...
     def needs_approval(self, definition: ToolDefinition) -> bool: ...
+    def tool_policy_decision(
+        self,
+        execution: _Execution,
+        snapshot: TurnExecutionSnapshot,
+        call: ToolCall,
+        definition: ToolDefinition,
+        effective: EffectiveTool,
+        *,
+        restrictive: bool,
+        phase: ToolPolicyPhase,
+    ) -> tuple[str, ToolPolicyDecision] | None: ...
     def has_approval_policy(
         self,
         session_id: str,
