@@ -12,17 +12,11 @@ from ..sdk.hooks import StopCause
 from ..sdk.services import ArtifactPage
 from ..sdk.tools import ConfirmedStop, ExecutionObservation, UnconfirmedStop
 from ._snapshot_contracts import ToolVisibilitySnapshot
+from .commit_pipeline import CommitPipeline
 from .storage.store import (
-    EventDraft,
-    ObserverReceiptRecord,
     SessionRecord,
     SqliteStore,
-    StagedBudgetUpdate,
     StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
 )
 
 CancellationStatus = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
@@ -143,22 +137,8 @@ class BackgroundExecutionHost(Protocol):
 
     def notify_commit(self) -> None: ...
 
-    def commit_public_staged(
-        self,
-        session_id: str,
-        *,
-        events: Sequence[EventDraft],
-        revision_id: str,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        root_action_id: str | None = None,
-        initial_root_budget: int | None = None,
-    ) -> SessionRecord: ...
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
 
     def owner_cancel_claimed_work(
         self,

@@ -33,6 +33,7 @@ from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
 from ..cancellation import CURRENT, Cancellation, CancellationCoordinator, CancelTarget
+from ..commit_pipeline import CommitPipeline
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..execution import _Execution
@@ -42,19 +43,10 @@ from ..plugins import PluginRuntime
 from ..processes import ProcessHost
 from ..storage.store import (
     CheckpointKind,
-    ContinuationStatus,
-    EventDraft,
     InvalidRevision,
-    ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
-    StagedBudgetUpdate,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StaleRevision,
     StoreConflict,
     StoredEvent,
@@ -64,7 +56,6 @@ from ._capability import _Snapshot
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
 from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
-from .commit_pipeline import CheckpointBinding, CommitPipeline, RootBudgetGrant
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import FollowupManager
@@ -629,52 +620,6 @@ class CoreLifecycle:
 
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
-
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        start_turn: bool = False,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]:
-        return self._commit_pipeline.commit(
-            execution,
-            status,
-            kind,
-            *events,
-            start_turn=start_turn,
-            staged_state=staged_state,
-            staged_continuations=staged_continuations,
-            staged_cancellations=staged_cancellations,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
-            staged_budgets=staged_budgets,
-            observer_receipts=observer_receipts,
-            completed_continuation_id=completed_continuation_id,
-            completed_continuation_status=completed_continuation_status,
-            reserve_root=reserve_root,
-            root_budget_grant=root_budget_grant,
-            checkpoint_bindings=checkpoint_bindings,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
-            ask_answer_guard=ask_answer_guard,
-        )
 
     def interrupt_batch(
         self,

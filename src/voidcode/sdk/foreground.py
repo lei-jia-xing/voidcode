@@ -158,10 +158,7 @@ class SuspendComposition(SuspendPark):
             raise ValueError("composition idempotency key must be non-empty text or null")
         self._draft = draft
         self._idempotency_key = idempotency_key
-        intent: dict[str, object] = {"draft": draft.as_payload()}
-        if idempotency_key is not None:
-            intent["idempotency_key"] = idempotency_key
-        super().__init__("composition", intent)
+        super().__init__("composition")
 
     @property
     def draft(self) -> CompositionDraft:

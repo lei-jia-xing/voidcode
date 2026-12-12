@@ -203,29 +203,6 @@ def _media_from_payload(payload: object) -> ArtifactReference:
     return ArtifactReference.from_payload(payload)
 
 
-def _ask_fields(
-    payload: Mapping[str, object], *, label: str, require_all: bool
-) -> tuple[str, tuple[AskQuestion, ...], tuple[AskContextBlock, ...], tuple[ArtifactReference, ...], int | None]:
-    """Shared draft/request field decoding; ``require_all`` for the committed request shape."""
-    title = payload["title"]
-    if not isinstance(title, str) or not title.strip():
-        raise ValueError(f"{label} requires a non-empty title")
-    raw_questions = payload["questions"]
-    if not isinstance(raw_questions, (list, tuple)):
-        raise ValueError(f"{label} questions must be a list of questions")
-    questions = tuple(_question_from_payload(raw) for raw in raw_questions)
-    raw_context = payload["context"] if require_all else payload.get("context", [])
-    if not isinstance(raw_context, (list, tuple)):
-        raise ValueError(f"{label} context must be a list of context blocks")
-    context = tuple(_context_from_payload(raw) for raw in raw_context)
-    raw_media = payload["media"] if require_all else payload.get("media", [])
-    if not isinstance(raw_media, (list, tuple)):
-        raise ValueError(f"{label} media must be a list of artifact references")
-    media = tuple(_media_from_payload(raw) for raw in raw_media)
-    timeout_ms = _validated_timeout(payload["timeout_ms"] if require_all else payload.get("timeout_ms"))
-    return title, questions, context, media, timeout_ms
-
-
 def _context_from_payload(payload: object) -> AskContextBlock:
     if not isinstance(payload, Mapping) or set(payload) != {"view_type", "data"}:
         raise ValueError("ask context blocks must be {view_type, data} objects")
@@ -258,28 +235,6 @@ class AskRequestDraft:
         object.__setattr__(self, "context", context)
         object.__setattr__(self, "media", _validated_media(self.media))
         _validated_timeout(self.timeout_ms)
-
-    def as_payload(self) -> dict[str, object]:
-        return {
-            "title": self.title,
-            "questions": [_question_as_payload(question) for question in self.questions],
-            "context": [block.as_payload() for block in self.context],
-            "media": [reference.as_payload() for reference in self.media],
-            "timeout_ms": self.timeout_ms,
-        }
-
-    @staticmethod
-    def from_payload(payload: Mapping[str, object]) -> AskRequestDraft:
-        if not isinstance(payload, Mapping):
-            raise ValueError("ask draft payload must be an object")
-        allowed = {"title", "questions", "context", "media", "timeout_ms"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise ValueError("ask draft contains unknown field(s): " + ", ".join(unknown))
-        if "title" not in payload or "questions" not in payload:
-            raise ValueError("ask draft is missing required field(s)")
-        title, questions, context, media, timeout_ms = _ask_fields(payload, label="ask draft", require_all=False)
-        return AskRequestDraft(title=title, questions=questions, context=context, media=media, timeout_ms=timeout_ms)
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,15 +294,26 @@ class AskRequest:
             if not isinstance(value, str) or not value:
                 raise ValueError(f"ask request requires a non-empty {name}")
             ids[name] = value
-        title, questions, context, media, timeout_ms = _ask_fields(payload, label="ask request", require_all=True)
+        title = payload["title"]
+        questions = payload["questions"]
+        context = payload["context"]
+        media = payload["media"]
+        if not isinstance(title, str):
+            raise ValueError("ask request requires a non-empty title")
+        if not isinstance(questions, (list, tuple)):
+            raise ValueError("ask request questions must be a list of questions")
+        if not isinstance(context, (list, tuple)):
+            raise ValueError("ask request context must be a list of context blocks")
+        if not isinstance(media, (list, tuple)):
+            raise ValueError("ask request media must be a list of artifact references")
         return AskRequest(
             request_id=ids["request_id"],
             session_id=ids["session_id"],
             revision_id=ids["revision_id"],
             owner=ids["owner"],
             title=title,
-            questions=questions,
-            context=context,
-            media=media,
-            timeout_ms=timeout_ms,
+            questions=tuple(_question_from_payload(raw) for raw in questions),
+            context=tuple(_context_from_payload(raw) for raw in context),
+            media=tuple(_media_from_payload(raw) for raw in media),
+            timeout_ms=_validated_timeout(payload["timeout_ms"]),
         )

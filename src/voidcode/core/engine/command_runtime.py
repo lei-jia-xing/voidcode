@@ -39,6 +39,7 @@ from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation, CancellationCoordinator
+from ..commit_pipeline import CommitPipeline
 from ..coverage import canonical_path
 from ..events import EventType
 from ..log_context import bind_log_context
@@ -47,23 +48,17 @@ from ..storage.store import (
     ActionConfirmationRecord,
     ConfirmationStatus,
     EventDraft,
-    ObserverReceiptRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
     StagedConfirmation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StaleRevision,
     StoreConflict,
 )
 from ._arguments import HelpCommandArgs, ResumeCommandArgs
 from ._capability import RELOAD_COMMAND_NAME
-from .pending import commit_pending_confirmation
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -120,6 +115,9 @@ class CommandHost(Protocol):
     """The core primitives the command runtime may use, stated explicitly."""
 
     @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
     def store(self) -> SqliteStore: ...
 
     @property
@@ -164,25 +162,6 @@ class CommandHost(Protocol):
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
-
-    def commit_public_staged(
-        self,
-        session_id: str,
-        *,
-        events: Sequence[EventDraft],
-        run_id: str | None = None,
-        status: SessionStatus | None = None,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        staged_confirmations: Sequence[StagedConfirmation] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        root_action_id: str | None = None,
-        initial_root_budget: int | None = None,
-    ) -> SessionRecord: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
 
@@ -386,7 +365,7 @@ class CommandRuntime:
     ) -> None:
         """Record one decided confirmation durably, so clients can reduce a pending request."""
         try:
-            self._host.commit_public_staged(
+            self._host.commit_pipeline.commit_public_staged(
                 session.session_id,
                 run_id=session.run_id or request_id,
                 status=session.status,
@@ -514,14 +493,23 @@ class CommandRuntime:
     def _stage_confirmation(self, plan: CommandPlan, request: ConfirmationRequest) -> None:
         session_id = plan.session.session_id
         latest = self._host.store.session(session_id)
-        commit_pending_confirmation(
-            self._host,
-            session_id=session_id,
+        descriptor = plan.descriptor
+        self._host.commit_pipeline.commit_public_staged(
+            session_id,
             run_id=latest.run_id or plan.context.run_id,
             status=latest.status,
-            owner=plan.descriptor.owner,
-            command_name=plan.descriptor.name,
-            request=request,
+            events=(EventDraft(EventType.CONFIRMATION_REQUESTED, f"plugin.{descriptor.owner}", "client", request.as_payload()),),
+            staged_confirmations=(
+                StagedConfirmation(
+                    request_id=request.request_id,
+                    owner=descriptor.owner,
+                    command_name=descriptor.name,
+                    arguments=request.arguments,
+                    ui_type=request.ui_type,
+                    ui_data=request.ui_data,
+                    expected_state_version=request.expected_state_version,
+                ),
+            ),
             root_action_id=plan.root_action_id,
             initial_root_budget=plan.initial_root_budget,
         )
@@ -538,7 +526,7 @@ class CommandRuntime:
         session_id = plan.session.session_id
         latest = self._host.store.session(session_id)
         completion = command_completion_event(self._host.workspace, descriptor.name, descriptor.owner, context, outcome)
-        self._host.commit_public_staged(
+        self._host.commit_pipeline.commit_public_staged(
             session_id,
             run_id=latest.run_id or plan.context.run_id,
             status=latest.status,

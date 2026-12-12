@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
-from tests.fixtures.narrowing import as_mapping
 from voidcode.sdk.foreground import (
     CompositionDraft,
     CompositionNestedRefused,
@@ -73,14 +72,10 @@ def test_composition_receipt_payload_and_validation() -> None:
 def test_suspend_composition_carries_draft_intent() -> None:
     draft = CompositionDraft(cell_source="x", namespace_key="ns")
     raised = SuspendComposition(draft, idempotency_key="idem-1")
-    assert raised.park_kind == "composition"
     assert raised.draft == draft
     assert raised.idempotency_key == "idem-1"
-    assert CompositionDraft.from_payload(as_mapping(raised.intent["draft"], what="draft")) == draft
-    assert raised.intent["idempotency_key"] == "idem-1"
     bare = SuspendComposition(draft)
     assert bare.idempotency_key is None
-    assert "idempotency_key" not in bare.intent
     with pytest.raises(ValueError):
         SuspendComposition("nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):

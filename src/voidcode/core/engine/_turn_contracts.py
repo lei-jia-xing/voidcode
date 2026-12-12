@@ -17,26 +17,22 @@ from ...sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation
+from ..commit_pipeline import CommitPipeline
 from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool, PluginRuntime
 from ..storage.store import (
-    CheckpointKind,
-    ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
     SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
-    StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
     StagedWakeup,
     StagedWakeupCancel,
-    StoredEvent,
 )
-from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 from .governance import GateOutcome
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
@@ -98,6 +94,9 @@ class TurnExecutionSnapshot(Protocol):
 
 
 class TurnExecutionHost(Protocol):
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
     @property
     def revision_id(self) -> str: ...
     @property
@@ -240,29 +239,6 @@ class TurnExecutionHost(Protocol):
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
     ) -> None: ...
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        start_turn: bool = False,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]: ...
     def measured_run_elapsed_fields(self, execution: _Execution, *, now_ms: int) -> dict[str, int]: ...
     @property
     def store(self) -> SqliteStore: ...

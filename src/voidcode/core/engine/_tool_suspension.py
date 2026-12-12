@@ -6,21 +6,23 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from ...sdk._ask_models import (
-    AskRequest,
-    AskRequestDraft,
-)
+from ...sdk._ask_models import AskRequest
 from ...sdk.codec import encode_tool_call
-from ...sdk.foreground import CompositionDraft, CompositionNestedRefused
-from ...sdk.suspend import SuspendPark
+from ...sdk.foreground import CompositionNestedRefused, SuspendComposition
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
-from ..execution import RewriteStep, _Execution, wire_object
+from ..events import EventType
+from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool, ToolSuspension
 from ..plugins._contracts import FrozenStaged
 from ..storage.store import (
     BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
+    CheckpointBinding,
+    CheckpointKind,
+    CheckpointSequenceField,
+    EventDraft,
+    SessionStatus,
     StagedContinuationDraft,
     canonical_json,
 )
@@ -32,7 +34,6 @@ from ._tool_contracts import (
     staged_budget_updates,
 )
 from ._tool_reporting import report_staged_failure, report_tool_result
-from .pending import PENDING_SPECS, PendingKind, commit_pending_park
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -62,7 +63,7 @@ def park_suspended_tool(
     if effective_abort.cancelled:
         return host.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
     park = suspension.park
-    if park.park_kind == "composition":
+    if isinstance(park, SuspendComposition):
         return _park_foreground_composition(
             host,
             execution,
@@ -76,27 +77,22 @@ def park_suspended_tool(
             rewrites=rewrites,
         )
     rejection: str | None = None
-    if park.park_kind != "ask":
-        rejection = f"unsupported suspension kind {park.park_kind!r}"
-    else:
-        decision = decide_ask_park(
-            AskParkState(
-                ask_sequence=cursor.ask_sequence,
-                ask_request_id=cursor.ask_request_id,
-                interaction=execution.interaction,
-            )
+    decision = decide_ask_park(
+        AskParkState(
+            ask_sequence=cursor.ask_sequence,
+            ask_request_id=cursor.ask_request_id,
+            interaction=execution.interaction,
         )
-        if decision is AskParkDecision.ALREADY_PARKED:
-            live = cursor.ask_request_id if cursor.ask_request_id is not None else "unknown"
-            rejection = f"AskAlreadyParked: session {execution.session.session_id!r} already holds live ask {live!r}; refusing a second suspend"
-        elif decision is AskParkDecision.UNATTENDED:
-            rejection = f"ask is unsupported while unattended; {call.tool_name} was not parked"
+    )
+    if decision is AskParkDecision.ALREADY_PARKED:
+        live = cursor.ask_request_id if cursor.ask_request_id is not None else "unknown"
+        rejection = f"AskAlreadyParked: session {execution.session.session_id!r} already holds live ask {live!r}; refusing a second suspend"
+    elif decision is AskParkDecision.UNATTENDED:
+        rejection = f"ask is unsupported while unattended; {call.tool_name} was not parked"
     if rejection is not None:
         report_staged_failure(host, execution, call, rejection, staged, original_call=original_call, rewrites=rewrites)
         return None
-    draft = AskRequestDraft.from_payload(wire_object(park.intent.get("draft"), "suspend ask draft"))
-    raw_key = park.intent.get("idempotency_key")
-    idempotency_key = raw_key if isinstance(raw_key, str) and raw_key else None
+    draft = park.draft
     request_id = uuid4().hex
     request = AskRequest(
         request_id=request_id,
@@ -110,26 +106,19 @@ def park_suspended_tool(
         timeout_ms=draft.timeout_ms,
     )
     envelope: dict[str, object] = {"request": request.as_payload(), "parked_at_ms": host.now_ms()}
-    if idempotency_key is not None:
-        envelope["idempotency_key"] = idempotency_key
-    budgets = staged_budget_updates(staged.staged_budget, default_owner=effective.owner)
+    if park.idempotency_key is not None:
+        envelope["idempotency_key"] = park.idempotency_key
     cursor.ask_request_id = request_id
-    return commit_pending_park(
+    _commit_suspension(
         host,
         execution,
-        PENDING_SPECS[PendingKind.ASK],
+        EventType.ASK_REQUESTED,
+        "ask_sequence",
         envelope,
-        actor="plugin" if cursor.deferred_sequence is not None else "model",
-        make_result=lambda env: host.result(execution, pending_ask=env),
-        staged_events=staged.staged_events,
-        staged_state=staged.staged_state,
-        staged_continuations=staged.staged_continuations,
-        staged_cancellations=staged.staged_cancellations,
-        staged_wakeups=staged.staged_wakeups,
-        staged_wakeup_cancels=staged.staged_wakeup_cancels,
-        staged_budgets=budgets,
-        observer_receipts=staged.staged_observer_receipts,
+        staged,
+        owner=effective.owner,
     )
+    return host.result(execution, pending_ask=envelope)
 
 
 def _park_foreground_composition(
@@ -137,7 +126,7 @@ def _park_foreground_composition(
     execution: _Execution,
     call: ToolCall,
     effective: EffectiveTool,
-    park: SuspendPark,
+    park: SuspendComposition,
     staged: FrozenStaged,
     *,
     origin_visible_tools: tuple[str, ...],
@@ -161,9 +150,8 @@ def _park_foreground_composition(
             rewrites=rewrites,
         )
         return None
-    draft = CompositionDraft.from_payload(wire_object(park.intent.get("draft"), "suspend foreground composition draft"))
-    raw_key = park.intent.get("idempotency_key")
-    idempotency_key = raw_key if isinstance(raw_key, str) and raw_key else None
+    draft_payload = park.draft.as_payload()
+    idempotency_key = park.idempotency_key
     composition_id = (
         uuid4().hex
         if idempotency_key is None
@@ -175,7 +163,7 @@ def _park_foreground_composition(
         "tool_name": call.tool_name,
         "owner": effective.owner,
         "revision_id": revision_id,
-        "draft": draft.as_payload(),
+        "draft": draft_payload,
         "parked_at_ms": host.now_ms(),
     }
     if idempotency_key is not None:
@@ -184,7 +172,7 @@ def _park_foreground_composition(
     action = {
         "kind": "foreground_composition",
         "composition_id": composition_id,
-        "draft": draft.as_payload(),
+        "draft": draft_payload,
         "call": encode_tool_call(original_call if original_call is not None else call),
         "tool_name": call.tool_name,
         "intent_sequence": cursor.intent_sequence,
@@ -225,22 +213,45 @@ def _park_foreground_composition(
         ordinal=ordinal,
         root_id=cursor.root_id,
     )
-    budgets = staged_budget_updates(staged.staged_budget, default_owner=effective.owner)
     cursor.composition_id = composition_id
     cursor.composition_owner = effective.owner
-    return commit_pending_park(
+    _commit_suspension(
         host,
         execution,
-        PENDING_SPECS[PendingKind.FOREGROUND],
+        EventType.COMPOSITION_REQUESTED,
+        "composition_sequence",
         envelope,
-        actor="plugin" if cursor.deferred_sequence is not None else "model",
-        make_result=lambda env: host.result(execution, pending_composition=env),
-        staged_events=staged.staged_events,
+        staged,
+        owner=effective.owner,
+        extra_continuations=(composition_action,),
+    )
+    return host.result(execution, pending_composition=envelope)
+
+
+def _commit_suspension(
+    host: ToolExecutionHost,
+    execution: _Execution,
+    event_type: EventType,
+    binding_field: CheckpointSequenceField,
+    payload: dict[str, object],
+    staged: FrozenStaged,
+    *,
+    owner: str,
+    extra_continuations: tuple[StagedContinuationDraft, ...] = (),
+) -> None:
+    actor = "plugin" if execution.cursor.deferred_sequence is not None else "model"
+    host.commit_pipeline.commit(
+        execution,
+        SessionStatus.WAITING,
+        CheckpointKind.READY,
+        EventDraft(event_type, "core", actor, payload),
+        *staged.staged_events,
         staged_state=staged.staged_state,
-        staged_continuations=(*staged.staged_continuations, composition_action),
+        staged_continuations=(*staged.staged_continuations, *extra_continuations),
         staged_cancellations=staged.staged_cancellations,
         staged_wakeups=staged.staged_wakeups,
         staged_wakeup_cancels=staged.staged_wakeup_cancels,
-        staged_budgets=budgets,
+        staged_budgets=staged_budget_updates(staged.staged_budget, default_owner=owner),
         observer_receipts=staged.staged_observer_receipts,
+        checkpoint_bindings=(CheckpointBinding(binding_field, event_type),),
     )

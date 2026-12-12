@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -22,60 +22,27 @@ from ...sdk._ask_validation import (
 from ...sdk.codec import encode_tool_call
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object, json_wire_value
-from ...sdk.services import BudgetExhaustion
 from ...sdk.suspend import ParkRevisionError
 from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event, is_parked_intervening, pending_tool_call, wire_object
 from ..storage.store import (
     AskAnswerConflict,
     CheckpointKind,
     EventDraft,
     SessionRecord,
     SessionStatus,
-    SqliteStore,
     StoreConflict,
     StoredEvent,
     WaitingAskPark,
 )
-from .pending import SettlementHooks, finish_resumed_settlement, publish_resumed_child, sweep_pending
+from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
 
 logger = logging.getLogger(__name__)
-
-PARKED_INTERVENING_TYPES = frozenset(
-    {
-        EventType.COMMAND_COMPLETED,
-        EventType.CONFIRMATION_REQUESTED,
-        EventType.CONFIRMATION_DECIDED,
-        EventType.COMPOSITION_SETTLED,
-        EventType.CHILD_SPAWNED,
-        EventType.CHILD_RESERVED,
-        EventType.CHILD_FINISHED,
-        EventType.FOLLOWUP_QUEUED,
-        EventType.FOLLOWUP_WITHDRAWN,
-        EventType.MODEL_QUERY,
-        EventType.TOOL_DEFERRED,
-        EventType.TOOL_PROGRESS,
-        EventType.PROVIDER_PROGRESS,
-        EventType.OBSERVER_ERROR,
-        EventType.WINDOW_PROJECTED,
-        EventType.PROVIDER_INTERRUPTED,
-        EventType.ACTIVATION_REQUESTED,
-        EventType.ACTIVATION_COMMITTED,
-        EventType.ACTIVATION_FAILED,
-        EventType.SESSION_ARCHIVED,
-        EventType.SESSION_UNARCHIVED,
-    }
-)
-
-
-def is_parked_intervening(event: StoredEvent) -> bool:
-    """Whether an event may legitimately appear after a parked checkpoint."""
-    return event.event_type in PARKED_INTERVENING_TYPES or event.event_type.startswith("plugin.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,14 +137,8 @@ def _ask_terminal_projection(binding: AskBinding, call: ToolCall, outcome: AskOu
     return result, answered
 
 
-type ChildRunStatus = Literal["completed", "failed", "waiting", "cancelled", "interrupted"]
-
-
-class InteractiveAskHost(Protocol):
+class InteractiveAskHost(ResumeSettlementHost, Protocol):
     """Core capabilities required by the interactive ask runtime."""
-
-    @property
-    def store(self) -> SqliteStore: ...
 
     @property
     def revision_id(self) -> str: ...
@@ -220,34 +181,6 @@ class InteractiveAskHost(Protocol):
     ) -> None: ...
 
     def drive(self, execution: _Execution) -> CoreResult: ...
-
-    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
-
-    def publish_child_terminal(
-        self,
-        parent_session_id: str,
-        child_session_id: str,
-        *,
-        run_id: str,
-        status: ChildRunStatus,
-        output: str | None,
-        error: str | None,
-        stop_cause: StopCause | None,
-        label: str,
-        notify: bool,
-        deliver: bool,
-        budget_exhaustion: BudgetExhaustion | None,
-    ) -> None: ...
-
-    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
-
-    def drain_deferred_requests(self, session_id: str) -> None: ...
-
-    def drain_background_pending(self, session_id: str) -> None: ...
-
-    def drive_pending(self, session_id: str) -> None: ...
-
-    def notify_child_state_changed(self) -> None: ...
 
 
 class InteractiveAskManager:
@@ -385,23 +318,10 @@ class InteractiveAskManager:
         session_id: str,
         request_id: str,
         outcome_resolver: Callable[[AskBinding], AskOutcome],
-        *,
-        reset_abort: bool = True,
     ) -> tuple[CoreResult, bool]:
-        hooks = SettlementHooks(
-            store=self._host.store,
-            notify_requested=self._host.notify_requested,
-            publish_child_terminal=self._host.publish_child_terminal,
-            deliver_child_notice=self._host.deliver_child_notice,
-            drain_deferred=lambda: self._host.drain_deferred_requests(session_id),
-            drain_background=lambda: self._host.drain_background_pending(session_id),
-            drive_pending=lambda: self._host.drive_pending(session_id),
-            notify_child_state_changed=self._host.notify_child_state_changed,
-        )
         with self._host.session_lock(session_id):
             self._host.ensure_open()
-            if reset_abort:
-                self._host.abort_signal.set_cancelled(False)
+            self._host.abort_signal.set_cancelled(False)
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(session_id, run_abort_id, abort)
@@ -413,10 +333,10 @@ class InteractiveAskManager:
                 outcome = AskExpired() if expired else outcome_resolver(binding)
                 self.adopt_ask_terminal(execution, binding, outcome)
                 result = self._host.drive(execution)
-                resumed_notice = publish_resumed_child(hooks, session, result)
+                resumed_notice = publish_resumed_child(self._host, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)
-        finish_resumed_settlement(hooks, session=session, notice=resumed_notice)
+        finish_resumed_settlement(self._host, session, resumed_notice)
         return result, expired
 
     def answer_ask(
@@ -474,23 +394,12 @@ class InteractiveAskManager:
         quietly; anything else fails loudly per session in the sweep caller.
         """
         session_id = candidate.session_id
-        hooks = SettlementHooks(
-            store=self._host.store,
-            notify_requested=self._host.notify_requested,
-            publish_child_terminal=self._host.publish_child_terminal,
-            deliver_child_notice=self._host.deliver_child_notice,
-            drain_deferred=lambda: self._host.drain_deferred_requests(session_id),
-            drain_background=lambda: self._host.drain_background_pending(session_id),
-            drive_pending=lambda: self._host.drive_pending(session_id),
-            notify_child_state_changed=self._host.notify_child_state_changed,
-        )
         with self._host.session_lock(session_id):
             self._host.ensure_open()
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(session_id, run_abort_id, abort)
             resumed_notice: tuple[str, str] | None = None
-            settled = False
             try:
                 try:
                     execution, binding = self.resume_prelude(session_id, candidate.ask_request_id, run_abort_id, abort)
@@ -501,13 +410,10 @@ class InteractiveAskManager:
                 session = execution.session
                 self.adopt_ask_terminal(execution, binding, AskExpired())
                 result = self._host.drive(execution)
-                settled = True
-                resumed_notice = publish_resumed_child(hooks, session, result)
+                resumed_notice = publish_resumed_child(self._host, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)
-            if not settled:
-                return
-        finish_resumed_settlement(hooks, session=session, notice=resumed_notice)
+        finish_resumed_settlement(self._host, session, resumed_notice)
 
     def sweep_expired_asks(self) -> None:
         """Settle caller-declared ask expiries due now; one bad session never stops the sweep."""
@@ -516,10 +422,10 @@ class InteractiveAskManager:
         except Exception:
             logger.exception("ask expiry sweep failed to list parked asks")
             return
-        sweep_pending(
-            candidates,
-            self.settle_expired_ask_candidate,
-            is_closed=lambda: self._host.closed,
-            label="ask expiry",
-            describe=lambda candidate: candidate.session_id,
-        )
+        for candidate in candidates:
+            if self._host.closed:
+                return
+            try:
+                self.settle_expired_ask_candidate(candidate)
+            except Exception:
+                logger.exception("ask expiry sweep failed for %s", candidate.session_id)

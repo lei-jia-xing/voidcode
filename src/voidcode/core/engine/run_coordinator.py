@@ -219,7 +219,7 @@ class RunCoordinator:
                     user_payload["root_action_budget"] = root_action_budget
                 if images:
                     user_payload["images"] = [img.as_payload() for img in images]
-                self._host.commit(
+                self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.RUNNING,
                     CheckpointKind.READY,
@@ -239,7 +239,7 @@ class RunCoordinator:
         return result
 
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult:
-        return execute_resume(self._host, self.drive_pending, session_id, spec)
+        return execute_resume(self._host, session_id, spec)
 
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
         """Drive owned queued follow-up work at a safe boundary, outside the run lock.

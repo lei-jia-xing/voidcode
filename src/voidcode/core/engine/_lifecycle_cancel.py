@@ -192,7 +192,7 @@ def settle_parked_cancel(
                 interruption["foreground_composition_id"] = composition_id
             terminal_events.append(EventDraft(EventType.RUN_INTERRUPTED, "core", "core", interruption))
         terminal_events.extend(lifecycle_events)
-        host.commit(
+        host.commit_pipeline.commit(
             execution,
             SessionStatus.INTERRUPTED,
             CheckpointKind.TERMINAL,

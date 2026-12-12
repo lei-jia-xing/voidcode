@@ -697,7 +697,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
             assert entered["NOTICE-DESCENDANT"].wait(timeout=30)
             child_run = core.session(child).run_id
             grandchild_run = core.session(grandchild).run_id
-            original_commit = core.commit
+            original_commit = core.commit_pipeline.commit
             original_deliver = core.delegation.deliver_child_notice
 
             def hold_terminal(execution, status, kind, *events, **kwargs):
@@ -712,7 +712,7 @@ def test_late_completion_notice_cannot_restart_a_cancelled_parent(tmp_path: Path
                     if session_id == child:
                         delivered.set()
 
-            monkeypatch.setattr(core, "commit", hold_terminal)
+            monkeypatch.setattr(core.commit_pipeline, "commit", hold_terminal)
             monkeypatch.setattr(core.delegation, "deliver_child_notice", observe_delivery)
             try:
                 receipt = core.cancel_descendant_subtree("root", child, expected_run_id=child_run)

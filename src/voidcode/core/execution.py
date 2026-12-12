@@ -27,6 +27,38 @@ if TYPE_CHECKING:
     from .plugins import EffectiveTool
 
 
+_PARKED_INTERVENING_TYPES = frozenset(
+    {
+        EventType.COMMAND_COMPLETED,
+        EventType.CONFIRMATION_REQUESTED,
+        EventType.CONFIRMATION_DECIDED,
+        EventType.COMPOSITION_SETTLED,
+        EventType.CHILD_SPAWNED,
+        EventType.CHILD_RESERVED,
+        EventType.CHILD_FINISHED,
+        EventType.FOLLOWUP_QUEUED,
+        EventType.FOLLOWUP_WITHDRAWN,
+        EventType.MODEL_QUERY,
+        EventType.TOOL_DEFERRED,
+        EventType.TOOL_PROGRESS,
+        EventType.PROVIDER_PROGRESS,
+        EventType.OBSERVER_ERROR,
+        EventType.WINDOW_PROJECTED,
+        EventType.PROVIDER_INTERRUPTED,
+        EventType.ACTIVATION_REQUESTED,
+        EventType.ACTIVATION_COMMITTED,
+        EventType.ACTIVATION_FAILED,
+        EventType.SESSION_ARCHIVED,
+        EventType.SESSION_UNARCHIVED,
+    }
+)
+
+
+def is_parked_intervening(event: StoredEvent) -> bool:
+    """Whether an event may legitimately appear after a parked checkpoint."""
+    return event.event_type in _PARKED_INTERVENING_TYPES or event.event_type.startswith("plugin.")
+
+
 def wire_object(value: object, what: str) -> Mapping[str, object]:
     """Require a JSON object from a durable payload, failing visibly when malformed."""
     if not isinstance(value, Mapping):

@@ -16,25 +16,15 @@ from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import PluginBudget
 from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolFailure, ToolResult
 from ..cancellation import Cancellation
+from ..commit_pipeline import CommitPipeline
 from ..events import EventType
 from ..execution import _Execution
 from ..plugins import EffectiveTool, PluginRuntime
 from ..storage.store import (
-    CheckpointKind,
-    ContinuationStatus,
-    EventDraft,
-    ObserverReceiptRecord,
-    SessionStatus,
     SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
-    StoredEvent,
 )
-from .commit_pipeline import CheckpointBinding, RootBudgetGrant
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -115,6 +105,9 @@ class ToolExecutionHost(Protocol):
     """Host requirements for invoking tools, reporting results, and settling batches."""
 
     @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
     def workspace(self) -> Path: ...
 
     @property
@@ -149,30 +142,6 @@ class ToolExecutionHost(Protocol):
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]: ...
-
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind,
-        *events: EventDraft,
-        start_turn: bool = False,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]: ...
 
     def stop(
         self,

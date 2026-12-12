@@ -22,20 +22,19 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion, ContinuationResult
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..child_contracts import ChildRunStatus
+from ..commit_pipeline import CommitPipeline
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import CHILD_MESSAGE_OWNER, child_completion_notice_id
 from ..execution import _Cursor, _Execution, bound_session_events, find_pending_deferred_request
 from ..storage.store import (
     CheckpointKind,
     ContinuationStatus,
-    EventDraft,
     SessionArchived,
     SessionRecord,
     SessionStatus,
     SqliteStore,
     StagedCancellation,
     StoreConflict,
-    StoredEvent,
 )
 from .governance import validate_steps
 from .tool_execution import cancels_claimed
@@ -57,6 +56,9 @@ class ContinuationDrainSpec:
 
 class ContinuationSchedulerHost(Protocol):
     """Host requirements for claiming, scheduling, and running continuations."""
+
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
 
     @property
     def revision_id(self) -> str: ...
@@ -117,15 +119,6 @@ class ContinuationSchedulerHost(Protocol):
     def cancellations(self) -> CancellationCoordinator: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
-
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        start_turn: bool = False,
-    ) -> tuple[StoredEvent, ...]: ...
 
     def background_abort_cause(self, action_id: str) -> StopCause | None: ...
 
@@ -522,7 +515,7 @@ class ContinuationScheduler:
                     )
                 self._host.cancellations.register_run(session_id, execution.run_id, abort)
                 try:
-                    self._host.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY)
+                    self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY)
                     result = self._host.drive(execution)
                 finally:
                     self._host.cancellations.unregister_run(session_id)

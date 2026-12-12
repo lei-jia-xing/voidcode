@@ -343,57 +343,49 @@ class PluginDispatch(PluginLeases):
                 raise TypeError(
                     f"Tool {call.tool_name} staged a suspension but returned normally (SuspendPark was swallowed); staged intent discarded"
                 )
-        except SuspendPark as park:
-            # Suspend-by-unwind: the callback raised to park itself. This clause is
-            # kind-agnostic (ask now; composition reuses it later): it freezes staged
-            # work exactly like the return path, revokes the lease in every sub-case,
-            # and re-raises a Core-internal wrapper — the boundary never writes the
-            # store; the engine's park-catch performs the atomic park commit. Clause
-            # order vs except Exception is moot: SuspendPark is a BaseException.
-            suspended = cancel_event.is_set() or bool(context.abort_signal and context.abort_signal.cancelled)
-            if suspended:
-                # Cancelled: mirror the return path — discard everything including the
-                # intent, stop claimed services, revoke, and return the cancelled shape
-                # so the engine settles the run with no new handling. This read is
-                # best-effort; the engine park-commit re-checks the abort.
-                self._cancel_claimed_services(lease)
-                self._revoke_lease(lease)
-                cancelled_result = ToolFailure(
-                    tool_name=call.tool_name,
-                    error=f"Tool {call.tool_name} of {tool_owner} was cancelled",
-                    output=TextOutput(text=f"Tool {call.tool_name} was cancelled"),
-                    execution=CONFIRMED_CANCELLED_STOP,
+        except (Exception, SuspendPark) as exc:
+            park = lease.staging.suspend
+            if park is not None and exc is park:
+                if cancel_event.is_set() or bool(context.abort_signal and context.abort_signal.cancelled):
+                    self._cancel_claimed_services(lease)
+                    self._revoke_lease(lease)
+                    return ToolInvocationOutcome(
+                        result=ToolFailure(
+                            tool_name=call.tool_name,
+                            error=f"Tool {call.tool_name} of {tool_owner} was cancelled",
+                            output=TextOutput(text=f"Tool {call.tool_name} was cancelled"),
+                            execution=CONFIRMED_CANCELLED_STOP,
+                        )
+                    )
+                (
+                    staged_state,
+                    staged_events,
+                    staged_conts,
+                    staged_cancels,
+                    staged_receipts,
+                    staged_budget,
+                    staged_wakeups,
+                    staged_wakeup_cancels,
+                ) = self._staged_changes(lease)
+                frozen = FrozenStaged(
+                    staged_state=staged_state,
+                    staged_events=staged_events,
+                    staged_continuations=staged_conts,
+                    staged_cancellations=staged_cancels,
+                    staged_observer_receipts=staged_receipts,
+                    staged_budget=staged_budget,
+                    staged_wakeups=staged_wakeups,
+                    staged_wakeup_cancels=staged_wakeup_cancels,
+                    staged_observations=tuple(lease.staging.observations),
                 )
-                return ToolInvocationOutcome(result=cancelled_result)
-            (
-                staged_state,
-                staged_events,
-                staged_conts,
-                staged_cancels,
-                staged_receipts,
-                staged_budget,
-                staged_wakeups,
-                staged_wakeup_cancels,
-            ) = self._staged_changes(lease)
-            frozen = FrozenStaged(
-                staged_state=staged_state,
-                staged_events=staged_events,
-                staged_continuations=staged_conts,
-                staged_cancellations=staged_cancels,
-                staged_observer_receipts=staged_receipts,
-                staged_budget=staged_budget,
-                staged_wakeups=staged_wakeups,
-                staged_wakeup_cancels=staged_wakeup_cancels,
-                staged_observations=tuple(lease.staging.observations),
-            )
-            self._revoke_lease(lease)
-            raise ToolSuspension(park, frozen) from park
-        except Exception as exc:
+                self._revoke_lease(lease)
+                raise ToolSuspension(park, frozen) from park
             tool_threw = True
+            error = "suspension must be staged through PluginServices" if isinstance(exc, SuspendPark) else str(exc)
             result = ToolFailure(
                 tool_name=call.tool_name,
-                error=f"Tool {call.tool_name} of {tool_owner} failed: {exc}",
-                output=TextOutput(text=f"Tool {call.tool_name} failed: {exc}"),
+                error=f"Tool {call.tool_name} of {tool_owner} failed: {error}",
+                output=TextOutput(text=f"Tool {call.tool_name} failed: {error}"),
                 execution=ConfirmedStop(cancellation_signalled=False),
             )
         cancelled = cancel_event.is_set() or bool(context.abort_signal and context.abort_signal.cancelled)
@@ -565,7 +557,7 @@ class PluginDispatch(PluginLeases):
         cmd_threw = False
         try:
             result = cmd_instance.invoke(invocation, services)
-        except SuspendPark as park:
+        except SuspendPark:
             # Commands have no run cursor to park: a suspension here (only reachable
             # by raising SuspendPark directly, since the suspend services refuse
             # non-tool leases first) is refused visibly with nothing staged. The
@@ -574,7 +566,7 @@ class PluginDispatch(PluginLeases):
             cmd_threw = True
             result = CommandResult(
                 status="error",
-                error=f"Command {name} of {cmd_owner} cannot suspend for {park.park_kind}: commands have no run cursor to park",
+                error=f"Command {name} of {cmd_owner} cannot suspend: commands have no run cursor to park",
             )
         except Exception as exc:
             cmd_threw = True

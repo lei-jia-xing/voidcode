@@ -38,10 +38,11 @@ from voidcode.core.storage.store import (
     StagedWakeupCancel,
     StoredEvent,
 )
+from voidcode.sdk._ask_models import AskRequestDraft
+from voidcode.sdk._ask_validation import SuspendAsk
 from voidcode.sdk.codec import decode_tool_result, encode_provider_result
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.services import ChildPublicationDraft, PluginBudget
-from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
     Change,
     ConfirmedStop,
@@ -52,6 +53,7 @@ from voidcode.sdk.tools import (
     ToolSuccess,
     UnconfirmedStop,
 )
+from voidcode.sdk.views import FormField
 
 
 def _make_session(session_id: str = "sess-tool-1") -> SessionRecord:
@@ -197,7 +199,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
             )
         return ()
 
-    host.commit.side_effect = fake_commit
+    host.commit_pipeline.commit.side_effect = fake_commit
 
     result = manager.invoke(
         execution,
@@ -206,7 +208,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     )
     assert result is None
     # Verify commit called with intent and report called
-    assert host.commit.call_count >= 1
+    assert host.commit_pipeline.commit.call_count >= 1
 
 
 def test_tool_execution_manager_invoke_regular_tool_success() -> None:
@@ -251,7 +253,7 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
             )
         return ()
 
-    host.commit.side_effect = fake_commit
+    host.commit_pipeline.commit.side_effect = fake_commit
 
     res = manager.invoke(
         execution,
@@ -284,7 +286,7 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
     execution.interaction = "unattended"
 
     suspension = ToolSuspension(
-        park=SuspendPark(park_kind="ask", intent={}),
+        park=SuspendAsk(AskRequestDraft(title="Pick", questions=(FormField(name="answer", label="Answer"),))),
         staged=FrozenStaged(),
     )
 
@@ -306,8 +308,8 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
     )
     assert res is None
     # Report should have been called with failure
-    assert host.commit.call_count == 1
-    committed_event_draft = host.commit.call_args[0][3]
+    assert host.commit_pipeline.commit.call_count == 1
+    committed_event_draft = host.commit_pipeline.commit.call_args[0][3]
     assert committed_event_draft.event_type == EventType.TOOL_COMPLETED
     assert committed_event_draft.payload["result"]["status"] == "error"
 
@@ -333,8 +335,8 @@ def test_tool_execution_manager_interrupt_batch() -> None:
 
     manager.interrupt_batch(execution)
     assert execution.cursor.batch_sequence is None
-    assert host.commit.call_count == 1
-    committed_event_draft = host.commit.call_args[0][3]
+    assert host.commit_pipeline.commit.call_count == 1
+    committed_event_draft = host.commit_pipeline.commit.call_args[0][3]
     assert committed_event_draft.event_type == EventType.TOOL_INTERRUPTED
 
 
@@ -409,7 +411,7 @@ def _cancelled_invocation(
         timeline.append(("commit", events, kwargs))
         return ()
 
-    host.commit.side_effect = fake_commit
+    host.commit_pipeline.commit.side_effect = fake_commit
     host.stop.side_effect = lambda *args, **kwargs: timeline.append(("stop", (), {})) or sentinel
 
     call = ToolCall(tool_name="my_tool", arguments={})

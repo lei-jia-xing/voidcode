@@ -7,19 +7,19 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.fixtures.narrowing import as_sequence
-from voidcode.core.engine.commit_pipeline import (
-    CheckpointBinding,
+from voidcode.core.commit_pipeline import (
     CommitHost,
     CommitPipeline,
-    RootBudgetGrant,
     StagedTurnBatch,
 )
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.storage.store import (
     Checkpoint,
+    CheckpointBinding,
     CheckpointKind,
     EventDraft,
+    RootBudgetGrant,
     SequenceConflict,
     SessionRecord,
     SessionStatus,
@@ -62,18 +62,6 @@ def _make_stored_event(
         revision_id="rev-1",
         payload=payload or {},
     )
-
-
-def test_checkpoint_binding_and_root_budget_grant_dataclasses() -> None:
-    binding = CheckpointBinding(field_name="ask_seq", event_type=EventType.ASK_REQUESTED)
-    assert binding.field_name == "ask_seq"
-    assert binding.event_type == EventType.ASK_REQUESTED
-
-    grant = RootBudgetGrant(owner="plugin_a", amount=100, source_run_id="run-0")
-    assert grant.owner == "plugin_a"
-    assert grant.amount == 100
-    assert grant.source_run_id == "run-0"
-    assert grant.as_tuple() == ("plugin_a", 100, "run-0")
 
 
 def test_assert_execution_prefix_matches_and_raises() -> None:
@@ -149,7 +137,7 @@ def test_bind_checkpoint_refs() -> None:
 
     bindings = (
         CheckpointBinding("intent_sequence", EventType.TOOL_INTENT),
-        ("ask_sequence", EventType.ASK_REQUESTED),
+        CheckpointBinding("ask_sequence", EventType.ASK_REQUESTED),
     )
     CommitPipeline.bind_checkpoint_refs(cursor, (ev1, ev2), bindings)
     assert cursor.intent_sequence == 10

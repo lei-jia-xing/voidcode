@@ -292,7 +292,7 @@ def drive_foreground_composition(
         "status": terminal_status,
         "result": encode_tool_result(result),
     }
-    host.commit_public_staged(
+    host.commit_pipeline.commit_public_staged(
         claimed.session_id,
         revision_id=claimed.revision_id,
         events=(EventDraft(EventType.COMPOSITION_SETTLED, "core", "plugin", payload),),
@@ -420,7 +420,7 @@ def invoke_driver_callback[T](
                 if abort.is_set() or host.closed:
                     raise InterruptedError(f"driver action {action_id!r} was cancelled")
                 try:
-                    host.commit_public_staged(
+                    host.commit_pipeline.commit_public_staged(
                         session_id,
                         revision_id=snapshot.revision_id,
                         events=staged_events,

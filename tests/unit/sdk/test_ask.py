@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
-from tests.fixtures.narrowing import as_mapping
 from voidcode.sdk._ask_models import (
     AskContextBlock,
     AskMultiSelect,
@@ -82,20 +81,6 @@ def test_recommended_option_round_trips_and_is_unique() -> None:
         ChoiceOption(id="a", label="A", recommended="yes")  # ty: ignore[invalid-argument-type]
 
 
-def test_field_question_recommended_round_trips_through_draft() -> None:
-    draft = AskRequestDraft(
-        title="Title",
-        questions=(
-            FormField(
-                name="pick",
-                label="Pick",
-                options=(ChoiceOption(id="a", label="A"), ChoiceOption(id="b", label="B", recommended=True)),
-            ),
-        ),
-    )
-    assert AskRequestDraft.from_payload(draft.as_payload()) == draft
-
-
 @pytest.mark.parametrize(
     ("name", "label", "options", "required", "min_selections", "max_selections", "context"),
     [
@@ -139,15 +124,17 @@ def test_context_block_reuses_view_validation() -> None:
         AskContextBlock(view_type="notice", data={"wrong": 1})
 
 
-def test_draft_and_request_round_trip() -> None:
+def test_request_round_trip() -> None:
     draft = AskRequestDraft(
         title="Title",
-        questions=(FormField(name="name", label="Name"), AskMultiSelect(name="tags", label="Tags", options=(ChoiceOption(id="a", label="A"),))),
+        questions=(
+            FormField(name="name", label="Name", options=(ChoiceOption(id="b", label="B", recommended=True),)),
+            AskMultiSelect(name="tags", label="Tags", options=(ChoiceOption(id="a", label="A"),)),
+        ),
         context=(AskContextBlock(view_type="markdown", data={"content": "# hi"}),),
         media=(ArtifactReference(sha256=GOOD_SHA, bytes=10, media_type="image/png"),),
         timeout_ms=5000,
     )
-    assert AskRequestDraft.from_payload(draft.as_payload()) == draft
     request = AskRequest(
         request_id="ask-1",
         session_id="s-1",
@@ -197,19 +184,6 @@ def test_draft_rejects_blank_title_no_questions_and_dup_names() -> None:
 def test_draft_rejects_bad_media_shape(reference: ArtifactReference) -> None:
     with pytest.raises(ValueError):
         AskRequestDraft(title="T", questions=(FormField(name="a", label="A"),), media=(reference,))
-
-
-def test_draft_from_payload_is_strict() -> None:
-    good = {"title": "T", "questions": [{"kind": "field", "name": "a", "label": "A"}]}
-    assert AskRequestDraft.from_payload(good).questions[0].name == "a"
-    with pytest.raises(ValueError, match="unknown"):
-        AskRequestDraft.from_payload({**good, "extra": 1})
-    with pytest.raises(ValueError, match="missing"):
-        AskRequestDraft.from_payload({"title": "T"})
-    with pytest.raises(ValueError, match="kind"):
-        AskRequestDraft.from_payload({"title": "T", "questions": [{"name": "a", "label": "A"}]})
-    with pytest.raises(ValueError, match="kind"):
-        AskRequestDraft.from_payload({"title": "T", "questions": [{"kind": "bogus", "name": "a", "label": "A"}]})
 
 
 def test_request_rejects_blank_ids() -> None:
@@ -395,11 +369,10 @@ def test_answer_and_result_body_shapes() -> None:
 def test_suspend_ask_carries_draft_intent() -> None:
     draft = AskRequestDraft(title="T", questions=(FormField(name="a", label="A"),))
     raised = SuspendAsk(draft, idempotency_key="idem-1")
-    assert raised.park_kind == "ask"
     assert raised.draft == draft
-    assert AskRequestDraft.from_payload(as_mapping(raised.intent["draft"], what="draft")) == draft
+    assert raised.idempotency_key == "idem-1"
     bare = SuspendAsk(draft)
-    assert "idempotency_key" not in bare.intent
+    assert bare.idempotency_key is None
     with pytest.raises(ValueError):
         SuspendAsk("nope")  # ty: ignore[invalid-argument-type]
 

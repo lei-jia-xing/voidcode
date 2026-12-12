@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from voidcode.sdk._ask_validation import SuspendAsk
 from voidcode.sdk.commands import CommandResult
+from voidcode.sdk.foreground import SuspendComposition
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.provider import (
@@ -18,7 +20,6 @@ from voidcode.sdk.services import (
     ChildPublicationDraft,
     PluginBudget,
 )
-from voidcode.sdk.suspend import SuspendPark
 from voidcode.sdk.tools import (
     Change,
     Tool,
@@ -70,7 +71,7 @@ class LeaseStaging:
     #: Dedicated suspend-intent slot, never an EventDraft, so it is uncommittable by
     #: construction. Set by the suspend services immediately before raising SuspendPark;
     #: a normal return with this set is a swallowed suspension and fails visibly.
-    suspend: SuspendPark | None = None
+    suspend: SuspendAsk | SuspendComposition | None = None
     op_counter: int = 0
 
 
@@ -168,8 +169,8 @@ class ToolSuspension(BaseException):
     outcome; the invoke boundary never writes the store.
     """
 
-    def __init__(self, park: SuspendPark, staged: FrozenStaged) -> None:
-        super().__init__(park.park_kind)
+    def __init__(self, park: SuspendAsk | SuspendComposition, staged: FrozenStaged) -> None:
+        super().__init__(str(park))
         self.park = park
         self.staged = staged
 

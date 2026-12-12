@@ -20,6 +20,7 @@ from ...sdk.tools import ToolCall
 from ..activation import Admission
 from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
 from ..background_actions import BackgroundActionRegistry
+from ..commit_pipeline import CommitPipeline
 from ..delegation import DelegationManager
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
@@ -28,9 +29,8 @@ from ..log_context import bind_log_context
 from ..plugins import LeaseIdentity, PluginRuntime, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
-from ..storage.store import CheckpointKind, EventDraft, SessionStatus, SqliteStore, StoreConflict, StoredEvent
+from ..storage.store import CheckpointKind, EventDraft, SessionStatus, SqliteStore, StoreConflict
 from ._capability import _Snapshot
-from .commit_pipeline import CommitPipeline
 from .governance import ToolGovernance
 from .model_query import ModelQueryRuntime
 from .session_reads import SessionReadManager
@@ -86,15 +86,6 @@ class ActivationManagerHost(Protocol):
 
     def validate_model_target(self, model: str, *, snapshot: _Snapshot | None = None) -> tuple[str, str]: ...
 
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        start_turn: bool = False,
-    ) -> tuple[StoredEvent, ...]: ...
-
 
 class ActivationManager:
     """Build, fence, publish, and retire capability generations."""
@@ -120,7 +111,7 @@ class ActivationManager:
             self._pending_activation_requests = [r for r in self._pending_activation_requests if r[0] != execution.session.session_id]
         if not mine:
             return
-        self._host.commit(
+        self._host.commit_pipeline.commit(
             execution,
             SessionStatus.RUNNING,
             CheckpointKind.READY,

@@ -8,17 +8,19 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import uuid4
 
-from ...sdk.hooks import ObservedFactKind
-from ...sdk.json_values import json_wire_object
-from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events
-from ..facts import FACT_EVENT_TYPES
-from ..plugins import LeaseContext
-from ..storage.store import (
+from ..sdk.hooks import ObservedFactKind
+from ..sdk.json_values import json_wire_object
+from .events import EventType
+from .execution import _Cursor, _Execution, bound_session_events, is_parked_intervening
+from .facts import FACT_EVENT_TYPES
+from .plugins import LeaseContext
+from .storage.store import (
+    CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
+    RootBudgetGrant,
     SequenceConflict,
     SessionRecord,
     SessionStatus,
@@ -34,27 +36,6 @@ from ..storage.store import (
     StoredEvent,
     canonical_json,
 )
-from .interactive_ask import is_parked_intervening
-
-
-@dataclass(frozen=True, slots=True)
-class CheckpointBinding:
-    """A field-to-event-type binding adopting committed event sequences into the cursor."""
-
-    field_name: str
-    event_type: str
-
-
-@dataclass(frozen=True, slots=True)
-class RootBudgetGrant:
-    """Transfer of root action budget to an admitted owner."""
-
-    owner: str
-    amount: int
-    source_run_id: str
-
-    def as_tuple(self) -> tuple[str, int, str]:
-        return (self.owner, self.amount, self.source_run_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,9 +55,9 @@ class StagedTurnBatch:
     completed_continuation_id: str | None = None
     completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED
     reserve_root: bool = False
-    root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None
+    root_budget_grant: RootBudgetGrant | None = None
     start_turn: bool = False
-    checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = ()
+    checkpoint_bindings: Sequence[CheckpointBinding] = ()
     pinned_run_id: str | None = None
     enforce_pin: bool = False
     ask_answer_guard: str | None = None
@@ -191,15 +172,15 @@ class CommitPipeline:
     def bind_checkpoint_refs(
         cursor: _Cursor,
         events: Sequence[StoredEvent],
-        bindings: Sequence[CheckpointBinding | tuple[str, str]],
+        bindings: Sequence[CheckpointBinding],
     ) -> None:
         """Adopt the durable event references this commit bound into the checkpoint.
 
         The store wrote exactly these sequences inside its transaction; the
         in-memory cursor must agree before any observer callback reads it.
         """
-        for item in bindings:
-            bound_field, bound_event_type = (item.field_name, item.event_type) if isinstance(item, CheckpointBinding) else item
+        for binding in bindings:
+            bound_field, bound_event_type = binding.field_name, binding.event_type
             sequence = next((ev.sequence for ev in events if ev.event_type == bound_event_type), None)
             if sequence is None:
                 raise ValueError(f"checkpoint binding {bound_field!r} has no committed {bound_event_type!r} event")
@@ -286,8 +267,6 @@ class CommitPipeline:
             stamped_continuations = tuple(
                 draft if draft.root_id is not None or not root_id else replace(draft, root_id=root_id) for draft in batch.staged_continuations
             )
-            grant_tuple = batch.root_budget_grant.as_tuple() if isinstance(batch.root_budget_grant, RootBudgetGrant) else batch.root_budget_grant
-            raw_bindings = tuple((b.field_name, b.event_type) if isinstance(b, CheckpointBinding) else b for b in batch.checkpoint_bindings)
             try:
                 committed = self._host.store.commit_staged(
                     previous.session_id,
@@ -302,7 +281,7 @@ class CommitPipeline:
                     root_reservation=root_reservation,
                     root_action_id=root_id or None,
                     root_action_budget=execution.cursor.initial_root_budget,
-                    root_budget_grant=grant_tuple,
+                    root_budget_grant=batch.root_budget_grant,
                     staged_state=batch.staged_state,
                     staged_continuations=stamped_continuations,
                     staged_cancellations=batch.staged_cancellations,
@@ -313,7 +292,7 @@ class CommitPipeline:
                     completed_continuation_id=batch.completed_continuation_id,
                     completed_continuation_status=batch.completed_continuation_status,
                     start_turn=batch.start_turn,
-                    checkpoint_bindings=raw_bindings,
+                    checkpoint_bindings=batch.checkpoint_bindings,
                     ask_answer_guard=batch.ask_answer_guard,
                 )
                 self._host.notify_commit()
@@ -326,53 +305,6 @@ class CommitPipeline:
             self.bind_checkpoint_refs(execution.cursor, new_events, batch.checkpoint_bindings)
             return new_events
         raise AssertionError("unreachable commit retry loop")
-
-    def commit_staged_rebased(
-        self,
-        execution: _Execution,
-        *,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        events: Sequence[EventDraft] = (),
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        start_turn: bool = False,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]:
-        batch = StagedTurnBatch(
-            status=status,
-            kind=kind,
-            events=events,
-            staged_state=staged_state,
-            staged_continuations=staged_continuations,
-            staged_cancellations=staged_cancellations,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
-            staged_budgets=staged_budgets,
-            observer_receipts=observer_receipts,
-            completed_continuation_id=completed_continuation_id,
-            completed_continuation_status=completed_continuation_status,
-            reserve_root=reserve_root,
-            root_budget_grant=root_budget_grant,
-            start_turn=start_turn,
-            checkpoint_bindings=checkpoint_bindings,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
-            ask_answer_guard=ask_answer_guard,
-        )
-        return self.commit_staged_batch(execution, batch)
 
     def commit(
         self,
@@ -391,8 +323,8 @@ class CommitPipeline:
         completed_continuation_id: str | None = None,
         completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
         reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        root_budget_grant: RootBudgetGrant | None = None,
+        checkpoint_bindings: Sequence[CheckpointBinding] = (),
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
         ask_answer_guard: str | None = None,

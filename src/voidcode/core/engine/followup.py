@@ -22,6 +22,7 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ..artifacts import SHA256_PATTERN, ArtifactStore
 from ..cancellation import Cancellation, CancellationCoordinator
+from ..commit_pipeline import CommitPipeline
 from ..coverage import ArtifactPage, ArtifactReference, read_artifact_content
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
@@ -33,7 +34,6 @@ from ..storage.store import (
     SessionStatus,
     SqliteStore,
     StoreConflict,
-    StoredEvent,
 )
 
 if TYPE_CHECKING:
@@ -77,6 +77,9 @@ class FollowupHost(Protocol):
     """Core capabilities required by the follow-up queue runtime."""
 
     @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
     def store(self) -> SqliteStore: ...
 
     @property
@@ -102,15 +105,6 @@ class FollowupHost(Protocol):
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
 
     def interrupt_batch(self, execution: _Execution) -> None: ...
-
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind,
-        *events: EventDraft,
-        start_turn: bool = False,
-    ) -> tuple[StoredEvent, ...]: ...
 
     def session(self, session_id: str) -> SessionRecord: ...
 
@@ -459,7 +453,7 @@ class FollowupManager:
                     user_payload["max_steps"] = max_steps
                 if images:
                     user_payload["images"] = [img.as_payload() for img in images]
-                self._host.commit(
+                self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.RUNNING,
                     CheckpointKind.READY,

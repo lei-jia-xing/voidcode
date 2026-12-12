@@ -91,6 +91,26 @@ class CheckpointKind(StrEnum):
     INTERRUPTED = "interrupted"
 
 
+type CheckpointSequenceField = Literal["approval_sequence", "ask_sequence", "batch_sequence", "composition_sequence", "intent_sequence"]
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointBinding:
+    """Bind a checkpoint field to the first newly committed event of this type."""
+
+    field_name: CheckpointSequenceField
+    event_type: EventType
+
+
+@dataclass(frozen=True, slots=True)
+class RootBudgetGrant:
+    """An idempotent extension to a captured root action budget."""
+
+    root_id: str
+    amount: int
+    grant_id: str
+
+
 class ContinuationStatus(StrEnum):
     """Durable continuation/background-action row state."""
 

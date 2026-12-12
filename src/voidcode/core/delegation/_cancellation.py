@@ -170,7 +170,7 @@ class _DelegationCancellation(_DelegationSpawn):
             if event.event_type == EventType.USER_MESSAGE:
                 return False
         try:
-            self.core.commit_public_staged(
+            self.core.commit_pipeline.commit_public_staged(
                 child_id,
                 run_id="",
                 status=SessionStatus.INTERRUPTED,

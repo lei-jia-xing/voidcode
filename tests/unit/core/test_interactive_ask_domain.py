@@ -11,10 +11,10 @@ from voidcode.core.engine.interactive_ask import (
     AskExpired,
     AskOutcome,
     is_ask_binding_expired,
-    is_parked_intervening,
     render_ask_answers,
 )
 from voidcode.core.events import EventType
+from voidcode.core.execution import is_parked_intervening
 from voidcode.core.storage.store import StoredEvent
 from voidcode.sdk._ask_models import (
     AskMultiSelect,

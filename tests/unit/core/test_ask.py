@@ -105,9 +105,13 @@ class SwallowAsk:
         return ToolDefinition(name="swallow_ask", description="swallowed suspend", effects=frozenset({ToolEffect.SESSION}))
 
     def invoke(self, call, *, context, services):
+        if call.arguments.get("raise_directly"):
+            raise SuspendAsk(_draft(call.arguments))
         try:
             services.suspend_for_ask(_draft(call.arguments))
-        except BaseException:
+        except SuspendAsk:
+            if call.arguments.get("raise_replacement"):
+                raise SuspendAsk(_draft(call.arguments)) from None
             return ToolSuccess("swallow_ask", TextOutput("swallowed"))
         raise AssertionError("suspend_for_ask returned")
 
@@ -571,8 +575,16 @@ def test_ask_second_stage_on_lease_refused(tmp_path: Path) -> None:
             assert isinstance(outcome, ToolFailure) and "AskAlreadyParked" in outcome.error
 
 
-def test_ask_swallowed_suspend_fails_visibly(tmp_path: Path) -> None:
-    with loopback_server([_turn(_call("c1", "swallow_ask", title="Pick", questions=_questions("one"))), _turn(output="done")]) as server:
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        ({}, "swallowed"),
+        ({"raise_directly": True}, "suspension must be staged through PluginServices"),
+        ({"raise_replacement": True}, "suspension must be staged through PluginServices"),
+    ],
+)
+def test_ask_requires_the_suspension_staged_by_its_service(tmp_path: Path, arguments: dict[str, bool], error: str) -> None:
+    with loopback_server([_turn(_call("c1", "swallow_ask", title="Pick", questions=_questions("one"), **arguments)), _turn(output="done")]) as server:
         _configure(tmp_path, server)
         with _open(tmp_path) as core:
             core.create_session("s")
@@ -582,7 +594,7 @@ def test_ask_swallowed_suspend_fails_visibly(tmp_path: Path) -> None:
             done = _completions(core, "s")
             assert len(done) == 1
             outcome = decode_tool_result(as_mapping(_payload(done[0])["result"]))
-            assert isinstance(outcome, ToolFailure) and "swallowed" in outcome.error
+            assert isinstance(outcome, ToolFailure) and error in outcome.error
 
 
 def test_composition_suspend_parks_and_adopts_driver_result(tmp_path: Path) -> None:

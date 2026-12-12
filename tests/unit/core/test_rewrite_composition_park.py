@@ -25,6 +25,10 @@ class _Host:
     def __init__(self) -> None:
         self.captured: dict[str, Any] = {}
 
+    @property
+    def commit_pipeline(self):
+        return self
+
     def commit(self, execution: _Execution, status: SessionStatus, kind: object, *events: object, **kwargs: Any) -> tuple:
         _ = execution, status, kind, events
         self.captured = kwargs

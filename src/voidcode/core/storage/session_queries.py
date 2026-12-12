@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -267,6 +267,13 @@ class _SessionQueriesMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             return _sessions(self._connection, workspace, limit, include_archived=include_archived)
+
+    def iter_sessions(self, workspace: str) -> Iterator[SessionRecord]:
+        """Scan the workspace in bounded session-id pages."""
+        after: str | None = None
+        while page := self.sessions_page(workspace, after, 128):
+            yield from page
+            after = page[-1].session_id
 
     def sessions_page(self, workspace: str, after_session_id: str | None, limit: int) -> tuple[SessionRecord, ...]:
         """Fetch one bounded, keyset-ordered page for exhaustive workspace recovery."""

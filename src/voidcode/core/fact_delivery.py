@@ -21,22 +21,16 @@ from uuid import uuid4
 from ..sdk.hooks import ObservedFactKind
 from ..sdk.json_values import json_wire_object
 from ..sdk.services import PluginBudget
+from .commit_pipeline import CommitPipeline, StagedTurnBatch
 from .events import EventType
 from .execution import _Cursor, _Execution, bound_session_events
 from .facts import FACT_EVENT_TYPES, fact_for_event
 from .plugins import PluginRuntime
 from .storage.store import (
-    CheckpointKind,
     EventDraft,
     ObserverReceiptRecord,
-    SessionStatus,
     SqliteStore,
     StagedBudgetUpdate,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoreConflict,
     StoredEvent,
 )
@@ -81,26 +75,11 @@ class FactDeliveryHost(Protocol):
 
     def birth_record(self, session_id: str) -> BirthAuthorization | None: ...
 
-    def commit_staged_rebased(
-        self,
-        execution: _Execution,
-        *,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        events: Sequence[EventDraft] = (),
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-    ) -> tuple[StoredEvent, ...]: ...
-
 
 class FactDelivery:
-    def __init__(self, host: FactDeliveryHost) -> None:
+    def __init__(self, host: FactDeliveryHost, commits: CommitPipeline) -> None:
         self._host = host
+        self._commits = commits
         # Live delivery is re-entrant: an observer may commit another public fact on
         # the same session. Deferring that commit's delivery back to the active loop
         # keeps observer-visible order equal to durable event order.
@@ -262,11 +241,9 @@ class FactDelivery:
                     raise ValueError(
                         f"cannot activate: event {ev.sequence} ({ev.event_type}) of session {session_id} is still undelivered for {missing_list}"
                     )
-                self._host.commit_staged_rebased(
+                self._commits.commit_staged_batch(
                     execution,
-                    status=execution.session.status,
-                    kind=None,
-                    events=(self._observer_gap_event(ev, missing),),
+                    StagedTurnBatch(execution.session.status, None, events=(self._observer_gap_event(ev, missing),)),
                 )
             active = [o for o in eligible if o in registered and not self._host.store.has_observer_receipt(session_id, ev.sequence, o)]
             if not active:
@@ -295,18 +272,20 @@ class FactDelivery:
                             payload={"owner": err.get("owner"), "error": err.get("error")},
                         )
                     )
-            self._host.commit_staged_rebased(
+            self._commits.commit_staged_batch(
                 execution,
-                status=execution.session.status,
-                kind=None,
-                events=tuple(staged_events),
-                staged_state=obs_res.staged_state if obs_res else (),
-                staged_continuations=obs_res.staged_continuations if obs_res else (),
-                staged_cancellations=obs_res.staged_cancellations if obs_res else (),
-                staged_wakeups=obs_res.staged_wakeups if obs_res else (),
-                staged_wakeup_cancels=obs_res.staged_wakeup_cancels if obs_res else (),
-                staged_budgets=tuple(staged_budget_updates),
-                observer_receipts=receipts,
+                StagedTurnBatch(
+                    status=execution.session.status,
+                    kind=None,
+                    events=tuple(staged_events),
+                    staged_state=obs_res.staged_state if obs_res else (),
+                    staged_continuations=obs_res.staged_continuations if obs_res else (),
+                    staged_cancellations=obs_res.staged_cancellations if obs_res else (),
+                    staged_wakeups=obs_res.staged_wakeups if obs_res else (),
+                    staged_wakeup_cancels=obs_res.staged_wakeup_cancels if obs_res else (),
+                    staged_budgets=tuple(staged_budget_updates),
+                    observer_receipts=receipts,
+                ),
             )
 
     def deliver(
@@ -343,16 +322,18 @@ class FactDelivery:
                 # The outcome is durable. Leave the receipt absent for recovery,
                 # and expose the rejected observer proposal without failing the run.
                 try:
-                    self._host.commit_staged_rebased(
+                    self._commits.commit_staged_batch(
                         execution,
-                        status=execution.session.status,
-                        kind=None,
-                        events=(
-                            EventDraft(
-                                EventType.OBSERVER_ERROR,
-                                "plugin.observer",
-                                "plugin",
-                                {"owner": None, "error": f"observer proposals rejected: {exc}"},
+                        StagedTurnBatch(
+                            execution.session.status,
+                            None,
+                            events=(
+                                EventDraft(
+                                    EventType.OBSERVER_ERROR,
+                                    "plugin.observer",
+                                    "plugin",
+                                    {"owner": None, "error": f"observer proposals rejected: {exc}"},
+                                ),
                             ),
                         ),
                     )
@@ -364,20 +345,22 @@ class FactDelivery:
             pending.extend(execution.events[before_delivery:])
 
     def _record_unknown_dispatch(self, execution: _Execution, intent: StoredEvent) -> StoredEvent:
-        committed = self._host.commit_staged_rebased(
+        committed = self._commits.commit_staged_batch(
             execution,
-            status=execution.session.status,
-            kind=None,
-            events=(
-                EventDraft(
-                    EventType.PROVIDER_INTERRUPTED,
-                    "core",
-                    "core",
-                    {
-                        "dispatch_sequence": intent.sequence,
-                        "logical_turn": intent.payload.get("logical_turn", ""),
-                        "eligible_owners": list(self.eligible_observers(intent)),
-                    },
+            StagedTurnBatch(
+                execution.session.status,
+                None,
+                events=(
+                    EventDraft(
+                        EventType.PROVIDER_INTERRUPTED,
+                        "core",
+                        "core",
+                        {
+                            "dispatch_sequence": intent.sequence,
+                            "logical_turn": intent.payload.get("logical_turn", ""),
+                            "eligible_owners": list(self.eligible_observers(intent)),
+                        },
+                    ),
                 ),
             ),
         )

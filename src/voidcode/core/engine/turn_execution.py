@@ -45,6 +45,7 @@ from ..execution import (
 )
 from ..retry import MAX_ATTEMPTS, _backoff_or_raise, _retry_delay_seconds, should_retry
 from ..storage.store import (
+    CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
     EventDraft,
@@ -57,7 +58,6 @@ from ..storage.store import (
 from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
 from .governance import request_window, tool_schema_characters
-from .pending import PENDING_SPECS, PendingKind, commit_pending_park
 
 """Terminal turn outcomes: cancellation stop, failure, and result construction."""
 
@@ -437,7 +437,7 @@ class TurnDriver:
             )
         )
         if decision.deliberate and cursor.continuation_id is not None:
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.INTERRUPTED,
                 decision.checkpoint_kind,
@@ -446,7 +446,7 @@ class TurnDriver:
                 completed_continuation_status=ContinuationStatus.CANCELLED,
             )
         else:
-            self._host.commit(execution, SessionStatus.INTERRUPTED, decision.checkpoint_kind, *terminal_events)
+            self._host.commit_pipeline.commit(execution, SessionStatus.INTERRUPTED, decision.checkpoint_kind, *terminal_events)
         return self.result(
             execution,
             error=message,
@@ -456,7 +456,7 @@ class TurnDriver:
 
     def fail(self, execution: _Execution, message: str) -> CoreResult:
         execution.cursor.stop_cause = "error"
-        self._host.commit(
+        self._host.commit_pipeline.commit(
             execution,
             SessionStatus.FAILED,
             CheckpointKind.TERMINAL,
@@ -788,7 +788,7 @@ class TurnDriver:
                 )
                 return "continue"
             try:
-                self._host.commit(
+                self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.RUNNING,
                     CheckpointKind.READY,
@@ -843,9 +843,9 @@ class TurnDriver:
                     raise ValueError("foreground deferred checkpoint lost its parent run identity")
                 execution.cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
                 execution.run_id = parent_run_id
-                self._host.commit(execution, SessionStatus.WAITING, CheckpointKind.READY)
+                self._host.commit_pipeline.commit(execution, SessionStatus.WAITING, CheckpointKind.READY)
                 return (self.result(execution), snapshot)
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.COMPLETED,
                 CheckpointKind.TERMINAL,
@@ -1021,7 +1021,7 @@ class TurnDriver:
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
         except ProviderExecutionError as exc:
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.INTERRUPTED,
                 CheckpointKind.INTERRUPTED,
@@ -1051,7 +1051,7 @@ class TurnDriver:
             return self.fail(execution, f"provider failed: {exc}")
         except Exception as exc:
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.INTERRUPTED,
                 CheckpointKind.INTERRUPTED,
@@ -1110,7 +1110,7 @@ class TurnDriver:
             # A provider may acknowledge cancellation with a typed result
             # instead of raising. Preserve its measured result/usage, then
             # settle the actual user stop rather than inventing a failure.
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.INTERRUPTED,
                 CheckpointKind.INTERRUPTED,
@@ -1123,7 +1123,7 @@ class TurnDriver:
             )
 
         if has_duplicate_or_missing_ids:
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.FAILED,
                 CheckpointKind.TERMINAL,
@@ -1134,7 +1134,7 @@ class TurnDriver:
             return self.fail(execution, "provider returned missing/duplicate native call identities")
 
         if invalid_done_reason:
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.FAILED,
                 CheckpointKind.TERMINAL,
@@ -1150,17 +1150,17 @@ class TurnDriver:
             # a crash can never leave a batch event without its checkpoint ref.
             execution.paused_turn_continuations = 0
             cursor.next_call = 0
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.RUNNING,
                 CheckpointKind.READY,
                 EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload),
-                checkpoint_bindings=(("batch_sequence", EventType.MODEL_TURN),),
+                checkpoint_bindings=(CheckpointBinding("batch_sequence", EventType.MODEL_TURN),),
             )
         elif turn.done_reason == "pause_turn":
             execution.paused_turn_continuations += 1
             if execution.paused_turn_continuations > MAX_PAUSED_TURN_CONTINUATIONS:
-                self._host.commit(
+                self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.FAILED,
                     CheckpointKind.TERMINAL,
@@ -1169,7 +1169,7 @@ class TurnDriver:
                     completed_continuation_status=ContinuationStatus.FAILED,
                 )
                 return self.fail(execution, "provider exceeded pause_turn continuation limit")
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.RUNNING,
                 CheckpointKind.READY,
@@ -1183,7 +1183,7 @@ class TurnDriver:
             ]
             if pending_awaits and (cursor.max_steps is None or cursor.step < cursor.max_steps):
                 execution.reminded_parent_awaits.update(msg_id for _, msg_id, _ in pending_awaits)
-                self._host.commit(
+                self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.RUNNING,
                     CheckpointKind.READY,
@@ -1195,7 +1195,7 @@ class TurnDriver:
                     "Reply via task(operation='send', ...) or cancel them before ending your turn.]"
                 )
                 return "continue"
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.COMPLETED,
                 CheckpointKind.TERMINAL,
@@ -1420,14 +1420,14 @@ class TurnDriver:
                 target_revision_id, _admission = self._host.prepare_activation_target()
                 payload["target_revision_id"] = target_revision_id
                 payload["activation_pending"] = True
-            return commit_pending_park(
-                self._host,
+            self._host.commit_pipeline.commit(
                 execution,
-                PENDING_SPECS[PendingKind.APPROVAL],
-                payload,
-                actor="plugin" if cursor.deferred_sequence is not None else "model",
-                make_result=lambda env: self.result(execution, pending_approval=env),
+                SessionStatus.WAITING,
+                CheckpointKind.APPROVAL_WAIT,
+                EventDraft(EventType.APPROVAL_REQUESTED, "core", "plugin" if cursor.deferred_sequence is not None else "model", payload),
+                checkpoint_bindings=(CheckpointBinding("approval_sequence", EventType.APPROVAL_REQUESTED),),
             )
+            return self.result(execution, pending_approval=payload)
         stopped = self._host.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
         if stopped is not None:
             return stopped
@@ -1437,7 +1437,7 @@ class TurnDriver:
             execution.paused_turn_continuations = 0
             with self._host.dispatch("session_end") as end_snapshot:
                 end_events = self._host.lifecycle_events(execution, end_snapshot, "session_end", status="completed")
-            self._host.commit(
+            self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.COMPLETED,
                 CheckpointKind.TERMINAL,
@@ -1509,7 +1509,7 @@ class TurnDriver:
                         allocation_payload = dict(allocation.as_payload())
                         allocation_payload["ineffective_tools"] = execution.allocation_ineffective_tools
                     try:
-                        intent_events = self._host.commit(
+                        intent_events = self._host.commit_pipeline.commit(
                             execution,
                             SessionStatus.RUNNING,
                             CheckpointKind.READY,

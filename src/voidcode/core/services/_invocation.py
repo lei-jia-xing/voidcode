@@ -13,9 +13,8 @@ from voidcode.sdk._ask_validation import (
     SuspendAsk,
 )
 from voidcode.sdk.json_values import own_json_object
-from voidcode.sdk.services import ArtifactReference, ModelQueryUnavailable, StructuredModelResult, ToolInvocationReceipt
+from voidcode.sdk.services import ModelQueryUnavailable, StructuredModelResult, ToolInvocationReceipt
 
-from ..artifacts import SHA256_PATTERN
 from ..events import EventType
 from ..storage.store import CheckpointKind, SessionStatus
 from ._lease import ServiceLease
@@ -284,7 +283,6 @@ class InvocationServices(ServiceLease):
         from hashlib import sha256
 
         from voidcode.sdk.foreground import (
-            CompositionDraft,
             CompositionIdempotencyConflict,
             CompositionNestedRefused,
             CompositionReceipt,
@@ -293,10 +291,7 @@ class InvocationServices(ServiceLease):
 
         lease = self._active_lease()
         self._check_suspend_lease(lease, "suspend_foreground_composition")
-        if not isinstance(draft, CompositionDraft):
-            raise ValueError("suspend_foreground_composition requires a CompositionDraft")
-        if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key):
-            raise ValueError("composition idempotency key must be non-empty text or null")
+        park = SuspendComposition(draft, idempotency_key=idempotency_key)
         if lease.identity.foreground_composition_id is not None:
             raise CompositionNestedRefused("a foreground composition driver cannot suspend a nested composition")
         if lease.staging.suspend is not None:
@@ -324,7 +319,6 @@ class InvocationServices(ServiceLease):
         live_id = self._live_parked_composition(lease.identity.session_id)
         if live_id is not None:
             raise CompositionNestedRefused(f"session {lease.identity.session_id!r} already holds foreground composition {live_id!r}")
-        park = SuspendComposition(draft, idempotency_key=idempotency_key)
         with self._runtime.lease_lock:
             if lease.revoked:
                 raise PermissionError("Service lease was revoked")
@@ -336,26 +330,10 @@ class InvocationServices(ServiceLease):
         return self._live_parked_value(session_id, "composition_id")
 
     def suspend_for_ask(self, draft: AskRequestDraft, *, idempotency_key: str | None = None) -> NoReturn:
-        """Validate refs/shape on the lease, stage the ask intent, raise SuspendAsk (never returns).
-
-        Tool-callback leases only. Media digests are shape-checked here; existence
-        is resolved by the plugin via read_artifact BEFORE suspending. A second
-        suspend while the session holds a live park is refused with AskAlreadyParked.
-        """
+        """Stage the validated ask draft on a tool lease and raise SuspendAsk."""
         lease = self._active_lease()
         self._check_suspend_lease(lease, "suspend_for_ask")
         park = SuspendAsk(draft, idempotency_key=idempotency_key)
-        for reference in draft.media:
-            if (
-                not isinstance(reference, ArtifactReference)
-                or not isinstance(reference.sha256, str)
-                or SHA256_PATTERN.fullmatch(reference.sha256) is None
-                or type(reference.bytes) is not int
-                or reference.bytes < 0
-                or not isinstance(reference.media_type, str)
-                or not reference.media_type
-            ):
-                raise ValueError("ask media requires ArtifactReference entries with a lowercase sha256 digest, byte count, and media type")
         if lease.staging.suspend is not None:
             raise AskAlreadyParked("AskAlreadyParked: a suspension is already staged on this lease; refusing a second suspend")
         live_request = self._live_parked_ask(lease.identity.session_id)

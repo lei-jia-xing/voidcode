@@ -21,6 +21,7 @@ from ..execution import (
     _Cursor,
     _Execution,
     committed_event,
+    is_parked_intervening,
     pending_tool_call,
 )
 from ..log_context import bind_log_context
@@ -28,9 +29,11 @@ from ..plugins import EffectiveTool
 from ..storage.store import (
     CheckpointKind,
     EventDraft,
+    RootBudgetGrant,
     SessionStatus,
     StoreConflict,
 )
+from ._resume_settlement import finish_resumed_settlement, publish_resumed_child
 from ._run_contracts import (
     ResumedApprovalOutcomeKind,
     RunCoordinatorHost,
@@ -38,8 +41,7 @@ from ._run_contracts import (
     approval_binding_changed,
     decide_resumed_approval,
 )
-from .interactive_ask import AskExpired, is_parked_intervening
-from .pending import SettlementHooks, finish_resumed_settlement, iter_session_pages, publish_resumed_child
+from .interactive_ask import AskExpired
 from .turn_execution import CoreResult
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,7 @@ def _apply_resumed_approval(
     resumed_decision: Literal["allow", "deny"] = "allow" if decision == "allow" else "deny"
     if resumed_decision == "allow" and grant_session_policy:
         policy_rule_id = uuid4().hex
-        host.commit(
+        host.commit_pipeline.commit(
             execution,
             SessionStatus.RUNNING,
             CheckpointKind.READY,
@@ -88,7 +90,7 @@ def _apply_resumed_approval(
         decided_payload["reason"] = reason
     if policy_rule_id is not None:
         decided_payload["policy_rule_id"] = policy_rule_id
-    host.commit(
+    host.commit_pipeline.commit(
         execution,
         SessionStatus.RUNNING,
         CheckpointKind.READY,
@@ -146,22 +148,8 @@ def _apply_resumed_approval(
     return host.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
 
 
-def _settlement_hooks(host: RunCoordinatorHost, session_id: str, drive_pending: Callable[[str], None]) -> SettlementHooks:
-    return SettlementHooks(
-        store=host.store,
-        notify_requested=host.notify_requested,
-        publish_child_terminal=host.publish_child_terminal,
-        deliver_child_notice=host.deliver_child_notice,
-        drain_deferred=lambda: host.drain_deferred_requests(session_id),
-        drain_background=lambda: host.background_drain_pending(session_id),
-        drive_pending=lambda: drive_pending(session_id),
-        notify_child_state_changed=host.notify_child_state_changed,
-    )
-
-
 def execute_resume(
     host: RunCoordinatorHost,
-    drive_pending: Callable[[str], None],
     session_id: str,
     spec: ResumeSpec,
 ) -> CoreResult:
@@ -258,7 +246,7 @@ def execute_resume(
                     raise ValueError(f"session is waiting for ask {cursor.ask_request_id!r}; answer via ask.answer or ask.cancel")
                 host.adopt_ask_terminal(execution, binding, AskExpired())
             resume_payload: dict[str, object] = {"max_steps": max_steps, "trigger": "resume"}
-            root_budget_grant: tuple[str, int, str] | None = None
+            root_budget_grant: RootBudgetGrant | None = None
             if extension is not None:
                 if not cursor.root_id:
                     raise ValueError("checkpoint has no root action identity to extend")
@@ -269,8 +257,8 @@ def execute_resume(
                         "root_action_grant_id": extension.grant_id,
                     }
                 )
-                root_budget_grant = (cursor.root_id, extension.actions, extension.grant_id)
-            host.commit(
+                root_budget_grant = RootBudgetGrant(cursor.root_id, extension.actions, extension.grant_id)
+            host.commit_pipeline.commit(
                 execution,
                 SessionStatus.RUNNING,
                 CheckpointKind.READY,
@@ -300,13 +288,13 @@ def execute_resume(
                     host.interrupt_batch(execution)
                 # A safe read reuses the durable invocation identity below.
             result = stopped_result if stopped_result is not None else host.drive(execution)
-            resumed_notice = publish_resumed_child(_settlement_hooks(host, session_id, drive_pending), session, result)
+            resumed_notice = publish_resumed_child(host, session, result)
         finally:
             try:
                 host.unregister_run(session_id)
             finally:
                 log_scope.close()
-    finish_resumed_settlement(_settlement_hooks(host, session_id, drive_pending), session=session, notice=resumed_notice)
+    finish_resumed_settlement(host, session, resumed_notice)
     return result
 
 
@@ -317,7 +305,7 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
     claimed here: they stay durable until a user run or explicit drain.
     """
     try:
-        for session in iter_session_pages(host.store, str(host.workspace)):
+        for session in host.store.iter_sessions(str(host.workspace)):
             if session.archived_at is not None:
                 continue
             if host.closed:
@@ -360,7 +348,7 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
             return
         host.deliver_child_notice(parent_id, notice_id)
     # Queued follow-ups and notices are durable messages: deliver each exact identity once.
-    for session in iter_session_pages(host.store, str(host.workspace)):
+    for session in host.store.iter_sessions(str(host.workspace)):
         if session.archived_at is not None:
             continue
         if host.closed:
@@ -404,7 +392,7 @@ def consume_resume_intent(host: RunCoordinatorHost, session_id: str) -> None:
         events = list(host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
         execution = _Execution(session, cursor, events, session.run_id or intent)
         try:
-            host.commit(
+            host.commit_pipeline.commit(
                 execution,
                 SessionStatus.RUNNING,
                 CheckpointKind.READY,

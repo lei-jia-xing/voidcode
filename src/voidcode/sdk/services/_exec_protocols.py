@@ -28,7 +28,7 @@ class SuspendServices(Protocol):
         ...
 
     def suspend_for_ask(self, draft: AskRequestDraft, *, idempotency_key: str | None = None) -> NoReturn:
-        """Validate refs/shape on the lease, stage the ask intent, raise SuspendAsk (never returns).
+        """Stage a validated ask draft on the lease and raise SuspendAsk.
 
         Tool-callback leases only. Media digests are shape-checked here;
         existence is resolved by the plugin via read_artifact BEFORE suspending

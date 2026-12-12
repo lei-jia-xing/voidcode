@@ -21,6 +21,7 @@ from ..execution import RewriteStep, _Execution, committed_event, pending_tool_c
 from ..log_context import bind_log_context
 from ..plugins import EffectiveTool, ToolInvocationOutcome, ToolSuspension
 from ..storage.store import (
+    CheckpointBinding,
     CheckpointKind,
     EventDraft,
     ObserverReceiptRecord,
@@ -108,7 +109,7 @@ class ToolExecutionManager:
             payload["effective_call"] = encode_tool_call(call)
         if rewrites:
             payload["rewrites"] = [step.as_payload() for step in rewrites]
-        self._host.commit(
+        self._host.commit_pipeline.commit(
             execution,
             SessionStatus.RUNNING,
             CheckpointKind.READY,
@@ -118,7 +119,7 @@ class ToolExecutionManager:
                 "plugin" if cursor.deferred_sequence is not None else "model",
                 payload,
             ),
-            checkpoint_bindings=(("intent_sequence", EventType.TOOL_INTENT),),
+            checkpoint_bindings=(CheckpointBinding("intent_sequence", EventType.TOOL_INTENT),),
         )
 
     def invoke(

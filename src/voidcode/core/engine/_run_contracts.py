@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import Enum
@@ -16,20 +16,15 @@ from ...sdk.provider import ImageAttachment, ProviderMessage
 from ...sdk.services import BudgetExhaustion, ContinuationResult, PluginBudget
 from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
 from ..cancellation import Cancellation
-from ..child_contracts import ChildRunStatus
+from ..commit_pipeline import CommitPipeline
 from ..events import EventType
 from ..execution import ApprovalRequestPayload, RewriteStep, _Cursor, _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
-    CheckpointKind,
     ContinuationRecord,
-    ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
     SessionRecord,
-    SessionStatus,
-    SqliteStore,
-    StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
@@ -37,7 +32,7 @@ from ..storage.store import (
     StagedWakeupCancel,
     StoredEvent,
 )
-from .commit_pipeline import CheckpointBinding, RootBudgetGrant
+from ._resume_settlement import ResumeSettlementHost
 from .followup import ClaimedFollowup
 from .governance import GateOutcome
 from .interactive_ask import AskBinding, AskOutcome
@@ -110,7 +105,10 @@ def decide_resumed_approval(
     return ResumedApprovalDecision(ResumedApprovalOutcomeKind.INVOKE)
 
 
-class RunCoordinatorHost(Protocol):
+class RunCoordinatorHost(ResumeSettlementHost, Protocol):
+    @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
     @property
     def revision_id(self) -> str: ...
     @property
@@ -130,8 +128,6 @@ class RunCoordinatorHost(Protocol):
     def unregister_run(self, session_id: str) -> None: ...
     def has_abort(self, session_id: str) -> bool: ...
 
-    @property
-    def store(self) -> SqliteStore: ...
     def create_session_row(self, session_id: str) -> SessionRecord: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
@@ -154,38 +150,12 @@ class RunCoordinatorHost(Protocol):
         continuation_id: str | None = None,
         _automatic: bool = False,
     ) -> tuple[ContinuationResult, ...]: ...
-    def drain_deferred_requests(
-        self,
-        session_id: str,
-        *,
-        background_action_id: str | None = None,
-        action_abort: threading.Event | None = None,
-    ) -> None: ...
-    def background_drain_pending(self, session_id: str) -> None: ...
     def background_abort_event(self, action_id: str) -> threading.Event | None: ...
     def background_stop_cause(self, action_id: str) -> StopCause | None: ...
     def background_reconcile_lost(self, session_id: str) -> None: ...
 
     def captured_child_root_id(self, session_id: str) -> str: ...
     def raw_birth_record(self, session_id: str) -> Mapping[str, object] | None: ...
-    def notify_child_state_changed(self) -> None: ...
-    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
-    def publish_child_terminal(
-        self,
-        parent_session_id: str,
-        child_session_id: str,
-        *,
-        run_id: str,
-        status: ChildRunStatus,
-        output: str | None,
-        error: str | None,
-        stop_cause: StopCause | None,
-        label: str,
-        notify: bool,
-        deliver: bool,
-        budget_exhaustion: BudgetExhaustion | None,
-    ) -> None: ...
-    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
     def recover_unstarted_child_drivers(self) -> list[tuple[str, str]]: ...
     def recover_child_publications(self) -> list[tuple[str, str]]: ...
     def first_child_message(self, session_id: str) -> ContinuationRecord | None: ...
@@ -244,29 +214,6 @@ class RunCoordinatorHost(Protocol):
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
     ) -> None: ...
-    def commit(
-        self,
-        execution: _Execution,
-        status: SessionStatus,
-        kind: CheckpointKind | None,
-        *events: EventDraft,
-        staged_state: Sequence[StagedStateUpdate] = (),
-        staged_continuations: Sequence[StagedContinuationDraft] = (),
-        staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
-        staged_budgets: Sequence[StagedBudgetUpdate] = (),
-        observer_receipts: Sequence[ObserverReceiptRecord] = (),
-        completed_continuation_id: str | None = None,
-        completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
-        start_turn: bool = False,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        ask_answer_guard: str | None = None,
-    ) -> tuple[StoredEvent, ...]: ...
     def drive(self, execution: _Execution) -> CoreResult: ...
 
     def ask_binding(self, execution: _Execution, cursor: _Cursor) -> AskBinding: ...

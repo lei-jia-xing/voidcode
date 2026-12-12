@@ -34,17 +34,18 @@ from voidcode.core.coverage import (
 from voidcode.core.engine._capability import _Snapshot
 from voidcode.core.engine._loop_guard import ToolCallLoopGuard
 from voidcode.core.engine._turn_contracts import TurnExecutionSnapshot
-from voidcode.core.engine.commit_pipeline import CheckpointBinding, RootBudgetGrant
 from voidcode.core.engine.governance import GateOutcome
 from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, PluginRuntime
 from voidcode.core.storage.store import (
+    CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
+    RootBudgetGrant,
     SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
@@ -451,6 +452,10 @@ class _TurnHost:
         _ = execution, budget_exhaustion, pinned_run_id, enforce_pin
         raise AssertionError("interrupt_batch must not be called on the synthetic host paths")
 
+    @property
+    def commit_pipeline(self):
+        return self
+
     def commit(
         self,
         execution: _Execution,
@@ -467,9 +472,9 @@ class _TurnHost:
         completed_continuation_id: str | None = None,
         completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
         reserve_root: bool = False,
-        root_budget_grant: RootBudgetGrant | tuple[str, int, str] | None = None,
+        root_budget_grant: RootBudgetGrant | None = None,
         start_turn: bool = False,
-        checkpoint_bindings: Sequence[CheckpointBinding | tuple[str, str]] = (),
+        checkpoint_bindings: Sequence[CheckpointBinding] = (),
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
         ask_answer_guard: str | None = None,
@@ -486,9 +491,8 @@ class _TurnHost:
             execution.events.append(ev)
             committed.append(ev)
             for binding in checkpoint_bindings:
-                attr, ev_type = (binding.field_name, binding.event_type) if isinstance(binding, CheckpointBinding) else binding
-                if draft.event_type == ev_type:
-                    setattr(execution.cursor, attr, seq)
+                if draft.event_type == binding.event_type:
+                    setattr(execution.cursor, binding.field_name, seq)
         execution.session = replace(execution.session, status=status, last_event_sequence=len(execution.events))
         return tuple(committed)
 

@@ -188,7 +188,7 @@ def report_tool_result(
     all_events = prefix_events + (report_event,) + staged_events
     budgets = staged_budget_updates(staged_budget, default_owner=snapshot_owner)
 
-    host.commit(
+    host.commit_pipeline.commit(
         execution,
         SessionStatus.RUNNING,
         CheckpointKind.READY,

@@ -16,11 +16,10 @@ from uuid import uuid4
 from ...sdk.codec import decode_tool_result, encode_tool_call, encode_tool_result
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
-from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolFailure, ToolResult
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
-from ..child_contracts import ChildRunStatus
+from ..commit_pipeline import CommitPipeline
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
@@ -31,23 +30,17 @@ from ..storage.store import (
     SequenceConflict,
     SessionRecord,
     SessionStatus,
-    SqliteStore,
     StoreConflict,
-    StoredEvent,
 )
 from ._capability import _Snapshot
-from .commit_pipeline import CommitPipeline
-from .pending import SettlementHooks, finish_resumed_settlement, iter_session_pages, publish_resumed_child
+from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
 from .turn_execution import CoreResult
 
 _DEFERRED_CANCEL_STATUS = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
 
-class ForegroundCompositionHost(Protocol):
+class ForegroundCompositionHost(ResumeSettlementHost, Protocol):
     """Core capabilities required by foreground-composition driving."""
-
-    @property
-    def store(self) -> SqliteStore: ...
 
     @property
     def workspace(self) -> Path: ...
@@ -92,32 +85,6 @@ class ForegroundCompositionHost(Protocol):
     ) -> None: ...
 
     def drive(self, execution: _Execution) -> CoreResult: ...
-
-    def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
-
-    def publish_child_terminal(
-        self,
-        parent_session_id: str,
-        child_session_id: str,
-        *,
-        run_id: str,
-        status: ChildRunStatus,
-        output: str | None,
-        error: str | None,
-        stop_cause: StopCause | None,
-        label: str,
-        notify: bool,
-        deliver: bool,
-        budget_exhaustion: BudgetExhaustion | None,
-    ) -> None: ...
-
-    def deliver_child_notice(self, parent_session_id: str, notice_id: str) -> None: ...
-
-    def notify_child_state_changed(self) -> None: ...
-
-    def drain_deferred_requests(self, session_id: str, *, foreground_composition_id: str | None = None) -> None: ...
-
-    def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
 
     def cancel_foreground_tool_requests(
         self,
@@ -167,16 +134,6 @@ class ForegroundCompositionManager:
         if terminal is None:
             return
         resumed_notice: tuple[str, str] | None = None
-        hooks = SettlementHooks(
-            store=store,
-            notify_requested=self._host.notify_requested,
-            publish_child_terminal=self._host.publish_child_terminal,
-            deliver_child_notice=self._host.deliver_child_notice,
-            drain_deferred=lambda: self._host.drain_deferred_requests(record.session_id, foreground_composition_id=composition_id),
-            drain_background=lambda: self._host.background_execution.drain_pending(record.session_id),
-            drive_pending=lambda: self._host.drive_pending(record.session_id),
-            notify_child_state_changed=self._host.notify_child_state_changed,
-        )
         with self._host.session_lock(record.session_id):
             self._host.ensure_open()
             session = store.session(record.session_id)
@@ -237,20 +194,20 @@ class ForegroundCompositionManager:
             try:
                 self._host.report(execution, call, result)
                 result_after = self._host.drive(execution)
-                resumed_notice = publish_resumed_child(hooks, session, result_after)
+                resumed_notice = publish_resumed_child(self._host, session, result_after)
             except StoreConflict:
                 if store.session(record.session_id).status is not SessionStatus.WAITING:
                     return
                 raise
             finally:
                 self._host.cancellations.unregister_run(record.session_id)
-        finish_resumed_settlement(hooks, session=session, notice=resumed_notice)
+        finish_resumed_settlement(self._host, session, resumed_notice, foreground_composition_id=composition_id)
 
     def recover_foreground_compositions(self) -> None:
         """Exhaustively recover parked compositions in bounded session-id pages."""
         store = self._host.store
 
-        for session in iter_session_pages(store, str(self._host.workspace)):
+        for session in store.iter_sessions(str(self._host.workspace)):
             if session.archived_at is not None:
                 continue
             checkpoint = store.checkpoint(session.session_id)

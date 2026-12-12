@@ -317,7 +317,7 @@ class _DelegationPublication(_DelegationDelivery):
             if session.active_revision_id != self.core.revision_id:
                 return False
             try:
-                self.core.commit_public_staged(
+                self.core.commit_pipeline.commit_public_staged(
                     parent_session_id,
                     events=(event,),
                     revision_id=self.core.revision_id,

@@ -25,10 +25,12 @@ if TYPE_CHECKING:
 
     from ..clock import Clock
     from ._values import (
+        CheckpointBinding,
         CheckpointKind,
         ContinuationStatus,
         EventDraft,
         ObserverReceiptRecord,
+        RootBudgetGrant,
         SessionRecord,
         SessionStatus,
         StagedBudgetUpdate,
@@ -211,10 +213,10 @@ class _ConnectionStore:
             observer_receipts: Sequence[ObserverReceiptRecord] = (),
             completed_continuation_id: str | None = None,
             completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-            checkpoint_bindings: Sequence[tuple[str, str]] = (),
+            checkpoint_bindings: Sequence[CheckpointBinding] = (),
             root_action_id: str | None = None,
             root_action_budget: int | None = None,
-            root_budget_grant: tuple[str, int, str] | None = None,
+            root_budget_grant: RootBudgetGrant | None = None,
             root_reservation: tuple[str, int | None] | None = None,
             start_turn: bool = False,
             ask_answer_guard: str | None = None,

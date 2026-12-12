@@ -31,11 +31,13 @@ from ._values import (
     MAX_CONTINUATION_PAYLOAD_BYTES,
     MAX_WAKEUP_PAYLOAD_BYTES,
     AskAnswerConflict,
+    CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
     EventDraft,
     ObserverReceiptRecord,
     RootBudgetExhausted,
+    RootBudgetGrant,
     SequenceConflict,
     SessionArchived,
     SessionRecord,
@@ -122,17 +124,17 @@ class _CommitsMixin(_ConnectionStore):
         observer_receipts: Sequence[ObserverReceiptRecord] = (),
         completed_continuation_id: str | None = None,
         completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
-        checkpoint_bindings: Sequence[tuple[str, str]] = (),
+        checkpoint_bindings: Sequence[CheckpointBinding] = (),
         root_action_id: str | None = None,
         root_action_budget: int | None = None,
-        root_budget_grant: tuple[str, int, str] | None = None,
+        root_budget_grant: RootBudgetGrant | None = None,
         root_reservation: tuple[str, int | None] | None = None,
         start_turn: bool = False,
         ask_answer_guard: str | None = None,
     ) -> SessionRecord:
         """Atomic CAS commit applying staged state updates, continuations, event drafts, and checkpoint.
 
-        Each `(payload_field, event_type)` binding in `checkpoint_bindings` is
+        Each binding in `checkpoint_bindings` is
         assigned the actual appended sequence of the first event of that type in
         THIS transaction, so a checkpoint reference can never point at a guessed
         or not-yet-committed sequence.
@@ -159,7 +161,7 @@ class _CommitsMixin(_ConnectionStore):
                         raise StoreConflict("staged wakeup lost its captured finite root authorization")
 
                 if root_budget_grant is not None:
-                    root_id, amount, grant_id = root_budget_grant
+                    root_id, amount, grant_id = root_budget_grant.root_id, root_budget_grant.amount, root_budget_grant.grant_id
                     prior = self._connection.execute(
                         "SELECT root_id, amount FROM root_grants WHERE grant_id = ?",
                         (grant_id,),
@@ -583,7 +585,8 @@ class _CommitsMixin(_ConnectionStore):
 
                 if checkpoint_kind is not None and checkpoint_payload is not None:
                     bound_payload = dict(checkpoint_payload)
-                    for bound_field, bound_event_type in checkpoint_bindings:
+                    for binding in checkpoint_bindings:
+                        bound_field, bound_event_type = binding.field_name, binding.event_type
                         bound_sequence = first_sequence_by_type.get(bound_event_type)
                         if bound_sequence is None:
                             raise StoreConflict(f"checkpoint binding {bound_field!r} has no {bound_event_type!r} event in this commit")
