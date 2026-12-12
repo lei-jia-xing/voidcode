@@ -533,6 +533,13 @@ class ToolGovernance:
             return None
         abort_signal = self._hook_abort_signal(execution.session.session_id)
         try:
+            grant_satisfied = self.has_approval_policy(
+                execution.session.session_id,
+                call.tool_name,
+                call.arguments,
+                definition_digest=effective.digest,
+                target_id=effective.target_id,
+            )
             intent = ToolPolicyIntent(
                 tool_name=call.tool_name,
                 tool_call_id=call.tool_call_id,
@@ -541,6 +548,7 @@ class ToolGovernance:
                 owner=effective.owner,
                 restrictive=restrictive,
                 phase=phase,
+                grant_satisfied=grant_satisfied,
             )
             decision = snapshot.plugin_runtime.tool_policy(
                 owner,

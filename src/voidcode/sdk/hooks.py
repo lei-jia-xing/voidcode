@@ -478,8 +478,10 @@ class ToolPolicyIntent:
     """One effective tool call offered to the admitted ``tool_policy``.
 
     Carries the admitted definition and its owner so a policy never has to trust
-    the tool's self-declared effects alone, plus the session's restrictive stance
-    and whether this is the initial ruling or the post-approval re-ask.
+    the tool's self-declared effects alone, plus the session's restrictive stance,
+    whether a core session grant already covers this exact call, and whether this
+    is the initial ruling or the post-approval re-ask. A grant is input to the
+    ruling, never a bypass: only the policy itself may allow on its basis.
     """
 
     tool_name: str
@@ -489,6 +491,7 @@ class ToolPolicyIntent:
     owner: str
     restrictive: bool
     phase: ToolPolicyPhase = "initial"
+    grant_satisfied: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.tool_name, str) or not self.tool_name:
@@ -499,6 +502,8 @@ class ToolPolicyIntent:
             raise ValueError("tool policy intent needs a non-empty owner")
         if type(self.restrictive) is not bool:
             raise ValueError("tool policy intent restrictive must be a boolean")
+        if type(self.grant_satisfied) is not bool:
+            raise ValueError("tool policy intent grant_satisfied must be a boolean")
         if self.phase not in ("initial", "resume"):
             raise ValueError("tool policy intent phase must be 'initial' or 'resume'")
         object.__setattr__(self, "arguments", own_json_object(self.arguments))

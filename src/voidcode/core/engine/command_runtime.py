@@ -63,7 +63,7 @@ from ..storage.store import (
 )
 from ._arguments import HelpCommandArgs, ResumeCommandArgs
 from ._capability import RELOAD_COMMAND_NAME
-from .pending import PENDING_SPECS, PendingKind
+from .pending import commit_pending_confirmation
 
 if TYPE_CHECKING:
     from .turn_execution import CoreResult
@@ -514,29 +514,14 @@ class CommandRuntime:
     def _stage_confirmation(self, plan: CommandPlan, request: ConfirmationRequest) -> None:
         session_id = plan.session.session_id
         latest = self._host.store.session(session_id)
-        self._host.commit_public_staged(
-            session_id,
+        commit_pending_confirmation(
+            self._host,
+            session_id=session_id,
             run_id=latest.run_id or plan.context.run_id,
             status=latest.status,
-            events=(
-                EventDraft(
-                    PENDING_SPECS[PendingKind.CONFIRMATION].event_type,
-                    f"plugin.{plan.descriptor.owner}",
-                    "client",
-                    request.as_payload(),
-                ),
-            ),
-            staged_confirmations=(
-                StagedConfirmation(
-                    request_id=request.request_id,
-                    owner=plan.descriptor.owner,
-                    command_name=plan.descriptor.name,
-                    arguments=request.arguments,
-                    ui_type=request.ui_type,
-                    ui_data=request.ui_data,
-                    expected_state_version=request.expected_state_version,
-                ),
-            ),
+            owner=plan.descriptor.owner,
+            command_name=plan.descriptor.name,
+            request=request,
             root_action_id=plan.root_action_id,
             initial_root_budget=plan.initial_root_budget,
         )

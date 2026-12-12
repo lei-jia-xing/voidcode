@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
+from ...sdk.commands import ConfirmationRequest
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import EventType, child_completion_notice_id
 from ..execution import _Execution
@@ -34,6 +35,7 @@ from ..storage.store import (
     SqliteStore,
     StagedBudgetUpdate,
     StagedCancellation,
+    StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
     StagedWakeup,
@@ -136,6 +138,57 @@ def commit_pending_park(
         checkpoint_bindings=((spec.binding_field, spec.event_type),),
     )
     return make_result(envelope)
+
+
+class PendingConfirmationHost(Protocol):
+    """The public-staged commit surface a command confirmation park needs."""
+
+    def commit_public_staged(
+        self,
+        session_id: str,
+        *,
+        events: Sequence[EventDraft],
+        run_id: str | None = None,
+        status: SessionStatus | None = None,
+        staged_confirmations: Sequence[StagedConfirmation] = (),
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+    ) -> SessionRecord: ...
+
+
+def commit_pending_confirmation(
+    host: PendingConfirmationHost,
+    *,
+    session_id: str,
+    run_id: str | None,
+    status: SessionStatus,
+    owner: str,
+    command_name: str,
+    request: ConfirmationRequest,
+    root_action_id: str | None,
+    initial_root_budget: int | None,
+) -> None:
+    """Stage one command confirmation park (event + durable record); deciding it stays command-runtime's CAS path."""
+    spec = PENDING_SPECS[PendingKind.CONFIRMATION]
+    host.commit_public_staged(
+        session_id,
+        run_id=run_id,
+        status=status,
+        events=(EventDraft(spec.event_type, f"plugin.{owner}", "client", request.as_payload()),),
+        staged_confirmations=(
+            StagedConfirmation(
+                request_id=request.request_id,
+                owner=owner,
+                command_name=command_name,
+                arguments=request.arguments,
+                ui_type=request.ui_type,
+                ui_data=request.ui_data,
+                expected_state_version=request.expected_state_version,
+            ),
+        ),
+        root_action_id=root_action_id,
+        initial_root_budget=initial_root_budget,
+    )
 
 
 @dataclass(frozen=True, slots=True)

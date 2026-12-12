@@ -231,9 +231,10 @@ pre-tool gates → tool policy → execution. The policy replaces only the core
 *approval* decision for matching tools: `Allow` runs without the approval park
 even under `ask` mode; `Deny` reports the reason to the model; `Ask` parks
 through the same durable approval machinery (payload carries `policy_owner`,
-`policy_question`, and `policy_preview`) — session grants satisfy only the
-core approval decision and never short-circuit a policy `Ask`, and an
-unattended run refuses it with the typed unsupported failure. Native tools
+`policy_question`, and `policy_preview`) — a core session grant never
+short-circuits a policy `Ask`; it is offered to the ruling as
+`intent.grant_satisfied`, and only the policy itself may allow on its basis.
+An unattended run refuses it with the typed unsupported failure. Native tools
 (such as `reload`) are exempt: the policy never rules on them, so their core
 approval and candidate pinning always apply. On resume after the user allows, the policy is re-asked
 deny-only (`phase="resume"`): `Deny` — or another `Ask` — refuses the call.

@@ -347,6 +347,10 @@ def _tool_policy(intent, context, services):
         if intent.phase == "initial":
             return ToolPolicyAsk("seam policy approval required")
         return ToolPolicyDeny("seam policy still refuses after approval")
+    if mode == "ask_unless_grant":
+        if intent.phase == "initial" and not intent.grant_satisfied:
+            return ToolPolicyAsk("seam policy approval required")
+        return ToolPolicyAllow()
     return ToolPolicyAllow()
 
 

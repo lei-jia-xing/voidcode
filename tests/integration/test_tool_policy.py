@@ -148,6 +148,29 @@ def test_session_grant_does_not_satisfy_policy_ask(tmp_path: Path) -> None:
             assert (workspace / "second.txt").exists()
 
 
+def test_policy_may_allow_on_grant_satisfied_intent(tmp_path: Path) -> None:
+    with loopback_server(
+        [
+            _turn(_write_call("call_1", "first.txt", "ask_unless_grant")),
+            _turn(_write_call("call_2", "second.txt", "ask_unless_grant")),
+            _turn(output="done"),
+        ]
+    ) as server:
+        workspace = _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            res = core.run("Write two files")
+            assert res.status == "waiting" and res.pending_approval is not None
+            res2 = core.resume(
+                res.session_id,
+                ResumeSpec(approval_request_id=res.pending_approval["request_id"], decision="allow", grant_session_policy=True),
+            )
+            # The grant is offered to the next ruling as intent input; the policy
+            # allows on its basis, so no second park happens.
+            assert res2.status == "completed", res2.error
+            assert (workspace / "first.txt").exists()
+            assert (workspace / "second.txt").exists()
+
+
 def test_duplicate_tool_policy_is_refused_at_admission(tmp_path: Path) -> None:
     sources = (
         PluginSource(root=_policy_only_plugin(tmp_path / "first"), plugin_id="policy-one", config={}),
@@ -175,7 +198,11 @@ def test_policy_never_rules_on_native_tools() -> None:
             calls.append(intent.tool_name)  # type: ignore[attr-defined]
             return ToolPolicyAllow()
 
-    host = SimpleNamespace(default_abort=None, active_abort=lambda session_id: None)
+    host = SimpleNamespace(
+        default_abort=None,
+        active_abort=lambda session_id: None,
+        store=SimpleNamespace(approval_policies=lambda session_id: ()),
+    )
     governance = ToolGovernance(host)  # type: ignore[arg-type]
     snapshot = SimpleNamespace(plugin_runtime=_Runtime(), native_tools=frozenset({"reload"}))
     execution = SimpleNamespace(session=SimpleNamespace(session_id="s1"), cursor=SimpleNamespace(logical_turn=""), run_id="r1")
@@ -192,7 +219,7 @@ def test_policy_never_rules_on_native_tools() -> None:
             snapshot,  # type: ignore[arg-type]
             ToolCall(tool_name=tool_name, tool_call_id="c1", arguments={}),
             definition,
-            SimpleNamespace(owner=owner, definition=definition),  # type: ignore[arg-type]
+            SimpleNamespace(owner=owner, definition=definition, digest="d1", target_id="t1"),  # type: ignore[arg-type]
             restrictive=False,
             phase="initial",
         )

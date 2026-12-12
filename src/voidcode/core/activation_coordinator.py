@@ -86,7 +86,7 @@ class ActivationHost(Protocol):
     def admits(self) -> Callable[..., Admission] | None: ...
 
     @property
-    def private_snapshot_store(self) -> PrivateSnapshotStore | None: ...
+    def private_snapshot_store(self) -> PrivateSnapshotStore: ...
 
     def ensure_open(self) -> None: ...
 
@@ -202,18 +202,12 @@ class ActivationCoordinator:
         admission = admits()
         # Only the private configuration is pinned here; the revision row is inserted atomically
         # with the activation commit, after the candidate runtime reported its metadata.
-        self._snapshot_store().write(admission.revision_id, admission.private_snapshot)
+        self._host.private_snapshot_store.write(admission.revision_id, admission.private_snapshot)
         return admission.revision_id, admission
-
-    def _snapshot_store(self) -> PrivateSnapshotStore:
-        store = self._host.private_snapshot_store
-        if store is None:
-            raise RuntimeError("capability activation needs a private snapshot store (open the core through open_core)")
-        return store
 
     def _pinned_target(self, target_revision_id: str) -> Admission:
         """Rebuild a previously pinned target from durable records and its current plugin source."""
-        snapshot = self._snapshot_store().load(target_revision_id)
+        snapshot = self._host.private_snapshot_store.load(target_revision_id)
         admits = self._host.admits
         if admits is None:
             raise ValueError("capability activation is unavailable")

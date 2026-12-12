@@ -121,22 +121,12 @@ class SessionReadManager:
         self,
         host: SessionReadHost,
         *,
-        usage_projector: UsageProjectorPort | None = None,
-        trace_projector: TraceProjectorPort | None = None,
+        usage_projector: UsageProjectorPort,
+        trace_projector: TraceProjectorPort,
     ) -> None:
         self._host = host
         self._usage = usage_projector
         self._trace = trace_projector
-
-    def _require_usage(self) -> UsageProjectorPort:
-        if self._usage is None:
-            raise RuntimeError("session usage requires an injected usage projector (open the core through open_core)")
-        return self._usage
-
-    def _require_trace(self) -> TraceProjectorPort:
-        if self._trace is None:
-            raise RuntimeError("session trace requires an injected trace projector (open the core through open_core)")
-        return self._trace
 
     def config_summary(self) -> ConfigSummary:
         """The active revision's effective execution configuration (secrets excluded)."""
@@ -298,13 +288,13 @@ class SessionReadManager:
         session: SessionRecord | None = None,
     ) -> SessionUsageReport:
         resolved = self._host.session(session_id) if session is None else session
-        return self._require_usage().report(resolved, since_sequence=since_sequence, until_sequence=until_sequence)
+        return self._usage.report(resolved, since_sequence=since_sequence, until_sequence=until_sequence)
 
     def prefix_usage(self, session_id: str, *, through_sequence: int) -> SessionUsageReport:
         """Compute cumulative usage for completion/query events at or before ``through_sequence``."""
         self._host.ensure_open()
         session = self._host.session(session_id)
-        return self._require_usage().committed_prefix_report(session, through_sequence=through_sequence)
+        return self._usage.committed_prefix_report(session, through_sequence=through_sequence)
 
     def trace(
         self,
@@ -317,7 +307,7 @@ class SessionReadManager:
         """Project immutable session events into a hierarchical Span tree and truncation metrics."""
         self._host.ensure_open()
         session = self._host.session(session_id)
-        return self._require_trace().report(
+        return self._trace.report(
             session,
             since_sequence=since_sequence,
             until_sequence=until_sequence,

@@ -130,9 +130,9 @@ class Core(
         admission: Admission | None = None,
         admits: Callable[..., Admission] | None = None,
         sandbox_backend: SandboxBackend | None = None,
-        private_snapshot_store: PrivateSnapshotStore | None = None,
-        usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort] | None = None,
-        trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort] | None = None,
+        private_snapshot_store: PrivateSnapshotStore,
+        usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort],
+        trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort],
         process_host: ProcessHost | None = None,
         # Product-owned config filename (e.g. voidcode.toml): the product layer
         # passes its own name in; the core never spells it, only guards it.
@@ -205,8 +205,8 @@ class Core(
             self._run_coordinator = RunCoordinator(self)
             self._session_reads = SessionReadManager(
                 self,
-                usage_projector=usage_projector_factory(self.store) if usage_projector_factory is not None else None,
-                trace_projector=trace_projector_factory(self.store) if trace_projector_factory is not None else None,
+                usage_projector=usage_projector_factory(self.store),
+                trace_projector=trace_projector_factory(self.store),
             )
             self._activation_manager = ActivationManager(self)
             self._session_rewind = SessionRewindManager(self)
