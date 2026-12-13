@@ -376,8 +376,12 @@ class ToolGovernance:
         if binding.validator is not None:
             try:
                 binding.validator.validate(json_wire_object(call.arguments))
-            except jsonschema.ValidationError:
-                return "tool arguments failed the admitted JSON schema"
+            except jsonschema.ValidationError as exc:
+                field_path = ".".join(str(part) for part in exc.absolute_path)
+                detail = f"{field_path}: {exc.message}" if field_path else exc.message
+                if len(detail) > 240:
+                    detail = detail[:237] + "..."
+                return f"tool arguments failed the admitted JSON schema ({detail})"
         if read_only and denied_under_restriction(binding.definition.effects):
             return "read-only policy denies the declared tool effects"
         return None

@@ -919,6 +919,10 @@ class Core(
         """Exhaustively recover parked compositions in bounded session-id pages."""
         self._foreground_composition.recover_foreground_compositions()
 
+    def await_foreground_composition(self, result: CoreResult) -> CoreResult:
+        """Wait for active foreground composition(s) to settle into a terminal or human-gated state."""
+        return self._foreground_composition.await_result(result)
+
     def commit_tool_wait_events(
         self,
         session_id: str,

@@ -623,6 +623,19 @@ def test_composition_suspend_parks_and_adopts_driver_result(tmp_path: Path) -> N
             assert outcome.output.text == "driver completed"
 
 
+def test_await_foreground_composition_waits_for_final_resumed_result(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "compose_probe")), _turn(output="final after eval")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            core.create_session("s")
+            parked = core.run("compose", session_id="s")
+            assert parked.status == "waiting" and parked.pending_composition is not None
+            settled = core.await_foreground_composition(parked)
+            assert settled.status == "completed", settled
+            assert settled.output == "final after eval"
+            assert settled.pending_composition is None
+
+
 def test_shutdown_waits_for_the_adopted_composition_to_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from voidcode.core.engine import foreground_composition
 

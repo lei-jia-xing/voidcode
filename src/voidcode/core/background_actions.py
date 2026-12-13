@@ -347,6 +347,11 @@ class BackgroundActionRegistry:
             with self._cond:
                 self._cond.wait(timeout=0.2)
 
+    def has_active_workers(self) -> bool:
+        """Whether any background or foreground-composition worker is claiming, running, or adopting."""
+        with self._cond:
+            return self._workers > 0 or self._claiming > 0
+
 
 def _stale_action_entry(record: ContinuationRecord) -> BackgroundActionWaitEntry:
     """The honest report for a claimed-but-unattended row: interrupted, never success."""

@@ -37,7 +37,10 @@ LIMIT = 100
 
 class GlobArgs(Arguments):
     pattern: str = Field(description="Glob for relative paths or the part of a URI after ://.")
-    path: str = Field(default=".", description="Directory or enumerable URI such as tool://. Relative paths start at the workspace root.")
+    path: str | None = Field(
+        default=None,
+        description="Directory or enumerable URI such as tool://. Defaults to the workspace root ('.').",
+    )
     include_hidden: bool = Field(
         default=True,
         description="Include hidden files and directories (name starts with '.'); defaults to true, matching grep.",
@@ -60,7 +63,9 @@ class GlobArgs(Arguments):
 
     @field_validator("pattern", "path")
     @classmethod
-    def _non_empty(cls, value: str, info: ValidationInfo) -> str:
+    def _non_empty(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
         if not value.strip():
             raise ValueError(f"glob {info.field_name} must not be empty")
         if info.field_name == "pattern" and (Path(value).is_absolute() or ".." in Path(value).parts):
@@ -102,8 +107,8 @@ class GlobTool(PydanticTool[GlobArgs]):
         description=(
             "List matching URIs or find files, newest modified first. For URI scopes, filter one page at a time "
             "and follow next_offset even on an empty page. Pass a returned URI directly to read. "
-            "Standard dependency, VCS, and build directories "
-            "(.git, node_modules, __pycache__, dist, build, target, vendor, .venv, ...) are skipped "
+            "Standard dependency, VCS, temp, log, and build directories "
+            "(.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...) are skipped "
             "at any depth; pass one explicitly as path to search inside it. Hidden entries are included and "
             ".gitignore is not applied unless you ask for it, matching grep's defaults."
         ),
@@ -182,21 +187,21 @@ class GlobTool(PydanticTool[GlobArgs]):
         return collected(), matched_count > limit, None
 
     @staticmethod
-    def _list_resources(args: GlobArgs, context: ToolContext, services: PluginServices) -> ToolResult:
+    def _list_resources(args: GlobArgs, target_path: str, context: ToolContext, services: PluginServices) -> ToolResult:
         if not args.include_hidden or args.respect_gitignore:
             raise_tool_diagnostic(
                 message="glob resource listings do not support filesystem filters",
                 error_kind="tool_input_mismatch",
                 reason="resource_search_arguments_unsupported",
                 retry_guidance="Use only path, pattern, offset and limit for a URI.",
-                details={"uri": args.path},
+                details={"uri": target_path},
             )
         page = resource_page(
             "glob",
-            args.path,
+            target_path,
             context,
             lambda: services.enumerate_resource(
-                ResourceEnumRequest(uri=args.path, offset=args.offset, limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS))
+                ResourceEnumRequest(uri=target_path, offset=args.offset, limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS))
             ),
         )
         if isinstance(page, ToolFailure):
@@ -205,7 +210,7 @@ class GlobTool(PydanticTool[GlobArgs]):
         more = page.next_offset is not None
         body = GlobResultBody(
             pattern=args.pattern,
-            path=args.path,
+            path=target_path,
             count=len(matches),
             truncated=more,
             matches=matches,
@@ -218,8 +223,9 @@ class GlobTool(PydanticTool[GlobArgs]):
 
     @expected_failures
     def invoke_args(self, args: GlobArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        if "://" in args.path:
-            return self._list_resources(args, context, services)
+        target_path = "." if args.path is None else args.path
+        if "://" in target_path:
+            return self._list_resources(args, target_path, context, services)
         if args.offset != 1:
             raise_tool_diagnostic(
                 message="glob offset requires a resource URI",
@@ -232,30 +238,30 @@ class GlobTool(PydanticTool[GlobArgs]):
         include_hidden, respect_gitignore, limit = args.include_hidden, args.respect_gitignore, args.limit
         workspace_root = workspace.resolve()
         try:
-            search_path, _ = resolve_workspace_path(workspace, args.path)
+            search_path, _ = resolve_workspace_path(workspace, target_path)
         except ValueError as exc:
             raise_tool_diagnostic(
-                message=f"glob could not resolve the search path {args.path!r}: {exc}",
+                message=f"glob could not resolve the search path {target_path!r}: {exc}",
                 error_kind="tool_input_mismatch",
                 reason="invalid_path",
                 retry_guidance="Retry with a valid directory path.",
-                details={"path": args.path},
+                details={"path": target_path},
             )
         if not search_path.exists():
             raise_tool_diagnostic(
-                message=f"glob path does not exist: {args.path}",
+                message=f"glob path does not exist: {target_path}",
                 error_kind="tool_input_mismatch",
                 reason="search_path_not_found",
                 retry_guidance="Retry with an existing directory path.",
-                details={"path": args.path},
+                details={"path": target_path},
             )
         if not search_path.is_dir():
             raise_tool_diagnostic(
-                message=f"glob path must be a directory: {args.path}",
+                message=f"glob path must be a directory: {target_path}",
                 error_kind="tool_input_mismatch",
                 reason="search_path_not_directory",
                 retry_guidance="Retry with a directory path; glob searches directories, not single files.",
-                details={"path": args.path},
+                details={"path": target_path},
             )
         effective_root = search_path if not search_path.is_relative_to(workspace_root) else workspace_root
         gitignore = GitIgnoreMatcher.load(effective_root) if respect_gitignore else None

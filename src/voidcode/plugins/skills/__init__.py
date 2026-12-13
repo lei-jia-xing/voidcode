@@ -21,12 +21,16 @@ from .state import (
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     skills_config = parse_skills_config(config)
+    reader = SkillReader(skills_config)
     return Plugin(
         resource_readers=(
             ResourceReader(
                 "skill",
-                SkillReader(skills_config).read,
-                detail="skill://<name> reads the active workspace skill and its source location.",
+                reader.read,
+                enumerate=reader.enumerate,
+                search=reader.search,
+                detail="Workspace skills (skill://<name>). Read skill:// for discovered skills and authoring layout.",
+                inventory_uri="skill://",
                 line_paging=True,
                 byte_paging=True,
             ),

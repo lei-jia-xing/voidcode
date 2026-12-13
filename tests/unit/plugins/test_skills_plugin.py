@@ -366,7 +366,7 @@ def test_skill_reader_pages_long_renders_by_line(tmp_path: Path) -> None:
         _read(config, tmp_path, "skill://alpha", offset=36)
 
 
-def test_skill_reader_byte_pages_and_rejects_empty_names(tmp_path: Path) -> None:
+def test_skill_reader_byte_pages_inventory_and_rejects_whitespace_names(tmp_path: Path) -> None:
     _write_skill(tmp_path, name="alpha", description="a", body="A")
     config = SkillsConfig(enabled=True)
     page = _read(config, tmp_path, "skill://alpha", byte_offset=0, byte_limit=16)
@@ -376,8 +376,26 @@ def test_skill_reader_byte_pages_and_rejects_empty_names(tmp_path: Path) -> None
     assert page.body["truncated"] is True
     with pytest.raises(ValueError, match="out of range"):
         _read(config, tmp_path, "skill://alpha", byte_offset=100_000)
-    with pytest.raises(ValueError, match="requires a skill name"):
-        _read(config, tmp_path, "skill://")
+
+    inventory = _read(config, tmp_path, "skill://")
+    assert isinstance(inventory, ResourcePage)
+    assert inventory.body["type"] == "skill_catalog"
+    assert "skill://alpha" in str(inventory.body["raw_content"])
+    assert ".voidcode/skills/<name>/SKILL.md" in str(inventory.body["raw_content"])
+
+    reader = SkillReader(config)
+    caller = ResourceReadCaller(workspace=tmp_path, session_id="sess-1", revision_id="rev-1", run_id="run-1")
+    services = _ReaderServices()
+    from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
+
+    enum_page = reader.enumerate(ResourceEnumRequest(uri="skill://"), caller, services)
+    assert enum_page is not None
+    assert [entry.uri for entry in enum_page.entries] == ["skill://alpha"]
+
+    search_res = reader.search(ResourceSearchRequest(uri="skill://", pattern="alpha"), caller, services)
+    assert search_res is not None
+    assert any(match.uri == "skill://alpha" for match in search_res.matches)
+
     with pytest.raises(ValueError, match="requires a skill name"):
         _read(config, tmp_path, "skill://   ")
 

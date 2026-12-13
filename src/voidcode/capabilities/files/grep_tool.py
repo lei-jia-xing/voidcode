@@ -46,7 +46,10 @@ _MAX_LINE_CHARS = 64 * 1024
 
 class GrepArgs(Arguments):
     pattern: str = Field(description="Text to search for; treated literally unless regex=true.")
-    path: str = Field(default=".", description="File, directory, or searchable resource URI; defaults to workspace root.")
+    path: str | None = Field(
+        default=None,
+        description="File, directory, or searchable resource URI; defaults to workspace root ('.').",
+    )
     regex: bool = Field(default=False, description="Treat pattern as a regular expression; defaults to false.")
     ignore_case: bool = Field(default=False, description="Match case-insensitively; defaults to false.")
     context: int = Field(default=0, ge=0, le=100, description="Number of surrounding file lines per match; unavailable for resource URIs.")
@@ -70,8 +73,19 @@ class GrepArgs(Arguments):
     offset: int = Field(default=1, ge=1, description="1-based matching-line cursor for result paging; defaults to 1.")
     limit: int = Field(default=MAX_MATCHES, ge=1, le=MAX_RESULT_LIMIT, description="Maximum matching lines to return; defaults to 200.")
 
-    _non_empty = field_validator("pattern", "path", mode="after")(validate_non_empty)
+    _non_empty = field_validator("pattern", mode="after")(validate_non_empty)
     _glob_patterns = field_validator("include", "exclude", mode="after")(validate_glob_patterns)
+
+    @field_validator("path", mode="after")
+    @classmethod
+    def _validate_path(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("path must not be empty")
+        return value
+
+    @property
+    def target_path(self) -> str:
+        return "." if self.path is None else self.path
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,7 +310,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         skipped_undecodable: int = 0,
     ) -> ToolSuccess[GrepResultBody]:
         total_occurrences = sum(len(match.columns) for match in matches)
-        if "://" in args.path:
+        if "://" in args.target_path:
             rendered_lines = []
             for match in matches:
                 address = match.file
@@ -357,21 +371,22 @@ class GrepTool(PydanticTool[GrepArgs]):
         services: PluginServices,
         pattern: re.Pattern[str],
     ) -> ToolResult:
+        target = args.target_path
         if args.context or args.include is not None or args.exclude is not None or not args.include_hidden or args.respect_gitignore:
             raise_tool_diagnostic(
                 message="grep resource searches do not support file context or filesystem filters",
                 error_kind="tool_input_mismatch",
                 reason="resource_search_arguments_unsupported",
                 retry_guidance="Retry with only pattern, regex, ignore_case, offset, and limit for a resource URI.",
-                details={"uri": args.path},
+                details={"uri": target},
             )
         page = resource_page(
             "grep",
-            args.path,
+            target,
             context,
             lambda: services.search_resource(
                 ResourceSearchRequest(
-                    uri=args.path,
+                    uri=target,
                     pattern=args.pattern,
                     regex=args.regex,
                     ignore_case=args.ignore_case,
@@ -397,7 +412,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         ]
         return self._success(
             args,
-            path_display=args.path,
+            path_display=target,
             matches=matches,
             truncated=page.truncated or page.next_offset is not None,
             next_offset=page.next_offset,
@@ -411,7 +426,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
-        if "://" in args.path:
+        if "://" in args.target_path:
             return self._search_resource(args, context=context, services=services, pattern=self._compile_pattern(args))
         return self.search_workspace_files(args, context=context)
 
@@ -420,25 +435,26 @@ class GrepTool(PydanticTool[GrepArgs]):
         """Search workspace regular files without requiring resource services."""
         workspace = context.require_workspace()
         workspace_root = workspace.resolve()
+        target_path = args.target_path
         try:
-            candidate, relative_path = resolve_workspace_path(workspace, args.path)
+            candidate, relative_path = resolve_workspace_path(workspace, target_path)
         except ValueError as exc:
             raise_tool_diagnostic(
-                message=f"grep could not resolve the target path {args.path!r}: {exc}",
+                message=f"grep could not resolve the target path {target_path!r}: {exc}",
                 error_kind="tool_input_mismatch",
                 reason="invalid_path",
                 retry_guidance="Retry with a valid file or directory path.",
-                details={"path": args.path},
+                details={"path": target_path},
             )
         is_external = not candidate.is_relative_to(workspace_root)
 
         if not candidate.exists():
             raise_tool_diagnostic(
-                message=f"grep target does not exist: {args.path}",
+                message=f"grep target does not exist: {target_path}",
                 error_kind="tool_input_mismatch",
                 reason="target_not_found",
                 retry_guidance="Retry with an existing file or directory path.",
-                details={"path": args.path},
+                details={"path": target_path},
             )
 
         effective_root = candidate if is_external and candidate.is_dir() else workspace_root
@@ -482,7 +498,7 @@ class GrepTool(PydanticTool[GrepArgs]):
                 message=f"grep search failed: {exc}",
                 error_kind="tool_execution_error",
                 reason="search_io_error",
-                details={"path": args.path},
+                details={"path": target_path},
             )
 
         if context.abort_signal is not None and context.abort_signal.cancelled:

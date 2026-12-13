@@ -3,14 +3,34 @@
 from __future__ import annotations
 
 import codecs
+import re
+from collections.abc import Iterator
 
-from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES, format_resource_text, raise_if_cancelled
-from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReaderServices, ResourceReadRequest
+from voidcode.capabilities.resource_pages import (
+    MAX_RESOURCE_PAGE_BYTES,
+    enumeration_page,
+    format_resource_text,
+    raise_if_cancelled,
+    render_text_resource_page,
+    search_page,
+)
+from voidcode.sdk.resources import (
+    ResourceEnumEntry,
+    ResourceEnumPage,
+    ResourceEnumRequest,
+    ResourcePage,
+    ResourceReadCaller,
+    ResourceReaderServices,
+    ResourceReadRequest,
+    ResourceSearchMatch,
+    ResourceSearchPage,
+    ResourceSearchRequest,
+)
 from voidcode.sdk.tools import OutputBounds
 
 from .config import SkillsConfig
 from .manifest import SKILL_URI_PREFIX, SkillMetadata
-from .registry import build_registry
+from .registry import SkillRegistry, build_registry
 
 DEFAULT_SKILL_READ_LIMIT = 2000
 
@@ -159,8 +179,59 @@ def _skill_page(
     )
 
 
+def _skill_catalog_text(registry: SkillRegistry, config: SkillsConfig) -> str:
+    lines = ["# Workspace skills", ""]
+    if not config.enabled:
+        lines.append("Workspace skill discovery is disabled in voidcode.toml (set [plugins.skills.config] enabled = true).")
+    else:
+        enabled_skills = sorted((skill for skill in registry.skills.values() if skill.enabled), key=lambda item: item.name)
+        if enabled_skills:
+            for skill in enabled_skills:
+                lines.append(f"- {SKILL_URI_PREFIX}{skill.name} — {skill.description}")
+        else:
+            lines.append("(no workspace skills discovered yet)")
+        if registry.failures or registry.config_errors:
+            lines.extend(("", "## Diagnostics", ""))
+            for failure in registry.failures:
+                lines.append(f"- {failure.display_name} ({failure.path}): {failure.message}")
+            for error in registry.config_errors:
+                lines.append(f"- config: {error}")
+    search_roots = ", ".join(f"{root}/<name>/SKILL.md" for root in config.paths) if config.paths else ".voidcode/skills/<name>/SKILL.md"
+    lines.extend(
+        (
+            "",
+            "## Authoring a workspace skill",
+            "",
+            f"Save reusable task instructions under {search_roots} with YAML frontmatter:",
+            "",
+            "```markdown",
+            "---",
+            "name: <skill-name>",
+            "description: One-line summary of when and how to use this skill.",
+            "---",
+            "",
+            "Instructions, rules, sibling scripts, example I/O, and verification steps.",
+            "```",
+            "",
+            "Place companion helper scripts beside SKILL.md in the same skill directory.",
+            'Fresh sessions discover active skills automatically and read them via read(path="skill://<name>").',
+        )
+    )
+    return "\n".join(lines)
+
+
+def _skill_enum_entry(skill: SkillMetadata) -> ResourceEnumEntry:
+    label = skill.description.splitlines()[0][:100] if skill.description else None
+    return ResourceEnumEntry(f"{SKILL_URI_PREFIX}{skill.name}", label)
+
+
+def _search_expression(request: ResourceSearchRequest) -> re.Pattern[str]:
+    source = request.pattern if request.regex else re.escape(request.pattern)
+    return re.compile(source, re.IGNORECASE if request.ignore_case else 0)
+
+
 class SkillReader:
-    """The ``skill://`` namespace: one discovered skill's rendered SKILL.md per URI."""
+    """The ``skill://`` namespace: inventory, enumeration, search, and per-skill SKILL.md reads."""
 
     def __init__(self, config: SkillsConfig) -> None:
         self._config = config
@@ -168,7 +239,17 @@ class SkillReader:
     def read(self, request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
         _ = services
         raise_if_cancelled(caller)
-        name = request.uri[len(SKILL_URI_PREFIX) :].strip()
+        raw_name = request.uri[len(SKILL_URI_PREFIX) :]
+        if raw_name == "":
+            registry = build_registry(workspace=caller.workspace, config=self._config)
+            return render_text_resource_page(
+                uri=request.uri,
+                text=_skill_catalog_text(registry, self._config),
+                resource_type="skill_catalog",
+                offset=request.offset,
+                limit=request.limit,
+            )
+        name = raw_name.strip()
         if not name:
             raise ValueError("skill://<name> requires a skill name")
         registry = build_registry(workspace=caller.workspace, config=self._config)
@@ -192,3 +273,44 @@ class SkillReader:
             )
         limit = min(request.limit if request.limit is not None else DEFAULT_SKILL_READ_LIMIT, DEFAULT_SKILL_READ_LIMIT)
         return _skill_page(rendered, uri=request.uri, skill=skill, offset=request.offset, limit=limit, caller=caller)
+
+    def enumerate(self, request: ResourceEnumRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceEnumPage | None:
+        _ = services
+        raise_if_cancelled(caller)
+        registry = build_registry(workspace=caller.workspace, config=self._config)
+        suffix = request.uri[len(SKILL_URI_PREFIX) :].strip()
+        if suffix:
+            skill = registry.skills.get(suffix)
+            if skill is None or not skill.enabled:
+                return None
+            return enumeration_page(request, (_skill_enum_entry(skill),))
+        entries = tuple(_skill_enum_entry(skill) for skill in sorted(registry.skills.values(), key=lambda item: item.name) if skill.enabled)
+        return enumeration_page(request, entries)
+
+    def search(self, request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
+        _ = services
+        raise_if_cancelled(caller)
+        registry = build_registry(workspace=caller.workspace, config=self._config)
+        expression = _search_expression(request)
+        suffix = request.uri[len(SKILL_URI_PREFIX) :].strip()
+
+        def match_skill(skill: SkillMetadata) -> Iterator[ResourceSearchMatch]:
+            uri = f"{SKILL_URI_PREFIX}{skill.name}"
+            for line_no, line in enumerate(_skill_rendered_content(skill).splitlines(), start=1):
+                raise_if_cancelled(caller)
+                if expression.search(line):
+                    yield ResourceSearchMatch(uri, line, line=line_no)
+
+        if suffix:
+            skill = registry.skills.get(suffix)
+            if skill is None or not skill.enabled:
+                return None
+            return search_page(request, match_skill(skill))
+
+        def all_matches() -> Iterator[ResourceSearchMatch]:
+            for skill in sorted(registry.skills.values(), key=lambda item: item.name):
+                if not skill.enabled:
+                    continue
+                yield from match_skill(skill)
+
+        return search_page(request, all_matches())

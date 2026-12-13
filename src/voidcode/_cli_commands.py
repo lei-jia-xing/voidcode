@@ -181,15 +181,14 @@ def _run_stream_jsonl(
 
     def _worker() -> None:
         try:
-            result_box.append(
-                core.run(
-                    prompt,
-                    session_id=target_session_id,
-                    max_steps=max_steps,
-                    root_action_budget=root_action_budget,
-                    interaction=interaction,
-                )
+            initial = core.run(
+                prompt,
+                session_id=target_session_id,
+                max_steps=max_steps,
+                root_action_budget=root_action_budget,
+                interaction=interaction,
             )
+            result_box.append(core.await_foreground_composition(initial))
         except BaseException as exc:
             error_box.append(exc)
         finally:
@@ -526,33 +525,39 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 interaction=args.interaction,
             )
         else:
-            result = core.run(
-                prompt,
-                session_id=args.session_id,
-                max_steps=args.max_steps,
-                root_action_budget=args.root_action_budget,
-                interaction=args.interaction,
+            result = core.await_foreground_composition(
+                core.run(
+                    prompt,
+                    session_id=args.session_id,
+                    max_steps=args.max_steps,
+                    root_action_budget=args.root_action_budget,
+                    interaction=args.interaction,
+                )
             )
             print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "resume":
-        result = core.resume(args.session_id, args.resume_request.spec)
+        result = core.await_foreground_composition(core.resume(args.session_id, args.resume_request.spec))
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "answer-ask":
-        result = core.answer_ask(
-            args.session_id,
-            args.request_id,
-            args.parsed_values,
-            expected_revision=args.expected_revision,
+        result = core.await_foreground_composition(
+            core.answer_ask(
+                args.session_id,
+                args.request_id,
+                args.parsed_values,
+                expected_revision=args.expected_revision,
+            )
         )
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.command == "cancel-ask":
-        result = core.cancel_ask(
-            args.session_id,
-            args.request_id,
-            expected_revision=args.expected_revision,
+        result = core.await_foreground_composition(
+            core.cancel_ask(
+                args.session_id,
+                args.request_id,
+                expected_revision=args.expected_revision,
+            )
         )
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0

@@ -293,3 +293,15 @@ def test_grep_reports_undecodable_files_instead_of_hiding_them(tmp_path: Path) -
     assert [match["file"] for match in payload["matches"]] == ["a_good.txt"]
     assert payload["skipped_undecodable"] == 1
     assert "Skipped 1 file(s) that are not UTF-8 text." in result.output.text
+
+
+def test_glob_and_grep_accept_explicit_null_path_as_workspace_root(tmp_path: Path) -> None:
+    (tmp_path / "sample.txt").write_text("needle\n", encoding="utf-8")
+
+    glob_res = invoke(GlobTool(), tmp_path, {"pattern": "*.txt", "path": None})
+    assert glob_res.status == "ok"
+    assert glob_res.body.matches == ("sample.txt",)
+
+    grep_res = invoke(GrepTool(), tmp_path, {"pattern": "needle", "path": None})
+    assert grep_res.status == "ok"
+    assert [match.file for match in grep_res.body.matches] == ["sample.txt"]

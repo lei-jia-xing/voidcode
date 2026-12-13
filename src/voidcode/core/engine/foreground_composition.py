@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
-from ...sdk.codec import decode_tool_result, encode_tool_call, encode_tool_result
-from ...sdk.hooks import StopCause
+from ...sdk.codec import decode_provider_result, decode_tool_result, encode_tool_call, encode_tool_result
+from ...sdk.hooks import StopCause, is_stop_cause
 from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolFailure
+from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..commit_pipeline import CommitPipeline
@@ -33,6 +34,7 @@ from ..storage.store import (
     StoreConflict,
 )
 from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
+from ._turn_contracts import CoreResult
 from .generation import CapabilityGeneration
 
 if TYPE_CHECKING:
@@ -67,10 +69,16 @@ class ForegroundCompositionHost(ResumeSettlementHost, Protocol):
     def cancellations(self) -> CancellationCoordinator: ...
 
     @property
+    def background(self) -> BackgroundActionRegistry: ...
+
+    @property
     def background_execution(self) -> BackgroundExecution: ...
 
     @property
     def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
+    def commit_generation(self) -> int: ...
 
     def ensure_open(self) -> None: ...
 
@@ -81,6 +89,8 @@ class ForegroundCompositionHost(ResumeSettlementHost, Protocol):
     def session_lock(self, session_id: str) -> AbstractContextManager[None]: ...
 
     def notify_commit(self) -> None: ...
+
+    def wait_for_commit(self, after_generation: int, timeout: float) -> int: ...
 
     def cancel_foreground_tool_requests(
         self,
@@ -486,3 +496,116 @@ class ForegroundCompositionManager:
             checkpoint_payload=checkpoint_payload,
         )
         self._host.notify_commit()
+
+    def await_result(self, result: CoreResult) -> CoreResult:
+        """Wait for active foreground composition(s) to settle into a terminal or human-gated state."""
+        if (
+            result.status is not SessionStatus.WAITING
+            or result.pending_composition is None
+            or result.pending_approval is not None
+            or result.pending_ask is not None
+        ):
+            return result
+        session_id = result.session_id
+        store = self._host.store
+        while not self._host.closed:
+            generation = self._host.commit_generation
+            session = store.session(session_id)
+            checkpoint = store.checkpoint(session_id)
+            if session.status is SessionStatus.RUNNING:
+                self._host.wait_for_commit(generation, 0.25)
+                continue
+            if session.status is SessionStatus.WAITING:
+                cp_payload: Mapping[str, object] = (
+                    checkpoint.payload if checkpoint is not None and checkpoint.kind is not CheckpointKind.TERMINAL else {}
+                )
+                if cp_payload.get("approval_sequence") is not None or cp_payload.get("ask_sequence") is not None:
+                    break
+                composition_id = cp_payload.get("composition_id")
+                if isinstance(composition_id, str) and composition_id:
+                    action = store.background_action(composition_id)
+                    still_active = self._host.background.has_active_workers() or (
+                        action is not None and action.status in (ContinuationStatus.PENDING, ContinuationStatus.CLAIMED)
+                    )
+                    if still_active:
+                        self._host.wait_for_commit(generation, 0.25)
+                        continue
+                break
+            break
+        return self._committed_session_result(session_id, fallback=result)
+
+    def _committed_session_result(self, session_id: str, *, fallback: CoreResult) -> CoreResult:
+        store = self._host.store
+        session = store.session(session_id)
+        checkpoint = store.checkpoint(session_id)
+        events = bound_session_events(store, session)
+        run_id = session.run_id or fallback.run_id
+        revision_id = self._host.revision_id
+        output: str | None = None
+        error: str | None = None
+        pending_approval: Mapping[str, object] | None = None
+        pending_ask: Mapping[str, object] | None = None
+        pending_composition: Mapping[str, object] | None = None
+        stop_cause: StopCause | None = None
+
+        if session.status is SessionStatus.COMPLETED:
+            stop_cause = "completed"
+            for event in reversed(events):
+                if event.event_type == EventType.MODEL_TURN and (not session.run_id or event.run_id == session.run_id):
+                    raw_result = event.payload.get("result")
+                    if isinstance(raw_result, Mapping):
+                        output = decode_provider_result(json_wire_object(raw_result)).output
+                    break
+        elif session.status is SessionStatus.FAILED:
+            stop_cause = "error"
+            for event in reversed(events):
+                if event.event_type == EventType.RUN_FAILED:
+                    raw_error = event.payload.get("error")
+                    if isinstance(raw_error, str):
+                        error = raw_error
+                    break
+        elif session.status is SessionStatus.INTERRUPTED:
+            for event in reversed(events):
+                if event.event_type == EventType.RUN_INTERRUPTED:
+                    raw_error = event.payload.get("reason") or event.payload.get("error")
+                    if isinstance(raw_error, str):
+                        error = raw_error
+                    raw_cause = event.payload.get("stop_cause")
+                    if is_stop_cause(raw_cause):
+                        stop_cause = raw_cause
+                    break
+        elif session.status is SessionStatus.WAITING and checkpoint is not None and checkpoint.kind is not CheckpointKind.TERMINAL:
+            cp = checkpoint.payload
+            approval_seq = cp.get("approval_sequence")
+            if type(approval_seq) is int:
+                for event in reversed(events):
+                    if event.sequence == approval_seq and event.event_type == EventType.APPROVAL_REQUESTED:
+                        pending_approval = dict(event.payload)
+                        break
+            ask_seq = cp.get("ask_sequence")
+            if type(ask_seq) is int:
+                for event in reversed(events):
+                    if event.sequence == ask_seq and event.event_type == EventType.ASK_REQUESTED:
+                        pending_ask = dict(event.payload)
+                        break
+            comp_seq = cp.get("composition_sequence")
+            if type(comp_seq) is not int and isinstance((resume_payload := cp.get("foreground_resume_payload")), Mapping):
+                comp_seq = resume_payload.get("composition_sequence")
+            if type(comp_seq) is int:
+                for event in reversed(events):
+                    if event.sequence == comp_seq and event.event_type == EventType.COMPOSITION_REQUESTED:
+                        pending_composition = dict(event.payload)
+                        break
+
+        return CoreResult(
+            session.session_id,
+            run_id,
+            revision_id,
+            session.status,
+            output=output,
+            error=error,
+            pending_approval=pending_approval,
+            pending_composition=pending_composition,
+            pending_ask=pending_ask,
+            stop_cause=stop_cause,
+        )
