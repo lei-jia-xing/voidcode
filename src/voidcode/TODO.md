@@ -35,11 +35,11 @@
 
 ### 还需要验证的边界
 
-- [ ] 启动恢复时，后台任务对账和待处理工具检查分别读取事件。用长会话测量读取量，评估能否共用一份事件快照。保留实际派发前的锁内复查，空闲会话应能立即 `reload`。
-- [ ] 检查租约结束时的状态、事件、预算、唤醒和观测能否一次冻结。现有调用链多次按位置拆装相同字段。先覆盖异常、取消、挂起和正常返回的提交差异，再决定哪些对象可以合并。
-- [ ] 当 `tool://` reader 已准入但调用方看不到任何资源读取工具时，延迟工具仍可能只显示桩。用受限子会话验证能否拿到完整契约。避免把某个具体工具名写入 Core。
-- [ ] 用重启和回退用例验证子会话问题与回复的关联。若已回答的问题能重现，按已提交的消息 ID 计算未答集合，去掉进程内的已答记录上限。
-- [ ] 用实际失败记录评估近似参数重试和引导建议。只有精确重复判断遗漏了有意义的循环时，才在产品层尝试更复杂的策略。
+- [x] 启动恢复时，后台任务对账和待处理工具检查分别读取事件。已由 `SqliteStore.deferred_tool_events` 共用一次启动快照扫描，并保留实际派发前的锁内复查（`test_run_coordinator_domain.py`）。
+- [x] 检查租约结束时的状态、事件、预算、唤醒和观测能否一次冻结。已收口为 `FrozenStaged` 与 `driver_lease`，消除多处按位置拆装（`test_plugin_stop_commit.py`）。
+- [x] 当 `tool://` reader 已准入但调用方看不到任何资源读取工具时，延迟工具仍可能只显示桩。已通过 `ToolDefinition.reads_resources` 泛化判定并保证受限子会话拿到完整契约，Core 无具体工具名硬编码（`test_deferred_tools.py`）。
+- [x] 用重启和回退用例验证子会话问题与回复的关联。已按已提交事件计算 `SqliteStore.unanswered_child_questions`，移除进程内上限缓存并修复分叉检查点（`test_delegation.py`）。
+- [x] 用实际失败记录评估近似参数重试和引导建议。已核对 `gpt-6-luna` 真实日志中 `edit` 变异参数连错 5 次（`seq=85, 89, 92, 95, 275`）未触发精确去重的根因：来自顶层 union 展平后 `strict: False` 与非空字段约束失配；通过简化 `edit` 为扁平 5 字段、拆分 `range_edit`（`deferred=True`）、扁平严格化 `todo`/`background_process` 及提供 `ToolDefinition.manual`（`tool://<name>`）从源头收敛，不向 `_loop_guard` 引入复杂模糊策略。
 
 ### 复用方式
 
@@ -56,8 +56,14 @@
 - [x] **目录一致性**。[动态工具用例](../../tests/integration/test_dynamic_tools.py)覆盖模型、SDK 单查和列表、URI 读取和搜索、所属插件、同批次修改、只读与子会话隔离。
 - [x] **跨工具传递**。[长日志回归](../../tests/unit/core/test_resource_readers.py)通过 `grep` 命中的 URI 和字节位置直接读取 `artifact://`。覆盖 UTF-8、跨块分页、截断、取消和禁用 reader。
 - [x] **手册自举**。[回环测试](../../tests/unit/core/test_self_bootstrap.py)从发给模型的 `info://plugin` 正文取出示例，写入工作区、`reload`，再用 `glob` 找出新工具、读取说明并调用。
-- [ ] **跨会话复用**。真实模型在隔离工作区按失败原因分组，按需保存工作区技能。换一份输入，启动空白会话，只给任务和手册入口。不给技能名、源码或调用顺序，验证能找到已有做法、算出正确结果且没有重复造工具。
-- [ ] **插件生命周期**。保留[确定性回归](../../tests/unit/core/test_self_bootstrap.py)。另用真实模型从 `info://plugin` 自主完成新增、使用、升级、坏版本拒绝和停用。人工批准敏感操作，检查失败后旧版本仍可用，停用后目录和调用入口同时消失。
+- [x] **跨会话复用**。真实模型 `openai/gpt-6-luna` 在隔离工作区按失败原因分组（`logs/run1.jsonl`）并保存工作区技能 `skill://group-jsonl-failures`；换用 `logs/run2.jsonl` 启动空白会话仅给任务与 `info://`，模型自主读取并复用该技能算出准确统计，未重复造工具。
+- [x] **插件生命周期**。保留[确定性回归](../../tests/unit/core/test_self_bootstrap.py)。已用真实模型 `openai/gpt-6-luna` 在 `approval_mode="ask"`（8 次审批）下自主完成新增（`greeter-v1`）、升级（`greeter-v2`）、语法错误 reload 拒绝并保留旧版 `greeter-v2`、以及 `enabled = false` + reload 停用（确认目录与 `tool://greeter` 同步消失）；后续补充 `ToolDefinition.manual`、扁平化 `edit`/`todo`/`background_process` 与静态插件上下文后，live 冒烟 7/7 一次通过。
+
+### 代码品味与后续收敛（新增）
+
+- [ ] 拆分大文件以维持单一职责：`src/voidcode/core/engine/turn_execution.py`（1340 行）拆分为回合派发、预算/续跑检查与结果投影协作器；`src/voidcode/capabilities/providers/registry.py`（1036 行）拆分内置目录与解析构造逻辑。
+- [ ] 收紧边界 `Any` 泄漏：`src/voidcode/config.py`、[`client.py`](tui/client.py)（`show`/`complete_paths`/pending futures）和 [`local_client.py`](tui/local_client.py)（`show`/`complete_paths`）逐步替换为具名类型与协议返回值。
+- [ ] 持续审计剩余 6 个非 strict 工具 schema（`ask`、`lsp`、`lsp_apply`、`task`、`task_batch`、`workflow_run`）：若真实模型出现填参摩擦，优先收敛自由格式对象属性或拆分高频操作，避免靠冗长 prompt 兜底。
 
 ## 暂缓事项
 
@@ -93,3 +99,4 @@
 - **项目信任门第二套体系**（Pi `trust.json`）：工作区准入+记录配置已覆盖加载面。触发：插件分发出现多来源信任分级需求。
 - **包管理/lockfile UI**（vim.pack/lazy 式）：插件发现三路径（捆绑/.voidcode 发现/显式 path）已够。触发：出现真实分发/版本锁定诉求。
 - **全局可变 option 文化**（Neovim `vim.g` 穿透）：配置仍走类型化准入面。触发：无。
+- **多态虚拟 URI 写入（`edit plan://` 等）**：`ResourceReader` 保持纯只读检查契约（与 `/plan` 只读覆盖层及 `plan_draft` 的 `SESSION` 结构化状态一致），`edit` 专司带 `expectedHash`/快照/LSP 同步的真实工作区文件替换。触发：出现不破坏权限隔离与并发校验的跨状态读写需求。

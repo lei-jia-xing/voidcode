@@ -178,6 +178,9 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
         def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
             return tuple(ev for ev in self._events if ev.sequence > after_sequence)[:limit]
 
+        def await_foreground_composition(self, result: CoreResult) -> CoreResult:
+            return result
+
         def run(self, _prompt: str, *, session_id: str | None = None, **_kwargs: object) -> CoreResult:
             self._events.append(
                 StoredEvent(
