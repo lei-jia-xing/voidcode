@@ -11,6 +11,7 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.files import syntax_check
 from voidcode.capabilities.files.edit_tool import EditTool
+from voidcode.capabilities.files.range_edit import RangeEditTool
 from voidcode.capabilities.files.syntax_check import tree_sitter_warnings
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
@@ -38,13 +39,12 @@ def _sha256(path: Path) -> str:
 def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_path: Path) -> None:
     target = tmp_path / "sample.py"
     target.write_bytes(b"first = 1\r\nsecond = 2\r\nthird = 3\r\n")
-    tool = EditTool()
+    tool = RangeEditTool()
 
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "sample.py",
@@ -64,9 +64,8 @@ def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_pa
 
     bad = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "sample.py",

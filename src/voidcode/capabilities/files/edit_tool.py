@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import ClassVar
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field
 
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk.arguments import Arguments
@@ -24,7 +24,7 @@ from voidcode.sdk.tools import (
     ToolSuccess,
 )
 
-from ..tool_errors import ToolDiagnosticError, expected_failures, raise_tool_diagnostic
+from ..tool_errors import expected_failures, raise_tool_diagnostic
 from .mutation import (
     check_expected_hash,
     enforce_content_bound,
@@ -42,7 +42,6 @@ from .paths import (
     resolve_workspace_path,
     summarize_diff,
 )
-from .range_edit import RangeEditResultBody, _RangeEditArgs, apply_range_edits
 from .syntax_check import tree_sitter_warnings
 
 
@@ -115,77 +114,52 @@ def _replace(
     return content.replace(old_string, new_string, -1 if replace_all else 1), match_count if replace_all else 1
 
 
-class _Replacement(Arguments):
-    oldString: str
-    newString: str
-    replaceAll: bool = False
+class _EditArgs(Arguments):
+    path: str = Field(min_length=1, pattern=r"\S", description="Path relative to the workspace.")
+    expectedHash: str = Field(description="SHA-256 of the current file bytes from read or read(hash_only=true).")
+    oldString: str = Field(description="Exact file text to replace (no leading read line-number prefix).")
+    newString: str = Field(description="Replacement text.")
+    replaceAll: bool = Field(default=False, description="Replace every occurrence of oldString when true.")
 
 
-class _SingleEdit(_Replacement):
-    path: str = Field(min_length=1, pattern=r"\S")
-    expectedHash: str = Field(description="SHA-256 of the current file bytes, as reported by read or read(hash_only=true).")
-
-
-class _BatchEdit(Arguments):
-    path: str = Field(min_length=1, pattern=r"\S")
-    expectedHash: str = Field(description="SHA-256 of the current file bytes, as reported by read or read(hash_only=true).")
-    edits: list[_Replacement] = Field(min_length=1)
-
-
-_EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs)
-
-_EDIT_DESCRIPTION = (
-    "Edit files. Pass ONLY the keys for one mode (do not combine keys across modes): "
-    "(1) single text replacement: {path, expectedHash, oldString, newString, replaceAll?}; "
-    "(2) batch text replacements: {path, expectedHash, edits: [{oldString, newString, replaceAll?}]}; "
-    "(3) range mode: {mode: 'range', edits: [{path, expectedHash, startLine, endLine, newText, "
-    "startCharacter?, endCharacter?, version?}], positionEncoding?}. "
-    "Text modes check only expectedHash. Range mode asks any active document-state provider and refuses stale hashes or versions. "
-    "One call may supply at most 64 KiB of replacement text in total. Symlinks are refused. "
-    "When constructing oldString from read output, omit any leading line-number prefix such as '42: ' and pass only the file's actual text. "
-    "Line endings are matched EOL-insensitively; mixed-ending files are refused."
+_EDIT_MANUAL = (
+    "- Replaces exact current text in one existing workspace file using expectedHash optimistic concurrency.\n"
+    "- Omit line-number prefixes (such as '42: ') from read output when constructing oldString.\n"
+    "- Matching is EOL-insensitive and preserves uniform LF, CRLF, or lone-CR endings; mixed-ending files and symlinks are refused.\n"
+    "- Payload limit: 64 KiB of UTF-8 newString per call.\n"
+    "- For multi-file or LSP-versioned 1-based line/character range edits, inspect tool://range_edit."
 )
 
 
-class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
-    args_adapter = _EDIT_ARGS
+class EditTool(PydanticTool[_EditArgs]):
+    args_model = _EditArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="edit",
         icon=Icon(glyph="✎"),
-        description=_EDIT_DESCRIPTION,
-        input_schema={"type": "object", **_EDIT_ARGS.json_schema()},
+        description="Replace exact text in a workspace file.",
+        manual=_EDIT_MANUAL,
+        input_schema=_EditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("path", "edits[].path"),
+        path_argument_keys=("path",),
         approval_preview=ApprovalPreviewSpec(
             path_key="path",
             before_key="oldString",
             after_key="newString",
-            batch_key="edits",
         ),
     )
 
     @expected_failures
     def invoke_args(
         self,
-        args: _SingleEdit | _BatchEdit | _RangeEditArgs,
+        args: _EditArgs,
         *,
         context: ToolContext,
-        services: PluginServices,
+        services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
     ) -> ToolResult:
-        if isinstance(args, _RangeEditArgs):
-            return apply_range_edits(args, context=context, services=services)
-        return self._invoke_replacements(args, context=context)
-
-    def _invoke_replacements(self, args: _SingleEdit | _BatchEdit, *, context: ToolContext) -> ToolResult:
         workspace = context.require_workspace()
         path_value = args.path
-        batch = isinstance(args, _BatchEdit)
-        parsed_edits = args.edits if isinstance(args, _BatchEdit) else (args,)
-        enforce_content_bound(
-            sum(len(item.newString.encode("utf-8")) for item in parsed_edits),
-            tool_name=self.definition.name,
-        )
+        enforce_content_bound(len(args.newString.encode("utf-8")), tool_name=self.definition.name)
 
         try:
             candidate, display_path = resolve_workspace_path(workspace, path_value, allow_outside_workspace=False)
@@ -216,59 +190,21 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
         check_expected_hash(state, args.expectedHash, tool_name=self.definition.name)
         ending = uniform_line_ending(state.text, display_path=display_path, tool_name=self.definition.name)
 
-        # Preflight all edits against LF-normalized current text entirely in memory.
-        current_content = normalize_line_endings(state.text)
-        total_matches = 0
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return ToolFailure(
+                self.definition.name,
+                error="edit cancelled before committing file",
+                execution=CONFIRMED_CANCELLED_STOP,
+            )
 
-        for idx, item in enumerate(parsed_edits, start=1):
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                return ToolFailure(
-                    self.definition.name,
-                    error="edit cancelled before committing file",
-                    execution=CONFIRMED_CANCELLED_STOP,
-                )
-            try:
-                next_content, match_count = _replace(
-                    current_content,
-                    normalize_line_endings(item.oldString),
-                    normalize_line_endings(item.newString),
-                    replace_all=item.replaceAll,
-                )
-            except ValueError as exc:
-                if not batch:
-                    raise
-                message = (
-                    f"edit failed at edit #{idx} of {len(parsed_edits)} for {display_path}.\n"
-                    f"Prepared edits before failure: {idx - 1}; no file changes were written.\n"
-                    "Retry guidance: correct the failing edit and retry the complete batch against the unchanged file.\n"
-                    f"Underlying edit diagnostic:\n{exc}"
-                )
-                cause_details: dict[str, object] = {}
-                if isinstance(exc, ToolDiagnosticError):
-                    cause_details = {
-                        "error_kind": exc.error_kind,
-                        "error_details": exc.error_details,
-                        "retry_guidance": exc.retry_guidance,
-                    }
-                raise ToolDiagnosticError(
-                    message=message,
-                    error_kind="tool_input_mismatch",
-                    retry_guidance=("No batch edits were written. Correct the failing edit and retry the complete batch with the current file hash."),
-                    error_details={
-                        "reason": "edit_failed",
-                        "path": display_path,
-                        "failed_edit_index": idx,
-                        "prepared_edits": idx - 1,
-                        "applied_edits": 0,
-                        "remaining_edits": len(parsed_edits) - idx + 1,
-                        "cause": cause_details,
-                    },
-                ) from exc
+        next_content, match_count = _replace(
+            normalize_line_endings(state.text),
+            normalize_line_endings(args.oldString),
+            normalize_line_endings(args.newString),
+            replace_all=args.replaceAll,
+        )
 
-            current_content = next_content
-            total_matches += match_count
-
-        final_text = encode_line_endings(current_content, ending)
+        final_text = encode_line_endings(next_content, ending)
         final_bytes = final_text.encode("utf-8")
         final_disk_hash = hashlib.sha256(final_bytes).hexdigest()
         diff, additions, deletions = summarize_diff(
@@ -287,12 +223,9 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
 
         syntax_warnings = tree_sitter_warnings(display_path, final_text)
 
-        if batch:
-            content = f"Applied {len(parsed_edits)} edits to {display_path}"
-        else:
-            content = "Edit applied successfully."
-            if match_count > 1:
-                content += f" ({match_count} occurrences replaced)"
+        content = "Edit applied successfully."
+        if match_count > 1:
+            content += f" ({match_count} occurrences replaced)"
         content += f"\nSHA-256 content hash: {final_disk_hash}"
         for warn in syntax_warnings:
             content += f"\nWarning: {warn}"
@@ -307,7 +240,7 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
                 path=display_path,
                 additions=additions,
                 deletions=deletions,
-                match_count=total_matches,
+                match_count=match_count,
                 diff=diff,
                 content_hash=final_disk_hash,
                 warnings=syntax_warnings,
@@ -315,4 +248,4 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
         )
 
 
-__all__ = ["EditResultBody", "EditTool", "RangeEditResultBody", "summarize_diff"]
+__all__ = ["EditResultBody", "EditTool", "summarize_diff"]

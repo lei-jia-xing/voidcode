@@ -1,22 +1,18 @@
-"""Range-edit preflight and commit logic for the ``edit`` tool.
-
-The public surface is one ``edit`` tool: exact-text replacement and LSP-style
-range edits share its ``expectedHash`` evidence and one commit path. Keeping
-range logic here (not in a ``Tool`` class) prevents a second mutation engine.
-"""
+"""Range-edit tool and preflight/commit logic for multi-file and coordinate edits."""
 
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
 
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest, PositionEncoding
 from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices, QueryContractError, QueryUnavailable
@@ -25,14 +21,17 @@ from voidcode.sdk.tools import (
     Change,
     ConfirmedStop,
     OutputBounds,
+    PydanticTool,
     TextOutput,
+    ToolDefinition,
     ToolDiagnostics,
+    ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
 )
 
-from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, raise_tool_diagnostic
+from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, expected_failures, raise_tool_diagnostic
 from .mutation import (
     TextFileState,
     check_expected_hash,
@@ -53,24 +52,32 @@ from .paths import (
 )
 from .syntax_check import tree_sitter_warnings
 
-_TOOL_NAME = "edit"
+_TOOL_NAME = "range_edit"
+
+_RANGE_EDIT_MANUAL = (
+    "- Applies 1-based line (and optional startCharacter/endCharacter) edits across one or more workspace files.\n"
+    "- Omit both startCharacter and endCharacter together for whole-line replacement.\n"
+    "- Every edit checks expectedHash against current bytes; optional version also checks the active document-state provider.\n"
+    "- positionEncoding selects utf-8, utf-16, or utf-32 (defaults to provider encoding or utf-16).\n"
+    "- Preflights all files and uniform line endings before committing; payload cap is 64 KiB of newText total."
+)
 
 
 class _RangeTextEdit(Arguments):
-    path: str = Field(min_length=1, pattern=r"\S")
-    startLine: int = Field(ge=1)
+    path: str = Field(min_length=1, pattern=r"\S", description="Path relative to the workspace.")
+    startLine: int = Field(ge=1, description="1-based start line.")
     startCharacter: int | None = Field(
         default=None,
         ge=1,
         description="1-based character offset on startLine; omit together with endCharacter for whole-line replacement.",
     )
-    endLine: int = Field(ge=1)
+    endLine: int = Field(ge=1, description="1-based end line.")
     endCharacter: int | None = Field(
         default=None,
         ge=1,
         description="1-based character offset on endLine; omit together with startCharacter for whole-line replacement.",
     )
-    newText: str
+    newText: str = Field(description="Replacement text for the range.")
     expectedHash: str = Field(description="SHA-256 content hash of the target file from read or read(hash_only=true).")
     version: int | None = Field(default=None, description="Document-state provider version; must match the active provider's answer when supplied.")
 
@@ -82,7 +89,6 @@ class _RangeTextEdit(Arguments):
 
 
 class _RangeEditArgs(Arguments):
-    mode: Literal["range"]
     positionEncoding: Literal["utf-8", "utf-16", "utf-32"] | None = Field(
         default=None, description="Document-state provider position encoding; defaults to the active provider's negotiated encoding or UTF-16."
     )
@@ -90,6 +96,31 @@ class _RangeEditArgs(Arguments):
         min_length=1,
         description="Multi-file range or whole-line edits checked against expectedHash.",
     )
+
+
+class RangeEditTool(PydanticTool[_RangeEditArgs]):
+    args_model = _RangeEditArgs
+
+    definition: ClassVar[ToolDefinition] = ToolDefinition(
+        name=_TOOL_NAME,
+        icon=Icon(glyph="✎"),
+        description="Apply 1-based line/character range edits across one or more workspace files.",
+        manual=_RANGE_EDIT_MANUAL,
+        input_schema=_RangeEditArgs.model_json_schema(),
+        effects=frozenset({ToolEffect.WRITE}),
+        path_argument_keys=("edits[].path",),
+        deferred=True,
+    )
+
+    @expected_failures
+    def invoke_args(
+        self,
+        args: _RangeEditArgs,
+        *,
+        context: ToolContext,
+        services: PluginServices,
+    ) -> ToolResult:
+        return apply_range_edits(args, context=context, services=services)
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,6 +551,7 @@ _position_to_offset = position_to_offset
 __all__ = [
     "RangeEditFileResult",
     "RangeEditResultBody",
+    "RangeEditTool",
     "_RangeEditArgs",
     "apply_range_edits",
     "position_to_offset",

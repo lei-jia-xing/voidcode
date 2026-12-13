@@ -148,8 +148,8 @@ use these bindings under the caller's authority. Each tool intent identifies its
 owner, target and definition digest. A resumed approval cannot authorize a replacement
 under the same name.
 
-`edit` accepts exact text replacements (single replacement or ordered batch) and
-LSP-style range edits (`mode="range"`) across one or more files. File editing
+`edit` applies exact single-text replacements; deferred `range_edit` applies
+LSP-style 1-based line/character range edits across one or more files. File editing
 uses Python filesystem operations and does not require Git; unified diffs are
 output previews, not edit input. Text matching is EOL-insensitive, committed
 bytes use the file's one uniform ending, mixed-ending files are refused, and

@@ -545,7 +545,7 @@ def _describe_union_branches(object_branches: list[Mapping[str, object]]) -> str
         props = raw_props if isinstance(raw_props, Mapping) else {}
         raw_req = branch.get("required")
         req_set = {r for r in raw_req if isinstance(r, str)} if isinstance(raw_req, list) else set()
-        # Highlight any discriminator const value (e.g. mode='range', op='start').
+        # Highlight any discriminator const value (e.g. op='start').
         tag_parts: list[str] = []
         key_parts: list[str] = []
         for name, sub in props.items():

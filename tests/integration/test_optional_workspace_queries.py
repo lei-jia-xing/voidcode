@@ -72,7 +72,8 @@ def test_file_tools_use_any_optional_workspace_provider(tmp_path: Path, mode: st
     server = OpenAILoopbackServer(
         [
             _turn("read", {"path": "note.txt"}),
-            _turn("edit", {"mode": "range", "edits": [edit]}),
+            _turn("read", {"path": "tool://range_edit"}),
+            _turn("range_edit", {"edits": [edit]}),
             _turn(None),
         ]
     )
@@ -99,9 +100,9 @@ def test_file_tools_use_any_optional_workspace_provider(tmp_path: Path, mode: st
                 for event in core.store.events(result.session_id)
                 if event.event_type == "core.tool_completed"
             ]
-            assert len(answers) == 2 and isinstance(answers[0], ToolSuccess)
+            assert len(answers) == 3 and isinstance(answers[0], ToolSuccess) and isinstance(answers[1], ToolSuccess)
             expected = ToolSuccess if mode == "replacement" else ToolFailure
-            second = answers[1]
+            second = answers[2]
             assert isinstance(second, expected), second
             assert target.read_text() == ("Zbc\n" if mode == "replacement" else "abc\n")
             if mode == "absent":

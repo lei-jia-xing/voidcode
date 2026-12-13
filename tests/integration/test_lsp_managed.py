@@ -262,12 +262,12 @@ def test_edit_range_version_match_and_stale_refusal(tmp_path: Path) -> None:
     content_hash = hashlib.sha256(content.encode()).hexdigest()
     replies = [
         _turn(_call("call-read-1", "read", path="note.txt")),
+        _turn(_call("call-doc-range", "read", path="tool://range_edit")),
         _turn(_call("call-lsp-1", "lsp", operation="hover", path="note.txt", line=1, character=2)),
         _turn(
             _call(
                 "call-edit-1",
-                "edit",
-                mode="range",
+                "range_edit",
                 edits=[
                     {
                         "path": "note.txt",
@@ -287,8 +287,7 @@ def test_edit_range_version_match_and_stale_refusal(tmp_path: Path) -> None:
         _turn(
             _call(
                 "call-edit-2",
-                "edit",
-                mode="range",
+                "range_edit",
                 edits=[
                     {
                         "path": "note.txt",
@@ -314,14 +313,15 @@ def test_edit_range_version_match_and_stale_refusal(tmp_path: Path) -> None:
         assert result.status == "completed", result.error
 
         completed = _completed(core, session_id)
-        assert len(completed) == 5, [(type(item).__name__, getattr(item, "error", None)) for item in completed]
+        assert len(completed) == 6, [(type(item).__name__, getattr(item, "error", None)) for item in completed]
         assert isinstance(completed[0], ToolSuccess), completed[0]
         assert isinstance(completed[1], ToolSuccess), completed[1]
         assert isinstance(completed[2], ToolSuccess), completed[2]
-        assert (workspace / "note.txt").read_text(encoding="utf-8") == "bye\n"
         assert isinstance(completed[3], ToolSuccess), completed[3]
-        assert isinstance(completed[4], ToolFailure), completed[4]
-        assert "not requested version 99" in completed[4].error or "version" in completed[4].error.lower()
+        assert (workspace / "note.txt").read_text(encoding="utf-8") == "bye\n"
+        assert isinstance(completed[4], ToolSuccess), completed[4]
+        assert isinstance(completed[5], ToolFailure), completed[5]
+        assert "not requested version 99" in completed[5].error or "version" in completed[5].error.lower()
 
 
 def test_session_cancel_during_blocked_use_kills_server_and_term_ignoring_descendant(tmp_path: Path) -> None:

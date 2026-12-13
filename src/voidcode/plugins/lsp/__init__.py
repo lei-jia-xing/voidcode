@@ -84,7 +84,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(LspInventoryCommand(manager),),
         queries=(_document_version_query(manager),),
         post_tool=_lsp_post_tool_hook(manager, ledger),
-        post_tool_match=("edit", "write", "ast_grep_replace", "lsp_apply"),
+        post_tool_match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply"),
         post_tool_mutating=False,
         close=manager.shutdown,
     )

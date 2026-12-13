@@ -141,11 +141,14 @@ def _text(result: ToolResult) -> str:
 def test_files_tools_declare_their_effect_tiers() -> None:
     definitions = {tool.definition.name: tool.definition for tool in create_plugin({}).tools}
 
-    assert set(definitions) == {"read", "write", "edit", "glob", "grep"}
+    assert set(definitions) == {"read", "write", "edit", "range_edit", "glob", "grep"}
     assert {effect.value for effect in definitions["read"].effects} == {"read"}
     assert {effect.value for effect in definitions["write"].effects} == {"write"}
     assert {effect.value for effect in definitions["edit"].effects} == {"write"}
-    assert definitions["edit"].path_argument_keys == ("path", "edits[].path")
+    assert definitions["edit"].path_argument_keys == ("path",)
+    assert {effect.value for effect in definitions["range_edit"].effects} == {"write"}
+    assert definitions["range_edit"].deferred is True
+    assert definitions["range_edit"].path_argument_keys == ("edits[].path",)
     assert {effect.value for effect in definitions["glob"].effects} == {"read"}
     assert {effect.value for effect in definitions["grep"].effects} == {"read"}
 
@@ -664,47 +667,6 @@ def test_read_tool_uri_read_grants_no_coverage(tmp_path: Path) -> None:
     assert result.coverage == ()
 
 
-def test_edit_batch_accepts_successive_content_hashes_without_read_history(tmp_path: Path) -> None:
-    plugin = create_plugin({})
-    edit_tool = next(t for t in plugin.tools if t.definition.name == "edit")
-    target = tmp_path / "cycle.txt"
-    v1 = "alpha\nbeta\n"
-    target.write_text(v1, encoding="utf-8")
-    v1_hash = hashlib.sha256(v1.encode("utf-8")).hexdigest()
-
-    context_v1 = _context(tmp_path)
-    first = edit_tool.invoke(
-        ToolCall(
-            tool_name="edit",
-            arguments={
-                "path": "cycle.txt",
-                "edits": [{"oldString": "beta", "newString": "BETA"}],
-                "expectedHash": v1_hash,
-            },
-        ),
-        context=context_v1,
-    )
-    assert isinstance(first, ToolSuccess)
-
-    v2 = target.read_text(encoding="utf-8")
-    v2_hash = hashlib.sha256(v2.encode("utf-8")).hexdigest()
-    assert v2_hash != v1_hash
-    context_v2 = _context(tmp_path)
-    second = edit_tool.invoke(
-        ToolCall(
-            tool_name="edit",
-            arguments={
-                "path": "cycle.txt",
-                "edits": [{"oldString": "BETA", "newString": "beta2"}],
-                "expectedHash": v2_hash,
-            },
-        ),
-        context=context_v2,
-    )
-    assert isinstance(second, ToolSuccess)
-    assert target.read_text(encoding="utf-8") == "alpha\nbeta2\n"
-
-
 def test_single_edit_accepts_successive_content_hashes_without_read_history(tmp_path: Path) -> None:
     plugin = create_plugin({})
     edit_tool = next(t for t in plugin.tools if t.definition.name == "edit")
@@ -732,32 +694,6 @@ def test_single_edit_accepts_successive_content_hashes_without_read_history(tmp_
     )
     assert isinstance(second, ToolSuccess)
     assert target.read_text(encoding="utf-8") == "alpha\nbeta2\n"
-
-
-def test_edit_batch_without_read_history_uses_explicit_hash(tmp_path: Path) -> None:
-    plugin = create_plugin({})
-    edit_tool = next(t for t in plugin.tools if t.definition.name == "edit")
-    target = tmp_path / "stale.txt"
-    v1 = "alpha\nbeta\ngamma\n"
-    target.write_text(v1, encoding="utf-8")
-    v2 = "alpha\nbeta\nGAMMA\n"
-    v2_hash = hashlib.sha256(v2.encode("utf-8")).hexdigest()
-    target.write_text(v2, encoding="utf-8")
-
-    context = _context(tmp_path)
-    result = edit_tool.invoke(
-        ToolCall(
-            tool_name="edit",
-            arguments={
-                "path": "stale.txt",
-                "edits": [{"oldString": "GAMMA", "newString": "gamma2"}],
-                "expectedHash": v2_hash,
-            },
-        ),
-        context=context,
-    )
-    assert isinstance(result, ToolSuccess), result
-    assert target.read_text(encoding="utf-8") == "alpha\nbeta\ngamma2\n"
 
 
 def test_write_tool_creates_new_file_without_expected_hash(tmp_path: Path) -> None:
@@ -987,8 +923,11 @@ def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
     real.write_text("alpha\n", encoding="utf-8")
     link = tmp_path / "link.txt"
     os.symlink(real, link)
+    from voidcode.capabilities.files.range_edit import RangeEditTool
+
     digest = hashlib.sha256(real.read_bytes()).hexdigest()
     tool = EditTool()
+    range_tool = RangeEditTool()
 
     text = tool.invoke(
         ToolCall(
@@ -998,11 +937,10 @@ def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
         context=_context(tmp_path),
         services=_SERVICES,
     )
-    range_edit = tool.invoke(
+    range_edit = range_tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "link.txt",
@@ -1028,6 +966,7 @@ def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
 
 def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
     from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     write_tool = next(t for t in create_plugin({}).tools if t.definition.name == "write")
     created = write_tool.invoke(
@@ -1066,11 +1005,10 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
     assert isinstance(edited_body, EditResultBody)
     assert edited.changes[0].content_hash == edited_body.content_hash == hashlib.sha256(b"gamma\n").hexdigest()
 
-    ranged = EditTool().invoke(
+    ranged = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "notes.txt",
@@ -1093,12 +1031,14 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
 
 def test_mutation_content_cap_covers_edit_and_range(tmp_path: Path) -> None:
     from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("alpha\n", encoding="utf-8")
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     oversized = "x" * (65 * 1024)
     tool = EditTool()
+    range_tool = RangeEditTool()
 
     text = tool.invoke(
         ToolCall(
@@ -1108,11 +1048,10 @@ def test_mutation_content_cap_covers_edit_and_range(tmp_path: Path) -> None:
         context=_context(tmp_path),
         services=_SERVICES,
     )
-    ranged = tool.invoke(
+    ranged = range_tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "target.txt",
@@ -1616,7 +1555,7 @@ def _apply_context(workspace: Path, target: Path, content_hash: str):  # type: i
 
 
 def _range_tool():  # type: ignore[no-untyped-def]
-    return next(t for t in create_plugin({}).tools if t.definition.name == "edit")
+    return next(t for t in create_plugin({}).tools if t.definition.name == "range_edit")
 
 
 def test_range_explicit_utf8_coordinates_win_over_negotiated_utf16(tmp_path: Path) -> None:
@@ -1637,9 +1576,8 @@ def test_range_explicit_utf8_coordinates_win_over_negotiated_utf16(tmp_path: Pat
     }
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "positionEncoding": "utf-8",
                 "edits": [
                     {
@@ -1677,9 +1615,8 @@ def test_range_omitted_encoding_uses_negotiated_default(tmp_path: Path) -> None:
     }
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "music.txt",
@@ -1714,9 +1651,8 @@ def test_range_matched_version_and_hash_only_succeed_with_correct_bytes(tmp_path
     }
     matched = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "target.txt",
@@ -1740,9 +1676,8 @@ def test_range_matched_version_and_hash_only_succeed_with_correct_bytes(tmp_path
     second_hash = hashlib.sha256(target.read_bytes()).hexdigest()
     hash_only = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "target.txt",
@@ -1771,9 +1706,8 @@ def test_range_accepts_successive_content_hashes_without_read_history(tmp_path: 
 
     first = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "uni.py",
@@ -1797,9 +1731,8 @@ def test_range_accepts_successive_content_hashes_without_read_history(tmp_path: 
     both_versions = _context(tmp_path)
     second = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "uni.py",
@@ -1831,9 +1764,8 @@ def test_range_edits_multiple_files_and_reports_each_new_hash(tmp_path: Path) ->
 
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "first.txt",
@@ -1874,9 +1806,8 @@ def test_range_applies_multiple_non_overlapping_edits_to_one_file(tmp_path: Path
 
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "multi.txt",
@@ -1914,9 +1845,8 @@ def test_range_rejects_overlapping_edits_before_writing(tmp_path: Path) -> None:
 
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "overlap.txt",
@@ -1957,9 +1887,8 @@ def test_range_preflight_refuses_external_path_before_any_commit(tmp_path: Path)
     tool = _range_tool()
     result = tool.invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "keep.txt",
@@ -2012,20 +1941,12 @@ def test_searches_respect_gitignore_double_star_and_negation(tmp_path: Path, too
     assert "drop.log" not in result.output.text
 
 
-@pytest.mark.parametrize("operation", ["single", "batch"])
 @pytest.mark.parametrize("stale", [False, True])
-def test_edit_without_read_history_keeps_hash_checks(tmp_path: Path, operation: str, stale: bool) -> None:
+def test_edit_without_read_history_keeps_hash_checks(tmp_path: Path, stale: bool) -> None:
     target = tmp_path / "sample.txt"
     target.write_text("alpha\nbeta\n", encoding="utf-8")
     digest = "0" * 64 if stale else hashlib.sha256(target.read_bytes()).hexdigest()
-    if operation == "single":
-        arguments = {"path": target.name, "oldString": "beta", "newString": "BETA", "expectedHash": digest}
-    elif operation == "batch":
-        arguments = {
-            "path": target.name,
-            "edits": [{"oldString": "beta", "newString": "B"}, {"oldString": "B", "newString": "BETA"}],
-            "expectedHash": digest,
-        }
+    arguments = {"path": target.name, "oldString": "beta", "newString": "BETA", "expectedHash": digest}
     tool = next(t for t in create_plugin({}).tools if t.definition.name == "edit")
     result = tool.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path))
     if stale:
@@ -2036,25 +1957,6 @@ def test_edit_without_read_history_keeps_hash_checks(tmp_path: Path, operation: 
     else:
         assert isinstance(result, ToolSuccess), result
         assert target.read_text() == "alpha\nBETA\n"
-
-
-def test_batch_failure_keeps_file_unchanged_without_read_history(tmp_path: Path) -> None:
-    target = tmp_path / "sample.txt"
-    target.write_text("alpha\nbeta\n", encoding="utf-8")
-    tool = next(t for t in create_plugin({}).tools if t.definition.name == "edit")
-    result = tool.invoke(
-        ToolCall(
-            tool_name="edit",
-            arguments={
-                "path": target.name,
-                "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest(),
-                "edits": [{"oldString": "beta", "newString": "BETA"}, {"oldString": "missing", "newString": "value"}],
-            },
-        ),
-        context=_context(tmp_path),
-    )
-    assert isinstance(result, ToolFailure)
-    assert target.read_text() == "alpha\nbeta\n"
 
 
 @pytest.mark.parametrize("failure", ["chmod", "replace", "interrupt"])
@@ -2091,7 +1993,7 @@ def test_write_failure_preserves_original_and_removes_temp_file(tmp_path: Path, 
     [{"startLine": True}, {"startCharacter": "1"}, {"version": False}, {"unexpected": "ignored-before"}],
 )
 def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fields: dict) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("original", encoding="utf-8")
@@ -2104,8 +2006,8 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
         "newText": "X",
         "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest(),
     }
-    result = EditTool().invoke(
-        ToolCall(tool_name="edit", arguments={"mode": "range", "edits": [edit, {**edit, **invalid_fields}]}),
+    result = RangeEditTool().invoke(
+        ToolCall(tool_name="range_edit", arguments={"edits": [edit, {**edit, **invalid_fields}]}),
         context=_context(tmp_path),
         services=_VersionServices(unanswered=True),
     )
@@ -2115,15 +2017,14 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
 
 
 def test_range_missing_hash_is_a_typed_validation_failure(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("original", encoding="utf-8")
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [{"path": "target.txt", "startLine": 1, "startCharacter": 1, "endLine": 1, "endCharacter": 2, "newText": "X"}],
             },
         ),
@@ -2140,7 +2041,7 @@ def test_range_missing_hash_is_a_typed_validation_failure(tmp_path: Path) -> Non
 @pytest.mark.parametrize("failure", ["replace", "concurrent_change"])
 def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path: Path, monkeypatch, failure: str) -> None:
     from voidcode.capabilities.files import range_edit
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     original = b"original\r\n"
@@ -2162,11 +2063,10 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
             return None
 
     monkeypatch.setattr(range_edit, "replace_file", fail_replace)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "target.txt",
@@ -2196,7 +2096,7 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
 
 def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, monkeypatch) -> None:
     from voidcode.capabilities.files import range_edit
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
@@ -2210,11 +2110,10 @@ def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, mo
         return original_replace(path, content, expected_content=expected_content)
 
     monkeypatch.setattr(range_edit, "replace_file", fail_second)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "first.txt",
@@ -2252,16 +2151,15 @@ def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, mo
 
 
 def test_range_preserves_executable_mode_and_crlf(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_bytes(b"original\r\n")
     target.chmod(0o750)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "target.txt",
@@ -2286,16 +2184,15 @@ def test_range_preserves_executable_mode_and_crlf(tmp_path: Path) -> None:
 
 
 def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "cr.txt"
     original = b"one\rtwo\rthree\r"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "cr.txt",
@@ -2317,16 +2214,15 @@ def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
 
 
 def test_range_preserves_missing_final_newline(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "no-final.txt"
     original = b"one\ntwo"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "no-final.txt",
@@ -2348,16 +2244,15 @@ def test_range_preserves_missing_final_newline(tmp_path: Path) -> None:
 
 
 def test_range_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "mixed.txt"
     original = b"one\r\ntwo\n"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = RangeEditTool().invoke(
         ToolCall(
-            tool_name="edit",
+            tool_name="range_edit",
             arguments={
-                "mode": "range",
                 "edits": [
                     {
                         "path": "mixed.txt",
@@ -2379,18 +2274,20 @@ def test_range_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> Non
     assert target.read_bytes() == original
 
 
-@pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("failure", [None, "replace", "concurrent_change"])
-def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path: Path, monkeypatch, batch: bool, failure: str | None) -> None:
+def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path: Path, monkeypatch, failure: str | None) -> None:
     from voidcode.capabilities.files import edit_tool
 
     target = tmp_path / "target.txt"
     original = b"original\r\n"
     target.write_bytes(original)
     target.chmod(0o750)
-    arguments = {"path": "target.txt", "expectedHash": hashlib.sha256(original).hexdigest()}
-    edit = {"oldString": "original", "newString": "changed"}
-    arguments.update({"edits": [edit]} if batch else edit)
+    arguments = {
+        "path": "target.txt",
+        "expectedHash": hashlib.sha256(original).hexdigest(),
+        "oldString": "original",
+        "newString": "changed",
+    }
     original_replace = edit_tool.replace_file
 
     def fail_replace(path, content, *, expected_content):
@@ -2422,15 +2319,18 @@ def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path
     assert sorted(p.name for p in tmp_path.iterdir()) == ["target.txt"]
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_edit_replace_all_preserves_single_and_batch_result_counts(tmp_path: Path, batch: bool) -> None:
+def test_edit_replace_all_preserves_result_count(tmp_path: Path) -> None:
     from voidcode.capabilities.files.edit_tool import EditTool
 
     target = tmp_path / "target.txt"
     target.write_text("old old old\n", encoding="utf-8")
-    edit = {"oldString": "old", "newString": "new", "replaceAll": True}
-    arguments = {"path": "target.txt", "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest()}
-    arguments.update({"edits": [edit]} if batch else edit)
+    arguments = {
+        "path": "target.txt",
+        "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "oldString": "old",
+        "newString": "new",
+        "replaceAll": True,
+    }
     result = EditTool().invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
     assert isinstance(result, ToolSuccess)
     assert target.read_text(encoding="utf-8") == "new new new\n"
@@ -2592,9 +2492,14 @@ def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_pat
 
     tool = EditTool()
     schema = tool.definition.input_schema
-    variants = as_mapping(schema.get("$defs"), what="$defs")
-    assert variants
-    assert all(as_mapping(variant, what="variant").get("additionalProperties") is False for variant in variants.values())
+    assert schema.get("additionalProperties") is False
+    assert set(as_mapping(schema.get("properties"), what="properties")) == {
+        "path",
+        "expectedHash",
+        "oldString",
+        "newString",
+        "replaceAll",
+    }
 
     result = tool.invoke(
         ToolCall(
