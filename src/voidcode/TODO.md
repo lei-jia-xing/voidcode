@@ -68,16 +68,26 @@
   - 事件驱动视图刷新与缓存：`PluginViewDescriptor.parsed_data` 构造期一次解析缓存；Core 视图表按 `owner.name` 命名空间化；前台组合进度归属到真实 `origin_invocation_id`；`invoke_command` 接入 `emit_tool_progress` 与 `command_completed.invocation_id`。
   - 结构化工具进度与声明式工具卡片：新增 `ToolProgress`（`phase`/`current`/`total`/`tone`/`label`）及 `ToolSuccess`/`ToolFailure.display: UiViewData | None`（codec 严验 + 16 KiB 上界）；`shell_exec` 与 `eval` 改为自声明 `sdk.ui` 卡片，已彻底删除 TUI `_tool_render.py` 中的字段猜测与 `_content_part_text` 重复。
 - [x] **人机统一自省面（Emacs `C-h` / Neovim `:inspect`）**：新增 `ActiveOverlayEntry` + `list_overlays()`，将 `list_providers`/`list_views`/`list_queries`/`list_observers`/`list_hooks`/`list_overlays`/`session_read_only`/`session_info` 透出到 `ResourceReaderServices`，落地 `info://runtime` 与 `info://session`；Hook 匹配升级为 `fnmatch` glob 模式（如 `"mcp_*"`、`"*edit*"`）并清理 `_catalog.py` 匿名 5-tuple 与 NUL 键；同步修复零配置 `/reload` 崩溃与 `[tui]` 热重载。
-- [ ] **UI 契约进一步瘦身与 Minor Mode 泛化**：
-  - `ChoiceOption` 已支持 `detail`/`preview` 与模糊预览（`/plan list` 已接入），后续可按需继续收口 `view_type` 与 `UiNode` 双轨；
-  - 适度泛化 `OverlayState`（如 `badge`/`label`、`allow_local_uris` 等策略描述），让 `/plan` 与未来只读/受限模式共享同一套 Minor Mode 原语。
+
+### 主流 Agent 体验收敛：CLI 瘦身、TUI 斜杠裁剪与 OMP 扩展能力（允许 Breaking Change）
+
+- [ ] **CLI 命令行大瘦身（清除堆砌选项与平铺 RPC 原语，统一命令树）**：
+  - 精简根命令裸启动选项：移除已由 `voidcode.toml [tui]` 和 `/theme` 覆盖的一次性外观 flag（`--theme`、`--style`、`--no-border`、`--footer`、`--show-session`），仅保留连接与会话附着选项，并统一 `--session` / `session` 命名。
+  - 收敛 29 个平铺顶层命令为清晰树状入口：常用顶层保留 `voidcode`（TUI）、`run`、`resume`、`serve`、`auth <login|logout|check>`、`session <list|new|show|archive|unarchive|rewind|usage|trace|prune|prune-plan>`、`state <usage|compact|gc|adopt>`；将机器专用原语（`catalog`、`invoke`、`confirm`、`views`、`drain`、`answer-ask`、`cancel-ask`、`approval-policies`）收归 `rpc` 子命令组，并同步清理 `run`/`resume`/`rewind` 上过度细碎的低频 option，更新 CLI 文档与集成测试。
+- [ ] **TUI Slash Command 裁剪（只留日常真正高频有用的入口，交互全进浮层与 `Alt+P`）**：
+  - 从 TUI 移除离线运维控制 `/state-gc`（收归 CLI `voidcode state gc`）。
+  - 将已有浮层按钮或高度重复的插件子命令与诊断面板收敛为 `entry=None`（仍保留浮层交互、`Alt+P` 命令面板与 canonical ID 调用）：`todo.{add,clear,edit}`（主入口 `/todo`）、`goal.{set,edit}`（主入口 `/goal`）、`skills.show`（主入口 `/skills`）、`loop.{list,delete}`（合并入 `/loop`）、`providers` / `providers.models`（统一走 `/model`）、`snapshots`（`/rewind` 已集成预览恢复）、`workflow.status` / `workflow.run` 收口为统一 `/workflow`，`hotkeys` / `permissions` / `views` 保留在 `Alt+P` 命令面板而不再占用 `/` 一级补全。
+- [ ] **新增可选官方 `ssh` 插件（基于 OMP 调研，显式白名单 + `ssh://` + `ssh_exec`）**：
+  - 接入 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)（默认禁用，按需在 `voidcode.toml` `[plugins.ssh]` 启用），通过 `[plugins.ssh.hosts.<alias>]` 显式声明主机/端口/用户/认证密钥路径或受控 alias 白名单（不暗读未授权任意主机）。
+  - 基于 OpenSSH `BatchMode=yes` + `ControlMaster=auto` 实现连接复用（不做 `sshfs` 挂载）：提供只读 `ssh://` [`ResourceReader`](sdk/resources.py)（接通 `read`/`glob`/`grep` 分页，`/plan` 只读下可直接侦察远端）与受 `EXECUTE` 审批门控的 `ssh_exec` 工具（`read_only` 模式拒绝、支持取消信号与进程收敛）。
+- [ ] **`handoff` 会话交接工作流（轻量化迁移长会话到干净新会话）**：
+  - 结合 `compaction`、`local://plans/...` 与会话创建原语，提炼当前目标、关键文件 URI 与未完成事项，带入新建会话首轮继续执行。
 
 ### 代码品味与后续收敛
 
 - [x] 已拆分 `src/voidcode/_config_toml.py`（从 `config.py` 拆出 TOML 序列化与外科更新并统一 `NON_REMAPPABLE_EDITOR_KEYS`）、`src/voidcode/plugins/plan/_storage.py`（从 `plan_plugin.py` 拆出状态与 `local://plans/` 存储），以及 `src/voidcode/tui/palette_editor.py`（从 `session_actions.py` 拆出 `/views`/`/palette`/`$EDITOR`）。
 - [x] 已拆分 `src/voidcode/core/engine/turn_execution.py`（1344 → 699 行），抽离停机与审批决策 [`_turn_outcomes.py`](core/engine/_turn_outcomes.py)（406 行）与回合派发/流式聚合同 [`_turn_provider.py`](core/engine/_turn_provider.py)（476 行），并彻底拆除 [`CoreTuiApp`](tui/terminal_app.py) 的 7-Mixin 多重继承，改为 7 个显式组合协作者（`registry.py` 经核对几乎全为纯声明式 `PROVIDER_TABLE`，不按行数硬拆）。
 - [x] 已收紧边界 `Any` 泄漏：`src/voidcode/config.py`、[`_client_protocol.py`](sdk/_client_protocol.py)、[`client.py`](tui/client.py)（`show`/`complete_paths`/pending futures/streams）与 [`local_client.py`](tui/local_client.py)（`show`/`complete_paths`）已收敛为 `object`/`Mapping[str, object]` 与强类型协议，并在 `client.py` 显式校验 `list_sessions`/`drain` 响应形状。
-- [ ] 持续审计剩余 6 个非 strict 工具 schema（`ask`、`lsp`、`lsp_apply`、`task`、`task_batch`、`workflow_run`）：若真实模型出现填参摩擦，优先收敛自由格式对象属性或拆分高频操作，避免靠冗长 prompt 兜底。
 
 ## 暂缓事项
 
@@ -103,9 +113,11 @@
 - **插件配置发现**。若插件作者反复询问配置键，由插件提供指向自身手册的 URI。复用工厂的配置定义生成示例，避免另维护一套校验规则，禁止回显凭据。
 - **手册模糊搜索**。当页面数增长到现有 `grep` 难以定位主题时再评估。
 - **provider fallback chain**（OMP）：per-role 有序故障转移列表 + 同 provider 多凭证轮换，切换须落审计事件；先记录真实 429/配额撞墙次数。触发：撞墙记录成立（弱成立，不先行）。
-- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://` 单个只读 reader、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
+- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件（非自研内核/桌面控制）、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、`OverlayState` Minor Mode 与 `view_type`/`UiNode` 双轨继续瘦身、剩余 6 个含本质动态对象字段的非 strict 工具 schema（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`/`workflow_run`，仅在出现真实填参失败时再动）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
 
 ### 已排除的方案
+
+- **OMP 重终端/旁路能力（`xd://`、`resolve`、模型可调 `checkpoint`、`computer`、`tts`/`omp-voice`、`generate_image`、`collab-web`、`sshfs` 挂载）**：`xd://` 破坏强类型工具治理边界；`resolve`/`checkpoint` 与 VoidCode 审批门/`snapshots`/`/rewind` 重复；桌面鼠键控制/语音/协同网页超出最小精悍编码 Agent 定位；远程访问仅用纯 OpenSSH 通道，不做 `sshfs` FUSE 挂载。
 
 - **Engine mixin**。继续使用职责单一的 manager 和窄 Host 协议。`CoreLifecycle` 只保留状态、锁与会话原语。
 - **单插件热替换 / 无事务重源**：与不可变快照+整代原子切换模型冲突；Neovim 重源叠加是反面教材。触发：整代切换成本被实证为自举频率瓶颈且事务替代方案成熟。

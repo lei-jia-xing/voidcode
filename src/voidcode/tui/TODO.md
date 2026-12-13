@@ -164,3 +164,9 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - `TerminalSessionControl.suspend_for_child()` 安全挂起与恢复终端原始/私有模式，支持使用 `$VISUAL`/`$EDITOR` 编辑当前 composer 草稿或工作区文件并自动回填。
 - [x] **彻底拆除 [`CoreTuiApp`](./terminal_app.py) 7-Mixin 多重继承遗产。**
   - 已去掉 `ArtifactActions`/`CommandActions`/`InputActions`/`OverlayActions`/`RuntimeActions`/`SessionActions`/`StreamActions` 七重继承，改为显式组合 [`ArtifactCoordinator`](./artifact_actions.py)、[`CommandCoordinator`](./command_actions.py)、[`InputRouter`](./input_actions.py)、[`OverlayCoordinator`](./overlay_actions.py)、[`RuntimeDriver`](./runtime.py)、[`SessionCoordinator`](./session_actions.py) 与 [`StreamCoordinator`](./stream_actions.py)，并统一 [`terminal_app.py`](./terminal_app.py) 主题解析路径；基于 `local://`/`artifact://`/`skill://` 的惰性异步预览留待实际多列表场景触发时再接。
+
+## vNext：TUI Slash Command 精简（仅保留高频实用入口）
+
+- [ ] **移除 `/state-gc` 与插件冗余平铺子命令**：
+  - 彻底删除 TUI 中的 `/state-gc`（归还 CLI `voidcode state gc`）。
+  - 将 `todo.{add,clear,edit}`、`goal.{set,edit}`、`skills.show`、`loop.{list,delete}`、`providers` / `providers.models`、`snapshots`、`workflow.{run,status}`（合并为统一 `/workflow` 或按需收敛）以及低频检查命令从 `/` 补全主菜单移至 `entry=None` / `Alt+P` 命令面板与面板内交互按钮，保持 `/` 一级菜单聚焦日常工作流。
