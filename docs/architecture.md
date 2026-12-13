@@ -114,10 +114,10 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 
 | Plugin | Contributes |
 |---|---|
-| `files` | `read`, `write`, `edit`, `glob`, `grep`; `info://`, `tool://`, `artifact://`, `transcript://` resource readers |
+| `files` | `read`, `write`, `edit`, `range_edit`, `glob`, `grep`; `info://`, `tool://`, `artifact://`, `transcript://`, `local://` resource readers |
 | `ast_grep` | `ast_grep` structural search |
 | `exec` | `shell_exec`, `background_process` |
-| `web` | `web_search` (multi-backend), `web_fetch` page snapshots, `web://` resource reader |
+| `web` | `web_search` (multi-backend), `web_fetch` (`local://web/` + `artifact://`) |
 | `lsp` | `lsp` tool and `/lsp` command |
 | `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
 | `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/providers` and `/providers models` panels |

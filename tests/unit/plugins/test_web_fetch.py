@@ -19,14 +19,13 @@ from httpcore._backends.base import SOCKET_OPTION
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.bootstrap import open_core
+from voidcode.capabilities.files.read_tool import ReadResultBody
 from voidcode.config import dumps_toml
 from voidcode.core.coverage import project_tool_result
 from voidcode.plugins.web import create_plugin
 from voidcode.plugins.web.web_fetch import FETCH_MAX_BYTES, WebFetchResultBody, WebFetchTool
-from voidcode.plugins.web.web_reader import read_web_snapshot
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import EmptyOutput, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 _HTML = (
     '<html><head><title>Smoke</title></head><body><h1>Hello fetch</h1><p>Local <a href="/other">link</a>.</p><script>alert(1)</script></body></html>'
@@ -101,8 +100,8 @@ def _ok(context: ToolContext, services: FakeServices, url: str) -> ToolSuccess[W
     return result
 
 
-def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """One consumer regression: fetch, read web:// + continuation, then re-admit without web."""
+def test_webfetch_admitted_runtime_serves_local_file_then_survives_web_removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fetch saves to local://web/ and artifact://, supports paged reads, and survives disabling web."""
     long_text = ("snapshot line\n" * 3000).strip()
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -135,10 +134,11 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         fetched_payload = fetched.body.as_payload() if fetched.body is not None else {}
         assert fetched_payload["url"] == "http://example.com/page"
         assert fetched_payload["final_url"] == "http://example.com/page"
-        assert fetched_payload["uri"].startswith("web://")
+        assert fetched_payload["uri"].startswith("local://web/")
+        assert fetched_payload["uri"].endswith(".md")
         read_back = runtime.invoke(ToolCall("read", {"path": fetched_payload["uri"]}), context=context).result
         assert isinstance(read_back, ToolSuccess)
-        assert read_back.coverage == ()
+        assert isinstance(read_back.body, ReadResultBody)
         assert "Hello fetch" in _text(read_back)
         assert "http://example.com/other" in _text(read_back)
         canonical_uri = f"artifact://{fetched_payload['artifact']['sha256']}"
@@ -151,9 +151,9 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         long_payload = long_fetch.body.as_payload() if long_fetch.body is not None else {}
         first = runtime.invoke(ToolCall("read", {"path": long_payload["uri"]}), context=context).result
         assert isinstance(first, ToolSuccess) and isinstance(_text(first), str)
-        assert first.output.bounds.truncated is True
-        assert isinstance(first.body, OpaqueToolBody)
+        assert isinstance(first.body, ReadResultBody)
         payload = first.body.as_payload()
+        assert payload["truncated"] is True
         continued = runtime.invoke(ToolCall("read", {"path": long_payload["uri"], "offset": payload["next_offset"]}), context=context).result
         assert isinstance(continued, ToolSuccess)
         stored_digest = fetched_payload["artifact"]["sha256"]
@@ -170,10 +170,10 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
             revision_id=core.plugin_runtime.revision_id,
             actor="model",
         )
-        # web:// is gone with its owner, but the canonical bytes survive under artifact://.
-        gone = core.plugin_runtime.invoke(ToolCall("read", {"path": f"web://{stored_digest}"}), context=context).result
-        assert isinstance(gone, ToolFailure)
-        assert "unsupported resource URI" in gone.error
+        # Both the saved local://web/ file and the canonical artifact:// survive disabling web.
+        local_kept = core.plugin_runtime.invoke(ToolCall("read", {"path": fetched_payload["uri"]}), context=context).result
+        assert isinstance(local_kept, ToolSuccess)
+        assert "Hello fetch" in _text(local_kept)
         recovered = core.plugin_runtime.invoke(ToolCall("read", {"path": f"artifact://{stored_digest}"}), context=context).result
         assert isinstance(recovered, ToolSuccess)
         assert "Hello fetch" in _text(recovered)
@@ -222,7 +222,9 @@ def test_webfetch_renders_html_to_markdown_with_usable_links_and_full_artifact(t
     assert body.url == "http://example.com/page"
     assert body.final_url == "http://example.com/page"
     assert body.content_type == "text/html"
-    assert body.uri == f"web://{body.artifact.sha256}"
+    assert body.uri == f"local://web/example-com-page-{body.artifact.sha256[:8]}.md"
+    local_file = services.session_local_dir(create=False) / body.uri.removeprefix("local://")
+    assert local_file.read_bytes() == services.artifacts[body.artifact.sha256]
     assert body.artifact.media_type == "text/markdown; charset=utf-8"
     stored = services.artifacts[body.artifact.sha256]
     full = stored.decode("utf-8")
@@ -492,24 +494,6 @@ def test_webfetch_bounds_transport_errors(tool_context: ToolContext, monkeypatch
 
     assert isinstance(result, ToolFailure)
     assert "internal-socket-detail" not in result.error
-
-
-def test_web_reader_rejects_malformed_digest(tool_context: ToolContext) -> None:
-    services = FakeServices()
-    caller = ResourceReadCaller(session_id="s", workspace=tool_context.workspace, revision_id="rev", run_id="r", abort_signal=None)
-    with pytest.raises(ValueError):
-        read_web_snapshot(ResourceReadRequest(uri="web://not-a-digest"), caller, cast(Any, services))
-
-
-def test_web_reader_returns_none_for_unknown_digest(tool_context: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
-    services = FakeServices()
-    caller = ResourceReadCaller(session_id="s", workspace=tool_context.workspace, revision_id="rev", run_id="r", abort_signal=None)
-
-    def _missing(sha256: str, *, offset: int = 0, limit: int = 65536) -> object:
-        raise FileNotFoundError(f"artifact is not stored: {sha256}")
-
-    monkeypatch.setattr(services, "read_artifact", _missing)
-    assert read_web_snapshot(ResourceReadRequest(uri=f"web://{'0' * 64}"), caller, cast(Any, services)) is None
 
 
 @pytest.mark.parametrize(
