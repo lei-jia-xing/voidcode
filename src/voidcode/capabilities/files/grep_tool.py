@@ -3,31 +3,23 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import ClassVar, Protocol, runtime_checkable
+from typing import ClassVar
 
 from pydantic import Field, field_validator
 
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import (
-    MAX_RESOURCE_PAGE_ITEMS,
-    ResourceContractError,
-    ResourceSearchPage,
-    ResourceSearchRequest,
-    ResourceUnavailable,
-    ResourceUnsupported,
-)
+from voidcode.sdk.resources import MAX_RESOURCE_PAGE_ITEMS, ResourceSearchRequest
+from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     OutputBounds,
     PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -36,6 +28,7 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
+from ._resource_access import resource_page
 from .gitignore import GitIgnoreMatcher
 from .paths import (
     MAX_RESULT_LIMIT,
@@ -136,11 +129,6 @@ class GrepResultBody:
         return payload
 
 
-@runtime_checkable
-class _ResourceSearchServices(Protocol):
-    def search_resource(self, request: ResourceSearchRequest) -> ResourceSearchPage | None: ...
-
-
 class GrepTool(PydanticTool[GrepArgs]):
     args_model = GrepArgs
 
@@ -148,7 +136,8 @@ class GrepTool(PydanticTool[GrepArgs]):
         name="grep",
         icon=Icon(glyph="⌕"),
         description=(
-            "Search workspace files or resource URIs whose declared reader supports search. Pattern is literal by default; "
+            "Search files or URIs such as info:// and tool://. Pass a hit's URI and byte_offset or line offset to read. "
+            "Patterns are literal by default. "
             "set regex=true for regular expressions and ignore_case=true for case-insensitive matching. Use offset to "
             "continue a matching-line result page. Filesystem-only context and filters are unavailable for resource URIs."
         ),
@@ -307,18 +296,30 @@ class GrepTool(PydanticTool[GrepArgs]):
         skipped_undecodable: int = 0,
     ) -> ToolSuccess[GrepResultBody]:
         total_occurrences = sum(len(match.columns) for match in matches)
-        preview_lines: dict[tuple[str, int | None], tuple[str, tuple[int, ...]]] = {}
-        for match in matches:
-            for line_number, line_text in (*match.before, (match.line, match.text), *match.after):
-                columns = match.columns if line_number == match.line else ()
-                key = (match.file, line_number)
-                if key not in preview_lines or columns:
-                    preview_lines[key] = (line_text, columns)
-        rendered_lines = [
-            f"{file}:{line_number if line_number is not None else '-'}:{','.join(map(str, columns)) or '-'}: {text}"
-            for (file, line_number), (text, columns) in preview_lines.items()
-        ]
+        if "://" in args.path:
+            rendered_lines = []
+            for match in matches:
+                address = match.file
+                if match.byte_offset is not None:
+                    address += f" byte_offset={match.byte_offset}"
+                elif match.line is not None:
+                    address += f" offset={match.line}"
+                rendered_lines.append(f"{address}  {match.text}")
+        else:
+            preview_lines: dict[tuple[str, int | None], tuple[str, tuple[int, ...]]] = {}
+            for match in matches:
+                for line_number, line_text in (*match.before, (match.line, match.text), *match.after):
+                    columns = match.columns if line_number == match.line else ()
+                    key = (match.file, line_number)
+                    if key not in preview_lines or columns:
+                        preview_lines[key] = (line_text, columns)
+            rendered_lines = [
+                f"{file}:{line_number if line_number is not None else '-'}:{','.join(map(str, columns)) or '-'}: {text}"
+                for (file, line_number), (text, columns) in preview_lines.items()
+            ]
         summary = f"Found {total_occurrences} match(es) for {args.pattern!r} in {path_display}"
+        if next_offset is not None:
+            summary += f"\nContinue with offset={next_offset}."
         if rendered_lines:
             summary += "\n" + "\n".join(rendered_lines)
         if skipped_undecodable:
@@ -353,7 +354,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         args: GrepArgs,
         *,
         context: ToolContext,
-        services: _ResourceSearchServices,
+        services: PluginServices,
         pattern: re.Pattern[str],
     ) -> ToolResult:
         if args.context or args.include is not None or args.exclude is not None or not args.include_hidden or args.respect_gitignore:
@@ -364,87 +365,23 @@ class GrepTool(PydanticTool[GrepArgs]):
                 retry_guidance="Retry with only pattern, regex, ignore_case, offset, and limit for a resource URI.",
                 details={"uri": args.path},
             )
-        try:
-            request = ResourceSearchRequest(
-                uri=args.path,
-                pattern=args.pattern,
-                regex=args.regex,
-                ignore_case=args.ignore_case,
-                offset=args.offset,
-                limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
-            )
-        except ValueError as exc:
-            raise_tool_diagnostic(
-                message=f"grep rejected resource URI {args.path}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="invalid_arguments",
-                retry_guidance="Retry with a valid resource URI and search cursor.",
-                details={"uri": args.path},
-            )
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return self._cancelled()
-        try:
-            page = services.search_resource(request)
-        except ResourceUnavailable:
-            raise_tool_diagnostic(
-                message=f"grep cannot use resource URI {args.path}: no admitted reader serves its scheme",
-                error_kind="tool_input_mismatch",
-                reason="unsupported_resource_uri",
-                retry_guidance="Retry with a resource URI whose scheme has an admitted reader.",
-                details={"uri": args.path},
-            )
-        except ResourceUnsupported as exc:
-            raise_tool_diagnostic(
-                message=f"grep cannot search resource URI {args.path}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="resource_operation_unsupported",
-                retry_guidance="Retry with a URI whose declared reader supports search.",
-                details={"uri": args.path},
-            )
-        except ResourceContractError as exc:
-            raise_tool_diagnostic(
-                message=f"grep could not use search results for {args.path}: {exc}",
-                error_kind="tool_execution_error",
-                reason="resource_contract_violation",
-                retry_guidance="The resource provider violated its SDK contract; fix the provider before retrying.",
-                details={"uri": args.path},
-            )
-        except PermissionError as exc:
-            raise_tool_diagnostic(
-                message=f"grep was denied resource URI {args.path}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="resource_access_denied",
-                retry_guidance="Retry with a resource this session may search.",
-                details={"uri": args.path},
-            )
-        except FileNotFoundError as exc:
-            raise_tool_diagnostic(
-                message=f"grep cannot resolve resource URI {args.path}: {exc}",
-                error_kind="tool_environment_error",
-                reason="target_not_found",
-                retry_guidance="Check the resource id; it may have been removed or never stored.",
-                details={"uri": args.path},
-            )
-        except CancelledError:
-            return self._cancelled()
-        except OSError as exc:
-            raise_tool_diagnostic(
-                message=f"grep failed while searching {args.path}: {exc}",
-                error_kind="tool_environment_error",
-                reason="resource_search_failed",
-                retry_guidance="Retry the search; if the failure persists, check the resource backend.",
-                details={"uri": args.path},
-            )
-        if page is None:
-            raise_tool_diagnostic(
-                message=f"grep cannot resolve resource URI {args.path}: no such resource",
-                error_kind="tool_input_mismatch",
-                reason="target_not_found",
-                retry_guidance="Check the resource id or name, then retry.",
-                details={"uri": args.path},
-            )
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return self._cancelled()
+        page = resource_page(
+            "grep",
+            args.path,
+            context,
+            lambda: services.search_resource(
+                ResourceSearchRequest(
+                    uri=args.path,
+                    pattern=args.pattern,
+                    regex=args.regex,
+                    ignore_case=args.ignore_case,
+                    offset=args.offset,
+                    limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
+                )
+            ),
+        )
+        if isinstance(page, ToolFailure):
+            return page
 
         matches = [
             GrepResultMatch(
@@ -466,23 +403,15 @@ class GrepTool(PydanticTool[GrepArgs]):
             next_offset=page.next_offset,
         )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: object | None = None) -> ToolResult:
-        parsed = self.parse_call_arguments(call)
-        if isinstance(parsed, ToolFailure):
-            return parsed
-        return self.invoke_args(parsed, context=context, services=services)
-
     @expected_failures
     def invoke_args(
         self,
         args: GrepArgs,
         *,
         context: ToolContext,
-        services: object | None = None,
+        services: PluginServices,
     ) -> ToolResult:
         if "://" in args.path:
-            if not isinstance(services, _ResourceSearchServices):
-                raise RuntimeError("grep resource URIs require resource search services")
             return self._search_resource(args, context=context, services=services, pattern=self._compile_pattern(args))
         return self.search_workspace_files(args, context=context)
 

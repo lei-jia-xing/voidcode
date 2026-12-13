@@ -1,9 +1,8 @@
-# Plugin Authoring Contract
+# Plugin contract
 
-How to write, configure, run, and diagnose an ordinary third-party plugin.
-The SDK source is authoritative for every signature and schema named here;
-this document states the stable contract and where to look, not a second copy
-of the code.
+Read `info://plugin` for a runnable example and `info://services` for the
+installed SDK signatures. This guide covers plugin configuration, activation,
+execution and diagnostics.
 
 - Registration: `src/voidcode/sdk/plugin.py` (`Plugin`, `StateSchema`)
 - Tool/command/services/views contracts: `src/voidcode/sdk/tools.py`,
@@ -415,7 +414,20 @@ never reconstruct a cursor from trimmed display text.
   Queries follow the scoped read-only convention — no
   state mutation, writes, process starts, or other external effects
   (code-review contract, not an OS sandbox).
-- **Resource readers** register one ordinary `Plugin.resource_readers` scheme; there is no core URI table or fallback. Each handler gets `ResourceReaderServices` under a short read-only provider-owner lease while the caller's session/workspace/revision remain bound. `get_state` is the reader owner's state; child/process projections are caller-scoped and do not expose general `PluginServices`.
+- **Resource readers** each register one scheme through `Plugin.resource_readers`.
+  For example, `ResourceReader("memo", read_memo, detail="Read a session note.", enumerate=list_memos)`
+  registers read and enumeration. `resource_capabilities()` includes every
+  admitted reader, even one with only a read handler. Supplying `enumerate`
+  or `search` advertises that operation. Declare `line_paging` and
+  `byte_paging` when supported. Set `inventory_uri` to a readable starting
+  point in the same scheme when one exists.
+  - Handlers receive `ResourceReaderServices` on a read-only lease that binds
+    the registering owner to the caller's session, workspace, revision,
+    visible tools and cancellation. `get_state` reads the owner's state.
+  - Unknown schemes raise `ResourceUnavailable`. Unsupported operations raise
+    `ResourceUnsupported`. Return `None` for a missing resource or scope and
+    an empty page for an existing scope with no results. Malformed responses
+    raise `ResourceContractError`. Backend failures propagate to the caller.
   - `read_child_snapshot(child_session_id)` exposes only a visible descendant's current `DescendantNode`, its latest eligible committed output, and the newest committed terminal fact's exact `TerminalRunCapture` (run id, the fact's event sequence, status, capture kind, reference/preview, and capture causes). `terminal_run` is not filtered by eligibility and may name a different run than `latest_outcome`; its diagnostics are never attached to a prior publication. Nonexistent and out-of-scope ids both return `None`; reads never join, acknowledge completion notices, send, cancel, or replay work. Inline committed output is materialized as a deduplicated immutable text artifact for normal resource paging; the child fact and join result remain unchanged.
   - `list_processes()` and `read_process_output()` are scoped to both the reader owner and caller session. `ResourceProcessStatus` omits backing paths; output is a bounded `ProcessOutput` whose captured-file `eof` is independent of `running`. The resource view has no process-control method and does not bind a service to read cancellation or stage process effects.
   - Agent output pages continue through immutable `artifact://` references. Process output is a bounded page of currently captured bytes; its offset is relative to the captured stream and `eof` means the current captured end, independent of process liveness. Readers never return private writable spool paths.

@@ -355,4 +355,11 @@ def read_process_resource(
     return _output_page(request, process_id, stream, latest_status, output_page)
 
 
-PROC_READER = ResourceReader("proc", read_process_resource)
+PROC_READER = ResourceReader(
+    "proc",
+    read_process_resource,
+    detail="proc:// lists session jobs by row. proc://<id> reads captured output by byte.",
+    inventory_uri="proc://",
+    line_paging=True,
+    byte_paging=True,
+)

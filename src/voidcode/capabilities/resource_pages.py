@@ -1,22 +1,53 @@
-"""Shared bounded renderers for content-addressed resource pages.
-
-One paging implementation serves every digest-addressed namespace: the
-``artifact://`` reader and the web ``web://`` snapshot reader both parse
-their own URI, then render through :func:`render_stored_artifact_page`.
-Capabilities import only the SDK, so neither reader imports a concrete
-plugin or the ``read`` tool.
-"""
+"""Bounded text, artifact and discovery pages for resource readers."""
 
 from __future__ import annotations
 
 import codecs
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import CancelledError
 
-from voidcode.sdk.resources import MAX_RESOURCE_PAGE_BYTES, ResourcePage, ResourceReadCaller
+from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
+    MAX_RESOURCE_PAGE_ITEMS,
+    ResourceEnumEntry,
+    ResourceEnumPage,
+    ResourceEnumRequest,
+    ResourcePage,
+    ResourceReadCaller,
+    ResourceSearchMatch,
+    ResourceSearchPage,
+    ResourceSearchRequest,
+)
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.services import ArtifactPageReader as ArtifactPageReader
 from voidcode.sdk.tools import RASTER_IMAGE_MIMES, AttachmentOutput, OutputBounds, TextOutput
+
+
+def _page_items[Item: (ResourceEnumEntry, ResourceSearchMatch)](
+    request: ResourceEnumRequest | ResourceSearchRequest, items: Iterable[Item]
+) -> tuple[tuple[Item, ...], int | None]:
+    remaining = MAX_RESOURCE_PAGE_BYTES
+    limit = request.limit or MAX_RESOURCE_PAGE_ITEMS
+    page: list[Item] = []
+    for index, item in enumerate(items, 1):
+        if index < request.offset:
+            continue
+        text = (item.label or "") if isinstance(item, ResourceEnumEntry) else item.text
+        remaining -= len(item.uri.encode("utf-8")) + len(text.encode("utf-8"))
+        if len(page) == limit or remaining < 0:
+            return tuple(page), index
+        page.append(item)
+    return tuple(page), None
+
+
+def enumeration_page(request: ResourceEnumRequest, entries: Sequence[ResourceEnumEntry]) -> ResourceEnumPage:
+    page, cursor = _page_items(request, entries)
+    return ResourceEnumPage(page, cursor, total_count=len(entries))
+
+
+def search_page(request: ResourceSearchRequest, matches: Iterable[ResourceSearchMatch]) -> ResourceSearchPage:
+    page, cursor = _page_items(request, matches)
+    return ResourceSearchPage(page, cursor, truncated=cursor is not None)
 
 
 def format_resource_text(
@@ -118,6 +149,7 @@ def render_stored_artifact_page(
         consumed = len(data) - len(decoder.getstate()[0])
         next_byte_offset = None if window.eof and consumed == len(window.data) else window.offset + consumed
         truncated = next_byte_offset is not None
+        partial = byte_offset > 0 or truncated
         summary = f"Read {consumed} artifact byte(s) from byte offset {byte_offset}"
         summary += f"; continue with byte_offset={next_byte_offset}." if next_byte_offset is not None else "."
         return ResourcePage(
@@ -127,8 +159,8 @@ def render_stored_artifact_page(
                 content_hash=artifact.sha256,
                 next_byte_offset=next_byte_offset,
                 truncated=truncated,
-                partial=truncated,
-                bounds=OutputBounds(truncated=truncated, partial=truncated, reference=artifact),
+                partial=partial,
+                bounds=OutputBounds(truncated=truncated, partial=partial, reference=artifact),
             ),
             body={
                 "path": uri,
@@ -139,7 +171,7 @@ def render_stored_artifact_page(
                 "byte_limit": window_limit,
                 "next_byte_offset": next_byte_offset,
                 "truncated": truncated,
-                "partial": truncated,
+                "partial": partial,
                 "byte_count": consumed,
                 "raw_content": raw_content,
             },
@@ -195,6 +227,7 @@ def render_stored_artifact_page(
     page_lines = [line[:-1] if line.endswith("\r") else line for line in page_lines]
     shown = page_lines[:page_limit]
     has_more = len(shown) < len(page_lines) or not window.eof
+    partial = offset > 1 or has_more
     next_offset = offset + len(shown) if has_more else None
     raw_content = "\n".join(shown)
     if shown and (len(shown) < len(page_lines) or text.endswith("\n")):
@@ -211,8 +244,8 @@ def render_stored_artifact_page(
             content_hash=artifact.sha256,
             next_offset=next_offset,
             truncated=has_more,
-            partial=has_more,
-            bounds=OutputBounds(truncated=has_more, partial=has_more, reference=artifact),
+            partial=partial,
+            bounds=OutputBounds(truncated=has_more, partial=partial, reference=artifact),
         ),
         body={
             "path": uri,
@@ -223,7 +256,7 @@ def render_stored_artifact_page(
             "limit": page_limit,
             "next_offset": next_offset,
             "truncated": has_more,
-            "partial": has_more,
+            "partial": partial,
             "byte_count": len(raw_content.encode("utf-8")),
             "raw_content": raw_content,
             "line_count": len(shown),
@@ -290,6 +323,7 @@ def render_text_resource_page(
     end_index = (offset - 1) + len(shown)
     has_more = end_index < len(lines) or clipped
     next_offset = end_index + 1 if end_index < len(lines) else None
+    partial = offset > 1 or has_more
     raw_content = "".join(shown)
     label = summary_prefix or f"Read {len(shown)} line(s) from {uri}"
     if summary_prefix is None:
@@ -301,7 +335,7 @@ def render_text_resource_page(
         "limit": page_limit,
         "next_offset": next_offset,
         "truncated": has_more,
-        "partial": has_more,
+        "partial": partial,
         "byte_count": bytes_used,
         "line_count": len(lines),
         "raw_content": raw_content,
@@ -313,8 +347,8 @@ def render_text_resource_page(
             raw_content=raw_content,
             next_offset=next_offset,
             truncated=has_more,
-            partial=has_more,
-            bounds=OutputBounds(truncated=has_more, partial=has_more, source=uri),
+            partial=partial,
+            bounds=OutputBounds(truncated=has_more, partial=partial, source=uri),
         ),
         body=body,
     )

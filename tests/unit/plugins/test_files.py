@@ -1315,6 +1315,7 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     assert "PROMPT-END" not in own.output.text  # type: ignore[union-attr]
     assert "More history: read(path=" in own.output.text  # type: ignore[union-attr]
 
+    assert first["offset_unit"] == "bytes"
     next_uri = f"transcript://session-test?after_sequence={first['next_after_sequence']}&offset={first['next_offset']}"
     rest = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": next_uri}),
@@ -1359,49 +1360,6 @@ def test_read_transcript_returns_readable_pages_with_a_cursor_and_reports_core_r
     assert "own descendants" in denied.error
 
 
-def test_resource_readers_reject_cursors_they_do_not_honor(tmp_path: Path) -> None:
-    from voidcode.sdk.services import EventView
-
-    plugin = create_plugin({})
-    read_tool = next(t for t in plugin.tools if t.definition.name == "read")
-    events = (
-        EventView(
-            sequence=1,
-            event_type="core.user_message",
-            run_id="r",
-            revision_id="v",
-            source="user",
-            actor="user",
-            payload={"content": "hello"},
-        ),
-    )
-    services = _UriServices(events=events)
-
-    for arguments in ({"path": "tool://read", "limit": 5}, {"path": "tool://read", "offset": 2}):
-        result = read_tool.invoke(ToolCall(tool_name="read", arguments=arguments), context=_context(tmp_path), services=services)
-        assert isinstance(result, ToolFailure)
-        assert result.diagnostics is not None
-        assert result.diagnostics.details["reason"] == "invalid_arguments"
-        assert "not supported for tool:// URIs" in result.error
-
-    offset = read_tool.invoke(
-        ToolCall(tool_name="read", arguments={"path": "transcript://session-test", "offset": 2}),
-        context=_context(tmp_path),
-        services=services,
-    )
-    assert isinstance(offset, ToolFailure)
-    assert offset.diagnostics is not None and offset.diagnostics.details["reason"] == "invalid_arguments"
-    assert "not supported for transcript:// URIs" in offset.error
-
-    page = read_tool.invoke(
-        ToolCall(tool_name="read", arguments={"path": "transcript://session-test"}),
-        context=_context(tmp_path),
-        services=services,
-    )
-    assert isinstance(page, ToolSuccess)
-    assert page.body.as_payload()["offset_unit"] == "bytes"  # type: ignore[union-attr]
-
-
 def _resource_caller() -> ResourceReadCaller:
     return ResourceReadCaller(session_id="session-test", workspace=Path("."), revision_id="rev-test", run_id="run-test")
 
@@ -1416,15 +1374,14 @@ def _tool_definitions() -> dict[str, ToolDefinition]:
     }
 
 
-def test_tool_and_docs_readers_declare_enumerable_searchable_caps() -> None:
+def test_tool_and_info_readers_declare_enumerable_searchable_caps() -> None:
     from voidcode.capabilities.files.resource_readers import create_resource_readers
 
     readers = {reader.scheme: reader for reader in create_resource_readers()}
-    for scheme in ("tool", "docs"):
+    for scheme in ("tool", "info"):
         caps = readers[scheme].capabilities
-        assert caps is not None
         assert caps.enumerable and caps.searchable
-        assert not caps.line_paging and not caps.byte_paging
+        assert caps.line_paging and not caps.byte_paging
         assert caps.inventory_uri == f"{scheme}://"
         assert readers[scheme].enumerate is not None and readers[scheme].search is not None
 
@@ -1466,14 +1423,12 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     assert named_owner is not None and named_owner.matches and named_owner.matches[0].text == "owner: files"
     assert search_handler(ResourceSearchRequest("tool://missing", pattern="x"), caller, services) is None
 
-    docs_tools = readers["docs"].handler(
-        ResourceReadRequest("docs://tools"),
-        caller,
-        services,
-    )
-    assert docs_tools is not None
-    assert "(owner: files)" in str(docs_tools.body["raw_content"])
-    assert "(owner: find)" in str(docs_tools.body["raw_content"])
+    listing = readers["tool"].handler(ResourceReadRequest("tool://"), caller, services)
+    assert listing is not None and listing.body["type"] == "tool_catalog"
+    assert "tool://read (owner: files)" in str(listing.body["raw_content"])
+    assert "tool://grep (owner: find)" in str(listing.body["raw_content"])
+    tail = readers["tool"].handler(ResourceReadRequest("tool://read", offset=2), caller, services)
+    assert tail is not None and tail.output.bounds.partial and not tail.output.bounds.truncated
 
     first = search_handler(ResourceSearchRequest("tool://", pattern="e", limit=2), caller, services)
     assert first is not None and first.truncated and first.next_offset == 3
@@ -1482,42 +1437,73 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     assert second.matches[0].text != first.matches[0].text or second.matches[0].uri != first.matches[0].uri
 
 
-def test_docs_resource_enumerate_and_search_scopes() -> None:
+def test_discovery_pages_bound_utf8_bytes_and_resume_before_the_first_omitted_entry() -> None:
+    from voidcode.capabilities.files.resource_readers import create_resource_readers
+    from voidcode.sdk.resources import MAX_RESOURCE_PAGE_ITEMS, ResourceEnumRequest, ResourceSearchRequest
+    from voidcode.sdk.tools import ToolDefinition
+
+    tools = next(reader for reader in create_resource_readers() if reader.scheme == "tool")
+    assert tools.enumerate and tools.search
+    definitions = {f"x{i}": ToolDefinition(name=f"x{i}", description="工" * 100) for i in range(MAX_RESOURCE_PAGE_ITEMS)}
+    services = _UriServices(definitions=definitions)
+    caller = _resource_caller()
+    first = tools.enumerate(ResourceEnumRequest("tool://"), caller, services)
+    assert first is not None and first.next_offset is not None
+    assert 1 < first.next_offset < MAX_RESOURCE_PAGE_ITEMS
+    tail = tools.enumerate(ResourceEnumRequest("tool://", offset=first.next_offset), caller, services)
+    assert tail is not None and tail.next_offset is None
+    search = tools.search(ResourceSearchRequest("tool://", pattern="工"), caller, services)
+    assert search is not None and search.next_offset == first.next_offset
+    rest = tools.search(ResourceSearchRequest("tool://", pattern="工", offset=search.next_offset), caller, services)
+    assert rest is not None and rest.next_offset is None
+    uris = [f"tool://{name}" for name in definitions]
+    assert [entry.uri for entry in first.entries + tail.entries] == uris
+    assert [hit.uri for hit in search.matches + rest.matches] == uris
+
+
+def test_manual_topics_are_readable_listed_and_searchable_without_aliases() -> None:
+    from typing import get_protocol_members
+
     from voidcode.capabilities.files.resource_readers import create_resource_readers
     from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
+    from voidcode.sdk.services import PluginServices
 
     readers = {reader.scheme: reader for reader in create_resource_readers()}
-    services = _UriServices(definitions=_tool_definitions())
+    assert "docs" not in readers
+    services = _UriServices(scheme_caps=tuple(reader.capabilities for reader in readers.values()))
     caller = _resource_caller()
-    enumerate_handler = readers["docs"].enumerate
-    search_handler = readers["docs"].search
-    assert enumerate_handler is not None and search_handler is not None
+    info = readers["info"]
+    assert info.enumerate and info.search
+    home = info.handler(ResourceReadRequest("info://"), caller, services)
+    assert home is not None and "tool://" in home.output.text
+    assert "proc://" not in home.output.text
+    page = info.enumerate(ResourceEnumRequest("info://"), caller, services)
+    assert page is not None and page.next_offset is None
+    assert {entry.uri for entry in page.entries} == {"info://plugin", "info://services", "info://commands", "info://resources", "info://config"}
+    for entry in page.entries:
+        assert entry.uri in home.output.text
+        topic = info.handler(ResourceReadRequest(entry.uri), caller, services)
+        assert topic is not None and topic.body["type"] == "info_page"
+        assert topic.body["path"] == entry.uri
+    for name in ("missing", "index", "tools", "eval", "plugin-authoring"):
+        uri = f"info://{name}"
+        assert info.handler(ResourceReadRequest(uri), caller, services) is None
+        assert info.enumerate(ResourceEnumRequest(uri), caller, services) is None
+        assert info.search(ResourceSearchRequest(uri, pattern="x"), caller, services) is None
 
-    page = enumerate_handler(ResourceEnumRequest("docs://"), caller, services)
-    assert page is not None and page.total_count == 8 and page.next_offset is None
-    assert [entry.uri for entry in page.entries] == [
-        "docs://index",
-        "docs://tools",
-        "docs://commands",
-        "docs://resources",
-        "docs://config",
-        "docs://services",
-        "docs://plugin-authoring",
-        "docs://eval",
-    ]
-    assert enumerate_handler(ResourceEnumRequest("docs://missing"), caller, services) is None
-
-    found = search_handler(ResourceSearchRequest("docs://", pattern="create_plugin"), caller, services)
-    assert found is not None and found.matches
-    assert {match.uri for match in found.matches} == {"docs://index", "docs://plugin-authoring"}
-    named = search_handler(ResourceSearchRequest("docs://eval", pattern="persistent"), caller, services)
-    assert named is not None and named.matches and all(match.uri == "docs://eval" for match in named.matches)
-    elsewhere = search_handler(ResourceSearchRequest("docs://eval", pattern="create_plugin"), caller, services)
-    assert elsewhere is not None and elsewhere.matches == ()
-    assert search_handler(ResourceSearchRequest("docs://missing", pattern="x"), caller, services) is None
+    found = info.search(ResourceSearchRequest("info://", pattern="create_plugin"), caller, services)
+    assert found is not None and {match.uri for match in found.matches} == {"info://plugin"}
+    named = info.search(ResourceSearchRequest("info://services", pattern="read_resource("), caller, services)
+    assert named is not None and named.matches and all(match.uri == "info://services" for match in named.matches)
+    contracts = info.handler(ResourceReadRequest("info://services"), caller, services)
+    assert contracts is not None
+    for member in get_protocol_members(PluginServices):
+        assert f"- {member}" in contracts.output.text
+    assert "read_resource(request: ResourceReadRequest)" in contracts.output.text
+    assert "self," not in contracts.output.text
 
 
-def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
+def test_info_commands_and_resources_pages_render_live_catalogs() -> None:
     from voidcode.capabilities.files.resource_readers import create_resource_readers
     from voidcode.sdk.commands import CommandDescriptor, SlashEntry
     from voidcode.sdk.resources import ResourceReadRequest, ResourceSchemeCaps, ResourceSearchRequest
@@ -1562,23 +1548,21 @@ def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
         ),
     )
     caller = _resource_caller()
-    handler = readers["docs"].handler
+    handler = readers["info"].handler
 
-    commands_page = handler(ResourceReadRequest("docs://commands"), caller, services)
+    commands_page = handler(ResourceReadRequest("info://commands"), caller, services)
     assert commands_page is not None
     commands_text = str(commands_page.body["raw_content"])
     assert "- goal.set (owner: goal) — /goal set <objective> — Set a goal." in commands_text
     assert "- help (owner: core) — (no slash entry) — Show commands." in commands_text
 
-    resources_page = handler(ResourceReadRequest("docs://resources"), caller, services)
+    resources_page = handler(ResourceReadRequest("info://resources"), caller, services)
     assert resources_page is not None
     resources_text = str(resources_page.body["raw_content"])
     assert "- tool:// — Per-tool documentation pages." in resources_text
-    assert "enumerable=true searchable=true line_paging=false byte_paging=false" in resources_text
-    assert "inventory: tool://" in resources_text
-    assert "omitted from this list" in resources_text
+    assert "[read, glob, grep] Inventory: tool://" in resources_text
 
-    config_page = handler(ResourceReadRequest("docs://config"), caller, services)
+    config_page = handler(ResourceReadRequest("info://config"), caller, services)
     assert config_page is not None
     config_text = str(config_page.body["raw_content"])
     assert "model: endpoint/test-model" in config_text
@@ -1589,12 +1573,12 @@ def test_docs_commands_and_resources_pages_render_live_catalogs() -> None:
     assert "- hello-counter (.voidcode/plugins/hello-counter)" in config_text
     assert "never rendered here" in config_text
 
-    search_handler = readers["docs"].search
+    search_handler = readers["info"].search
     assert search_handler is not None
-    found = search_handler(ResourceSearchRequest("docs://", pattern="no slash entry"), caller, services)
-    assert found is not None and {match.uri for match in found.matches} == {"docs://commands"}
-    found_config = search_handler(ResourceSearchRequest("docs://", pattern="max_root_children"), caller, services)
-    assert found_config is not None and {match.uri for match in found_config.matches} == {"docs://config"}
+    found = search_handler(ResourceSearchRequest("info://", pattern="no slash entry"), caller, services)
+    assert found is not None and {match.uri for match in found.matches} == {"info://commands"}
+    found_config = search_handler(ResourceSearchRequest("info://", pattern="max_root_children"), caller, services)
+    assert found_config is not None and {match.uri for match in found_config.matches} == {"info://config"}
 
 
 class _VersionServices(FakeServices):

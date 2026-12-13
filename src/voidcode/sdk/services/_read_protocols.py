@@ -350,7 +350,7 @@ class ArtifactServices(ArtifactPageReader, Protocol):
     """Artifacts and scheme resources: spill/read content-addressed blobs and dispatch registered readers."""
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
-        """Return explicitly declared capabilities in stable scheme order; undeclared readers are omitted."""
+        """Return the capabilities of every admitted reader in stable scheme order."""
         ...
 
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:

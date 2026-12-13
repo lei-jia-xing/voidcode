@@ -60,7 +60,7 @@ class _EvalCell(BaseModel):
     cell_source: str = Field(
         min_length=1,
         max_length=_MAX_CELL_SOURCE_BYTES,
-        description="Python source to execute in Core's generation-owned eval process.",
+        description="Python source for this cell.",
     )
     namespace_key: str = Field(
         default="default",
@@ -155,9 +155,10 @@ class _EvalTool(PydanticTool[_EvalArguments]):
             name=_TOOL_NAME,
             input_schema=self.argument_schema(),
             description=(
-                "Execute one Python cell in the session's persistent namespace in a generation-owned process "
-                "(sandboxed when configured; otherwise unconfined). "
-                "Use tool(name, arguments) to invoke governed tools; optional tool_allowlist narrows those calls."
+                "Run a Python cell in a session worker (unconfined unless a sandbox is configured). "
+                "Cells with the same namespace_key share globals. Functions and other volatile values last only "
+                "until the worker exits. Only JSON data is restored after restart or reload. "
+                "Call tool(name, arguments) for governed tools. tool_allowlist can narrow access."
             ),
             effects=frozenset({ToolEffect.EXECUTE}),
             replay_policy="never",

@@ -84,9 +84,7 @@ class PluginDispatch(PluginLeases):
 
     def resource_capabilities(self: PluginRuntime) -> tuple[ResourceSchemeCaps, ...]:
         """Return registered capability declarations in stable scheme order."""
-        return tuple(
-            capabilities for scheme, (reader, _owner) in sorted(self._resource_readers.items()) if (capabilities := reader.capabilities) is not None
-        )
+        return tuple(self._resource_readers[scheme][0].capabilities for scheme in self.resource_schemes)
 
     def invoke(
         self: PluginRuntime,

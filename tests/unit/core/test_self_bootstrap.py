@@ -171,6 +171,43 @@ def _write_config(workspace: Path, server: OpenAILoopbackServer, plugins: dict[s
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 
 
+def test_manual_example_runs_from_the_model_visible_text(tmp_path: Path) -> None:
+    replies: list[dict[str, object]] = []
+    with loopback_server(replies) as server:
+        _write_config(tmp_path / "workspace", server, bundled_plugin_config("providers", "files"))
+        core = open_core_for_test(tmp_path)
+        core.create_session("manual")
+
+        def use(tool: str, **arguments: object) -> str:
+            identifier = f"manual-{len(server.requests)}"
+            replies.extend((_turn(_call(identifier, tool, **arguments)), _turn(output="done")))
+            assert core.run(f"Use {tool}", session_id="manual").status == "completed"
+            messages = server.requests[-1]["messages"]
+            assert isinstance(messages, list)
+            report = next(message for message in reversed(messages) if message["role"] == "tool")
+            projection = json.loads(report["content"])
+            assert projection["status"] == "ok", projection
+            text = projection["text"]
+            assert isinstance(text, str)
+            return text
+
+        home = use("read", path="info://")
+        assert "info://plugin" in home and "tool://" in home
+        manual = use("read", path="info://plugin")
+        source = manual.split("```python\n", 1)[1].split("```", 1)[0]
+        assert "loopback-secret" not in use("read", path="info://config")
+        initial = core.revision_id
+        use("write", path=".voidcode/plugins/hello/__init__.py", content=source)
+        use("reload")
+        assert core.revision_id != initial
+        listing = use("glob", path="tool://", pattern="hel*")
+        assert "tool://write" not in listing
+        uri = next(line for line in listing.splitlines() if line == "tool://hello")
+        detail = use("read", path=uri)
+        assert "owner: hello" in detail and "input_schema" in detail
+        assert "Hello from the workspace." in use("hello")
+
+
 def test_agent_writes_and_activates_its_own_plugin(tmp_path: Path) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1", services_probe=True)

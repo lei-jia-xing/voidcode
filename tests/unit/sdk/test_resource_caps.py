@@ -30,9 +30,6 @@ def test_caps_require_detail_unconditionally() -> None:
         detail="root pages by line, leaves by byte",
     )
     assert caps.inventory_uri == "proc://"
-    # The proc hole: line == byte still needs a detail note; no boolean mix rescues it.
-    with pytest.raises(ValueError, match="detail"):
-        ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=False, line_paging=True, byte_paging=True)
     with pytest.raises(ValueError, match="detail"):
         ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=False, line_paging=True, byte_paging=True, detail="  ")
     with pytest.raises(ValueError, match="detail"):
@@ -44,35 +41,27 @@ def test_caps_allow_missing_inventory_for_multi_root() -> None:
     assert caps.inventory_uri is None
 
 
-def test_reader_defaults_and_slot_validation() -> None:
-    def handler(request, caller, services):  # type: ignore[no-untyped-def]
+def test_reader_derives_capabilities_from_handlers() -> None:
+    def handler(*_args: object) -> None:
         return None
 
-    reader = ResourceReader(scheme="proc", handler=handler)
-    assert reader.capabilities is None and reader.enumerate is None and reader.search is None
-    caps = ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=True, line_paging=True, byte_paging=True, detail="d")
-    full = ResourceReader(scheme="proc", handler=handler, capabilities=caps, enumerate=handler, search=handler)  # type: ignore[arg-type]
-    assert full.capabilities == caps
-    with pytest.raises(ValueError, match="capabilities"):
-        ResourceReader(scheme="proc", handler=handler, capabilities="nope")  # ty: ignore[invalid-argument-type]
+    plain = ResourceReader("memo", handler, detail="Read a memo.")
+    assert plain.capabilities == ResourceSchemeCaps(
+        scheme="memo", detail="Read a memo.", enumerable=False, searchable=False, line_paging=False, byte_paging=False
+    )
+    reader = ResourceReader("proc", handler, detail="Jobs", enumerate=handler, inventory_uri="proc://", line_paging=True, byte_paging=True)
+    assert reader.capabilities == ResourceSchemeCaps(
+        scheme="proc", detail="Jobs", inventory_uri="proc://", enumerable=True, searchable=False, line_paging=True, byte_paging=True
+    )
+    assert ResourceReader("memo", handler, detail="Memos", search=handler).capabilities.searchable
+    with pytest.raises(ValueError, match="detail"):
+        ResourceReader("memo", handler, detail=" ")
+    with pytest.raises(ValueError, match="inventory_uri"):
+        ResourceReader("memo", handler, detail="Memos", inventory_uri="other://")
     with pytest.raises(ValueError, match="enumerate"):
-        ResourceReader(scheme="proc", handler=handler, enumerate="nope")  # ty: ignore[invalid-argument-type]
+        ResourceReader("memo", handler, detail="Memos", enumerate="nope")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="search"):
-        ResourceReader(scheme="proc", handler=handler, search="nope")  # ty: ignore[invalid-argument-type]
-    with pytest.raises(ValueError, match="same scheme"):
-        ResourceReader(
-            scheme="proc",
-            handler=handler,
-            capabilities=ResourceSchemeCaps(scheme="other", enumerable=False, searchable=False, line_paging=False, byte_paging=False, detail="d"),
-        )
-    with pytest.raises(ValueError, match="must match its handler"):
-        ResourceReader(
-            scheme="proc",
-            handler=handler,
-            capabilities=ResourceSchemeCaps(scheme="proc", enumerable=True, searchable=False, line_paging=False, byte_paging=False, detail="d"),
-        )
-    with pytest.raises(ValueError, match="require capabilities"):
-        ResourceReader(scheme="proc", handler=handler, enumerate=handler)  # type: ignore[arg-type]
+        ResourceReader("memo", handler, detail="Memos", search="nope")  # ty: ignore[invalid-argument-type]
 
 
 def test_enum_request_cursor_validation_and_scheme_lowering() -> None:

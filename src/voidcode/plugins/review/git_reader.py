@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from voidcode.capabilities.resource_pages import raise_if_cancelled, render_text_resource_page
+from voidcode.capabilities.resource_pages import enumeration_page, raise_if_cancelled, render_text_resource_page
 from voidcode.sdk.resources import (
     ResourceEnumEntry,
     ResourceEnumPage,
@@ -14,7 +14,6 @@ from voidcode.sdk.resources import (
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
-    ResourceSchemeCaps,
 )
 
 from .workspace_review import (
@@ -210,25 +209,14 @@ def enumerate_git_resources(
         ResourceEnumEntry("git://diff", "Uncommitted & untracked changes diff"),
         ResourceEnumEntry("git://log", "Recent commits on current history"),
     )
-    start = request.offset - 1
-    if start >= len(all_entries):
-        return ResourceEnumPage(entries=(), next_offset=None, total_count=len(all_entries))
-    end = len(all_entries) if request.limit is None else min(len(all_entries), start + request.limit)
-    next_offset = end + 1 if end < len(all_entries) else None
-    return ResourceEnumPage(entries=all_entries[start:end], next_offset=next_offset, total_count=len(all_entries))
+    return enumeration_page(request, all_entries)
 
 
 GIT_READER = ResourceReader(
     scheme="git",
     handler=read_git_resource,
-    capabilities=ResourceSchemeCaps(
-        scheme="git",
-        enumerable=True,
-        searchable=False,
-        line_paging=True,
-        byte_paging=False,
-        inventory_uri="git://status",
-        detail="Read-only Git repository inspection (status, diff, log, show, blob).",
-    ),
+    line_paging=True,
+    inventory_uri="git://status",
+    detail="Read-only Git repository inspection (status, diff, log, show, blob).",
     enumerate=enumerate_git_resources,
 )

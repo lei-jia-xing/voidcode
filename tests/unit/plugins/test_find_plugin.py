@@ -233,8 +233,8 @@ def test_files_query_unavailable_is_typed_and_does_not_read_directly(tmp_path: P
         _ = args, kwargs
         raise AssertionError("find must not instantiate files tools directly")
 
-    monkeypatch.setattr(GrepTool, "invoke", direct_read)
-    monkeypatch.setattr(ReadTool, "invoke", direct_read)
+    monkeypatch.setattr(GrepTool, "search_workspace_files", direct_read)
+    monkeypatch.setattr(ReadTool, "read_workspace_file", direct_read)
     result = _invoke_raw(root, services, {"query": "applies discount at checkout"}, query=unavailable)
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -651,18 +651,18 @@ def test_prescreen_tolerates_one_keyword_diagnostic_and_continues(tmp_path: Path
     )
     from voidcode.sdk.tools import ToolDiagnostics
 
-    original_invoke = GrepTool.invoke
+    search = GrepTool.search_workspace_files
 
-    def selective_invoke(self, call, *, context, services):
-        if call.arguments.get("pattern") == "quirkblurb":
+    def selective_search(self, args, *, context):
+        if args.pattern == "quirkblurb":
             return ToolFailure(
                 "grep",
                 "forced prescreen failure",
                 diagnostics=ToolDiagnostics(kind="tool_execution_error", details={"reason": "forced_prescreen_failure"}),
             )
-        return original_invoke(self, call, context=context, services=services)
+        return search(self, args, context=context)
 
-    monkeypatch.setattr(GrepTool, "invoke", selective_invoke)
+    monkeypatch.setattr(GrepTool, "search_workspace_files", selective_search)
     body = _invoke(root, services, {"query": "quirkblurb discount"})
     assert body.status == "ok"
     assert [location.path for location in body.locations] == ["discounts.py"]
@@ -788,15 +788,15 @@ def test_literal_and_fallback_are_case_sensitive(tmp_path: Path) -> None:
 def test_fallback_reports_matches_that_could_not_be_read(tmp_path: Path, monkeypatch) -> None:
     root = _tree(tmp_path / "workspace")
 
-    def unreadable(self, call, *, context, services):
-        _ = self, call, context, services
+    def unreadable(self, args, *, context, artifacts):
+        _ = self, args, context, artifacts
         return ToolFailure(
             "read",
             "forced unreadable evidence",
             diagnostics=ToolDiagnostics(kind="tool_execution_error", details={"reason": "unreadable"}),
         )
 
-    monkeypatch.setattr(ReadTool, "invoke", unreadable)
+    monkeypatch.setattr(ReadTool, "read_workspace_file", unreadable)
     body = _invoke(root, FakeServices(model_error=AssertionError("fallback must not call the model")), {"query": "the and or"})
     assert body.status == "no_hit"
     assert body.locations == ()

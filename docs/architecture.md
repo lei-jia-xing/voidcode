@@ -112,7 +112,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 
 | Plugin | Contributes |
 |---|---|
-| `files` | `read`, `write`, `edit`, `glob`, `grep`; `tool://`, `artifact://`, `transcript://` resource readers |
+| `files` | `read`, `write`, `edit`, `glob`, `grep`; `info://`, `tool://`, `artifact://`, `transcript://` resource readers |
 | `ast_grep` | `ast_grep` structural search |
 | `exec` | `shell_exec`, `background_process` |
 | `web` | `web_search` (multi-backend), `web_fetch` page snapshots, `web://` resource reader |
@@ -153,25 +153,24 @@ output previews, not edit input. Text matching is EOL-insensitive, committed
 bytes use the file's one uniform ending, mixed-ending files are refused, and
 every successful edit reports the changed files' new SHA-256 hashes.
 
-`read` reads regular files and bounded resource URIs. It does not list directories
-or parse notebook, PDF, SQLite or archive formats (use `files` directory tools, opt-in `sqlite`/`archive` plugins when enabled, or shell tools for those
-operations and read their text output when needed. The only read arguments are
-`path`, `offset`, `limit`, `byte_offset`, `byte_limit` (byte cursors apply only
-to artifacts), and `hash_only` (regular file paths). Only an untruncated page
-starting at `offset=1` and reaching EOF reports the file's SHA-256 and coverage;
-`offset>1` pages never do. Line count is reported whenever the read reaches EOF,
-including `offset>1` pages. Partial pages stop after the requested page plus an
-EOF probe and never decode unseen later lines; they may read ahead one raw chunk.
-`hash_only` streams the whole file to obtain the hash when a page was partial.
-Resource URIs use their own schemes, without legacy aliases:
- `tool://<name>` renders the definition the
-core's active dispatch snapshot advertises to this session (plugin plus reserved core tools,
-with profile scope and read-only stance applied); `transcript://<session>` composes a
-payload-included page from committed events for the caller's own session or one of its own
-descendants (parents, siblings, unrelated roots, and foreign workspaces are refused by the
-core's lineage guard); `artifact://<id>` reads through
-`PluginServices.read_artifact(sha256, offset=..., limit=...)`. Producers return the
-SDK's immutable `ArtifactReference` directly in `OutputBounds.reference`; its URI
+`read` accepts a file path or resource URI. A complete regular file read
+reports the SHA-256 hash and coverage. Use `hash_only` to obtain the hash
+without loading the file into context. Each resource reader declares the
+paging modes that it supports.
+
+The files plugin exposes the manual at `info://`. Its pages share a single
+topic list and reflect the installed SDK and admitted generation. Read
+`info://plugin` for an executable example and `info://resources` for the
+available operations. `tool://` lists the caller's visible tools. A named
+`tool://<name>` page renders the owner, effects and schema from the same
+catalog used for dispatch.
+
+`glob` lists a URI scope through `enumerate_resource`. `grep` searches
+through `search_resource`. A returned URI can be passed directly to `read`.
+`transcript://<session>` pages the caller's own history or a permitted
+descendant's history using a continuation URI. `artifact://<sha256>`
+loads immutable content through `read_artifact`. Producers return the SDK's
+immutable `ArtifactReference` directly in `OutputBounds.reference`; its URI
 is derived from its digest. Other resource references are URI strings. See
 [artifact contracts](./contracts/artifacts.md). `edit` range mode demands `expectedHash`, and version
 constraints are checked against the LSP plugin's `workspace.document_version` query — a pure

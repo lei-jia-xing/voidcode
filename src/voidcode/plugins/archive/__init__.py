@@ -17,7 +17,6 @@ from voidcode.sdk.resources import (
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
-    ResourceSchemeCaps,
 )
 
 _MAX_ARCHIVE_LIST_ENTRIES = 2000
@@ -160,14 +159,8 @@ def read_archive_resource(
 ARCHIVE_READER = ResourceReader(
     scheme="archive",
     handler=read_archive_resource,
-    capabilities=ResourceSchemeCaps(
-        scheme="archive",
-        enumerable=False,
-        searchable=False,
-        line_paging=True,
-        byte_paging=False,
-        detail="Read-only listing and UTF-8 member inspection for .zip/.whl/.tar.* archives.",
-    ),
+    line_paging=True,
+    detail="Read-only listing and UTF-8 member inspection for .zip/.whl/.tar.* archives.",
 )
 
 

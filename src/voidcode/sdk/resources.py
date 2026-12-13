@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass, field
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
@@ -50,10 +50,6 @@ MAX_RESOURCE_PAGE_BYTES: Final[int] = TOOL_OUTPUT_BYTES - 4096
 #: the core — depend on this SDK-level contract, never on a producer's internals.
 TOOL_DOCUMENTATION_BODY_TYPE: Final = "tool_documentation"
 
-#: Body ``type`` marker of a ``docs://`` reference page (see the files capability
-#: docs reader): static SDK/authoring reference plus live catalog listings.
-DOCS_BODY_TYPE: Final = "docs_page"
-
 
 def documented_tool_name(body: object) -> str | None:
     """The tool a documentation page body documents, or None for any other body."""
@@ -61,6 +57,14 @@ def documented_tool_name(body: object) -> str | None:
         return None
     name = body.get("tool_name")
     return name if isinstance(name, str) and name else None
+
+
+def _validate_resource_uri(uri: str) -> None:
+    if not isinstance(uri, str) or not uri.strip():
+        raise ValueError("resource URI must be a non-empty string")
+    scheme, sep, _ = uri.partition("://")
+    if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
+        raise ValueError(f"unsupported resource URI: {uri}")
 
 
 def _bounded_resource_items[T](items: Iterable[T], *, name: str) -> tuple[T, ...]:
@@ -104,11 +108,7 @@ class ResourceReadRequest:
     byte_limit: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.uri, str) or not self.uri.strip():
-            raise ValueError("resource URI must be a non-empty string")
-        scheme, sep, _rest = self.uri.partition("://")
-        if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
-            raise ValueError(f"unsupported resource URI: {self.uri}")
+        _validate_resource_uri(self.uri)
         if type(self.offset) is not int or self.offset < 1:
             raise ValueError("resource read offset must be a positive integer")
         if self.limit is not None and (type(self.limit) is not int or self.limit < 1):
@@ -174,8 +174,8 @@ class ResourceSchemeCaps:
     searchable: bool
     line_paging: bool
     byte_paging: bool
+    detail: str
     inventory_uri: str | None = None
-    detail: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.scheme, str) or _READER_SCHEME_PATTERN.fullmatch(self.scheme) is None:
@@ -198,11 +198,7 @@ class ResourceEnumRequest:
     limit: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.uri, str) or not self.uri.strip():
-            raise ValueError("resource URI must be a non-empty string")
-        scheme, sep, _rest = self.uri.partition("://")
-        if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
-            raise ValueError(f"unsupported resource URI: {self.uri}")
+        _validate_resource_uri(self.uri)
         if type(self.offset) is not int or self.offset < 1:
             raise ValueError("resource enumerate offset must be a positive integer")
         if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= MAX_RESOURCE_PAGE_ITEMS):
@@ -224,11 +220,7 @@ class ResourceEnumEntry:
     label: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.uri, str) or not self.uri.strip():
-            raise ValueError("resource enum entry requires a non-empty URI")
-        scheme, sep, _rest = self.uri.partition("://")
-        if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
-            raise ValueError(f"unsupported resource URI: {self.uri}")
+        _validate_resource_uri(self.uri)
         if self.label is not None and not isinstance(self.label, str):
             raise ValueError("resource enum entry label must be text or null")
         values = (self.uri,) if self.label is None else (self.uri, self.label)
@@ -270,11 +262,7 @@ class ResourceSearchRequest:
     limit: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.uri, str) or not self.uri.strip():
-            raise ValueError("resource URI must be a non-empty string")
-        scheme, sep, _rest = self.uri.partition("://")
-        if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
-            raise ValueError(f"unsupported resource URI: {self.uri}")
+        _validate_resource_uri(self.uri)
         if not isinstance(self.pattern, str) or not self.pattern:
             raise ValueError("resource search pattern must be a non-empty string")
         for name in ("regex", "ignore_case"):
@@ -303,11 +291,7 @@ class ResourceSearchMatch:
     byte_offset: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.uri, str) or not self.uri.strip():
-            raise ValueError("resource search match requires a non-empty URI")
-        scheme, sep, _rest = self.uri.partition("://")
-        if not sep or _URI_SCHEME_PATTERN.fullmatch(scheme) is None:
-            raise ValueError(f"unsupported resource URI: {self.uri}")
+        _validate_resource_uri(self.uri)
         if not isinstance(self.text, str):
             raise ValueError("resource search match text must be a string")
         if self.line is not None and (type(self.line) is not int or self.line < 1):
@@ -390,10 +374,7 @@ class ResourceReaderServices(Protocol):
         ...
 
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
-        """Declared capabilities of admitted resource schemes, in stable scheme order.
-
-        Readers without a capabilities declaration are omitted.
-        """
+        """Capabilities of every admitted reader, in stable scheme order."""
         ...
 
     def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
@@ -437,8 +418,8 @@ class ResourceReader:
     """One ``scheme://`` namespace an admitted plugin serves.
 
     The handler runs synchronously inside the caller's invocation under a
-    provider-owner, read-only sub-lease. Optional enumeration and search
-    handlers are discoverable through their matching capability declarations.
+    provider-owner, read-only sub-lease. Enumeration and search are advertised
+    whenever their handlers are present.
     Keep their pages to at most ``MAX_RESOURCE_PAGE_ITEMS`` results and
     ``MAX_RESOURCE_PAGE_BYTES`` aggregate UTF-8 bytes across URI/label/text
     fields. Honor a request's smaller ``limit`` and advance ``next_offset``
@@ -451,26 +432,29 @@ class ResourceReader:
 
     scheme: str
     handler: Callable[[ResourceReadRequest, ResourceReadCaller, ResourceReaderServices], ResourcePage | None]
-    capabilities: ResourceSchemeCaps | None = None
+    _: KW_ONLY
+    detail: str
+    line_paging: bool = False
+    byte_paging: bool = False
+    inventory_uri: str | None = None
     enumerate: Callable[[ResourceEnumRequest, ResourceReadCaller, ResourceReaderServices], ResourceEnumPage | None] | None = None
     search: Callable[[ResourceSearchRequest, ResourceReadCaller, ResourceReaderServices], ResourceSearchPage | None] | None = None
 
+    capabilities: ResourceSchemeCaps = field(init=False, repr=False)
+
     def __post_init__(self) -> None:
-        if not isinstance(self.scheme, str) or _READER_SCHEME_PATTERN.fullmatch(self.scheme) is None:
-            raise ValueError(f"invalid resource scheme: {self.scheme!r}")
         if not callable(self.handler):
             raise ValueError(f"resource reader {self.scheme!r} handler must be callable")
-        if self.capabilities is not None and not isinstance(self.capabilities, ResourceSchemeCaps):
-            raise ValueError(f"resource reader {self.scheme!r} capabilities must be ResourceSchemeCaps or None")
-        for name in ("enumerate", "search"):
-            if getattr(self, name) is not None and not callable(getattr(self, name)):
+        for name, handler in (("enumerate", self.enumerate), ("search", self.search)):
+            if handler is not None and not callable(handler):
                 raise ValueError(f"resource reader {self.scheme!r} {name} must be callable or None")
-        if self.capabilities is None:
-            if self.enumerate is not None or self.search is not None:
-                raise ValueError(f"resource reader {self.scheme!r} enumeration and search handlers require capabilities")
-            return
-        if self.capabilities.scheme != self.scheme:
-            raise ValueError(f"resource reader {self.scheme!r} capabilities must declare the same scheme")
-        for capability, handler in (("enumerable", self.enumerate), ("searchable", self.search)):
-            if getattr(self.capabilities, capability) != (handler is not None):
-                raise ValueError(f"resource reader {self.scheme!r} {capability} capability must match its handler")
+        caps = ResourceSchemeCaps(
+            scheme=self.scheme,
+            detail=self.detail,
+            line_paging=self.line_paging,
+            byte_paging=self.byte_paging,
+            inventory_uri=self.inventory_uri,
+            enumerable=self.enumerate is not None,
+            searchable=self.search is not None,
+        )
+        object.__setattr__(self, "capabilities", caps)

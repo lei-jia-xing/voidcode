@@ -207,5 +207,5 @@ def create_plugin(config: Mapping[str, object]) -> Plugin:
     return Plugin(
         tools=(StartService(),),
         commands=(FinishService(),),
-        resource_readers=(ResourceReader("safetyproc", _gated_process_read),),
+        resource_readers=(ResourceReader("safetyproc", _gated_process_read, detail="Read a job log by byte.", byte_paging=True),),
     )

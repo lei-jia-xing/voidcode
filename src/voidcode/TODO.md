@@ -15,11 +15,11 @@
 | `tool://` | 列出或搜索当前可见工具 |
 | `tool://<name>` | 读取一个工具的完整参数、效果和所属插件。通过 `tool://eval` 了解会话内组合与状态寿命 |
 
-- [ ] 一次切换 reader、内部链接、提示、示例和测试。移除 `docs://` 和 `plugin-authoring` 旧页名，不注册别名或重定向。工具清单和 eval 说明只保留在 `tool://` 下。已提交的历史事件原样保留。
-- [ ] 用同一组页面定义生成首页、单页、枚举和搜索结果。手册页的格式归提供它的插件，移除 SDK 的 `DOCS_BODY_TYPE`。
-- [ ] 每个 `ResourceReader` 都能生成 `ResourceSchemeCaps`，包括只支持读取的 reader。scheme 只填一次，从已注册的枚举和搜索函数推导对应能力。分页支持、目录 URI 和说明由作者声明。
-- [ ] 让 `glob` 使用已有的 `enumerate_resource`，与 `grep` 的 `search_resource`、`read` 的 `read_resource` 配套。`glob(path="tool://", pattern="*")` 返回的 URI 可直接传给 `read`。保留续页游标，区分能力缺失、操作不支持、资源不存在、契约错误和执行失败。
-- [ ] 读取 URI 不触发写入、执行或批准。实时状态用 `proc://`、`agent://` 等地址，需要以后核对的内容引用不可变的 `artifact://<sha256>`。权限在每次访问时按调用方检查。
+- [x] 手册用 `info://`，工具清单和 eval 说明用 `tool://`。没有旧入口、别名或重定向，已提交的事件原样保留。
+- [x] 首页、单页、枚举和搜索共用[主题表](capabilities/files/info.py)。页面渲染由 files 提供，SDK 只定义通用资源契约。
+- [x] `ResourceReader` 只填一次 scheme，通过已注册的处理函数推导枚举和搜索能力。只支持读取的 reader 同样出现在 `info://resources`。
+- [x] `glob`、`grep`、`read` 使用同一套 SDK 资源服务。`glob` 只筛选一页候选 URI。即使这一页没有匹配项，也要继续使用返回的 `next_offset`。
+- [x] reader 使用只读租约，实时状态用 `proc://`、`agent://` 等地址。需要以后核对的内容引用不可变的 `artifact://<sha256>`。每次访问都按调用方检查可见范围。
 
 ### SDK 和 Core 的边界
 
@@ -49,7 +49,8 @@
 ### Dogfood 验收
 
 - [x] **目录一致性**。[动态工具用例](../../tests/integration/test_dynamic_tools.py)覆盖模型、SDK 单查和列表、URI 读取和搜索、所属插件、同批次修改、只读与子会话隔离。
-- [ ] **跨工具传递**。给出测试日志的 `artifact://`，用 `grep` 找出失败项，直接把命中 URI 和字节位置交给 `read`。验证分页、截断、取消、禁用 reader，不复制整份日志或另存临时文件。
+- [x] **跨工具传递**。[长日志回归](../../tests/unit/core/test_resource_readers.py)通过 `grep` 命中的 URI 和字节位置直接读取 `artifact://`。覆盖 UTF-8、跨块分页、截断、取消和禁用 reader。
+- [x] **手册自举**。[回环测试](../../tests/unit/core/test_self_bootstrap.py)从发给模型的 `info://plugin` 正文取出示例，写入工作区、`reload`，再用 `glob` 找出新工具、读取说明并调用。
 - [ ] **跨会话复用**。真实模型在隔离工作区按失败原因分组，按需保存工作区技能。换一份输入，启动空白会话，只给任务和手册入口。不给技能名、源码或调用顺序，验证能找到已有做法、算出正确结果且没有重复造工具。
 - [ ] **插件生命周期**。保留[确定性回归](../../tests/unit/core/test_self_bootstrap.py)。另用真实模型从 `info://plugin` 自主完成新增、使用、升级、坏版本拒绝和停用。人工批准敏感操作，检查失败后旧版本仍可用，停用后目录和调用入口同时消失。
 

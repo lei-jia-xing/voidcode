@@ -45,7 +45,6 @@ from voidcode.sdk.resources import (
     ResourceReadRequest,
     ResourceReader,
     ResourceReaderServices,
-    ResourceSchemeCaps,
     ResourceSearchMatch,
     ResourceSearchPage,
     ResourceSearchRequest,
@@ -154,19 +153,12 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             ResourceReader(
                 scheme="memo",
                 handler=memo_handler,
-                capabilities=ResourceSchemeCaps(
-                    scheme="memo",
-                    enumerable=True,
-                    searchable=True,
-                    line_paging=False,
-                    byte_paging=False,
-                    inventory_uri="memo://",
-                    detail="session-scoped memo resources",
-                ),
+                inventory_uri="memo://",
+                detail="session-scoped memo resources",
                 enumerate=memo_enumerate,
                 search=memo_search,
             ),
-            ResourceReader("plain", plain_handler),
+            ResourceReader("plain", plain_handler, detail="Plain reads only."),
         )
     )
 """
@@ -183,6 +175,7 @@ def harness(tmp_path: Path):
         revision = store.put_revision({"resource": "test"})
         store.record_workspace_revision(str(workspace), revision)
         store.create_session("session-resource", str(workspace), revision)
+        store.create_session("session-other", str(workspace), revision)
         with PluginRuntime(
             (
                 PluginSource(root=FILES_ROOT, plugin_id="files"),
@@ -212,6 +205,11 @@ def _read(harness, path: str, **arguments: object) -> ToolResult:
 def _grep(harness, path: str, **arguments: object) -> ToolResult:
     runtime, _store, context = harness
     return runtime.invoke(ToolCall(tool_name="grep", arguments={"path": path, **arguments}), context=context).result
+
+
+def _glob(harness, path: str, *, pattern: str = "*", **arguments: object) -> ToolResult:
+    runtime, _store, context = harness
+    return runtime.invoke(ToolCall(tool_name="glob", arguments={"path": path, "pattern": pattern, **arguments}), context=context).result
 
 
 def _spill(harness, data: bytes, *, media_type: str = "text/plain"):
@@ -248,11 +246,13 @@ def test_third_party_scheme_reads_through_unmodified_read_with_owner_state(harne
 
 
 def test_capability_discovery_enumeration_and_search_are_caller_scoped(harness) -> None:
-    runtime, store, context = harness
-    store.create_session("session-other", str(context.workspace), context.revision_id)
+    runtime, _store, context = harness
     capabilities = runtime.resource_capabilities()
     capabilities_by_scheme = {caps.scheme: caps for caps in capabilities}
-    assert set(capabilities_by_scheme) == {"artifact", "docs", "memo", "tool"}
+    assert [caps.scheme for caps in capabilities] == ["artifact", "info", "memo", "plain", "tool", "transcript"]
+    assert not capabilities_by_scheme["plain"].searchable
+    assert not capabilities_by_scheme["plain"].enumerable
+    assert capabilities_by_scheme["plain"].detail == "Plain reads only."
     assert capabilities_by_scheme["artifact"].searchable is True
     assert capabilities_by_scheme["memo"].inventory_uri == "memo://"
 
@@ -299,6 +299,16 @@ def test_resource_reader_cannot_clear_caller_cancellation(harness, operation: st
             page = services.search_resource(ResourceSearchRequest(uri=uri, pattern="needle"))
         assert page is not None
         assert cancel_event.is_set()
+
+
+@pytest.mark.parametrize("uri", ["transcript://session-resource", "plain://scope"])
+def test_readers_reject_unsupported_paging_before_dispatch(reader: RuntimeServices, uri: str) -> None:
+    with pytest.raises(ResourceUnsupported, match="line paging"):
+        reader.read_resource(ResourceReadRequest(uri=uri, offset=2))
+    with pytest.raises(ResourceUnsupported, match="line paging"):
+        reader.read_resource(ResourceReadRequest(uri=uri, limit=5))
+    with pytest.raises(ResourceUnsupported, match="byte paging"):
+        reader.read_resource(ResourceReadRequest(uri=uri, byte_offset=0))
 
 
 def test_resource_enumeration_and_search_preserve_failure_distinctions(reader: RuntimeServices) -> None:
@@ -452,7 +462,8 @@ def test_missing_artifact_is_absence_while_unreadable_bytes_propagate(harness) -
     assert "Permission denied" in unreadable.error
 
 
-def test_mid_read_cancellation_stops_shared_paging(harness, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("tool", "arguments"), [("read", {"offset": 50000, "limit": 2000}), ("grep", {"pattern": "absent"})])
+def test_mid_read_cancellation_stops_shared_paging(harness, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, object]) -> None:
     runtime, _store, context = harness
     reference = _spill(harness, b"a\n" * 60000)
     calls: list[int] = []
@@ -473,7 +484,7 @@ def test_mid_read_cancellation_stops_shared_paging(harness, monkeypatch: pytest.
 
     monkeypatch.setattr(_RuntimeServices, "read_artifact", _flipping_read_artifact)
     result = runtime.invoke(
-        ToolCall(tool_name="read", arguments={"path": reference.uri, "offset": 50000, "limit": 2000}),
+        ToolCall(tool_name=tool, arguments={"path": reference.uri, **arguments}),
         context=ToolContext(
             workspace=context.workspace,
             session_id=context.session_id,
@@ -484,7 +495,7 @@ def test_mid_read_cancellation_stops_shared_paging(harness, monkeypatch: pytest.
         ),
     ).result
     assert isinstance(result, ToolFailure)
-    assert result.error == "read cancelled"
+    assert result.error == f"{tool} cancelled"
     assert len(calls) == 2
 
 
@@ -510,9 +521,10 @@ def test_disabled_provider_removes_scheme_with_no_fallback(tmp_path: Path) -> No
                 revision_id=revision,
                 actor="model",
             )
-            result = runtime.invoke(ToolCall(tool_name="read", arguments={"path": "memo://hello"}), context=context).result
-            assert isinstance(result, ToolFailure)
-            assert "unsupported resource URI: memo://hello" in result.error
+            for name, args in (("read", {}), ("glob", {"pattern": "*"}), ("grep", {"pattern": "hello"})):
+                result = runtime.invoke(ToolCall(name, {"path": "memo://hello", **args}), context=context).result
+                assert isinstance(result, ToolFailure) and result.diagnostics is not None
+                assert result.diagnostics.details["reason"] == "unsupported_resource_uri"
 
 
 def test_files_plugin_is_the_only_resource_dispatcher(tmp_path: Path) -> None:
@@ -551,9 +563,63 @@ def test_files_plugin_is_the_only_resource_dispatcher(tmp_path: Path) -> None:
             assert page.body["type"] == "memo"
 
 
+def test_glob_filters_a_bounded_resource_page_and_preserves_the_source_cursor(harness) -> None:
+    first = _glob(harness, "info://", pattern="serv*", limit=1)
+    assert isinstance(first, ToolSuccess) and first.body is not None
+    assert first.body.as_payload()["matches"] == []
+    assert first.output.bounds.truncated
+    assert "offset=2" in first.output.text
+    replayed = decode_tool_result(encode_tool_result(first))
+    assert isinstance(replayed, ToolSuccess) and replayed.body is not None
+    cursor = replayed.body.as_payload()["next_offset"]
+    assert cursor == 2
+    hit = _glob(harness, "info://", pattern="serv*", offset=cursor, limit=1)
+    assert isinstance(hit, ToolSuccess) and hit.body is not None
+    assert hit.body.as_payload()["matches"] == ["info://services"]
+    assert "info://services" in hit.output.text
+    assert hit.body.as_payload()["next_offset"] == 3
+    last = _glob(harness, "info://", offset=3)
+    assert isinstance(last, ToolSuccess) and last.body is not None
+    assert "next_offset" not in last.body.as_payload()
+    assert last.output.bounds.partial and not last.output.bounds.truncated
+
+
+@pytest.mark.parametrize(
+    ("uri", "reason"),
+    [
+        ("unknown://", "unsupported_resource_uri"),
+        ("plain://", "resource_operation_unsupported"),
+        ("memo://missing", "target_not_found"),
+        ("memo://badshape", "resource_contract_violation"),
+        ("memo://outside", "resource_contract_violation"),
+        ("memo://stuck", "resource_contract_violation"),
+        ("memo://foreign-session", "resource_access_denied"),
+    ],
+)
+def test_glob_distinguishes_resource_failures(harness, uri: str, reason: str) -> None:
+    failure = _glob(harness, uri)
+    assert isinstance(failure, ToolFailure) and failure.diagnostics is not None
+    assert failure.diagnostics.details["reason"] == reason
+
+
+def test_glob_distinguishes_empty_enumeration_handler_errors_and_filesystem_options(harness) -> None:
+    empty = _glob(harness, "memo://empty")
+    assert isinstance(empty, ToolSuccess) and empty.body is not None
+    assert empty.body.as_payload()["matches"] == [] and not empty.output.bounds.truncated
+    boom = _glob(harness, "memo://boom")
+    assert isinstance(boom, ToolFailure) and "memo enumeration exploded" in boom.error
+    for args in ({"include_hidden": False}, {"respect_gitignore": True}):
+        failure = _glob(harness, "memo://", **args)
+        assert isinstance(failure, ToolFailure) and failure.diagnostics is not None
+        assert failure.diagnostics.details["reason"] == "resource_search_arguments_unsupported"
+    failed = _glob(harness, ".", offset=2)
+    assert isinstance(failed, ToolFailure) and "resource URI" in failed.error
+
+
 def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> None:
-    artifact = _spill(harness, b"before\nneedle first\nneedle second\n")
-    first = _grep(harness, artifact.uri, pattern="needle", limit=1)
+    prefix = ("测试日志\r\n" * 6000).encode()
+    artifact = _spill(harness, prefix + b"FAILED first\r\nFAILED second\n")
+    first = _grep(harness, artifact.uri, pattern="FAILED", limit=1)
     assert isinstance(first, ToolSuccess)
     assert first.body is not None
     first_payload = first.body.as_payload()
@@ -561,8 +627,11 @@ def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> No
     assert first_payload["next_offset"] == 2
     first_match = first_payload["matches"][0]
     assert first_match["file"] == artifact.uri
-    assert first_match["line"] == 2
-    assert first_match["byte_offset"] == 7
+    assert first_match["line"] == 6001
+    assert first_match["byte_offset"] == len(prefix)
+    assert f"{artifact.uri} byte_offset={len(prefix)}" in first.output.text
+    assert "Continue with offset=2" in first.output.text
+    assert first.output.bounds.truncated
 
     replayed = decode_tool_result(encode_tool_result(first))
     assert isinstance(replayed, ToolSuccess)
@@ -573,10 +642,11 @@ def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> No
     assert replayed_match["file"] == artifact.uri
     assert replayed_match["byte_offset"] == first_match["byte_offset"]
 
-    continued = _grep(harness, artifact.uri, pattern="needle", offset=first_payload["next_offset"], limit=1)
+    continued = _grep(harness, artifact.uri, pattern="FAILED", offset=first_payload["next_offset"], limit=1)
     assert isinstance(continued, ToolSuccess)
     assert continued.body is not None
-    assert continued.body.as_payload()["matches"][0]["line"] == 3
+    assert continued.body.as_payload()["matches"][0]["line"] == 6002
+    assert not continued.output.bounds.truncated
 
     read_match = _read(
         harness,
@@ -586,7 +656,7 @@ def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> No
     )
     assert isinstance(read_match, ToolSuccess)
     assert read_match.body is not None
-    assert "needle first" in read_match.body.as_payload()["raw_content"]
+    assert "FAILED first" in read_match.body.as_payload()["raw_content"]
 
 
 def test_grep_keeps_resource_search_failures_distinct(harness) -> None:

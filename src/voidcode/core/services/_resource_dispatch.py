@@ -34,12 +34,10 @@ class ResourceDispatchServices(ServiceLease):
         self._active_lease()
         self._check_hook("read_resource")
         reader, owner = self._runtime.resource_reader(request.scheme)
-        caps = reader.capabilities
-        if caps is not None:
-            if not caps.line_paging and (request.offset != 1 or request.limit is not None):
-                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support line paging")
-            if not caps.byte_paging and request.byte_offset is not None:
-                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support byte paging")
+        if not reader.line_paging and (request.offset != 1 or request.limit is not None):
+            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support line paging")
+        if not reader.byte_paging and request.byte_offset is not None:
+            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support byte paging")
         return self._read_page(request, owner, reader.handler, ResourcePage)
 
     def enumerate_resource(self, request: ResourceEnumRequest) -> ResourceEnumPage | None:

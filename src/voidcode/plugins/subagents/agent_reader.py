@@ -200,4 +200,10 @@ def read_agent_resource(
     )
 
 
-AGENT_READER = ResourceReader("agent", read_agent_resource)
+AGENT_READER = ResourceReader(
+    "agent",
+    read_agent_resource,
+    detail="agent://<child_session_id> shows current status and latest output. Stored output supports byte paging.",
+    line_paging=True,
+    byte_paging=True,
+)

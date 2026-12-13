@@ -96,7 +96,7 @@ else:
   callbacks cannot suspend and later resume with their Python stack intact. Full
   foreground `eval` and remote-resource capabilities remain separate P1 product work.
 
-See also the [SDK service-scope contract](./plugin-authoring.md#7-sdk-service-scopes-and-contracts).
+See also the [SDK service-scope contract](./plugin.md#7-sdk-service-scopes-and-contracts).
 
 ## Status, cancel, wait
 

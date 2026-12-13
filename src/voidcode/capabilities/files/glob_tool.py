@@ -3,6 +3,7 @@ from __future__ import annotations
 import heapq
 import stat
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import ClassVar
 
@@ -11,6 +12,7 @@ from pydantic import Field, ValidationInfo, field_validator
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.resources import MAX_RESOURCE_PAGE_ITEMS, ResourceEnumRequest
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
@@ -26,6 +28,7 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
+from ._resource_access import resource_page
 from .gitignore import GitIgnoreMatcher
 from .paths import MAX_RESULT_LIMIT, full_match_path, has_hidden_component, is_default_ignored, resolve_workspace_path
 
@@ -33,8 +36,8 @@ LIMIT = 100
 
 
 class GlobArgs(Arguments):
-    pattern: str = Field(description="The glob pattern to match files against")
-    path: str = Field(default=".", description="Directory to search; relative paths are based at the workspace root.")
+    pattern: str = Field(description="Glob for relative paths or the part of a URI after ://.")
+    path: str = Field(default=".", description="Directory or enumerable URI such as tool://. Relative paths start at the workspace root.")
     include_hidden: bool = Field(
         default=True,
         description="Include hidden files and directories (name starts with '.'); defaults to true, matching grep.",
@@ -47,11 +50,12 @@ class GlobArgs(Arguments):
             "defaults to false. Global excludes are not read."
         ),
     )
+    offset: int = Field(default=1, ge=1, description="For URIs, pass the returned next_offset to continue the listing.")
     limit: int = Field(
         default=LIMIT,
         ge=1,
         le=MAX_RESULT_LIMIT,
-        description="Maximum number of files to return after sorting newest first; defaults to 100.",
+        description="Maximum files returned or URI candidates inspected before filtering (up to 200 per URI page).",
     )
 
     @field_validator("pattern", "path")
@@ -72,6 +76,7 @@ class GlobResultBody:
     truncated: bool
     matches: tuple[str, ...]
     search_error: str | None = None
+    next_offset: int | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -81,6 +86,8 @@ class GlobResultBody:
             "truncated": self.truncated,
             "matches": list(self.matches),
         }
+        if self.next_offset is not None:
+            payload["next_offset"] = self.next_offset
         if self.search_error is not None:
             payload["search_error"] = self.search_error
         return payload
@@ -93,7 +100,9 @@ class GlobTool(PydanticTool[GlobArgs]):
         name="glob",
         icon=Icon(glyph="❋"),
         description=(
-            "Find files matching a glob pattern, newest modified first. Standard dependency, VCS, and build directories "
+            "List matching URIs or find files, newest modified first. For URI scopes, filter one page at a time "
+            "and follow next_offset even on an empty page. Pass a returned URI directly to read. "
+            "Standard dependency, VCS, and build directories "
             "(.git, node_modules, __pycache__, dist, build, target, vendor, .venv, ...) are skipped "
             "at any depth; pass one explicitly as path to search inside it. Hidden entries are included and "
             ".gitignore is not applied unless you ask for it, matching grep's defaults."
@@ -172,14 +181,52 @@ class GlobTool(PydanticTool[GlobArgs]):
             return collected(), matched_count > limit, str(exc)
         return collected(), matched_count > limit, None
 
+    @staticmethod
+    def _list_resources(args: GlobArgs, context: ToolContext, services: PluginServices) -> ToolResult:
+        if not args.include_hidden or args.respect_gitignore:
+            raise_tool_diagnostic(
+                message="glob resource listings do not support filesystem filters",
+                error_kind="tool_input_mismatch",
+                reason="resource_search_arguments_unsupported",
+                retry_guidance="Use only path, pattern, offset and limit for a URI.",
+                details={"uri": args.path},
+            )
+        page = resource_page(
+            "glob",
+            args.path,
+            context,
+            lambda: services.enumerate_resource(
+                ResourceEnumRequest(uri=args.path, offset=args.offset, limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS))
+            ),
+        )
+        if isinstance(page, ToolFailure):
+            return page
+        matches = tuple(entry.uri for entry in page.entries if fnmatchcase(entry.uri.partition("://")[2], args.pattern))
+        more = page.next_offset is not None
+        body = GlobResultBody(
+            pattern=args.pattern,
+            path=args.path,
+            count=len(matches),
+            truncated=more,
+            matches=matches,
+            next_offset=page.next_offset,
+        )
+        text = "\n".join(matches) or "No matching URIs on this page."
+        if more:
+            text += f"\nContinue with offset={page.next_offset}."
+        return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=more, partial=more or args.offset > 1)), body=body)
+
     @expected_failures
-    def invoke_args(
-        self,
-        args: GlobArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
-    ) -> ToolResult:
+    def invoke_args(self, args: GlobArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        if "://" in args.path:
+            return self._list_resources(args, context, services)
+        if args.offset != 1:
+            raise_tool_diagnostic(
+                message="glob offset requires a resource URI",
+                error_kind="tool_input_mismatch",
+                reason="invalid_arguments",
+                retry_guidance="Narrow the file pattern or increase limit.",
+            )
         workspace = context.require_workspace()
         pattern_value = args.pattern
         include_hidden, respect_gitignore, limit = args.include_hidden, args.respect_gitignore, args.limit

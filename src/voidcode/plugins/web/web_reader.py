@@ -32,4 +32,6 @@ def read_web_snapshot(request: ResourceReadRequest, caller: ResourceReadCaller, 
     )
 
 
-WEB_READER = ResourceReader("web", read_web_snapshot)
+WEB_READER = ResourceReader(
+    "web", read_web_snapshot, detail="web://<sha256> reads a stored snapshot without fetching the page.", line_paging=True, byte_paging=True
+)

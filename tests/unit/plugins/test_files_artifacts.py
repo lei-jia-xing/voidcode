@@ -203,6 +203,7 @@ def test_artifact_byte_page_honors_byte_window(tmp_path: Path) -> None:
     assert tail["raw_content"] == "89abcdef"
     assert tail["next_byte_offset"] is None
     assert tail["truncated"] is False
+    assert tail["partial"] is True
 
 
 def test_unknown_artifact_id_is_refused(tmp_path: Path) -> None:

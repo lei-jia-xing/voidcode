@@ -15,14 +15,14 @@ from typing import NoReturn
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from voidcode.capabilities._query import TypedQuery
-from voidcode.capabilities.files.grep_tool import GrepResultBody, GrepTool
-from voidcode.capabilities.files.read_tool import ReadResultBody, ReadTool
+from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultBody, GrepTool
+from voidcode.capabilities.files.read_tool import ReadArgs, ReadResultBody, ReadTool
 from voidcode.capabilities.tool_errors import ToolDiagnosticError
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import ArtifactReference, QueryContractError
-from voidcode.sdk.tools import ToolCall, ToolFailure, is_tool_diagnostic_kind
+from voidcode.sdk.tools import ToolFailure, is_tool_diagnostic_kind
 
 FIND_GREP_QUERY = "workspace.find_grep"
 FIND_READ_QUERY = "workspace.find_read"
@@ -159,23 +159,8 @@ def _raise_tool_failure(result: ToolFailure) -> NoReturn:
 def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGrepResult:
     if "://" in request.path:
         raise QueryContractError("workspace.find_grep accepts workspace file paths, not resource URIs")
-    arguments: dict[str, object] = {
-        "pattern": request.pattern,
-        "path": request.path,
-        "ignore_case": request.ignore_case,
-        "context": request.context,
-        "respect_gitignore": request.respect_gitignore,
-        "limit": request.limit,
-    }
-    if request.include is not None:
-        arguments["include"] = list(request.include)
-    if request.exclude is not None:
-        arguments["exclude"] = list(request.exclude)
-    result = GrepTool().invoke(
-        ToolCall("grep", arguments, "find-grep"),
-        context=_query_context(caller),
-        services=None,
-    )
+    args = GrepArgs.model_validate(request.model_dump())
+    result = GrepTool().search_workspace_files(args, context=_query_context(caller))
     if isinstance(result, ToolFailure):
         _raise_tool_failure(result)
     body = result.body
@@ -196,11 +181,8 @@ def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGr
 def _read_handler(request: FindReadRequest, caller: PluginQueryCaller) -> FindReadResult:
     if "://" in request.path:
         raise QueryContractError("workspace.find_read accepts workspace file paths, not resource URIs")
-    result = ReadTool().invoke(
-        ToolCall("read", {"path": request.path, "offset": request.offset, "limit": request.limit}, "find-read"),
-        context=_query_context(caller),
-        services=_QUERY_ARTIFACTS,
-    )
+    args = ReadArgs(path=request.path, offset=request.offset, limit=request.limit)
+    result = ReadTool().read_workspace_file(args, context=_query_context(caller), artifacts=_QUERY_ARTIFACTS)
     if isinstance(result, ToolFailure):
         _raise_tool_failure(result)
     body = result.body

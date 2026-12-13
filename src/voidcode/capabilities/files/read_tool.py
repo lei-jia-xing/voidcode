@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import CancelledError
 from dataclasses import replace
-from typing import ClassVar, Protocol, final, runtime_checkable
+from typing import ClassVar, final
 
 from pydantic import Field, field_validator
 
@@ -12,14 +12,14 @@ from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceContractError, ResourcePage, ResourceReadRequest, ResourceUnavailable
+from voidcode.sdk.resources import ResourceReadRequest
+from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     EmptyOutput,
     OpaqueToolBody,
     PydanticTool,
     TextOutput,
-    ToolCall,
     ToolDefinition,
     ToolEffect,
     ToolFailure,
@@ -49,6 +49,7 @@ from ._read_paging import (
     _ReadCancelled,
     _ReadOutcome,
 )
+from ._resource_access import resource_page
 from .paths import validate_non_empty
 
 __all__ = [
@@ -107,11 +108,6 @@ def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | ReadHas
     return ToolSuccess("read", output=output, body=outcome.body, coverage=outcome.coverage)
 
 
-@runtime_checkable
-class _ResourceReadServices(Protocol):
-    def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None: ...
-
-
 @final
 class ReadTool(PydanticTool[ReadArgs]):
     """Read a regular file or a resource URI."""
@@ -122,7 +118,8 @@ class ReadTool(PydanticTool[ReadArgs]):
         name="read",
         icon=Icon(glyph="⛁"),
         description=(
-            "Read a file or a resource URI. Whole-file pages report a SHA-256 content hash; partial pages do not. "
+            "Read a file or a resource URI. Start at info:// for the manual or tool:// for visible tools. "
+            "Whole-file pages report a SHA-256 content hash; partial pages do not. "
             "Use hash_only=true to stream a whole regular file and obtain only its SHA-256 for an edit."
         ),
         input_schema=ReadArgs.model_json_schema(),
@@ -130,14 +127,8 @@ class ReadTool(PydanticTool[ReadArgs]):
         path_argument_keys=("path",),
     )
 
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: ArtifactStreamSink) -> ToolResult:
-        parsed = self.parse_call_arguments(call)
-        if isinstance(parsed, ToolFailure):
-            return parsed
-        return self.invoke_args(parsed, context=context, services=services)
-
     @expected_failures
-    def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: ArtifactStreamSink) -> ToolResult:
+    def invoke_args(self, args: ReadArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
 
@@ -170,9 +161,23 @@ class ReadTool(PydanticTool[ReadArgs]):
                 )
 
         if "://" in args.path:
-            if not isinstance(services, _ResourceReadServices):
-                raise RuntimeError("read resource URIs require resource reader services")
-            return self._invoke_resource_uri(args, services=services)
+            page = resource_page(
+                "read",
+                args.path,
+                context,
+                lambda: services.read_resource(
+                    ResourceReadRequest(
+                        uri=args.path,
+                        offset=args.offset or 1,
+                        limit=args.limit,
+                        byte_offset=args.byte_offset,
+                        byte_limit=args.byte_limit,
+                    )
+                ),
+            )
+            if isinstance(page, ToolFailure):
+                return page
+            return _read_success(_ReadOutcome(output=page.output, body=OpaqueToolBody(dict(page.body))))
         return self.read_workspace_file(args, context=context, artifacts=services)
 
     @expected_failures
@@ -263,82 +268,3 @@ class ReadTool(PydanticTool[ReadArgs]):
         except OSError as exc:
             _read_failure(self.definition.name, relative_path, exc)
         return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
-
-    def _invoke_resource_uri(self, args: ReadArgs, *, services: _ResourceReadServices) -> ToolResult:
-        try:
-            request = ResourceReadRequest(
-                uri=args.path,
-                offset=args.offset or 1,
-                limit=args.limit,
-                byte_offset=args.byte_offset,
-                byte_limit=args.byte_limit,
-            )
-        except ValueError:
-            raise_tool_diagnostic(
-                message=f"unsupported resource URI: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="unsupported_resource_uri",
-                retry_guidance="Retry with a supported resource URI.",
-                details={"uri": args.path},
-            )
-        try:
-            page = services.read_resource(request)
-        except ResourceUnavailable:
-            raise_tool_diagnostic(
-                message=f"unsupported resource URI: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="unsupported_resource_uri",
-                retry_guidance="Retry with a supported resource URI.",
-                details={"uri": args.path},
-            )
-        except ResourceContractError as exc:
-            raise_tool_diagnostic(
-                message=f"read could not use the page returned for {args.path}: {exc}",
-                error_kind="tool_execution_error",
-                reason="resource_contract_violation",
-                retry_guidance="The resource provider violated its SDK contract; fix the provider before retrying.",
-                details={"uri": args.path},
-            )
-        except PermissionError as exc:
-            raise_tool_diagnostic(
-                message=f"read was denied {args.path}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="resource_access_denied",
-                retry_guidance="Retry with a resource this session may read (your own session or one of its descendants).",
-                details={"uri": args.path},
-            )
-        except FileNotFoundError as exc:
-            raise_tool_diagnostic(
-                message=f"read cannot resolve resource URI {args.path}: {exc}",
-                error_kind="tool_environment_error",
-                reason="target_not_found",
-                retry_guidance="Check the resource id; it may have been removed or never stored.",
-                details={"uri": args.path},
-            )
-        except CancelledError:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
-        except OSError as exc:
-            raise_tool_diagnostic(
-                message=f"read failed while reading {args.path}: {exc}",
-                error_kind="tool_environment_error",
-                reason="resource_read_failed",
-                retry_guidance="Retry the read; if the failure persists, check the resource backend.",
-                details={"uri": args.path},
-            )
-        except ValueError as exc:
-            raise_tool_diagnostic(
-                message=f"read rejected resource URI {args.path}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="invalid_arguments",
-                retry_guidance="Retry with the reader's supported arguments: no byte cursors for tool:// or transcript://, and only offset=1 for tool://.",
-                details={"uri": args.path},
-            )
-        if page is None:
-            raise_tool_diagnostic(
-                message=f"read cannot resolve resource URI {args.path}: no such resource",
-                error_kind="tool_input_mismatch",
-                reason="target_not_found",
-                retry_guidance="Check the resource id or name, then retry.",
-                details={"uri": args.path},
-            )
-        return _read_success(_ReadOutcome(output=page.output, body=OpaqueToolBody(dict(page.body))))

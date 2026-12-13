@@ -22,7 +22,15 @@ from .state import (
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     skills_config = parse_skills_config(config)
     return Plugin(
-        resource_readers=(ResourceReader("skill", SkillReader(skills_config).read),),
+        resource_readers=(
+            ResourceReader(
+                "skill",
+                SkillReader(skills_config).read,
+                detail="skill://<name> reads the active workspace skill and its source location.",
+                line_paging=True,
+                byte_paging=True,
+            ),
+        ),
         commands=(SkillsCommand(skills_config), SkillShowCommand(skills_config)),
         context=SkillsContextProvider(skills_config),
         observer=skills_observer,

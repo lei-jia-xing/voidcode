@@ -18,7 +18,6 @@ from voidcode.sdk.resources import (
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
-    ResourceSchemeCaps,
 )
 
 _MAX_PREVIEW_ROWS = 200
@@ -129,14 +128,8 @@ def read_sqlite_resource(
 SQLITE_READER = ResourceReader(
     scheme="sqlite",
     handler=read_sqlite_resource,
-    capabilities=ResourceSchemeCaps(
-        scheme="sqlite",
-        enumerable=False,
-        searchable=False,
-        line_paging=True,
-        byte_paging=False,
-        detail="Read-only SQLite schema and table row inspection via mode=ro and authorizer.",
-    ),
+    line_paging=True,
+    detail="Read-only SQLite schema and table row inspection via mode=ro and authorizer.",
 )
 
 

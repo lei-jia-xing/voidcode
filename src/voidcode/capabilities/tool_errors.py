@@ -77,7 +77,7 @@ type ToolDiagnosticReason = Literal[
     "resource_contract_violation",
     "resource_operation_unsupported",
     "resource_search_arguments_unsupported",
-    "resource_search_failed",
+    "resource_io_error",
     "resource_read_failed",
     "sandbox_helper_failed",
     "search_io_error",
