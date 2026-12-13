@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from ._client_rewind_models import IrreversibleEffectSummary
 
 import jsonschema
+from jsonschema.protocols import Validator
 
 from .commands import Command
 from .foreground import ForegroundContext
@@ -45,19 +46,6 @@ _VALID_OBSERVED_FACTS: Final[frozenset[str]] = frozenset(get_args(ObservedFactKi
 
 #: The scope an owner-state record belongs to: session-bound or workspace-bound.
 type StateScope = Literal["session", "workspace"]
-
-
-def _validated_schema(schema: Mapping[str, object] | None, *, field_name: str) -> Mapping[str, object] | None:
-    if schema is None:
-        return None
-    if not isinstance(schema, Mapping):
-        raise ValueError(f"{field_name} must be an object")
-    owned = own_json_object(schema)
-    try:
-        jsonschema.Draft202012Validator.check_schema(json_wire_object(owned))
-    except jsonschema.exceptions.SchemaError as err:
-        raise ValueError(f"{field_name} is not a valid JSON schema: {err.message}") from err
-    return owned
 
 
 def _validated_match(match: tuple[str, ...], *, field_name: str) -> tuple[str, ...]:
@@ -105,15 +93,35 @@ def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: st
 
 @dataclass(frozen=True, slots=True)
 class StateSchema:
-    """The owner-state contract a plugin's ``prepare_deactivate`` operator assumes."""
+    """Versioned contract for the session and workspace state a plugin owns."""
 
     version: int = 1
     schema: Mapping[str, object] | None = None
+    _validator: Validator | None = field(init=False, default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.version) is not int or self.version < 1:
             raise ValueError("plugin state schema version must be an integer >= 1")
-        object.__setattr__(self, "schema", _validated_schema(self.schema, field_name="plugin state schema"))
+        if self.schema is None:
+            return
+        if not isinstance(self.schema, Mapping):
+            raise ValueError("plugin state schema must be an object")
+        owned = own_json_object(self.schema)
+        schema = json_wire_object(owned)
+        try:
+            jsonschema.Draft202012Validator.check_schema(schema)
+        except jsonschema.exceptions.SchemaError as exc:
+            raise ValueError(f"plugin state schema is not a valid JSON schema: {exc.message}") from exc
+        object.__setattr__(self, "schema", owned)
+        object.__setattr__(self, "_validator", jsonschema.Draft202012Validator(schema))
+
+    def validate(self, payload: Mapping[str, object]) -> None:
+        """Check a state snapshot against this declaration."""
+        if self._validator is not None:
+            try:
+                self._validator.validate(json_wire_object(payload))
+            except jsonschema.ValidationError as exc:
+                raise ValueError(f"state copy failed its declared state schema: {exc.message}") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,15 +230,8 @@ class Plugin:
     post_tool_mutating: bool = False
     #: Owner-state schema the deactivation operator below assumes.
     state: StateSchema = StateSchema()
-    #: Optional JSON Schema for this plugin's config; admission validates against it
-    #: (injected providers/model_roles excluded) and refuses on mismatch.
-    config_schema: Mapping[str, object] | None = None
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
-    #: Pure cross-version state migration, run by the CANDIDATE runtime at activation when
-    #: stored rows predate this plugin's declared ``state.version``. Required for any version
-    #: bump that retains stored state; without it the activation is refused on mismatch.
-    migrate_state: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
     prepare_fork: Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None] | None = None
     #: Read-only inspector reporting external/un-rewound plugin effects past a rewind cut.
@@ -259,7 +260,6 @@ class Plugin:
                 raise ValueError(f"plugin {name} must be a boolean")
         if not isinstance(self.state, StateSchema):
             raise ValueError("plugin state must be a StateSchema")
-        object.__setattr__(self, "config_schema", _validated_schema(self.config_schema, field_name="plugin config schema"))
         if self.observed_facts and self.observer is None:
             raise ValueError("plugin declares observed_facts but provides no observer callback")
         if self.observer is not None and not self.observed_facts:

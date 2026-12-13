@@ -1,37 +1,25 @@
-"""Capability activation coordination: prepare, fence, and commit one generation swap.
-
-The coordinator owns the revision logic — candidate admission, private snapshot pinning,
-old-generation fact flush, state-copy planning, the atomic `store.commit_activation`
-call, and the activation checkpoint carry-over. It never owns Core's dispatch fence,
-runtime assembly, or publication: the host object implements the explicit
-`ActivationHost` protocol below, so the dependency is declared instead of reaching into
-Core's internals.
-"""
+"""Prepare, fence, and publish a live workspace revision."""
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
 from ..sdk.json_values import json_wire_object
-from ..sdk.plugin import StateScope
 from .activation import (
     PRIVATE_DIR_NAME,
     Admission,
     ExecutionConfig,
     PrivateSnapshotStore,
-    StateCopyPlan,
-    plan_state_copies,
 )
 from .background_actions import BackgroundActionRegistry
-from .events import EventType
 from .plugins import PluginRuntime
 from .sandbox import SandboxBackend
-from .storage.store import DATABASE_FILENAME, CheckpointKind, EventDraft, SessionRecord, SqliteStore, StoreConflict
+from .storage.store import DATABASE_FILENAME, Reload, SessionRecord, SqliteStore, StagedStateUpdate, StoreConflict
 
 
 class ActivationFenced(RuntimeError):
@@ -54,9 +42,8 @@ class PreparedActivation:
 
     admission: Admission
     plugin_runtime: PluginRuntime
-    copies: StateCopyPlan
-    source: str
-    prepared_against: str
+    updates: tuple[StagedStateUpdate, ...]
+    deactivated_owners: tuple[str, ...]
 
 
 class ActivationHost(Protocol):
@@ -166,7 +153,7 @@ class ActivationCoordinator:
                     admission = self._pinned_target(target_revision_id)
                 else:
                     target_revision_id, admission = self.prepare_target()
-                prepared = self._prepare_activation(snapshot, admission=admission, source=source)
+                prepared = self._prepare_activation(snapshot, admission=admission)
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 blocked = host.store.activation_blockers(str(host.workspace), session_id)
@@ -188,7 +175,7 @@ class ActivationCoordinator:
                 "request_id": request_id,
                 "from_revision_id": snapshot.revision_id,
                 "to_revision_id": prepared.admission.revision_id,
-                "deactivated_owners": list(prepared.copies.deactivated_owners),
+                "deactivated_owners": list(prepared.deactivated_owners),
             }
         finally:
             with self._request_lock:
@@ -215,7 +202,7 @@ class ActivationCoordinator:
             raise ValueError("capability activation is unavailable")
         return admits(snapshot=snapshot, revision_id=target_revision_id)
 
-    def _prepare_activation(self, snapshot: ActivationSnapshot, *, admission: Admission, source: str) -> PreparedActivation:
+    def _prepare_activation(self, snapshot: ActivationSnapshot, *, admission: Admission) -> PreparedActivation:
         """Build and verify a candidate generation under the activation fence."""
         self._host.begin_activation()
         # Drivers hold no dispatch slot between invokes, so the busy check above cannot see
@@ -223,7 +210,7 @@ class ActivationCoordinator:
         # would keep running (and its next invoke would only then be refused).
         try:
             self._host.background.park()
-            return self._prepare_activation_locked(snapshot, admission=admission, source=source)
+            return self._prepare_activation_locked(snapshot, admission=admission)
         except Exception:
             self._host.end_activation()
             raise
@@ -253,7 +240,7 @@ class ActivationCoordinator:
             env_baseline=current.env_baseline,
         )
 
-    def _prepare_activation_locked(self, snapshot: ActivationSnapshot, *, admission: Admission, source: str) -> PreparedActivation:
+    def _prepare_activation_locked(self, snapshot: ActivationSnapshot, *, admission: Admission) -> PreparedActivation:
         host = self._host
         target_revision_id = admission.revision_id
         if target_revision_id == snapshot.revision_id:
@@ -267,20 +254,15 @@ class ActivationCoordinator:
             host.flush_old_generation_facts(admission.plugin_ids)
             if admission.validate is not None:
                 admission.validate(candidate_runtime.providers)
-            session_ids = tuple(record.session_id for record in host.store.sessions(workspace=str(host.workspace), limit=None))
-            old_states = snapshot.plugin_runtime.state_metadata()
-            candidate_states = candidate_runtime.state_metadata()
-            copies = plan_state_copies(
-                store=host.store,
-                workspace=str(host.workspace),
-                session_ids=session_ids,
-                old_states=old_states,
-                candidate_states=candidate_states,
-                deactivate=lambda owner, payload, scope, scope_key, tip: self._deactivate_state(
-                    snapshot.plugin_runtime, owner, payload, scope, scope_key, tip
-                ),
-                migrate=lambda owner, payload, scope, scope_key: self._migrate_state(candidate_runtime, owner, payload, scope, scope_key),
-            )
+            removed = frozenset(snapshot.plugin_runtime.plugin_ids) - admission.plugin_ids
+            updates: list[StagedStateUpdate] = []
+            for row, tip in host.store.workspace_plugin_states(str(host.workspace)):
+                if row.owner in removed:
+                    update = snapshot.plugin_runtime.prepare_deactivation(row, tip)
+                    if update is not None:
+                        updates.append(update)
+                else:
+                    candidate_runtime.validate_stored_state(row)
         except Exception:
             if candidate_runtime is not None:
                 candidate_runtime.close()
@@ -288,54 +270,9 @@ class ActivationCoordinator:
         return PreparedActivation(
             admission=admission,
             plugin_runtime=candidate_runtime,
-            copies=copies,
-            source=source,
-            prepared_against=snapshot.revision_id,
+            updates=tuple(updates),
+            deactivated_owners=tuple(sorted(removed)),
         )
-
-    @staticmethod
-    def _deactivate_state(
-        runtime: PluginRuntime,
-        owner: str,
-        payload: Mapping[str, object],
-        scope: StateScope,
-        scope_key: str,
-        tip_sequence: int | None,
-    ) -> Mapping[str, object] | None:
-        if not runtime.has_state_deactivator(owner):
-            # A dropped owner with no transform has no state contract; its rows are historic.
-            return None
-        try:
-            return runtime.prepare_deactivate_owner_state(
-                owner,
-                payload,
-                scope=scope,
-                scope_key=scope_key,
-                tip_sequence=tip_sequence,
-            )
-        except RuntimeError as exc:
-            raise ValueError(f"state deactivation for {owner} failed: {exc}") from exc
-
-    @staticmethod
-    def _migrate_state(
-        runtime: PluginRuntime,
-        owner: str,
-        payload: Mapping[str, object],
-        scope: StateScope,
-        scope_key: str,
-    ) -> Mapping[str, object] | None:
-        migrator = runtime.state_migrator(owner)
-        if migrator is None:
-            return None
-        try:
-            return migrator(payload)
-        except Exception as exc:
-            raise ValueError(f"state migration for {owner} ({scope}:{scope_key}) failed: {type(exc).__name__}: {exc}") from exc
-
-    @staticmethod
-    def _deactivated_owners(snapshot: ActivationSnapshot, admission: Admission) -> frozenset[str]:
-        """Owners loaded before that the candidate does not admit: disabled, removed, or missing."""
-        return frozenset(snapshot.plugin_runtime.plugin_ids) - admission.plugin_ids
 
     def _commit_activation(
         self,
@@ -351,49 +288,18 @@ class ActivationCoordinator:
         admission = prepared.admission
         target_revision_id = admission.revision_id
         checkpoint = host.store.checkpoint(session.session_id)
-        checkpoint_payload: Mapping[str, object] | None = None
-        checkpoint_kind: CheckpointKind | None = None
-        if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
-            checkpoint_payload = host.activation_checkpoint(
-                json_wire_object(checkpoint.payload),
-                source=source,
-                request_id=request_id,
+        if checkpoint is not None:
+            checkpoint = replace(
+                checkpoint,
+                payload=host.activation_checkpoint(json_wire_object(checkpoint.payload), source=source, request_id=request_id),
             )
-            checkpoint_kind = checkpoint.kind
-        disabled_owners = self._deactivated_owners(snapshot, admission)
-        # The model's request was already recorded durably by its own tool commit; this
-        # transaction only answers it (a client-initiated switch answers no staged request).
-        events = (
-            EventDraft(
-                EventType.ACTIVATION_COMMITTED,
-                "core",
-                "core",
-                {
-                    "request_id": request_id,
-                    "source": source,
-                    "from_revision_id": snapshot.revision_id,
-                    "to_revision_id": target_revision_id,
-                    "deactivated_owners": list(prepared.copies.deactivated_owners),
-                },
-            ),
-        )
-        host.store.commit_activation(
+        host.store.commit_revision(
+            Reload(session, request_id, source, checkpoint, prepared.updates),
             workspace=str(host.workspace),
-            session_id=session.session_id,
-            expected_sequence=session.last_event_sequence,
-            expected_run_id=session.run_id,
             expected_revision_id=snapshot.revision_id,
             target_revision_id=target_revision_id,
             target_payload=admission.revision_payload,
-            # Control facts carry the authentic operation identity, never an invented run.
-            run_id=session.run_id or request_id,
-            status=session.status,
-            events=events,
-            checkpoint_kind=checkpoint_kind,
-            checkpoint_payload=checkpoint_payload,
-            state_updates=prepared.copies.updates,
-            cancelled_owners=tuple(sorted(disabled_owners)),
-            cleared_budget_owners=tuple(sorted(disabled_owners)),
+            deactivated_owners=prepared.deactivated_owners,
         )
         host.notify_commit()
         host.publish_activation(snapshot, prepared)

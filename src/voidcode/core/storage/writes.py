@@ -14,8 +14,10 @@ from typing import Literal
 
 from ...sdk.services import StateConflict
 from ..events import EventType
+from ._rows import _checkpoint_index_values
 from ._values import (
     MAX_COMMITTED_EVENT_BYTES,
+    CheckpointKind,
     EventDraft,
     StagedStateUpdate,
     StoreConflict,
@@ -149,6 +151,40 @@ def record_event_indexes(connection: sqlite3.Connection, session_id: str, event_
                 "INSERT OR IGNORE INTO continuation_starts (session_id, continuation_id, created_at) VALUES (?, ?, ?)",
                 (session_id, continuation_id, now),
             )
+
+
+def write_checkpoint_locked(
+    connection: sqlite3.Connection,
+    session_id: str,
+    *,
+    kind: CheckpointKind,
+    revision_id: str,
+    run_id: str,
+    sequence: int,
+    payload: Mapping[str, object],
+    now: int,
+) -> None:
+    """Publish a cursor and its lookup columns together."""
+    connection.execute(
+        """
+        INSERT INTO checkpoints (
+            session_id, kind, revision_id, run_id, last_event_sequence, payload_json,
+            root_id, approval_sequence, ask_sequence, ask_request_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (session_id) DO UPDATE SET
+            kind = excluded.kind,
+            revision_id = excluded.revision_id,
+            run_id = excluded.run_id,
+            last_event_sequence = excluded.last_event_sequence,
+            payload_json = excluded.payload_json,
+            root_id = excluded.root_id,
+            approval_sequence = excluded.approval_sequence,
+            ask_sequence = excluded.ask_sequence,
+            ask_request_id = excluded.ask_request_id,
+            updated_at = excluded.updated_at
+        """,
+        (session_id, kind.value, revision_id, run_id, sequence, canonical_json(payload), *_checkpoint_index_values(payload), now),
+    )
 
 
 def insert_session_event_locked(

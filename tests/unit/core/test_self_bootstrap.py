@@ -1,4 +1,4 @@
-"""Self-bootstrap: an agent-written plugin admitted live, and cross-version state migration."""
+"""Live admission, editing and removal of agent-written plugins."""
 
 from __future__ import annotations
 
@@ -7,9 +7,12 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, open_core_for_test
 from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
+from voidcode.bootstrap import adopt_generation
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
@@ -43,84 +46,6 @@ class DogfoodEcho:
 def create_plugin(config):
     _ = config
     return Plugin(tools=(DogfoodEcho(),))
-"""
-
-_MIGPROBE_V1 = """
-import json
-
-from voidcode.sdk.plugin import Plugin, StateSchema
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
-
-
-class MigWrite:
-    definition = ToolDefinition(
-        name="migprobe_write",
-        description="Store count=41 in owner state.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.WRITE}),
-    )
-
-    def invoke(self, call, *, context, services):
-        _state, version = services.get_state("session")
-        services.replace_state({"count": 41}, expected_version=version, scope="session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({"written": True})))
-
-
-def create_plugin(config):
-    _ = config
-    return Plugin(
-        tools=(MigWrite(),),
-        state=StateSchema(
-            version=1,
-            schema={
-                "type": "object",
-                "properties": {"count": {"type": "integer"}},
-                "required": ["count"],
-                "additionalProperties": False,
-            },
-        ),
-    )
-"""
-
-_MIGPROBE_V2 = """
-import json
-
-from voidcode.sdk.plugin import Plugin, StateSchema
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
-
-
-def _migrate(payload):
-    return {**payload, "migrated": True}
-
-
-class MigRead:
-    definition = ToolDefinition(
-        name="migprobe_read",
-        description="Read owner state back as JSON.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def invoke(self, call, *, context, services):
-        state, _version = services.get_state("session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps(dict(state or {}), sort_keys=True)))
-
-
-def create_plugin(config):
-    _ = config
-    return Plugin(
-        tools=(MigRead(),),
-        state=StateSchema(
-            version=2,
-            schema={
-                "type": "object",
-                "properties": {"count": {"type": "integer"}, "migrated": {"type": "boolean"}},
-                "required": ["count", "migrated"],
-                "additionalProperties": False,
-            },
-        ),
-        migrate_state=_migrate,
-    )
 """
 
 
@@ -235,41 +160,6 @@ def test_agent_writes_and_activates_its_own_plugin(tmp_path: Path) -> None:
     assert core.revision_id != initial_revision
 
 
-def test_migrate_state_transforms_stored_state_during_activation(tmp_path: Path) -> None:
-    source = tmp_path / "plugin"
-    write_reload_plugin(source, tool_output="v1", services_probe=True)
-    mig_source = tmp_path / "migprobe"
-    mig_source.mkdir(parents=True, exist_ok=True)
-    (mig_source / "__init__.py").write_text(_MIGPROBE_V1, encoding="utf-8")
-    replies = [
-        _turn(_call("write-1", "migprobe_write")),
-        _turn(output="stored"),
-        _turn(_call("activate-1", SERVICES_TOOL, action="activate", text="upgrade migprobe")),
-        _turn(_call("read-1", "migprobe_read")),
-        _turn(output="read back"),
-    ]
-    with loopback_server(replies) as server:
-        _write_config(
-            tmp_path / "workspace",
-            server,
-            {
-                **bundled_plugin_config("providers", "files"),
-                PLUGIN_ID: {"path": str(source), "enabled": True},
-                "migprobe": {"path": str(mig_source), "enabled": True},
-            },
-        )
-        core = open_core_for_test(tmp_path)
-        core.create_session("s")
-        assert core.run("store state", session_id="s").status == "completed"
-        assert _tool_result(core, "s", "migprobe_write") == {"written": True}
-
-        # The agent edits its own plugin source to the v2 shape, then activates.
-        (mig_source / "__init__.py").write_text(_MIGPROBE_V2, encoding="utf-8")
-        assert core.run("upgrade and read back", session_id="s").status == "completed"
-
-    assert _tool_result(core, "s", "migprobe_read") == {"count": 41, "migrated": True}
-
-
 _HELLO_V1 = """
 import json
 
@@ -321,10 +211,6 @@ from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
 
 
-def _migrate(payload):
-    return {"total": int(payload.get("count", 0)), "label": "hello"}
-
-
 def _prepare_deactivate(state, scope, scope_key, tip_sequence):
     _ = (scope, scope_key, tip_sequence)
     return {**dict(state), "archived": True}
@@ -346,9 +232,9 @@ class HelloAdd:
     def invoke(self, call, *, context, services):
         _ = context
         state, version = services.get_state("session")
-        total = int((state or {}).get("total", 0)) + int(call.arguments["delta"])
-        services.replace_state({"total": total, "label": "hello"}, expected_version=version, scope="session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({"total": total, "label": "hello"})))
+        count = int((state or {}).get("count", 0)) + int(call.arguments["delta"])
+        services.replace_state({"count": count}, expected_version=version, scope="session")
+        return ToolSuccess(call.tool_name, TextOutput(json.dumps({"count": count, "label": "hello"})))
 
 
 def create_plugin(config):
@@ -356,19 +242,17 @@ def create_plugin(config):
     return Plugin(
         tools=(HelloAdd(),),
         state=StateSchema(
-            version=2,
+            version=1,
             schema={
                 "type": "object",
                 "properties": {
-                    "total": {"type": "integer"},
-                    "label": {"type": "string"},
+                    "count": {"type": "integer"},
                     "archived": {"type": "boolean"},
                 },
-                "required": ["total", "label"],
+                "required": ["count"],
                 "additionalProperties": False,
             },
         ),
-        migrate_state=_migrate,
         prepare_deactivate=_prepare_deactivate,
     )
 """
@@ -393,8 +277,7 @@ def _advertised_tool_names(request: Mapping[str, object]) -> set[str]:
 
 
 def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -> None:
-    """The whole loop through the agent-native path: discover, reload, use, migrate,
-    refuse a broken rewrite without losing the live generation, then disable."""
+    """Discover, reload, edit, refuse a broken rewrite and disable through model tools."""
     workspace = tmp_path / "workspace"
     plugin_file = workspace / ".voidcode" / "plugins" / "hello-counter" / "__init__.py"
     config_file = workspace / "voidcode.toml"
@@ -432,14 +315,14 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
                     expectedHash=_sha256(plugin_file),
                 )
             ),
-            _turn(_call("r2", "reload", reason="upgrade hello-counter state")),
+            _turn(_call("r2", "reload", reason="update hello-counter output")),
             _turn(output="v2 admitted"),
         ]
         assert core.run("upgrade the hello plugin", session_id="s").status == "completed"
 
-        replies += [_turn(_call("a3", "hello_add", delta=1)), _turn(output="migrated")]
-        assert core.run("read migrated state", session_id="s").status == "completed"
-        assert _tool_result(core, "s", "hello_add") == {"total": 6, "label": "hello"}
+        replies += [_turn(_call("a3", "hello_add", delta=1)), _turn(output="counted")]
+        assert core.run("read the retained state", session_id="s").status == "completed"
+        assert _tool_result(core, "s", "hello_add") == {"count": 6, "label": "hello"}
         revision_v2 = core.revision_id
         assert revision_v2 != revision_v1
 
@@ -460,7 +343,7 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
 
         replies += [_turn(_call("a4", "hello_add", delta=1)), _turn(output="still alive")]
         assert core.run("confirm old generation survives", session_id="s").status == "completed"
-        assert _tool_result(core, "s", "hello_add") == {"total": 7, "label": "hello"}
+        assert _tool_result(core, "s", "hello_add") == {"count": 7, "label": "hello"}
         assert core.revision_id == revision_v2
         refused = [event for event in core.events_after("s") if event.event_type == EventType.ACTIVATION_FAILED]
         assert refused and refused[-1].payload.get("error")
@@ -497,8 +380,39 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
         assert core.revision_id != revision_v2
         assert "hello_add" not in _advertised_tool_names(server.requests[-1])
 
+    core.close()
+    report = adopt_generation(workspace=workspace, state_dir=tmp_path / "state", session_id="s")
+    assert report["deactivated_owners"] == []
     with SqliteStore(tmp_path / "state" / "voidcode.db") as store:
         rows = [row for row in store.plugin_state_rows("session", "s") if row.owner == "hello-counter"]
         assert len(rows) == 1
-        assert rows[0].schema_version == 2
-        assert rows[0].payload == {"total": 7, "label": "hello", "archived": True}
+        assert rows[0].schema_version == 1
+        assert rows[0].payload == {"count": 7, "archived": True}
+
+
+@pytest.mark.parametrize("stored, candidate", [(1, 2), (2, 1)])
+def test_reload_refuses_state_version_changes_without_losing_the_live_plugin(tmp_path: Path, stored: int, candidate: int) -> None:
+    source = tmp_path / "counter"
+    source.mkdir()
+    entry = source / "__init__.py"
+    entry.write_text(_HELLO_V1.replace("version=1", f"version={stored}"), encoding="utf-8")
+    replies = [
+        _turn(_call("a1", "hello_add", delta=2)),
+        _turn(output="counted"),
+        _turn(_call("a2", "hello_add", delta=1)),
+        _turn(output="counted again"),
+    ]
+    with loopback_server(replies) as server:
+        _write_config(tmp_path / "workspace", server, {**bundled_plugin_config("providers"), "counter": {"path": str(source)}})
+        core = open_core_for_test(tmp_path)
+        core.create_session("s")
+        assert core.run("count", session_id="s").status == "completed"
+        revision = core.revision_id
+        before = core.store.plugin_state_rows("session", "s")
+        entry.write_text(_HELLO_V2.replace("version=1", f"version={candidate}"), encoding="utf-8")
+        refused = core.invoke_command("s", "reload", {}, expected_revision=revision)
+        assert refused.status == "error" and f"stored v{stored}, declared v{candidate}" in (refused.error or "")
+        assert core.revision_id == revision
+        assert core.store.plugin_state_rows("session", "s") == before
+        assert core.run("again", session_id="s").status == "completed"
+        assert _tool_result(core, "s", "hello_add") == {"count": 3}

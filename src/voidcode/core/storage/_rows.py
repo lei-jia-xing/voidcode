@@ -258,19 +258,6 @@ class _WaitingAskColumns(NamedTuple):
     checkpoint_sequence: int
 
 
-class _AdoptSessionColumns(NamedTuple):
-    """The CAS columns `adopt_revision` reads for its acting session."""
-
-    workspace: str
-    status: str
-    active_revision_id: str
-    run_id: str | None
-    turn: int
-    last_event_sequence: int
-    root_session_id: str
-    archived_at: int | None
-
-
 class _ChildClaimGuardColumns(NamedTuple):
     """The eligibility columns `claim_child_messages` reads for its running session."""
 

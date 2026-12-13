@@ -390,7 +390,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
     replies = [
         _turn(_call("probe-1", PROBE_TOOL)),
         _turn(output="v1 done"),
-        # The model asks for the switch; the migration below hangs, so the request is never
+        # The model asks for the switch; the candidate factory hangs, so the request is never
         # answered and nothing commits.
         _turn(_call("reload-1", "reload", reason="crash before commit")),
         _turn(output="resumed on the adopted generation"),
@@ -404,16 +404,16 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
         ready = tmp_path / "reload.ready"
         holder = _spawn_model_reloading_holder(workspace, state, "crash-pre", trigger, ready)
         try:
-            write_reload_plugin(source, tool_output="v2", state_schema_version=2, migration="hang", marker=marker)
+            write_reload_plugin(source, tool_output="v2", state_schema_version=2, factory_fault="hang", marker=marker)
             trigger.write_text("reload", encoding="utf-8")
             # Boot also imports the plugin (writing its pid); only the hang body's
-            # 'migrating' proves the candidate entered migration before the kill.
-            _await(lambda: marker.exists() and marker.read_text(encoding="utf-8") == "migrating", holder)
+            # 'loading' proves the candidate entered the factory before the kill.
+            _await(lambda: marker.exists() and marker.read_text(encoding="utf-8") == "loading", holder)
         finally:
             if holder.poll() is None:
                 os.kill(holder.pid, signal.SIGKILL)
                 holder.wait(timeout=10)
-        # The candidate was admitted, imported, and was mid-migration when the core died:
+        # The candidate was admitted, imported, and had entered its factory when the core died:
         # nothing can have been committed, and the dead run is still 'running' durably.
         assert _revision_of(state) == first["revision_id"]
         assert _activation_commits(state, "crash-pre") == 0
@@ -427,7 +427,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
 
         # The explicit same-image adoption recovers the dead run: the held workspace lease
         # proves no core owns it, so the orphan settles as interrupted in the SAME transaction
-        # that migrates the state. Its cursor is preserved for an explicit resume.
+        # that publishes a compatible revision. Its cursor is preserved for an explicit resume.
         write_reload_plugin(source, tool_output="v2", state_schema_version=2)
         still_refused = _cli(workspace, state, "catalog", code=1)
         assert "state schema mismatch" in still_refused["error"]
@@ -481,11 +481,11 @@ def test_adoption_recovers_a_non_acting_orphaned_run(tmp_path: Path) -> None:
         # already-completed one, so this exercises the store's non-acting orphan path.
         holder = _spawn_model_reloading_holder(workspace, state, "victim", trigger, ready)
         try:
-            write_reload_plugin(source, tool_output="v2", migration="hang", marker=marker)
+            write_reload_plugin(source, tool_output="v2", factory_fault="hang", marker=marker)
             # simulate running
             trigger = tmp_path / "reload.trigger"
             trigger.write_text("reload", encoding="utf-8")
-            _await(lambda: marker.exists() and marker.read_text(encoding="utf-8") == "migrating", holder)
+            _await(lambda: marker.exists() and marker.read_text(encoding="utf-8") == "loading", holder)
         finally:
             if holder.poll() is None:
                 os.kill(holder.pid, signal.SIGKILL)
@@ -506,7 +506,7 @@ def test_adoption_recovers_a_non_acting_orphaned_run(tmp_path: Path) -> None:
         assert _event_payloads(state, "crash-pre", "core.run_interrupted") == []
 
 
-def test_core_crash_inside_migration_commits_nothing_and_keeps_the_previous_generation(tmp_path: Path) -> None:
+def test_core_crash_inside_the_factory_commits_nothing_and_keeps_the_previous_generation(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     state = tmp_path / "state"
     source = tmp_path / "plugin"
@@ -520,12 +520,12 @@ def test_core_crash_inside_migration_commits_nothing_and_keeps_the_previous_gene
         first = _cli(workspace, state, "run", "write v1", "--session-id", "crash-host")
         assert first["status"] == "completed"
 
-        # In-process, a crashing migration takes the core down with it: the holder
+        # In-process, a crashing factory takes the core down with it: the holder
         # exits 9 by itself and the activation transaction never ran.
         trigger = tmp_path / "reload.trigger"
         done = tmp_path / "reload.done"
         holder = _spawn_reloading_holder(workspace, state, "crash-host", trigger, done)
-        write_reload_plugin(source, tool_output="v2", state_schema_version=2, migration="crash")
+        write_reload_plugin(source, tool_output="v2", state_schema_version=2, factory_fault="crash")
         trigger.write_text("reload", encoding="utf-8")
         holder.wait(timeout=120)
         assert holder.returncode == 9, holder.returncode
@@ -535,7 +535,7 @@ def test_core_crash_inside_migration_commits_nothing_and_keeps_the_previous_gene
         assert json.loads(payload) == {"note": "v1"}
 
         # The crashed source still declares v2, so a plain start refuses; restoring a
-        # valid v2 migration and adopting explicitly recovers the new generation.
+        # compatible plugin and adopting explicitly recovers the new generation.
         refused = _cli(workspace, state, "catalog", code=1)
         assert "state schema mismatch" in refused["error"]
         write_reload_plugin(source, tool_output="v2")

@@ -17,7 +17,6 @@ from ...sdk.json_values import json_wire_object
 from ..events import EventType
 from ._database import _ConnectionStore
 from ._rows import (
-    _checkpoint_index_values,
     _CheckpointGuardColumns,
     _decode_closed_enum,
     _decode_session,
@@ -38,7 +37,7 @@ from ._values import (
     WakeupSkip,
     canonical_json,
 )
-from .writes import event_stop_cause_locked, insert_session_event_locked, interrupted_terminal_status
+from .writes import event_stop_cause_locked, insert_session_event_locked, interrupted_terminal_status, write_checkpoint_locked
 
 
 class _WakeupsMixin(_ConnectionStore):
@@ -231,38 +230,15 @@ class _WakeupsMixin(_ConnectionStore):
                         "root_id": wakeup.root_id,
                         "resume_intent": "",
                     }
-                    checkpoint_payload = canonical_json(wakeup_checkpoint)
-                    checkpoint_root_id, checkpoint_approval, checkpoint_ask_seq, checkpoint_ask_req = _checkpoint_index_values(wakeup_checkpoint)
-                    self._connection.execute(
-                        """
-                        INSERT INTO checkpoints (
-                            session_id, kind, revision_id, run_id, last_event_sequence, payload_json,
-                            root_id, approval_sequence, ask_sequence, ask_request_id, updated_at
-                        ) VALUES (?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (session_id) DO UPDATE SET
-                            kind = 'ready',
-                            revision_id = excluded.revision_id,
-                            run_id = excluded.run_id,
-                            last_event_sequence = excluded.last_event_sequence,
-                            payload_json = excluded.payload_json,
-                            root_id = excluded.root_id,
-                            approval_sequence = excluded.approval_sequence,
-                            ask_sequence = excluded.ask_sequence,
-                            ask_request_id = excluded.ask_request_id,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            session.session_id,
-                            revision_id,
-                            claim_run_id,
-                            new_seq,
-                            checkpoint_payload,
-                            checkpoint_root_id,
-                            checkpoint_approval,
-                            checkpoint_ask_seq,
-                            checkpoint_ask_req,
-                            now,
-                        ),
+                    write_checkpoint_locked(
+                        self._connection,
+                        session.session_id,
+                        kind=CheckpointKind.READY,
+                        revision_id=revision_id,
+                        run_id=claim_run_id,
+                        sequence=new_seq,
+                        payload=wakeup_checkpoint,
+                        now=now,
                     )
                     self._connection.execute(
                         """

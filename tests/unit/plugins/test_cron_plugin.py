@@ -12,7 +12,6 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, at_path
-from voidcode.core.activation import validate_state_payload
 from voidcode.plugins.cron import create_plugin, runtime
 from voidcode.plugins.cron.commands import CronLoopCommand
 from voidcode.plugins.cron.loop_command import DEFAULT_INTERVAL, USAGE_MESSAGE, loop_confirmation_message
@@ -1213,7 +1212,7 @@ def test_state_schema_rejects_more_than_the_session_cap_at_activation() -> None:
     }
 
     with pytest.raises(ValueError, match="state copy failed"):
-        validate_state_payload(payload, plugin.state)
+        plugin.state.validate(payload)
 
 
 def test_state_document_is_strict() -> None:

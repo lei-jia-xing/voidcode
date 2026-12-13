@@ -7,16 +7,14 @@ inherit these declarations so every concern is checked against one contract.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from jsonschema.protocols import Validator
 
 if TYPE_CHECKING:
-    from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
     from voidcode.sdk.commands import Command, CommandDescriptor
-    from voidcode.sdk.foreground import ForegroundContext
     from voidcode.sdk.hooks import (
         ContextContribution,
         DynamicContextSegment,
@@ -31,11 +29,10 @@ if TYPE_CHECKING:
         ToolPolicyIntent,
     )
     from voidcode.sdk.invocation import ToolContext
-    from voidcode.sdk.plugin import Plugin, PluginQueryCaller, SessionForkContext, StateSchema, StateScope
+    from voidcode.sdk.plugin import Plugin, PluginQueryCaller
     from voidcode.sdk.provider import ProviderAbortSignal, TurnProvider
     from voidcode.sdk.resources import ResourceReader
     from voidcode.sdk.services import (
-        BackgroundContext,
         CancelSubtreeReceipt,
         ChildOutcome,
         ChildSendReceipt,
@@ -134,18 +131,9 @@ class PluginRuntimeState:
     )
     _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
     _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]
-    _background_actions: dict[str, Callable[[BackgroundContext], None]]
-    _foreground_compositions: dict[str, Callable[[ForegroundContext], None]]
-    _state_deactivators: dict[str, Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]]]
-    _state_migrators: dict[str, Callable[[Mapping[str, object]], Mapping[str, object]]]
-    _state_forkers: dict[str, Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None]]
-    _fork_inspectors: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]
-    _fork_settlers: dict[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]]
     _queries: dict[str, tuple[Callable[[Mapping[str, object], PluginQueryCaller], Mapping[str, object] | None], str]]
     _resource_readers: dict[str, tuple[ResourceReader, str]]
-    _plugins: list[Plugin]
-    _plugin_ids: list[str]
-    _plugin_states: dict[str, StateSchema]
+    _plugins: dict[str, Plugin]
 
     _provider_names: tuple[str, ...]
     _command_descs: tuple[CommandDescriptor, ...]

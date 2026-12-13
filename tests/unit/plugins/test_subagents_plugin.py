@@ -11,9 +11,7 @@ from typing import Literal
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.core.activation import plan_state_copies, validate_state_payload
 from voidcode.core.cancellation import Cancellation
-from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
 from voidcode.plugins.subagents import create_plugin
 from voidcode.plugins.subagents import output as subagents_output
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
@@ -288,7 +286,7 @@ def test_declared_state_schema_accepts_current_shape_and_refuses_old_rows() -> N
         },
         groups={"g1": ("child-1",)},
     ).to_payload()
-    assert validate_state_payload(current, plugin.state) == current
+    plugin.state.validate(current)
 
     old = {
         "schema_version": SCHEMA_VERSION,
@@ -296,49 +294,7 @@ def test_declared_state_schema_accepts_current_shape_and_refuses_old_rows() -> N
         "groups": {},
     }
     with pytest.raises(ValueError, match="declared state schema"):
-        validate_state_payload(old, plugin.state)
-
-
-def test_activation_plan_refuses_a_pre_result_schema_row() -> None:
-    plugin = create_plugin({})
-    row = PluginStateRow(
-        owner="subagents",
-        scope="session",
-        scope_key="session-1",
-        payload={
-            "schema_version": SCHEMA_VERSION,
-            "children": {"child-1": {"label": "explore", "group_id": None, "subagent_type": None}},
-            "groups": {},
-        },
-        version=1,
-        schema_version=SCHEMA_VERSION,
-        revision_id="rev-1",
-    )
-
-    class _Source:
-        def plugin_state_rows(self, scope: str, scope_key: str) -> tuple[PluginStateRow, ...]:
-            return (row,) if (scope, scope_key) == ("session", "session-1") else ()
-
-        def session(self, session_id: str) -> SessionRecord:
-            return SessionRecord(
-                session_id=session_id,
-                workspace="/workspace",
-                status=SessionStatus.IDLE,
-                active_revision_id="rev-1",
-                run_id=None,
-                turn=0,
-                last_event_sequence=10,
-            )
-
-    with pytest.raises(ValueError, match="declared state schema"):
-        plan_state_copies(
-            store=_Source(),
-            workspace="/workspace",
-            session_ids=("session-1",),
-            old_states={"subagents": plugin.state},
-            candidate_states={"subagents": plugin.state},
-            deactivate=lambda owner, payload, scope, scope_key, tip: payload,
-        )
+        plugin.state.validate(old)
 
 
 # --- task: spawning ---

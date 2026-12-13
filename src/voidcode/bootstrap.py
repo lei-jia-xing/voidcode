@@ -25,19 +25,16 @@ from .config import (
     parse_config,
     resolve_providers,
 )
-from .core.activation import PRIVATE_DIR_NAME, Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy, plan_state_copies
+from .core.activation import PRIVATE_DIR_NAME, Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy
 from .core.clock import Clock
 from .core.engine import Core
-from .core.events import EventType
 from .core.plugins import PluginRuntime, PluginSource
 from .core.processes import ProcessHost
 from .core.sandbox import ENV_BASELINE_KEYS, SandboxBackend, check_helper
 from .core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
 from .core.storage.store import (
     DATABASE_FILENAME,
-    CheckpointKind,
-    EventDraft,
-    SessionStatus,
+    Adoption,
     SqliteStore,
     canonical_json,
     inspect_existing_workspace,
@@ -47,7 +44,6 @@ from .private_snapshots import FilePrivateSnapshotStore
 from .projections.trace import TraceProjector
 from .projections.usage import UsageProjector
 from .sdk.json_values import json_wire_object
-from .sdk.plugin import StateScope
 
 if TYPE_CHECKING:
     from .sdk._client_protocol import SessionClient
@@ -401,6 +397,16 @@ def config_from_snapshot(snapshot: Mapping[str, object]) -> Config:
     return parse_config({"schema_version": 1, **sections})
 
 
+def _recorded_plugins(payload: Mapping[str, object], snapshot: Mapping[str, object]) -> frozenset[str]:
+    digest = hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
+    if payload.get("private_config_sha256") != digest:
+        raise ValueError("private configuration snapshot does not match the revision it belongs to")
+    plugins = payload.get("plugins")
+    if not isinstance(plugins, (list, tuple)) or not all(isinstance(name, str) for name in plugins):
+        raise ValueError("revision payload has no plugin composition")
+    return frozenset(plugins)
+
+
 def restore_admission(
     payload: Mapping[str, object],
     snapshot: Mapping[str, object],
@@ -418,23 +424,11 @@ def restore_admission(
     """
     payload = json_wire_object(payload)
     snapshot = json_wire_object(snapshot)
-    digest = hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
-    if payload.get("private_config_sha256") != digest:
-        raise ValueError("private configuration snapshot does not match the revision it belongs to")
+    recorded = _recorded_plugins(payload, snapshot)
     inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=False)
-    recorded = payload.get("plugins")
-    if not isinstance(recorded, list) or not all(isinstance(plugin_id, str) for plugin_id in recorded):
-        raise ValueError("revision payload has no plugin composition")
-    if set(recorded) != {plugin.plugin_id for plugin in inputs.plugins}:
+    if recorded != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
-
-
-def _deactivation_unavailable(
-    owner: str, payload: Mapping[str, object], scope: StateScope, scope_key: str, tip_sequence: int | None
-) -> Mapping[str, object]:
-    del payload, scope, scope_key, tip_sequence
-    raise ValueError(f"plugin {owner} needs deactivation but this installation no longer ships it; disable it before upgrading")
 
 
 def validate_providers(config: Config, registered: Sequence[str], *, providers: Mapping[str, object]) -> None:
@@ -670,6 +664,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                     raise ValueError("session belongs to another workspace")
                 session.require_unarchived()
             snapshot = FilePrivateSnapshotStore(state_dir).load(expected_revision)
+            previous = _recorded_plugins(store.revision(expected_revision), snapshot)
             config = config_from_snapshot(snapshot)
             plugins_sources = bundled_sources()
             admission = admit_live(config, workspace=workspace, bundled_sources=plugins_sources, revision_id=uuid4().hex, use_environment=False)
@@ -687,111 +682,32 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                     raise RuntimeError("admitted generation has no provider validator")
                 validate(candidate_runtime.providers)
                 fact_observers = dict(candidate_runtime.observer_owners)
-                session_ids = [record.session_id for record in store.sessions(workspace=str(workspace), limit=None)]
-                states = candidate_runtime.state_metadata()
-                # A plugin this build no longer admits cannot be deactivated here (its
-                # real prepare_deactivate lives in the old build): refuse visibly before
-                # any write instead of silently orphaning its stored state. Disabling it
-                # via reload on the previous build is the supported path.
-                stored_owners = {row.owner for sid in session_ids for row in store.plugin_state_rows("session", sid)} | {
-                    row.owner for row in store.plugin_state_rows("workspace", str(workspace))
-                }
-                dropped_owners = sorted(stored_owners - set(states))
-                if dropped_owners:
-                    raise ValueError(
-                        f"plugin(s) {dropped_owners} own stored state but are not admitted by this build; "
-                        "disable them via reload on the previous build before upgrading"
-                    )
-                plan = plan_state_copies(
-                    store=store,
-                    workspace=str(workspace),
-                    session_ids=session_ids,
-                    old_states=states,
-                    candidate_states=states,
-                    deactivate=_deactivation_unavailable,
-                )
+                removed = previous - admission.plugin_ids
+                for row, _ in store.workspace_plugin_states(str(workspace)):
+                    if row.owner in removed:
+                        raise ValueError(
+                            f"plugin {row.owner} owns stored state but is missing from this build. "
+                            "Disable it via reload on the previous build before upgrading."
+                        )
+                    candidate_runtime.validate_stored_state(row)
             finally:
                 if candidate_runtime is not None:
                     candidate_runtime.close()
 
             FilePrivateSnapshotStore(state_dir).write(admission.revision_id, admission.private_snapshot)
 
-            checkpoint = store.checkpoint(session_id) if session_id is not None else None
-            checkpoint_payload = None
-            checkpoint_kind: CheckpointKind | None = None
-            if checkpoint is not None and isinstance(checkpoint.payload, Mapping):
-                checkpoint_payload = json_wire_object(checkpoint.payload)
-                checkpoint_kind = checkpoint.kind
-            run_identity = uuid4().hex if session is None else (session.run_id or uuid4().hex)
-            events: tuple[EventDraft, ...] = ()
-            status: SessionStatus | None = None
-            if session is not None:
-                drafts: list[EventDraft] = []
-                # A RUNNING session's owning process is gone (adoption proved quiescence):
-                # settle it interrupted at its last committed boundary. Parked/idle
-                # sessions keep status and checkpoint; the adoption is audit-only.
-                if session.status is SessionStatus.RUNNING:
-                    if checkpoint_payload is not None:
-                        checkpoint_kind = CheckpointKind.INTERRUPTED
-                    raw_turn = None if checkpoint_payload is None else checkpoint_payload.get("logical_turn")
-                    if raw_turn is not None and not isinstance(raw_turn, str):
-                        raise ValueError(f"checkpoint logical_turn for session {session_id!r} is malformed")
-                    logical_turn = raw_turn or ""
-                    drafts.append(
-                        EventDraft(
-                            EventType.RUN_INTERRUPTED,
-                            "core",
-                            "core",
-                            {
-                                "reason": "the process that owned this run is gone; adoption recovered the session at its last committed boundary",
-                                "stop_cause": "shutdown",
-                                "logical_turn": logical_turn,
-                                "eligible_owners": list(fact_observers.get("run_finished", ())),
-                            },
-                        )
-                    )
-                    status = SessionStatus.INTERRUPTED
-                else:
-                    status = session.status
-                    drafts.append(
-                        EventDraft(
-                            EventType.ACTIVATION_COMMITTED,
-                            "core",
-                            "core",
-                            {
-                                "request_id": None,
-                                "source": "adoption",
-                                "from_revision_id": expected_revision,
-                                "to_revision_id": admission.revision_id,
-                                "deactivated_owners": list(plan.deactivated_owners),
-                            },
-                        )
-                    )
-                events = tuple(drafts)
-            store.adopt_revision(
+            store.commit_revision(
+                Adoption(session, fact_observers),
                 workspace=str(workspace),
-                session_id=session_id,
-                expected_sequence=None if session is None else session.last_event_sequence,
-                expected_run_id=None if session is None else session.run_id,
                 expected_revision_id=expected_revision,
                 target_revision_id=admission.revision_id,
                 target_payload=admission.revision_payload,
-                run_id=run_identity,
-                status=status,
-                events=events,
-                checkpoint_kind=checkpoint_kind,
-                checkpoint_payload=checkpoint_payload,
-                state_updates=plan.updates,
-                cancelled_owners=plan.deactivated_owners,
-                cleared_budget_owners=plan.deactivated_owners,
-                require_quiescent=True,
-                recover_orphaned_runs=True,
-                fact_observers=fact_observers,
+                deactivated_owners=tuple(sorted(removed)),
             )
             return {
                 "from_revision_id": expected_revision,
                 "to_revision_id": admission.revision_id,
-                "deactivated_owners": list(plan.deactivated_owners),
+                "deactivated_owners": sorted(removed),
             }
         finally:
             store.close()

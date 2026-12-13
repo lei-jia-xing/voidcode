@@ -69,7 +69,7 @@ class PluginSource:
 class LeaseStaging:
     """Per-invocation scratch work, frozen together and committed as one atomic unit."""
 
-    state: dict[tuple[StateScope, str], tuple[Mapping[str, object], int, int]] = field(default_factory=dict)
+    state: dict[tuple[StateScope, str], StagedStateUpdate] = field(default_factory=dict)
     events: list[EventDraft] = field(default_factory=list)
     continuations: list[StagedContinuationDraft] = field(default_factory=list)
     cancellations: list[StagedCancellation] = field(default_factory=list)

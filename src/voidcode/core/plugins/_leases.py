@@ -11,9 +11,6 @@ from voidcode.sdk.provider import (
     ProviderAbortSignal,
 )
 
-from ..storage.store import (
-    StagedStateUpdate,
-)
 from ._catalog import PluginCatalog
 from ._contracts import LeaseCatalog, LeaseContext, LeaseIdentity, _Staged
 
@@ -112,20 +109,8 @@ class PluginLeases(PluginCatalog):
                 self._artifacts.discard_owner(lease.identity.token)
 
     def _staged_changes(self, lease: LeaseContext) -> _Staged:
-        owner_schema_ver = self.state_schema_version(lease.identity.owner)
         return (
-            tuple(
-                StagedStateUpdate(
-                    owner=lease.identity.owner,
-                    scope=sc,
-                    scope_key=sk,
-                    payload=st,
-                    expected_version=baseline,
-                    schema_version=owner_schema_ver,
-                    revision_id=self.revision_id,
-                )
-                for (sc, sk), (st, _local, baseline) in lease.staging.state.items()
-            ),
+            tuple(lease.staging.state.values()),
             tuple(lease.staging.events),
             tuple(lease.staging.continuations),
             tuple(lease.staging.cancellations),

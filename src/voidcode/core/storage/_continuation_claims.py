@@ -10,7 +10,6 @@ from ...sdk.json_values import own_json_object
 from ..events import CHILD_MESSAGE_OWNER, EventType
 from ._database import _ConnectionStore
 from ._rows import (
-    _checkpoint_index_values,
     _CheckpointGuardColumns,
     _ChildClaimGuardColumns,
     _ContinuationColumns,
@@ -31,9 +30,8 @@ from ._values import (
     StoreConflict,
     StoredEvent,
     UnknownSession,
-    canonical_json,
 )
-from .writes import insert_session_event_locked
+from .writes import insert_session_event_locked, write_checkpoint_locked
 
 
 class _ContinuationClaimsMixin(_ConnectionStore):
@@ -341,38 +339,15 @@ class _ContinuationClaimsMixin(_ConnectionStore):
                     "initial_root_budget": initial_root_budget,
                     "max_steps": effective_steps,
                 }
-                checkpoint_json = canonical_json(checkpoint_payload)
-                checkpoint_root_id, checkpoint_approval, checkpoint_ask_seq, checkpoint_ask_req = _checkpoint_index_values(checkpoint_payload)
-                self._connection.execute(
-                    """
-                    INSERT INTO checkpoints (
-                        session_id, kind, revision_id, run_id, last_event_sequence, payload_json,
-                        root_id, approval_sequence, ask_sequence, ask_request_id, updated_at
-                    ) VALUES (?, 'ready', ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (session_id) DO UPDATE SET
-                        kind = excluded.kind,
-                        revision_id = excluded.revision_id,
-                        run_id = excluded.run_id,
-                        last_event_sequence = excluded.last_event_sequence,
-                        payload_json = excluded.payload_json,
-                        root_id = excluded.root_id,
-                        approval_sequence = excluded.approval_sequence,
-                        ask_sequence = excluded.ask_sequence,
-                        ask_request_id = excluded.ask_request_id,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        session_id,
-                        revision_id,
-                        run_id,
-                        new_seq,
-                        checkpoint_json,
-                        checkpoint_root_id,
-                        checkpoint_approval,
-                        checkpoint_ask_seq,
-                        checkpoint_ask_req,
-                        now,
-                    ),
+                write_checkpoint_locked(
+                    self._connection,
+                    session_id,
+                    kind=CheckpointKind.READY,
+                    revision_id=revision_id,
+                    run_id=run_id,
+                    sequence=new_seq,
+                    payload=checkpoint_payload,
+                    now=now,
                 )
 
                 return cont_record, SessionRecord(

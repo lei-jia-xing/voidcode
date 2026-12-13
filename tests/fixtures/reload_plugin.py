@@ -1,7 +1,7 @@
 """Fixture plugin source whose revision, state schema, and behavior can be rewritten in place.
 
 Used by the activation tests: the same plugin id is admitted as v1 and later re-admitted as
-v2 with different tool output, a higher state schema version, and controlled migration or
+v2 with different tool output, a higher state schema version, and controlled factory or
 deactivation behavior. The writer generates a plain package ``__init__.py`` with hardcoded
 definitions and real ``Plugin`` metadata; there is no manifest.
 """
@@ -29,7 +29,7 @@ def write_reload_plugin(
     tool_output: str = "v1",
     state_schema_version: int = 1,
     state_schema: dict | None = None,
-    migration: str = "none",
+    factory_fault: str = "none",
     deactivation: str = "none",
     observe: bool = False,
     syntax_error: bool = False,
@@ -60,7 +60,7 @@ def write_reload_plugin(
         tool_output=tool_output,
         state_schema_version=state_schema_version,
         state_schema=state_schema,
-        migration=migration,
+        factory_fault=factory_fault,
         deactivation=deactivation,
         observe=observe,
         marker=marker,
@@ -102,7 +102,7 @@ def _plugin_code(
     tool_output: str,
     state_schema_version: int,
     state_schema: dict | None,
-    migration: str,
+    factory_fault: str,
     deactivation: str,
     observe: bool,
     marker: Path | None,
@@ -657,16 +657,16 @@ def create_plugin(config):
     if {factory_error!r}:
         raise RuntimeError("fixture factory failure")
     if {str(marker) if marker else ""!r}:
-        if {migration == "hang"!r}:
+        if {factory_fault == "hang"!r}:
             _mp = Path({str(marker) if marker else ""!r})
             if not _mp.exists():
-                _mp.write_text("migrating", encoding="utf-8")
+                _mp.write_text("loading", encoding="utf-8")
                 _deadline = time.monotonic() + 10.0
                 while time.monotonic() < _deadline:
                     time.sleep(0.05)
         else:
             Path({str(marker) if marker else ""!r}).write_text(str(os.getpid()), encoding="utf-8")
-    if {migration == "crash"!r}:
+    if {factory_fault == "crash"!r}:
         _crash_marker = Path(__file__).parent / ".crashed"
         if not _crash_marker.exists():
             _crash_marker.touch()

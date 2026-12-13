@@ -81,14 +81,14 @@ from ._values import (
     WindowProjectionRecord,
     canonical_json,
 )
-from .activation import _ActivationMixin
-from .adoption import _AdoptionMixin
 from .background_actions import _BackgroundActionsMixin
 from .commits import _CommitsMixin
 from .continuations import _ContinuationsMixin
 from .event_stream import _EventStreamMixin
 from .followups import _FollowupsMixin
 from .pruning import PruneReceipt, prune_branch
+from .recovery import _RecoveryMixin
+from .revisions import Adoption, Reload, _RevisionsMixin
 from .session_queries import _SessionQueriesMixin
 from .sessions import _SessionsMixin
 from .state import _StateMixin
@@ -96,6 +96,8 @@ from .wakeups import _WakeupsMixin
 from .writes import StateVersionConflict
 
 __all__ = [
+    "Adoption",
+    "Reload",
     "APPLICATION_ID",
     "ActionConfirmationRecord",
     "AskAnswerConflict",
@@ -168,8 +170,8 @@ class SqliteStore(
     _EventStreamMixin,
     _CommitsMixin,
     _StateMixin,
-    _ActivationMixin,
-    _AdoptionMixin,
+    _RevisionsMixin,
+    _RecoveryMixin,
     _ContinuationClaimsMixin,
     _ContinuationsMixin,
     _FollowupsMixin,

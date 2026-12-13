@@ -1,4 +1,4 @@
-"""Activation: same-session revision switches, migration, barriers, trust, and restart restore."""
+"""Activation: same-session revision switches, state validation, barriers, trust, and restart restore."""
 
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ def test_same_session_reload_switches_generation_and_preserves_state(tmp_path: P
             assert row.payload == {"note": "v2"}
 
 
-@pytest.mark.parametrize("defect", ["syntax", "migration", "duplicate prefix"])
+@pytest.mark.parametrize("defect", ["syntax", "schema mismatch", "duplicate prefix"])
 def test_failed_candidate_keeps_the_old_generation(tmp_path: Path, defect: str) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
@@ -181,8 +181,8 @@ def test_failed_candidate_keeps_the_old_generation(tmp_path: Path, defect: str) 
         before = core.revision_id
         if defect == "syntax":
             write_reload_plugin(source, tool_output="v2", syntax_error=True)
-        elif defect == "migration":
-            write_reload_plugin(source, tool_output="v2", state_schema_version=2, migration="raise")
+        elif defect == "schema mismatch":
+            write_reload_plugin(source, tool_output="v2", state_schema_version=2)
         else:
             write_reload_plugin(source, tool_output="v2", duplicate_prefix=True)
         first = core.run("probe then upgrade", session_id=session.session_id)
@@ -281,7 +281,7 @@ def test_disable_pauses_owner_state_and_reenable_restores_the_paused_copy(tmp_pa
             assert row.payload == {"note": "v1", "paused": True, "tip": tip}
             assert row.schema_version == 1
 
-        # Re-enabling migrates the paused copy; nothing resumes implicitly.
+        # Re-enabling reuses the paused copy.
         _configure(tmp_path / "workspace", server, source)
         write_reload_plugin(source, tool_output="v2", deactivation="pause", observe=True)
         enabled = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)

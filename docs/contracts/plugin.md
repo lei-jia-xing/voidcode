@@ -313,15 +313,11 @@ Conventions that keep state debuggable:
   field, check `schema_version` and value types (see `TallyState`).
   Missing state (`None`) is the legitimate first-run case — construct a
   default, never fabricate a version.
-- Declare `state=StateSchema(version, schema)` (default version 1, no
-  schema) when the shape matters. The core validates
-  unchanged-version copies against it at activation; a version mismatch
-  (upgrade or downgrade) refuses unless `migrate_state` converts the copy.
-- State migration is pure and candidate-side: `migrate_state(payload)` (arity 1)
-  runs in the candidate runtime at activation for retained owners whose stored rows
-  predate the declared `state.version`; the migrated copy is schema-validated and
-  committed with the new version in the same transaction. Without it, a version
-  mismatch refuses the switch. See `docs/contracts/hot-activation.md`.
+- Declare `state=StateSchema(version, schema)` when the shape matters.
+  The default is version 1 with no schema. `replace_state` validates each
+  write before staging it. Startup, reload, adoption and rewind check stored
+  rows against the admitted owner's version and schema. A mismatch in either
+  direction refuses the operation and leaves the stored rows intact.
 - Deactivation is pure: `prepare_deactivate(payload, scope, scope_key, tip)`
   (arity 4) runs in the current runtime for owners the candidate drops. A
   dropped owner that declares no transform has no state contract: its
@@ -346,12 +342,10 @@ Conventions that keep state debuggable:
 - External sources are configured per plugin id in `voidcode.toml`
   (`plugins.<id>.path`, resolved relative to the workspace). Bundled ids
   need no entry: they are enabled with an empty configuration by default.
-- Plugin `config` is validated by the plugin itself in `create_plugin`. A
-  plugin may also declare `Plugin.config_schema` (JSON Schema for its own
-  config); admission then validates the config — injected `providers`/
-  `model_roles` keys excluded — and refuses the generation on mismatch,
-  instead of failing mid-run. A plugin's own config must never own the
-  reserved `providers` key.
+- Validate `config` in `create_plugin`. The SDK helper `strict_plugin_config`
+  rejects unknown keys and strips the injected `providers` and `model_roles`
+  keys unless the factory explicitly requests them. Parse field values before
+  returning the registration. A factory exception refuses admission.
 - The admitted generation is the revision: an opaque UUID names the recorded
   config/composition, with the private snapshot digest remaining for config
   integrity. A restart imports the *current* source with the *recorded*

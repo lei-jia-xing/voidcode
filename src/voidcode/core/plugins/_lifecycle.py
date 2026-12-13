@@ -440,7 +440,7 @@ class PluginLifecycle(PluginFacts):
         # Run close callbacks for loaded plugins, propagating first error after unimport.
         # A hung callback blocks retire until core restart — there is no kill isolation.
         first_error: BaseException | None = None
-        for plugin in self._plugins:
+        for plugin in self._plugins.values():
             if plugin.close is not None and callable(plugin.close):
                 try:
                     plugin.close()

@@ -21,12 +21,9 @@ admission, activation, and continuation behavior.
 `bootstrap.admit_live` (outer product layer, not core) resolves each enabled
 configured plugin id to its source directory, validates the configuration,
 injects the resolved providers map, and hands the runtime `{id, root, config}`
-specs. `core/activation.py` holds only the neutral types it assembles into
-(`Admission`, `ExecutionConfig`, `ExecutionPolicy`) plus private-snapshot
-storage and state-copy planning — no product configuration concepts. Nothing
-is copied, hashed, or pinned: the runtime imports the current source, and the
-returned `Plugin` registration is the single truth the runtime serves as the
-init catalog.
+specs. `core/activation.py` holds neutral execution and admission values and
+the private snapshot contract. The runtime imports the current source and uses
+each factory's `Plugin` registration to build the catalog.
 
 The public revision payload never carries credentials or raw plugin configuration: an opaque
 UUID names the recorded config/composition, and a single `private_config_sha256` digest of the
@@ -82,14 +79,12 @@ before the runtime loads it.
 
 ## State validation and deactivation
 
-- Admitted owners must match the candidate's declared state schema version exactly; a mismatch
-  is refused explicitly with no automatic data deletion — unless the candidate declares
-  `Plugin.migrate_state(payload) -> Mapping` (arity 1), in which case that pure transform runs
-  in the candidate runtime during preparation and its result is validated against the new
-  schema and written with the new version inside the same activation transaction. A migrator
-  that raises or returns a schema-invalid copy refuses the switch visibly, like any other
-  preparation failure. Stored payloads are otherwise validated against the candidate's
-  declared schema before committing.
+- The runtime validates every state write against the owner's `StateSchema`.
+  Startup, reload and offline adoption check current rows across the workspace,
+  including archived sessions. An admitted owner's schema version must match
+  exactly and the stored payload must satisfy its declaration. A mismatch
+  refuses the operation without rewriting any state. Inactive owners retain
+  their historical rows for validation on re-admission.
 - `Plugin.prepare_deactivate(payload, scope, scope_key, tip_sequence) -> Mapping`, arity 4, run in
   the *current* runtime for owners the candidate drops (disabled or removed from config). This
   is what turns "an owner was disabled" into an explicit lifecycle state instead of leaving opaque
@@ -130,22 +125,22 @@ before the runtime loads it.
 
 ## The activation transaction
 
-`SqliteStore.commit_activation` performs one `BEGIN IMMEDIATE` transaction:
+`SqliteStore.commit_revision` handles live reload and offline adoption in a
+single `BEGIN IMMEDIATE` transaction. It verifies the workspace revision and
+acting session, then checks the blockers for that operation. Only adoption
+can recover abandoned runs under the workspace lease.
 
-1. session CAS on `(last_event_sequence, run_id, active_revision_id)`;
-2. blocker re-check: no other session in `running`/`waiting`, no foreign pending confirmation, no
-   foreign pending/claimed continuation, no foreign claim in the acting session;
-3. the immutable revision row, the workspace pointer (`workspace_state`) and **every** session ref in
-   the workspace — including the acting `running` session;
-4. every migrated/deactivated state copy with its CAS version and core-owned
-   `schema_version`/`revision_id` metadata;
-5. cancellation of the dropped owners' continuations, wakeups, overlays, projections, and budgets
-   (workspace-scoped; plus explicit budget clears for still-enabled owners the caller names), and
-   retargeting of the acting session's still-enabled queued work to the new revision (owner,
-   source, root id and the shared root budget are preserved);
-6. the activation events and the acting session's projection;
-7. the acting session's checkpoint **with its existing kind preserved** (no checkpoint is invented
-   for a session that had none), plus the durable resume intent described below.
+The transaction records the revision and updates the workspace pointer and
+all its sessions. It commits deactivation transforms with their expected
+versions and clears the departing owners' queued work and constraints.
+Remaining work and resumable checkpoints in that workspace move to the new
+revision. Run identities, shared root budgets and cursor payloads are preserved.
+A live switch can add a resume intent to the acting checkpoint. It keeps
+the checkpoint kind and never creates a missing checkpoint.
+
+The acting session gets one `core.activation_committed` event. An abandoned
+run instead records its interruption at the last committed boundary. A run
+that already recorded its finish keeps that single fact.
 
 A blocker found here raises a conflict: the refusal is recorded as `core.activation_failed` (with
 the error plus the blocker list), the candidate runtime is closed, and the previous
@@ -207,7 +202,7 @@ never be papered over); during ordinary replay it surfaces visibly and stays pen
   exactly once and executes the new tool only after that resume. The core never spends provider
   tokens on a switch that did not commit, and it never auto-retries the request on cold boot.
 - After the commit, before publication: the database is the single truth. A restart restores the
-  committed target, performs no second migration, and the startup driver claims the durable resume
+  committed target, performs no second deactivation, and the startup driver claims the durable resume
   intent once and finishes the continuation in the same session with no client resume, prompt or
   drain; the new tool executes in the fresh process.
   The core never restores an old state snapshot over newer facts.

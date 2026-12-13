@@ -11,8 +11,6 @@ from typing import Literal
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.core.activation import plan_state_copies, validate_state_payload
-from voidcode.core.storage.store import PluginStateRow, SessionRecord, SessionStatus
 from voidcode.plugins.goal import create_plugin
 from voidcode.plugins.goal.commands import (
     GoalClearCommand,
@@ -1461,30 +1459,6 @@ class _QueueServices(FakeServices):
             self.pending_pursuits.pop(continuation_id, None)
 
 
-class _StateCopySource:
-    def __init__(self, row: PluginStateRow) -> None:
-        self._row = row
-
-    def plugin_state_rows(self, scope: str, scope_key: str) -> tuple[PluginStateRow, ...]:
-        return (self._row,) if (scope, scope_key) == ("session", "session-1") else ()
-
-    def session(self, session_id: str) -> SessionRecord:
-        return SessionRecord(
-            session_id=session_id,
-            workspace="/workspace",
-            status=SessionStatus.IDLE,
-            active_revision_id="rev-1",
-            run_id=None,
-            turn=0,
-            last_event_sequence=10,
-        )
-
-
-def _deactivate_copy(owner: str, payload: Mapping[str, object], scope: str, scope_key: str, tip: int | None) -> Mapping[str, object]:
-    _ = (owner, scope, scope_key, tip)
-    return payload
-
-
 @pytest.mark.parametrize("new_budget", [900, 1000], ids=["below-spend", "equal-to-spend"])
 def test_goal_edit_refuses_finite_budget_at_or_below_closed_spend(tmp_path: Path, new_budget: int) -> None:
     services = _ClosedSpendServices(through_sequence=20, closed_spend=1000)
@@ -1677,19 +1651,19 @@ def test_goal_state_schema_matches_version_and_allows_cleared_state() -> None:
         active_windows=(ActiveWindow(0),),
     )
     payload = goal.to_dict()
-    assert validate_state_payload(payload, plugin.state) == payload
-    assert validate_state_payload({}, plugin.state) == {}
+    plugin.state.validate(payload)
+    plugin.state.validate({})
 
     with pytest.raises(ValueError, match="declared state schema"):
-        validate_state_payload({**payload, "extra_field": True}, plugin.state)
+        plugin.state.validate({**payload, "extra_field": True})
     missing = dict(payload)
     del missing["goal_id"]
     with pytest.raises(ValueError, match="declared state schema"):
-        validate_state_payload(missing, plugin.state)
+        plugin.state.validate(missing)
 
 
-def test_hot_activation_validates_goal_state_and_cleared_state() -> None:
-    plugin = create_plugin({})
+def test_paused_goal_state_requires_the_complete_shape() -> None:
+    state = create_plugin({}).state
     goal = GoalState(
         goal_id="g1",
         status="paused",
@@ -1698,44 +1672,9 @@ def test_hot_activation_validates_goal_state_and_cleared_state() -> None:
         updated_at=1,
         active_windows=(ActiveWindow(0, 5),),
     )
-    for payload in (goal.to_dict(), {}):
-        row = PluginStateRow(
-            owner="goal",
-            scope="session",
-            scope_key="session-1",
-            payload=payload,
-            version=1,
-            schema_version=SCHEMA_VERSION,
-            revision_id="rev-1",
-        )
-        plan = plan_state_copies(
-            store=_StateCopySource(row),
-            workspace="/workspace",
-            session_ids=("session-1",),
-            old_states={"goal": plugin.state},
-            candidate_states={"goal": plugin.state},
-            deactivate=_deactivate_copy,
-        )
-        assert plan.updates == ()
-
-    malformed = PluginStateRow(
-        owner="goal",
-        scope="session",
-        scope_key="session-1",
-        payload={"schema_version": SCHEMA_VERSION, "goal_id": "g1"},
-        version=1,
-        schema_version=SCHEMA_VERSION,
-        revision_id="rev-1",
-    )
+    state.validate(goal.to_dict())
     with pytest.raises(ValueError, match="declared state schema"):
-        plan_state_copies(
-            store=_StateCopySource(malformed),
-            workspace="/workspace",
-            session_ids=("session-1",),
-            old_states={"goal": plugin.state},
-            candidate_states={"goal": plugin.state},
-            deactivate=_deactivate_copy,
-        )
+        state.validate({"schema_version": SCHEMA_VERSION, "goal_id": "g1"})
 
 
 @pytest.mark.parametrize(

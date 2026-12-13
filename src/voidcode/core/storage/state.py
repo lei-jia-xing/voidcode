@@ -281,6 +281,22 @@ class _StateMixin(_ConnectionStore):
                 (workspace, revision_id, self._clock.now_ms()),
             )
 
+    def workspace_plugin_states(self, workspace: str) -> tuple[tuple[PluginStateRow, int | None], ...]:
+        """Read current workspace and session state with each owning session's event tip."""
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                SELECT p.owner, p.scope, p.scope_key, p.payload_json, p.version, p.schema_version, p.revision_id, s.last_event_sequence
+                FROM plugin_state p
+                LEFT JOIN sessions s ON p.scope = 'session' AND s.session_id = p.scope_key
+                WHERE s.workspace = ? OR (p.scope = 'workspace' AND p.scope_key = ?)
+                ORDER BY p.scope, p.scope_key, p.owner
+                """,
+                (workspace, workspace),
+            )
+            return tuple((_decode_plugin_state(row[:-1]), row[-1]) for row in rows)
+
     def plugin_state_rows(self, scope: StateScope, scope_key: str) -> tuple[PluginStateRow, ...]:
         """Every owner state row in one scope, with its core-owned version metadata."""
         with self._lock:

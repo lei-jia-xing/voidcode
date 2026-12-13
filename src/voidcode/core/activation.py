@@ -1,8 +1,4 @@
-"""Core capability generation, activation, and state copies.
-
-Private snapshot files are product-layer IO behind `PrivateSnapshotStore`;
-the core keeps only the layout name and the admission types that carry them.
-"""
+"""Execution policy, plugin admission and the private snapshot contract."""
 
 from __future__ import annotations
 
@@ -11,13 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-import jsonschema
-
-from ..sdk.json_values import json_wire_object, own_json_object
-from ..sdk.plugin import StateSchema, StateScope
+from ..sdk.json_values import own_json_object
 from ..sdk.provider import ProviderReasoningEffort
 from .plugins import PluginSource
-from .storage.store import PluginStateRow, SessionRecord, StagedStateUpdate
 
 __all__ = [
     "Admission",
@@ -26,10 +18,6 @@ __all__ = [
     "PRIVATE_DIR_NAME",
     "PrivateSnapshotStore",
     "SandboxPolicy",
-    "StateCopyPlan",
-    "StateCopySource",
-    "plan_state_copies",
-    "validate_state_payload",
 ]
 
 PRIVATE_DIR_NAME = "private"
@@ -107,98 +95,3 @@ class PrivateSnapshotStore(Protocol):
     def write(self, revision_id: str, snapshot: Mapping[str, object]) -> Path: ...
 
     def load(self, revision_id: str) -> Mapping[str, object]: ...
-
-
-def validate_state_payload(payload: Mapping[str, object], state: StateSchema | None) -> Mapping[str, object]:
-    """Require an owner state copy to be a JSON object, and match its declared schema when it has one."""
-    owned = json_wire_object(payload)
-    if state is not None and state.schema is not None:
-        try:
-            jsonschema.Draft202012Validator(json_wire_object(state.schema)).validate(owned)
-        except jsonschema.ValidationError as exc:
-            raise ValueError(f"state copy failed its declared state schema: {exc.message}") from exc
-    return owned
-
-
-@dataclass(frozen=True, slots=True)
-class StateCopyPlan:
-    """The owner state copies one activation transaction will write, and who they belong to."""
-
-    updates: tuple[StagedStateUpdate, ...]
-    deactivated_owners: tuple[str, ...] = ()
-
-
-class StateCopySource(Protocol):
-    """The two store reads the state-copy planner needs."""
-
-    def plugin_state_rows(self, scope: StateScope, scope_key: str) -> tuple[PluginStateRow, ...]: ...
-    def session(self, session_id: str) -> SessionRecord: ...
-
-
-def plan_state_copies(
-    *,
-    store: StateCopySource,
-    workspace: str,
-    session_ids: Sequence[str],
-    old_states: Mapping[str, StateSchema],
-    candidate_states: Mapping[str, StateSchema],
-    deactivate: Callable[[str, Mapping[str, object], StateScope, str, int | None], Mapping[str, object] | None],
-    migrate: Callable[[str, Mapping[str, object], StateScope, str], Mapping[str, object] | None] | None = None,
-) -> StateCopyPlan:
-    """Validate, migrate, or deactivate owner state for the candidate generation.
-
-    An owner admitted by the candidate must match the candidate's declared state schema version
-    and payload schema. On a version mismatch the candidate's ``migrate_state`` transform (when
-    declared) converts the stored copy inside the activation transaction; without one the
-    mismatch is explicitly rejected. An owner the candidate does not admit is deactivated by
-    the runtime that still holds its schema. A dropped owner that declares no deactivation
-    transform has no state contract: its historic rows are preserved verbatim and ignored
-    rather than blocking the switch.
-    """
-    updates: list[StagedStateUpdate] = []
-    deactivated: list[str] = []
-    deactivate_owners = frozenset(old_states) - frozenset(candidate_states)
-    scopes: list[tuple[StateScope, str]] = [("session", session_id) for session_id in session_ids]
-    scopes.append(("workspace", workspace))
-    for scope, scope_key in scopes:
-        tip = store.session(scope_key).last_event_sequence if scope == "session" else None
-        for row in store.plugin_state_rows(scope, scope_key):
-            candidate = candidate_states.get(row.owner)
-            if candidate is not None:
-                target_version = candidate.version
-                if target_version != row.schema_version:
-                    migrated = migrate(row.owner, row.payload, scope, scope_key) if migrate is not None else None
-                    if migrated is None:
-                        raise ValueError(f"plugin {row.owner} state schema mismatch: stored v{row.schema_version}, target v{target_version}")
-                    payload = validate_state_payload(migrated, candidate)
-                    updates.append(
-                        StagedStateUpdate(
-                            owner=row.owner,
-                            scope=scope,
-                            scope_key=scope_key,
-                            payload=payload,
-                            expected_version=row.version,
-                            schema_version=target_version,
-                        )
-                    )
-                    continue
-                validate_state_payload(row.payload, candidate)
-                continue
-            elif row.owner in deactivate_owners:
-                prepared = deactivate(row.owner, row.payload, scope, scope_key, tip)
-                if prepared is None:
-                    deactivated.append(row.owner)
-                    continue
-                payload = validate_state_payload(prepared, old_states[row.owner])
-                updates.append(
-                    StagedStateUpdate(
-                        owner=row.owner,
-                        scope=scope,
-                        scope_key=scope_key,
-                        payload=payload,
-                        expected_version=row.version,
-                        schema_version=row.schema_version,
-                    )
-                )
-                deactivated.append(row.owner)
-    return StateCopyPlan(updates=tuple(updates), deactivated_owners=tuple(sorted(set(deactivated))))

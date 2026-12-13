@@ -34,23 +34,6 @@ from ._base import RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_T
 from ._contracts import EffectiveTool, PluginSource
 from ._state import PluginState
 
-#: Factory-config keys the product layer injects (never user config — admission
-#: refuses them as plugin-authored keys), excluded from config_schema validation.
-_CONFIG_INJECTED_KEYS: tuple[str, ...] = ("providers", "model_roles")
-
-
-def _validate_plugin_config(plugin_id: str, plugin_instance: Plugin, config: Mapping[str, object]) -> None:
-    """Validate the plugin's own config against its declared schema at admission."""
-    schema = plugin_instance.config_schema
-    if schema is None:
-        return
-    own_config = {key: value for key, value in config.items() if key not in _CONFIG_INJECTED_KEYS}
-    try:
-        jsonschema.Draft202012Validator(json_wire_object(schema)).validate(json_wire_object(own_config))
-    except jsonschema.ValidationError as err:
-        location = ".".join(str(part) for part in err.absolute_path) or "<config>"
-        raise ValueError(f"Plugin {plugin_id} config does not match its declared config_schema at {location}: {err.message}") from err
-
 
 def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
     if json_wire_object(declared) != json_wire_object(generated):
@@ -114,10 +97,7 @@ class PluginCatalog(PluginState):
         if not isinstance(plugin_instance, Plugin):
             raise ValueError(f"Plugin {plugin_id} factory returned {type(plugin_instance).__name__}, expected Plugin")
         # Recorded before registration validation: a duplicate/reserved name must still close.
-        self._plugins.append(plugin_instance)
-        self._plugin_ids.append(plugin_id)
-        self._plugin_states[plugin_id] = plugin_instance.state
-        _validate_plugin_config(plugin_id, plugin_instance, source.config)
+        self._plugins[plugin_id] = plugin_instance
 
         for tool in plugin_instance.tools:
             definition = tool.definition
@@ -172,10 +152,8 @@ class PluginCatalog(PluginState):
             self._observers.append((plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
         if plugin_instance.background_action is not None:
             _check_arity(plugin_instance.background_action, 1, f"Plugin {plugin_id} background_action callback")
-            self._background_actions[plugin_id] = plugin_instance.background_action
         if plugin_instance.foreground_composition is not None:
             _check_arity(plugin_instance.foreground_composition, 1, f"Plugin {plugin_id} foreground_composition callback")
-            self._foreground_compositions[plugin_id] = plugin_instance.foreground_composition
         if plugin_instance.post_tool is not None:
             _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
             post_effects = frozenset(plugin_instance.post_tool_effects) if plugin_instance.post_tool_effects is not None else None
@@ -205,19 +183,12 @@ class PluginCatalog(PluginState):
             self._tool_policy = (plugin_instance.tool_policy, plugin_instance.tool_policy_match, policy_effects, plugin_id)
         if plugin_instance.prepare_deactivate is not None:
             _check_arity(plugin_instance.prepare_deactivate, 4, f"Plugin {plugin_id} prepare_deactivate callback")
-            self._state_deactivators[plugin_id] = plugin_instance.prepare_deactivate
-        if plugin_instance.migrate_state is not None:
-            _check_arity(plugin_instance.migrate_state, 1, f"Plugin {plugin_id} migrate_state callback")
-            self._state_migrators[plugin_id] = plugin_instance.migrate_state
         if plugin_instance.prepare_fork is not None:
             _check_arity(plugin_instance.prepare_fork, 2, f"Plugin {plugin_id} prepare_fork callback")
-            self._state_forkers[plugin_id] = plugin_instance.prepare_fork
         if plugin_instance.inspect_fork_effects is not None:
             _check_arity(plugin_instance.inspect_fork_effects, 1, f"Plugin {plugin_id} inspect_fork_effects callback")
-            self._fork_inspectors[plugin_id] = plugin_instance.inspect_fork_effects
         if plugin_instance.settle_fork_effects is not None:
             _check_arity(plugin_instance.settle_fork_effects, 1, f"Plugin {plugin_id} settle_fork_effects callback")
-            self._fork_settlers[plugin_id] = plugin_instance.settle_fork_effects
         for query in plugin_instance.queries:
             if query.name in self._queries:
                 raise ValueError(f"Duplicate query name registered across plugins: {query.name}")
@@ -352,7 +323,7 @@ class PluginCatalog(PluginState):
     @property
     def plugin_ids(self) -> tuple[str, ...]:
         """The plugin ids this runtime actually loaded, in admission order."""
-        return tuple(self._plugin_ids)
+        return tuple(self._plugins)
 
     @property
     def observer_owners(self) -> Mapping[ObservedFactKind, tuple[str, ...]]:
@@ -411,11 +382,13 @@ class PluginCatalog(PluginState):
 
     def background_driver(self, owner: str) -> Callable[[BackgroundContext], None] | None:
         """The background driver one owner registered, or None when it declares none."""
-        return self._background_actions.get(owner)
+        plugin = self._plugins.get(owner)
+        return plugin.background_action if plugin is not None else None
 
     def foreground_composition_driver(self, owner: str) -> Callable[[ForegroundContext], None] | None:
         """The foreground composition driver one owner registered, or None when it declares none."""
-        return self._foreground_compositions.get(owner)
+        plugin = self._plugins.get(owner)
+        return plugin.foreground_composition if plugin is not None else None
 
     @property
     def resource_schemes(self) -> tuple[str, ...]:

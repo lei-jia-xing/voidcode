@@ -8,36 +8,35 @@ from typing import Literal
 from uuid import uuid4
 
 from voidcode.sdk.json_values import own_json_object
+from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.services import PluginBudget
 
-from ..storage.store import StateVersionConflict
+from ..storage.store import StagedStateUpdate, StateVersionConflict
 from ._lease import ServiceLease
 
 
 class StateServices(ServiceLease):
     """State, event, continuation, and budget staging on the current lease."""
 
-    def _scope_key(self, scope: str) -> str:
+    def _scope_key(self, scope: StateScope) -> str:
         if scope not in ("session", "workspace"):
             raise ValueError(f"Invalid scope: {scope!r}")
         lease = self._active_lease()
         return lease.identity.session_id if scope == "session" else str(lease.identity.workspace)
 
-    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
+    def get_state(self, scope: StateScope = "session") -> tuple[Mapping[str, object] | None, int]:
         lease = self._active_lease()
         key = self._scope_key(scope)
         staged = lease.staging.state.get((scope, key))
         if staged is not None:
-            st, ver, _baseline = staged
-            return (own_json_object(st) if isinstance(st, Mapping) else None, ver)
-        st, ver = self._runtime.require_store().plugin_state(lease.identity.owner, scope, key)
-        return (own_json_object(st) if isinstance(st, Mapping) else None, ver)
+            return staged.payload, staged.expected_version + 1
+        return self._runtime.require_store().plugin_state(lease.identity.owner, scope, key)
 
     def replace_state(
         self,
         state: Mapping[str, object],
         expected_version: int,
-        scope: Literal["session", "workspace"] = "session",
+        scope: StateScope = "session",
     ) -> int:
         lease = self._active_lease()
         self._check_hook("replace_state")
@@ -47,24 +46,32 @@ class StateServices(ServiceLease):
                 raise PermissionError("Cannot modify state from a read-only service lease")
             if lease.revoked:
                 raise PermissionError("Service lease was revoked")
-            owned = own_json_object(state)
             if type(expected_version) is not int:
                 raise ValueError("expected_version must be an integer")
-            staged = lease.staging.state.get((scope, key))
-            if staged is not None:
-                # Exactly one future version per lease: the first write published
-                # it, later writes in the same lease must target that version.
-                _st, local_version, baseline = staged
-                if expected_version != local_version:
-                    raise StateVersionConflict(f"state CAS conflict within lease: expected version {local_version}, got {expected_version}")
+            owner = lease.identity.owner
+            prior = lease.staging.state.get((scope, key))
+            if prior is None:
+                _, baseline = self._runtime.require_store().plugin_state(owner, scope, key)
+                current = baseline
             else:
-                _, current = self._runtime.require_store().plugin_state(lease.identity.owner, scope, key)
-                if expected_version != current:
-                    raise StateVersionConflict(f"state CAS conflict: expected version {expected_version}, got {current}")
-                baseline = current
-            local_version = baseline + 1
-            lease.staging.state[(scope, key)] = (owned, local_version, baseline)
-        return local_version
+                # Multiple replacements in one lease publish a single new version.
+                baseline = prior.expected_version
+                current = baseline + 1
+            if expected_version != current:
+                raise StateVersionConflict(f"state CAS conflict: expected version {expected_version}, got {current}")
+            schema = self._runtime.state_schema(owner)
+            update = StagedStateUpdate(
+                owner=owner,
+                scope=scope,
+                scope_key=key,
+                payload=state,
+                expected_version=baseline,
+                schema_version=schema.version,
+                revision_id=lease.identity.revision_id,
+            )
+            schema.validate(update.payload)
+            lease.staging.state[(scope, key)] = update
+            return baseline + 1
 
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
         from ..storage.store import EventDraft

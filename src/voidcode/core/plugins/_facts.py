@@ -134,19 +134,7 @@ class PluginFacts(PluginDispatch):
                         all_errors.append({"owner": plugin_id, "error": f"{type(exc).__name__}: {exc}"})
                         break
                 else:
-                    owner_schema_ver = self.state_schema_version(lease.identity.owner)
-                    all_state_updates.extend(
-                        StagedStateUpdate(
-                            owner=lease.identity.owner,
-                            scope=sc,
-                            scope_key=sk,
-                            payload=st,
-                            expected_version=baseline,
-                            schema_version=owner_schema_ver,
-                            revision_id=self.revision_id,
-                        )
-                        for (sc, sk), (st, _local, baseline) in lease.staging.state.items()
-                    )
+                    all_state_updates.extend(lease.staging.state.values())
                     all_events.extend(lease.staging.events)
                     all_conts.extend(lease.staging.continuations)
                     all_cancels.extend(lease.staging.cancellations)

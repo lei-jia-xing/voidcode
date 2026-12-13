@@ -1,4 +1,4 @@
-"""Restart edges of an opaque generation: frozen fact owners and owed state migrations."""
+"""Restart edges of an opaque generation: frozen fact owners and state compatibility."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from voidcode.bootstrap import adopt_generation, bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.fact_delivery import FactDeliveryContractError
-from voidcode.core.storage.store import StoreConflict
+from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus, StagedStateUpdate, StoreConflict
+from voidcode.private_snapshots import FilePrivateSnapshotStore
 
 OBSERVER = """
 from __future__ import annotations
@@ -298,3 +299,67 @@ def test_pending_confirmation_blocks_quiescent_adoption_until_resolved(tmp_path:
 
     report = adopt_generation(workspace=workspace, state_dir=tmp_path / "state", session_id="s")
     assert report["to_revision_id"] != report["from_revision_id"]
+
+
+def test_adoption_verifies_the_recorded_private_config_before_loading(tmp_path: Path) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    _config(workspace, {})
+    with open_core(workspace, state_dir=state) as core:
+        revision = core.revision_id
+    snapshot = FilePrivateSnapshotStore(state).path(revision)
+    snapshot.write_text('{"changed": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="private configuration snapshot does not match"):
+        adopt_generation(workspace=workspace, state_dir=state, session_id=None)
+
+
+def test_reload_carries_resumable_sessions_and_state_only_in_its_workspace(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _config(workspace, {})
+    with open_core(workspace, state_dir=tmp_path / "state") as core:
+        store, revision = core.store, core.revision_id
+        core.create_session("acting")
+        other = str(tmp_path / "other")
+        store.record_workspace_revision(other, revision)
+        for sid, scope, kind in (
+            ("archived", str(workspace), CheckpointKind.INTERRUPTED),
+            ("done", str(workspace), CheckpointKind.TERMINAL),
+            ("foreign", other, CheckpointKind.INTERRUPTED),
+        ):
+            store.create_session(sid, scope, revision)
+            store.commit_staged(
+                sid,
+                run_id=f"run-{sid}",
+                revision_id=revision,
+                events=(EventDraft("plugin.saved", "plugin", "plugin", {}),),
+                status=SessionStatus.INTERRUPTED if kind == CheckpointKind.INTERRUPTED else SessionStatus.COMPLETED,
+                checkpoint_kind=kind,
+                checkpoint_payload={"logical_turn": f"turn-{sid}"},
+                staged_state=(
+                    StagedStateUpdate("inactive", "session", sid, {"saved": sid}, 0, 1),
+                    StagedStateUpdate(sid, "workspace", scope, {}, 0, 1),
+                ),
+            )
+        archived = store.set_session_archived("archived", workspace=str(workspace), archived=True)
+        tips = {(row.scope, row.owner, row.scope_key): tip for row, tip in store.workspace_plugin_states(str(workspace))}
+        assert tips == {
+            ("session", "inactive", "archived"): archived.last_event_sequence,
+            ("session", "inactive", "done"): 1,
+            ("workspace", "archived", str(workspace)): None,
+            ("workspace", "done", str(workspace)): None,
+        }
+        before = store.checkpoint("archived")
+        assert before is not None
+        result = core.invoke_command("acting", "reload", {}, expected_revision=revision)
+        assert result.status == "ok", result.error
+        assert core.revision_id != revision
+        after = store.checkpoint("archived")
+        assert after is not None and after.revision_id == core.revision_id
+        assert after.payload == before.payload and after.run_id == before.run_id
+        assert after.kind == before.kind and after.last_event_sequence == before.last_event_sequence
+        for sid in ("done", "foreign"):
+            checkpoint = store.checkpoint(sid)
+            assert checkpoint is not None and checkpoint.revision_id == revision
+        assert store.session("foreign").active_revision_id == store.workspace_current(other) == revision
+        assert store.session("done").active_revision_id == core.revision_id

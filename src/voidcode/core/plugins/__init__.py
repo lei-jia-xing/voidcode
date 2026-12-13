@@ -183,19 +183,10 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._tool_policy = None
         self._lifecycle_hooks = {}
         self._observers = []
-        self._background_actions = {}
-        self._foreground_compositions = {}
-        self._state_deactivators = {}
-        self._state_migrators = {}
-        self._state_forkers = {}
-        self._fork_inspectors = {}
-        self._fork_settlers = {}
         self._queries = {}
         self._resource_readers = {}
 
-        self._plugins = []
-        self._plugin_ids = []
-        self._plugin_states = {}
+        self._plugins = {}
         try:
             for source in sources:
                 self._load_plugin(source)

@@ -19,7 +19,6 @@ from voidcode.sdk.services.common import SQLITE_INT_MAX
 from ..events import EventType
 from ._database import _ConnectionStore
 from ._rows import (
-    _checkpoint_index_values,
     _continuation_kind,
     _decode_tool_allowlist,
     _RootBudgetColumns,
@@ -55,7 +54,7 @@ from ._values import (
     _int_value,
     canonical_json,
 )
-from .writes import apply_state_updates_locked, insert_session_event_locked, set_window_projection_locked
+from .writes import apply_state_updates_locked, insert_session_event_locked, set_window_projection_locked, write_checkpoint_locked
 
 
 def _wakeup_settlement_status(events: Sequence[EventDraft]) -> Literal["completed", "failed", "cancelled"] | None:
@@ -591,39 +590,15 @@ class _CommitsMixin(_ConnectionStore):
                         if bound_sequence is None:
                             raise StoreConflict(f"checkpoint binding {bound_field!r} has no {bound_event_type!r} event in this commit")
                         bound_payload[bound_field] = bound_sequence
-                    checkpoint_json = canonical_json(bound_payload)
-                    checkpoint_root_id, checkpoint_approval, checkpoint_ask_seq, checkpoint_ask_req = _checkpoint_index_values(bound_payload)
-                    self._connection.execute(
-                        """
-                        INSERT INTO checkpoints (
-                            session_id, kind, revision_id, run_id, last_event_sequence, payload_json,
-                            root_id, approval_sequence, ask_sequence, ask_request_id, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (session_id) DO UPDATE SET
-                            kind = excluded.kind,
-                            revision_id = excluded.revision_id,
-                            run_id = excluded.run_id,
-                            last_event_sequence = excluded.last_event_sequence,
-                            payload_json = excluded.payload_json,
-                            root_id = excluded.root_id,
-                            approval_sequence = excluded.approval_sequence,
-                            ask_sequence = excluded.ask_sequence,
-                            ask_request_id = excluded.ask_request_id,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            session_id,
-                            checkpoint_kind.value,
-                            revision_id,
-                            run_id,
-                            current_seq,
-                            checkpoint_json,
-                            checkpoint_root_id,
-                            checkpoint_approval,
-                            checkpoint_ask_seq,
-                            checkpoint_ask_req,
-                            now,
-                        ),
+                    write_checkpoint_locked(
+                        self._connection,
+                        session_id,
+                        kind=checkpoint_kind,
+                        revision_id=revision_id,
+                        run_id=run_id,
+                        sequence=current_seq,
+                        payload=bound_payload,
+                        now=now,
                     )
                 # A run-finished event ends the run that owns this session's claimed wakeup.
                 # Settlement is atomic with that event, so a parked approval/ask (no run-finished

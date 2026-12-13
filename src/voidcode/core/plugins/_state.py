@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Literal
 
 from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import SessionForkContext, StateSchema, StateScope
+from voidcode.sdk.plugin import SessionForkContext, StateSchema
 from voidcode.sdk.services import (
     EventView,
 )
@@ -15,7 +16,10 @@ from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptP
 from ..events import EventType
 from ..storage.store import (
     EventDraft,
+    PluginStateRow,
     SessionRecord,
+    SessionStateSnapshotRow,
+    StagedStateUpdate,
 )
 from ..transcript import context_records, transcript_entry
 from ._base import PluginRuntimeState
@@ -25,18 +29,18 @@ from ._contracts import LeaseContext
 class PluginState(PluginRuntimeState):
     """State reads, projections, and owner-state seams over one runtime generation."""
 
-    def state_metadata(self) -> Mapping[str, StateSchema]:
-        """The owner-state contract each loaded plugin declared at runtime."""
-        return dict(self._plugin_states)
+    def state_schema(self, owner: str) -> StateSchema:
+        return self._plugins[owner].state
 
-    def state_migrator(self, owner: str) -> Callable[[Mapping[str, object]], Mapping[str, object]] | None:
-        """The declared cross-version migration for one owner, if it declared one."""
-        return self._state_migrators.get(owner)
-
-    def state_schema_version(self, owner: str) -> int:
-        """The declared state schema version of one loaded owner (1 when it declares none)."""
-        state = self._plugin_states.get(owner)
-        return 1 if state is None else state.version
+    def validate_stored_state(self, row: PluginStateRow | SessionStateSnapshotRow) -> None:
+        """Inactive owners keep their historical copies until re-admission."""
+        plugin = self._plugins.get(row.owner)
+        if plugin is None:
+            return
+        state = plugin.state
+        if state.version != row.schema_version:
+            raise ValueError(f"plugin {row.owner} state schema mismatch: stored v{row.schema_version}, declared v{state.version}")
+        state.validate(row.payload)
 
     def store_window_projection(self, lease: LeaseContext, covered_from_sequence: int, covered_to_sequence: int, replacement: str) -> None:
         store = self.require_store()
@@ -162,36 +166,27 @@ class PluginState(PluginRuntimeState):
                 return False
         return False
 
-    def has_state_deactivator(self, owner: str) -> bool:
-        """Whether one loaded owner declares a pure deactivation transform."""
-        return owner in self._state_deactivators
-
-    def prepare_deactivate_owner_state(
-        self,
-        owner: str,
-        payload: Mapping[str, object],
-        *,
-        scope: StateScope,
-        scope_key: str,
-        tip_sequence: int | None,
-    ) -> dict[str, object]:
-        """Run one owner's pure deactivation transform in the runtime that still holds its schema."""
-        if scope not in ("session", "workspace"):
-            raise RuntimeError("scope must be 'session' or 'workspace'")
-        if scope == "session" and (isinstance(tip_sequence, bool) or not isinstance(tip_sequence, int) or tip_sequence < 0):
-            raise RuntimeError("session-scope deactivation requires the owning session's event tip as a non-negative integer")
-        if scope == "workspace" and tip_sequence is not None:
-            raise RuntimeError("workspace-scope deactivation has no single session event tip")
-        transform = self._state_deactivators.get(owner)
-        if transform is None:
-            raise RuntimeError(f"plugin {owner} declares no prepare_deactivate transform")
+    def prepare_deactivation(self, row: PluginStateRow, tip: int | None) -> StagedStateUpdate | None:
+        """Run a departing owner's transform against its current state."""
+        plugin = self._plugins[row.owner]
+        if plugin.prepare_deactivate is None:
+            return None
         try:
-            prepared = transform(payload, scope, scope_key, tip_sequence)
+            payload = plugin.prepare_deactivate(row.payload, row.scope, row.scope_key, tip)
+            if not isinstance(payload, Mapping):
+                raise ValueError("prepare_deactivate must return a JSON object")
+            update = StagedStateUpdate(
+                owner=row.owner,
+                scope=row.scope,
+                scope_key=row.scope_key,
+                payload=payload,
+                expected_version=row.version,
+                schema_version=row.schema_version,
+            )
+            plugin.state.validate(update.payload)
+            return update
         except Exception as exc:
-            raise RuntimeError(f"state deactivation of {owner} ({scope}:{scope_key}) failed: {exc}") from exc
-        if not isinstance(prepared, Mapping):
-            raise RuntimeError("prepare_deactivate must return a JSON object")
-        return json_wire_object(prepared)
+            raise ValueError(f"state deactivation for {row.owner} ({row.scope}:{row.scope_key}) failed: {exc}") from exc
 
     def prepare_fork_owner_state(
         self,
@@ -200,7 +195,8 @@ class PluginState(PluginRuntimeState):
         fork_context: SessionForkContext,
     ) -> dict[str, object] | None:
         """Run one owner's pure fork transform on its historical session state, or return it unchanged."""
-        transform = self._state_forkers.get(owner)
+        plugin = self._plugins.get(owner)
+        transform = plugin.prepare_fork if plugin is not None else None
         if transform is None:
             return json_wire_object(payload)
         try:
@@ -213,16 +209,19 @@ class PluginState(PluginRuntimeState):
             return None
         if not isinstance(prepared, Mapping):
             raise RuntimeError("prepare_fork must return a JSON object or None")
+        self.state_schema(owner).validate(prepared)
         return json_wire_object(prepared)
 
     def _run_fork_effect_hooks(
         self,
-        hooks: Mapping[str, Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]]],
-        hook_name: str,
+        hook_name: Literal["inspect_fork_effects", "settle_fork_effects"],
         fork_context: SessionForkContext,
     ) -> tuple[IrreversibleEffectSummary, ...]:
         collected: list[IrreversibleEffectSummary] = []
-        for owner, hook in hooks.items():
+        for owner, plugin in self._plugins.items():
+            hook = plugin.inspect_fork_effects if hook_name == "inspect_fork_effects" else plugin.settle_fork_effects
+            if hook is None:
+                continue
             try:
                 raw_items = hook(fork_context)
             except Exception as exc:
@@ -239,8 +238,8 @@ class PluginState(PluginRuntimeState):
 
     def inspect_fork_effects(self, fork_context: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
         """Run read-only fork effect inspectors across all plugins before committing a rewind."""
-        return self._run_fork_effect_hooks(self._fork_inspectors, "inspect_fork_effects", fork_context)
+        return self._run_fork_effect_hooks("inspect_fork_effects", fork_context)
 
     def settle_fork_effects(self, fork_context: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
         """Run post-commit fork effect settlers across all plugins after creating a rewind fork."""
-        return self._run_fork_effect_hooks(self._fork_settlers, "settle_fork_effects", fork_context)
+        return self._run_fork_effect_hooks("settle_fork_effects", fork_context)

@@ -434,12 +434,7 @@ def build_causal_rewind_plan(
     def _prepare_node_states(src_sid: str, tgt_sid: str, cut_seq: int, *, is_child: bool) -> tuple[ForkPreparedStateSpec, ...]:
         specs: list[ForkPreparedStateSpec] = []
         for snap in store.session_states_at(src_sid, cut_seq):
-            expected_schema = runtime.state_schema_version(snap.owner)
-            if snap.schema_version != expected_schema:
-                raise ValueError(
-                    f"plugin {snap.owner} historical state schema mismatch at {src_sid}@{cut_seq}: "
-                    f"stored v{snap.schema_version}, current v{expected_schema}"
-                )
+            runtime.validate_stored_state(snap)
             fork_ctx = SessionForkContext(
                 source_session_id=src_sid,
                 target_session_id=tgt_sid,

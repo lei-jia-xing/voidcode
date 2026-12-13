@@ -32,10 +32,10 @@ def read_session_snapshot(connection: sqlite3.Connection, session_id: str, *, wo
         session = read_session(connection, session_id)
         if session.workspace != workspace:
             raise ValueError("session belongs to another workspace")
-        return SessionSnapshot(session, _read_checkpoint(connection, session_id), _read_events(connection, session_id) if events else None)
+        return SessionSnapshot(session, read_checkpoint(connection, session_id), _read_events(connection, session_id) if events else None)
 
 
-def _read_checkpoint(connection: sqlite3.Connection, session_id: str) -> Checkpoint | None:
+def read_checkpoint(connection: sqlite3.Connection, session_id: str) -> Checkpoint | None:
     row = connection.execute(
         "SELECT kind, revision_id, run_id, last_event_sequence, payload_json FROM checkpoints WHERE session_id = ?",
         (session_id,),
@@ -325,7 +325,7 @@ class _EventStreamMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             self.session(session_id)
-            return _read_checkpoint(self._connection, session_id)
+            return read_checkpoint(self._connection, session_id)
 
     def session_snapshot(self, session_id: str, *, workspace: str, events: bool) -> SessionSnapshot:
         with self._lock:
