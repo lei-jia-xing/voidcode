@@ -402,15 +402,17 @@ def _cancelled_invocation(
     snapshot.revision_id = "rev-1"
     outcome = ToolInvocationOutcome(
         result=result,
-        staged_state=staged_state,
-        staged_events=staged_events,
-        staged_continuations=staged_continuations,
-        staged_cancellations=staged_cancellations,
-        staged_observer_receipts=staged_observer_receipts,
-        staged_budget=staged_budget,
-        staged_wakeups=staged_wakeups,
-        staged_wakeup_cancels=staged_wakeup_cancels,
-        staged_observations=staged_observations,
+        staged=FrozenStaged(
+            state=staged_state,
+            events=staged_events,
+            continuations=staged_continuations,
+            cancellations=staged_cancellations,
+            observer_receipts=staged_observer_receipts,
+            budget=staged_budget,
+            wakeups=staged_wakeups,
+            wakeup_cancels=staged_wakeup_cancels,
+            observations=staged_observations,
+        ),
         child_publication=child_publication,
     )
 

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from voidcode.sdk.provider import (
 )
 
 from ._catalog import PluginCatalog
-from ._contracts import LeaseCatalog, LeaseContext, LeaseIdentity, _Staged
+from ._contracts import FrozenStaged, LeaseCatalog, LeaseContext, LeaseIdentity
 
 
 class PluginLeases(PluginCatalog):
@@ -108,17 +109,48 @@ class PluginLeases(PluginCatalog):
             if self._artifacts is not None:
                 self._artifacts.discard_owner(lease.identity.token)
 
-    def _staged_changes(self, lease: LeaseContext) -> _Staged:
-        return (
-            tuple(lease.staging.state.values()),
-            tuple(lease.staging.events),
-            tuple(lease.staging.continuations),
-            tuple(lease.staging.cancellations),
-            tuple(lease.staging.observer_receipts),
-            lease.staging.budget,
-            tuple(lease.staging.wakeups),
-            tuple(lease.staging.wakeup_cancels),
+    @contextmanager
+    def driver_lease(
+        self,
+        *,
+        owner: str,
+        session_id: str,
+        run_id: str,
+        invocation_id: str,
+        readonly: bool,
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+        origin_visible_tools: tuple[str, ...] | None = None,
+        origin_readonly: bool | None = None,
+        background_action_id: str | None = None,
+        foreground_composition_id: str | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> Generator[LeaseContext]:
+        """Open one background/foreground driver lease and revoke it unconditionally on exit."""
+        lease = self._open_lease(
+            owner=owner,
+            session_id=session_id,
+            run_id=run_id,
+            invocation_id=invocation_id,
+            readonly=readonly,
+            actor="plugin",
+            internal_work=True,
+            root_action_id=root_action_id,
+            initial_root_budget=initial_root_budget,
+            origin_visible_tools=origin_visible_tools,
+            origin_readonly=origin_readonly,
+            background_action_id=background_action_id,
+            foreground_composition_id=foreground_composition_id,
+            abort_signal=abort_signal,
         )
+        try:
+            yield lease
+        finally:
+            self._revoke_lease(lease)
+
+    def freeze_staged(self, lease: LeaseContext) -> FrozenStaged:
+        """Freeze one lease's staged side effects and observations into a single immutable value."""
+        return lease.staging.freeze()
 
     def cancel_event_for(self, lease: LeaseContext) -> threading.Event:
         """The cancellation event bound to one lease's invocation."""

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
-from ...sdk.services import PluginBudget
 from ...sdk.tools import Change, ToolFailure, ToolResult
 from .._snapshot_contracts import ToolSnapshot
 from ..cancellation import Cancellation
@@ -18,7 +17,6 @@ from ..events import EventType
 from ..execution import _Execution
 from ..storage.store import (
     SqliteStore,
-    StagedBudgetUpdate,
     StagedCancellation,
 )
 
@@ -128,19 +126,6 @@ def merge_result_changes(result: ToolResult, staged_observations: tuple[Change, 
     if not extra:
         return result
     return replace(result, changes=(*result.changes, *extra))
-
-
-def staged_budget_updates(
-    staged_budget: PluginBudget | None | Literal["clear"],
-    *,
-    default_owner: str,
-) -> tuple[StagedBudgetUpdate, ...]:
-    """Translate staged clear/set budget mutations into durable update drafts."""
-    if staged_budget == "clear":
-        return (StagedBudgetUpdate(owner=default_owner, action="clear"),)
-    if isinstance(staged_budget, PluginBudget):
-        return (StagedBudgetUpdate(owner=staged_budget.owner, action="set", budget=staged_budget),)
-    return ()
 
 
 def effective_workspace(execution: _Execution, host_workspace: Path) -> tuple[Path, Path | None]:

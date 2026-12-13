@@ -29,7 +29,6 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.services import (
     BudgetExhaustion,
-    PluginBudget,
 )
 
 from ..events import EventType
@@ -37,6 +36,7 @@ from ..facts import fact_for_event
 from ..services import RuntimeServices
 from ..storage.store import (
     EventDraft,
+    StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
@@ -93,7 +93,7 @@ class PluginFacts(PluginDispatch):
         all_cancels: list[StagedCancellation] = []
         all_wakeups: list[StagedWakeup] = []
         all_wakeup_cancels: list[StagedWakeupCancel] = []
-        all_budgets: list[tuple[str, PluginBudget | Literal["clear"]]] = []
+        all_budgets: list[StagedBudgetUpdate] = []
         all_errors: list[dict[str, str]] = []
 
         session_id = _required_fact_field(fact, "session_id")
@@ -134,14 +134,14 @@ class PluginFacts(PluginDispatch):
                         all_errors.append({"owner": plugin_id, "error": f"{type(exc).__name__}: {exc}"})
                         break
                 else:
-                    all_state_updates.extend(lease.staging.state.values())
-                    all_events.extend(lease.staging.events)
-                    all_conts.extend(lease.staging.continuations)
-                    all_cancels.extend(lease.staging.cancellations)
-                    all_wakeups.extend(lease.staging.wakeups)
-                    all_wakeup_cancels.extend(lease.staging.wakeup_cancels)
-                    if lease.staging.budget is not None:
-                        all_budgets.append((lease.identity.owner, lease.staging.budget))
+                    frozen = self.freeze_staged(lease)
+                    all_state_updates.extend(frozen.state)
+                    all_events.extend(frozen.events)
+                    all_conts.extend(frozen.continuations)
+                    all_cancels.extend(frozen.cancellations)
+                    all_wakeups.extend(frozen.wakeups)
+                    all_wakeup_cancels.extend(frozen.wakeup_cancels)
+                    all_budgets.extend(frozen.budget_updates(default_owner=lease.identity.owner))
                     continue
             finally:
                 self._revoke_lease(lease)

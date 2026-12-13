@@ -20,7 +20,6 @@ from uuid import uuid4
 
 from ..sdk.hooks import ObservedFactKind
 from ..sdk.json_values import json_wire_object
-from ..sdk.services import PluginBudget
 from .commit_pipeline import CommitPipeline, StagedTurnBatch
 from .events import EventType
 from .execution import _Cursor, _Execution, bound_session_events
@@ -30,7 +29,6 @@ from .storage.store import (
     EventDraft,
     ObserverReceiptRecord,
     SqliteStore,
-    StagedBudgetUpdate,
     StoreConflict,
     StoredEvent,
 )
@@ -255,14 +253,8 @@ class FactDelivery:
             )
             receipts = tuple(ObserverReceiptRecord(session_id=ev.session_id, event_sequence=ev.sequence, owner=o) for o in active)
             staged_events: list[EventDraft] = []
-            staged_budget_updates: list[StagedBudgetUpdate] = []
             if obs_res:
                 staged_events.extend(obs_res.staged_events)
-                for owner, b_val in obs_res.staged_budgets:
-                    if b_val == "clear":
-                        staged_budget_updates.append(StagedBudgetUpdate(owner=owner, action="clear"))
-                    elif isinstance(b_val, PluginBudget):
-                        staged_budget_updates.append(StagedBudgetUpdate(owner=b_val.owner, action="set", budget=b_val))
                 for err in obs_res.errors:
                     staged_events.append(
                         EventDraft(
@@ -283,7 +275,7 @@ class FactDelivery:
                     staged_cancellations=obs_res.staged_cancellations if obs_res else (),
                     staged_wakeups=obs_res.staged_wakeups if obs_res else (),
                     staged_wakeup_cancels=obs_res.staged_wakeup_cancels if obs_res else (),
-                    staged_budgets=tuple(staged_budget_updates),
+                    staged_budgets=obs_res.staged_budgets if obs_res else (),
                     observer_receipts=receipts,
                 ),
             )

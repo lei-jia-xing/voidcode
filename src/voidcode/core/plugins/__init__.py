@@ -35,6 +35,7 @@ from ..sandbox import SandboxBackend
 from ..storage.store import SqliteStore, UnknownWorkspace
 from ._base import MAX_QUERY_RESULT_BYTES, RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
 from ._contracts import (
+    EMPTY_STAGED,
     CallbackChanges,
     CatalogSnapshot,
     CommandInvocationOutcome,
@@ -51,6 +52,7 @@ from ._dynamic import PluginDynamic
 from ._lifecycle import PluginLifecycle
 
 __all__ = (
+    "EMPTY_STAGED",
     "CallbackChanges",
     "CatalogSnapshot",
     "CommandInvocationOutcome",

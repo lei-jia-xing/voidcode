@@ -40,6 +40,7 @@ from voidcode.sdk.views import ViewCatalogEntry
 from ..storage.store import (
     EventDraft,
     ObserverReceiptRecord,
+    StagedBudgetUpdate,
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
@@ -84,6 +85,20 @@ class LeaseStaging:
     #: a normal return with this set is a swallowed suspension and fails visibly.
     suspend: SuspendAsk | SuspendComposition | None = None
     op_counter: int = 0
+
+    def freeze(self) -> FrozenStaged:
+        """Freeze all staged side effects and observations into one immutable snapshot."""
+        return FrozenStaged(
+            state=tuple(self.state.values()),
+            events=tuple(self.events),
+            continuations=tuple(self.continuations),
+            cancellations=tuple(self.cancellations),
+            observer_receipts=tuple(self.observer_receipts),
+            budget=self.budget,
+            wakeups=tuple(self.wakeups),
+            wakeup_cancels=tuple(self.wakeup_cancels),
+            observations=tuple(self.observations),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,33 +205,46 @@ class CatalogSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
-class ToolInvocationOutcome:
-    result: ToolResult
-    staged_state: tuple[StagedStateUpdate, ...] = ()
-    staged_events: tuple[EventDraft, ...] = ()
-    staged_continuations: tuple[StagedContinuationDraft, ...] = ()
-    staged_cancellations: tuple[StagedCancellation, ...] = ()
-    staged_observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
-    staged_budget: PluginBudget | None | Literal["clear"] = None
-    staged_wakeups: tuple[StagedWakeup, ...] = ()
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
-    staged_observations: tuple[Change, ...] = ()
-    child_publication: ChildPublicationDraft | None = None
+class FrozenStaged:
+    """One invocation lease's frozen staged work."""
+
+    state: tuple[StagedStateUpdate, ...] = ()
+    events: tuple[EventDraft, ...] = ()
+    continuations: tuple[StagedContinuationDraft, ...] = ()
+    cancellations: tuple[StagedCancellation, ...] = ()
+    observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
+    budget: PluginBudget | None | Literal["clear"] = None
+    wakeups: tuple[StagedWakeup, ...] = ()
+    wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
+    observations: tuple[Change, ...] = ()
+
+    def budget_updates(self, *, default_owner: str) -> tuple[StagedBudgetUpdate, ...]:
+        """Translate staged clear/set budget mutations into durable update drafts."""
+        if self.budget == "clear":
+            return (StagedBudgetUpdate(owner=default_owner, action="clear"),)
+        if isinstance(self.budget, PluginBudget):
+            return (StagedBudgetUpdate(owner=self.budget.owner, action="set", budget=self.budget),)
+        return ()
+
+    def observations_only(self) -> FrozenStaged:
+        """Keep only supervisor filesystem observations (world truth that survives throws/cancels)."""
+        return FrozenStaged(observations=self.observations) if self.observations else EMPTY_STAGED
+
+    def events_and_observations_only(self) -> FrozenStaged:
+        """Keep only audit events and supervisor observations (for preserve_cancelled_result commands)."""
+        if not self.events and not self.observations:
+            return EMPTY_STAGED
+        return FrozenStaged(events=self.events, observations=self.observations)
+
+
+EMPTY_STAGED = FrozenStaged()
 
 
 @dataclass(frozen=True, slots=True)
-class FrozenStaged:
-    """One suspended callback's frozen staged work: no ToolResult was ever produced."""
-
-    staged_state: tuple[StagedStateUpdate, ...] = ()
-    staged_events: tuple[EventDraft, ...] = ()
-    staged_continuations: tuple[StagedContinuationDraft, ...] = ()
-    staged_cancellations: tuple[StagedCancellation, ...] = ()
-    staged_observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
-    staged_budget: PluginBudget | None | Literal["clear"] = None
-    staged_wakeups: tuple[StagedWakeup, ...] = ()
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
-    staged_observations: tuple[Change, ...] = ()
+class ToolInvocationOutcome:
+    result: ToolResult
+    staged: FrozenStaged = EMPTY_STAGED
+    child_publication: ChildPublicationDraft | None = None
 
 
 class ToolSuspension(BaseException):
@@ -236,29 +264,8 @@ class ToolSuspension(BaseException):
 @dataclass(frozen=True, slots=True)
 class CommandInvocationOutcome:
     result: CommandResult
-    staged_state: tuple[StagedStateUpdate, ...] = ()
-    staged_events: tuple[EventDraft, ...] = ()
-    staged_continuations: tuple[StagedContinuationDraft, ...] = ()
-    staged_cancellations: tuple[StagedCancellation, ...] = ()
-    staged_observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
-    staged_budget: PluginBudget | None | Literal["clear"] = None
-    staged_wakeups: tuple[StagedWakeup, ...] = ()
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
-    staged_observations: tuple[Change, ...] = ()
+    staged: FrozenStaged = EMPTY_STAGED
     cancelled: bool = False
-
-
-#: One invocation's staged side effects: state, events, continuations, cancellations, receipts, budget, wakeups.
-type _Staged = tuple[
-    tuple[StagedStateUpdate, ...],
-    tuple[EventDraft, ...],
-    tuple[StagedContinuationDraft, ...],
-    tuple[StagedCancellation, ...],
-    tuple[ObserverReceiptRecord, ...],
-    PluginBudget | None | Literal["clear"],
-    tuple[StagedWakeup, ...],
-    tuple[StagedWakeupCancel, ...],
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,5 +276,5 @@ class CallbackChanges:
     staged_cancellations: tuple[StagedCancellation, ...] = ()
     staged_wakeups: tuple[StagedWakeup, ...] = ()
     staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
-    staged_budgets: tuple[tuple[str, PluginBudget | Literal["clear"]], ...] = ()
+    staged_budgets: tuple[StagedBudgetUpdate, ...] = ()
     errors: tuple[dict[str, str], ...] = ()

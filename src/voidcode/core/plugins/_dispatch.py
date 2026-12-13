@@ -43,7 +43,7 @@ from voidcode.sdk.views import PluginViewDescriptor
 
 from ..services import RuntimeServices
 from ._base import MAX_QUERY_RESULT_BYTES
-from ._contracts import CommandInvocationOutcome, EffectiveTool, FrozenStaged, LeaseCatalog, ToolInvocationOutcome, ToolSuspension, _Staged
+from ._contracts import EMPTY_STAGED, CommandInvocationOutcome, EffectiveTool, LeaseCatalog, ToolInvocationOutcome, ToolSuspension
 
 if TYPE_CHECKING:
     from . import PluginRuntime
@@ -185,27 +185,7 @@ class PluginDispatch(PluginLeases):
                             execution=CONFIRMED_CANCELLED_STOP,
                         )
                     )
-                (
-                    staged_state,
-                    staged_events,
-                    staged_conts,
-                    staged_cancels,
-                    staged_receipts,
-                    staged_budget,
-                    staged_wakeups,
-                    staged_wakeup_cancels,
-                ) = self._staged_changes(lease)
-                frozen = FrozenStaged(
-                    staged_state=staged_state,
-                    staged_events=staged_events,
-                    staged_continuations=staged_conts,
-                    staged_cancellations=staged_cancels,
-                    staged_observer_receipts=staged_receipts,
-                    staged_budget=staged_budget,
-                    staged_wakeups=staged_wakeups,
-                    staged_wakeup_cancels=staged_wakeup_cancels,
-                    staged_observations=tuple(lease.staging.observations),
-                )
+                frozen = self.freeze_staged(lease)
                 self._revoke_lease(lease)
                 raise ToolSuspension(park, frozen) from park
             tool_threw = True
@@ -217,67 +197,27 @@ class PluginDispatch(PluginLeases):
                 execution=ConfirmedStop(cancellation_signalled=False),
             )
         cancelled = cancel_event.is_set() or bool(context.abort_signal and context.abort_signal.cancelled)
+        frozen = self.freeze_staged(lease)
         if cancelled:
             # Cooperative cancellation discards everything this invocation staged; claimed
             # service trees were already stopped by the cancel mirror. A tool-returned stop
             # observation is the exception: the engine's stop-commit path reports the result
             # before terminating, so this invocation's staged work is preserved with it.
             self._cancel_claimed_services(lease)
-            if not tool_threw and isinstance(result, ToolFailure) and result.execution is not None:
-                (
-                    staged_state,
-                    staged_events,
-                    staged_conts,
-                    staged_cancels,
-                    staged_receipts,
-                    staged_budget,
-                    staged_wakeups,
-                    staged_wakeup_cancels,
-                ) = self._staged_changes(lease)
-                staged = ToolInvocationOutcome(
-                    result=result,
-                    staged_state=staged_state,
-                    staged_events=staged_events,
-                    staged_continuations=staged_conts,
-                    staged_cancellations=staged_cancels,
-                    staged_observer_receipts=staged_receipts,
-                    staged_budget=staged_budget,
-                    staged_wakeups=staged_wakeups,
-                    staged_wakeup_cancels=staged_wakeup_cancels,
-                    staged_observations=tuple(lease.staging.observations),
-                )
-            else:
-                staged = ToolInvocationOutcome(result=result)
+            keep_staged = not tool_threw and isinstance(result, ToolFailure) and result.execution is not None
+            outcome = ToolInvocationOutcome(result=result, staged=frozen if keep_staged else EMPTY_STAGED)
         elif tool_threw:
             # A thrown tool keeps no staged state — but supervisor observations are committed
             # truth about the world, not tool claims, so the prefix survives the throw.
-            staged = ToolInvocationOutcome(result=result, staged_observations=tuple(lease.staging.observations))
+            outcome = ToolInvocationOutcome(result=result, staged=frozen.observations_only())
         else:
-            (
-                staged_state,
-                staged_events,
-                staged_conts,
-                staged_cancels,
-                staged_receipts,
-                staged_budget,
-                staged_wakeups,
-                staged_wakeup_cancels,
-            ) = self._staged_changes(lease)
-            staged = ToolInvocationOutcome(
+            outcome = ToolInvocationOutcome(
                 result=result,
-                staged_state=staged_state,
-                staged_events=staged_events,
-                staged_continuations=staged_conts,
-                staged_cancellations=staged_cancels,
-                staged_observer_receipts=staged_receipts,
-                staged_budget=staged_budget,
-                staged_wakeups=staged_wakeups,
-                staged_wakeup_cancels=staged_wakeup_cancels,
-                staged_observations=tuple(lease.staging.observations),
+                staged=frozen,
                 child_publication=None if isinstance(result, ToolFailure) else lease.staging.child_publication,
             )
         self._revoke_lease(lease)
-        return staged
+        return outcome
 
     def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
         """Request a model turn, retrying adapter-approved transient failures in this runtime."""
@@ -400,6 +340,7 @@ class PluginDispatch(PluginLeases):
             cmd_threw = True
             result = CommandResult(status="error", error=f"Command {name} of {cmd_owner} failed: {exc}")
         cancelled = cancel_event.is_set() or bool(context.abort_signal and context.abort_signal.cancelled)
+        frozen = self.freeze_staged(lease)
         if cancelled:
             self._cancel_claimed_services(lease)
             # A cancelled invocation's partial result is not a settled output by default:
@@ -408,23 +349,23 @@ class PluginDispatch(PluginLeases):
             # bounded partial body, which is then committed like any other result.
             preserve_cancelled = cmd_definition.preserve_cancelled_result and not cmd_threw and result.status == "error"
             if preserve_cancelled:
-                changes = self._staged_changes(lease)
-                # Opt-in covers the cancelled result and its audit event only; a cancelled
-                # command cannot commit state, continuations, budgets, or cancellations.
-                staged = ((), changes[1], (), (), (), None, (), ())
+                # Opt-in covers the cancelled result, its audit event, and supervisor
+                # observations only; a cancelled command cannot commit state, continuations,
+                # budgets, wakeups, or cancellations.
+                staged = frozen.events_and_observations_only()
             else:
                 result = CommandResult(
                     status="error",
                     error="command invocation was cancelled; external effects may be incomplete",
                     data={"cancelled": True},
                 )
-                staged: _Staged = ((), (), (), (), (), None, (), ())
+                staged = frozen.observations_only()
         elif cmd_threw:
-            staged = ((), (), (), (), (), None, (), ())
+            staged = frozen.observations_only()
         else:
-            staged = self._staged_changes(lease)
+            staged = frozen
         self._revoke_lease(lease)
-        return CommandInvocationOutcome(result, *staged, staged_observations=tuple(lease.staging.observations), cancelled=cancelled)
+        return CommandInvocationOutcome(result=result, staged=staged, cancelled=cancelled)
 
     def prepare_command_input(
         self: PluginRuntime, name: str, *, context: ToolContext, arguments: Mapping[str, object] | None = None

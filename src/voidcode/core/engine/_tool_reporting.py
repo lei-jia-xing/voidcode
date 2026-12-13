@@ -3,26 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Literal
 
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
 from ...sdk.resources import documented_tool_name
-from ...sdk.services import BudgetExhaustion, PluginBudget
-from ...sdk.tools import Change, ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
+from ...sdk.services import BudgetExhaustion
+from ...sdk.tools import ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
 from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
-from ..plugins._contracts import FrozenStaged
+from ..plugins import EMPTY_STAGED, FrozenStaged
 from ..storage.store import (
     CheckpointKind,
     EventDraft,
-    ObserverReceiptRecord,
     SessionStatus,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoredEvent,
     canonical_json,
 )
@@ -30,7 +23,6 @@ from ._tool_contracts import (
     ToolExecutionHost,
     effective_workspace,
     merge_result_changes,
-    staged_budget_updates,
 )
 
 
@@ -41,16 +33,8 @@ def report_tool_result(
     result: ToolResult,
     *,
     interrupted: bool = False,
-    staged_state: tuple[StagedStateUpdate, ...] = (),
-    staged_events: tuple[EventDraft, ...] = (),
-    staged_conts: tuple[StagedContinuationDraft, ...] = (),
-    staged_cancels: tuple[StagedCancellation, ...] = (),
-    staged_budget: PluginBudget | None | Literal["clear"] = None,
-    staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-    staged_wakeups: tuple[StagedWakeup, ...] = (),
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
+    staged: FrozenStaged = EMPTY_STAGED,
     budget_exhaustion: BudgetExhaustion | None = None,
-    staged_observations: tuple[Change, ...] = (),
     pinned_run_id: str | None = None,
     enforce_pin: bool = False,
     prefix_events: tuple[EventDraft, ...] = (),
@@ -60,7 +44,7 @@ def report_tool_result(
     rewrites: tuple[RewriteStep, ...] = (),
 ) -> None:
     """Report tool completion and commit. Durable ``call`` is the original request."""
-    result = merge_result_changes(result, staged_observations)
+    result = merge_result_changes(result, staged.observations)
     if result.steering_context:
         execution.ephemeral_steering.append(result.steering_context)
     cursor = execution.cursor
@@ -194,21 +178,21 @@ def report_tool_result(
         "plugin" if deferred else "model",
         payload,
     )
-    all_events = prefix_events + (report_event,) + staged_events
-    budgets = staged_budget_updates(staged_budget, default_owner=snapshot_owner)
+    all_events = prefix_events + (report_event,) + staged.events
+    budgets = staged.budget_updates(default_owner=snapshot_owner)
 
     host.commit_pipeline.commit(
         execution,
         SessionStatus.RUNNING,
         CheckpointKind.READY,
         *all_events,
-        staged_state=staged_state,
-        staged_continuations=staged_conts,
-        staged_cancellations=staged_cancels,
-        staged_wakeups=staged_wakeups,
-        staged_wakeup_cancels=staged_wakeup_cancels,
+        staged_state=staged.state,
+        staged_continuations=staged.continuations,
+        staged_cancellations=staged.cancellations,
+        staged_wakeups=staged.wakeups,
+        staged_wakeup_cancels=staged.wakeup_cancels,
         staged_budgets=budgets,
-        observer_receipts=staged_receipts,
+        observer_receipts=staged.observer_receipts,
         pinned_run_id=pinned_run_id,
         enforce_pin=enforce_pin,
         ask_answer_guard=ask_answer_guard,
@@ -231,17 +215,9 @@ def report_staged_failure(
         execution,
         call,
         ToolFailure(call.tool_name, message),
+        staged=staged,
         original_call=original_call,
         rewrites=rewrites,
-        staged_state=staged.staged_state,
-        staged_events=staged.staged_events,
-        staged_conts=staged.staged_continuations,
-        staged_cancels=staged.staged_cancellations,
-        staged_budget=staged.staged_budget,
-        staged_receipts=staged.staged_observer_receipts,
-        staged_wakeups=staged.staged_wakeups,
-        staged_wakeup_cancels=staged.staged_wakeup_cancels,
-        staged_observations=staged.staged_observations,
     )
 
 

@@ -13,8 +13,7 @@ from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import RewriteStep, _Execution
-from ..plugins import EffectiveTool, ToolSuspension
-from ..plugins._contracts import FrozenStaged
+from ..plugins import EffectiveTool, FrozenStaged, ToolSuspension
 from ..storage.store import (
     BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
@@ -31,7 +30,6 @@ from ._tool_contracts import (
     AskParkState,
     ToolExecutionHost,
     decide_ask_park,
-    staged_budget_updates,
 )
 from ._tool_reporting import report_staged_failure, report_tool_result
 
@@ -203,7 +201,7 @@ def _park_foreground_composition(
             rewrites=rewrites,
         )
         return None
-    ordinal = max((item.ordinal for item in staged.staged_continuations), default=0) + 1
+    ordinal = max((item.ordinal for item in staged.continuations), default=0) + 1
     composition_action = StagedContinuationDraft(
         continuation_id=composition_id,
         owner=effective.owner,
@@ -245,13 +243,13 @@ def _commit_suspension(
         SessionStatus.WAITING,
         CheckpointKind.READY,
         EventDraft(event_type, "core", actor, payload),
-        *staged.staged_events,
-        staged_state=staged.staged_state,
-        staged_continuations=(*staged.staged_continuations, *extra_continuations),
-        staged_cancellations=staged.staged_cancellations,
-        staged_wakeups=staged.staged_wakeups,
-        staged_wakeup_cancels=staged.staged_wakeup_cancels,
-        staged_budgets=staged_budget_updates(staged.staged_budget, default_owner=owner),
-        observer_receipts=staged.staged_observer_receipts,
+        *staged.events,
+        staged_state=staged.state,
+        staged_continuations=(*staged.continuations, *extra_continuations),
+        staged_cancellations=staged.cancellations,
+        staged_wakeups=staged.wakeups,
+        staged_wakeup_cancels=staged.wakeup_cancels,
+        staged_budgets=staged.budget_updates(default_owner=owner),
+        observer_receipts=staged.observer_receipts,
         checkpoint_bindings=(CheckpointBinding(binding_field, event_type),),
     )

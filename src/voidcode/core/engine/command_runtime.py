@@ -33,7 +33,7 @@ from ...sdk.commands import (
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
-from ...sdk.services import ContinuationResult, PluginBudget, StateConflict
+from ...sdk.services import ContinuationResult, StateConflict
 from ...sdk.tools import ToolEffect, denied_under_restriction
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
 from .._snapshot_contracts import ToolSnapshot
@@ -51,7 +51,6 @@ from ..storage.store import (
     SessionRecord,
     SessionStatus,
     SqliteStore,
-    StagedBudgetUpdate,
     StagedCancellation,
     StagedConfirmation,
     StaleRevision,
@@ -220,7 +219,7 @@ def command_completion_event(
     """One completion fact, keeping supervisor observations even after a throw or cancel."""
     changes: list[dict[str, object]] = []
     seen: set[tuple[str, str, str | None]] = set()
-    for observed in outcome.staged_observations:
+    for observed in outcome.staged.observations:
         path = canonical_path(workspace, observed.path)
         old_path = canonical_path(workspace, observed.old_path) if observed.old_path is not None else None
         key = (path, observed.operation, old_path)
@@ -475,7 +474,7 @@ class CommandRuntime:
                     if not stage_pending:
                         # A confirmation never re-stages its own renewed request; it reports
                         # the pending result and leaves the recorded decision as it was.
-                        return CommandOutcome(outcome.result, outcome.staged_events)
+                        return CommandOutcome(outcome.result, outcome.staged.events)
                     request = outcome.result.confirmation
                     if request is None:
                         raise ValueError("pending command result has no confirmation request")
@@ -484,7 +483,7 @@ class CommandRuntime:
                 case "ok" | "error":
                     leading = () if decision_event is None else (decision_event,)
                     self._commit_plugin_outcome(plan, context, outcome, leading_events=leading)
-                    return CommandOutcome(outcome.result, outcome.staged_events)
+                    return CommandOutcome(outcome.result, outcome.staged.events)
                 case _:
                     raise ValueError(f"unsupported command status: {outcome.result.status}")
 
@@ -524,39 +523,32 @@ class CommandRuntime:
         session_id = plan.session.session_id
         latest = self._host.store.session(session_id)
         completion = command_completion_event(self._host.workspace, descriptor.name, descriptor.owner, context, outcome)
+        staged = outcome.staged
         self._host.commit_pipeline.commit_public_staged(
             session_id,
             run_id=latest.run_id or plan.context.run_id,
             status=latest.status,
-            events=(*leading_events, *outcome.staged_events, completion),
-            staged_state=outcome.staged_state,
-            staged_continuations=outcome.staged_continuations,
-            staged_cancellations=outcome.staged_cancellations,
-            staged_wakeups=outcome.staged_wakeups,
-            staged_wakeup_cancels=outcome.staged_wakeup_cancels,
-            staged_budgets=self._budget_updates(descriptor.owner, outcome.staged_budget),
-            observer_receipts=outcome.staged_observer_receipts,
+            events=(*leading_events, *staged.events, completion),
+            staged_state=staged.state,
+            staged_continuations=staged.continuations,
+            staged_cancellations=staged.cancellations,
+            staged_wakeups=staged.wakeups,
+            staged_wakeup_cancels=staged.wakeup_cancels,
+            staged_budgets=staged.budget_updates(default_owner=descriptor.owner),
+            observer_receipts=staged.observer_receipts,
             root_action_id=plan.root_action_id,
             initial_root_budget=plan.initial_root_budget,
         )
-        if self._host.auto_drain and outcome.staged_continuations:
+        if self._host.auto_drain and staged.continuations:
             latest = self._host.store.session(session_id)
             if self._host.admits_fresh_work(latest):
                 self._host.drain_continuations(session_id)
-        if outcome.staged_cancellations:
+        if staged.cancellations:
             self._host.owner_cancel_claimed_work(
                 session_id,
-                outcome.staged_cancellations,
+                staged.cancellations,
                 f"owner {descriptor.owner} cancelled its durable work",
             )
-
-    @staticmethod
-    def _budget_updates(owner: str, staged_budget: PluginBudget | None | Literal["clear"]) -> tuple[StagedBudgetUpdate, ...]:
-        if staged_budget == "clear":
-            return (StagedBudgetUpdate(owner=owner, action="clear"),)
-        if isinstance(staged_budget, PluginBudget):
-            return (StagedBudgetUpdate(owner=staged_budget.owner, action="set", budget=staged_budget),)
-        return ()
 
     def command_catalog(self) -> CommandCatalog:
         """Command catalog captured together with the revision that admits it.

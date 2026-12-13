@@ -13,7 +13,7 @@ from ..sdk.foreground import CompositionDraft
 from ..sdk.hooks import StopCause
 from ..sdk.invocation import ToolContext
 from ..sdk.json_values import own_json_object
-from ..sdk.services import PluginBudget, PluginServices
+from ..sdk.services import PluginServices
 from ..sdk.tools import ToolFailure
 from ._background_contexts import BackgroundContext, _ForegroundCompositionContext
 from ._background_contracts import BackgroundExecutionHost
@@ -22,13 +22,12 @@ from .background_actions import BackgroundActionRegistry
 from .cancellation import _EventAbortSignal
 from .events import EventType
 from .execution import wire_object
+from .plugins import EMPTY_STAGED, FrozenStaged
 from .storage.store import (
     ContinuationRecord,
     ContinuationStatus,
     EventDraft,
     SequenceConflict,
-    StagedBudgetUpdate,
-    StagedCancellation,
     StoreConflict,
 )
 
@@ -319,8 +318,7 @@ def invoke_driver_callback[T](
     abort = context.abort_signal
     if abort.is_set() or host.closed:
         raise InterruptedError(f"driver action {action_id!r} was cancelled")
-    staged_cancels: tuple[StagedCancellation, ...] = ()
-    staged_events: tuple[EventDraft, ...] = ()
+    staged: FrozenStaged = EMPTY_STAGED
     try:
         with host.dispatch(f"{'foreground_composition' if foreground else 'background'}:{owner}") as snapshot:
             if snapshot.revision_id != revision_id:
@@ -367,14 +365,12 @@ def invoke_driver_callback[T](
                 interactive=foreground,
                 abort_signal=signal,
             )
-            lease = runtime._open_lease(  # noqa: SLF001 - the core owns lease lifecycles
+            with runtime.driver_lease(
                 owner=owner,
                 session_id=session_id,
                 run_id=action_id,
                 invocation_id=tool_context.invocation_id,
                 readonly=host.session_read_only(session_id) or effective_origin_readonly is True,
-                actor="plugin",
-                internal_work=True,
                 root_action_id=context._root_action_id,
                 initial_root_budget=context._initial_root_budget,
                 origin_visible_tools=effective_origin_tools,
@@ -382,38 +378,19 @@ def invoke_driver_callback[T](
                 background_action_id=None if foreground else action_id,
                 foreground_composition_id=action_id if foreground else None,
                 abort_signal=signal,
-            )
-            progress = runtime.progress_callback
-            if progress is not None:
-                tool_context = replace(
-                    tool_context,
-                    emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(_lease, own_json_object(payload)),
-                )
-            services = RuntimeServices(runtime, lease)
-            try:
+            ) as lease:
+                progress = runtime.progress_callback
+                if progress is not None:
+                    tool_context = replace(
+                        tool_context,
+                        emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(_lease, own_json_object(payload)),
+                    )
+                services = RuntimeServices(runtime, lease)
                 result = callback(tool_context, services)
-            except BaseException:
-                runtime._revoke_lease(lease)  # noqa: SLF001 - the core owns lease lifecycles
-                raise
-            staged = runtime._staged_changes(lease)  # noqa: SLF001 - the core owns lease lifecycles
-            runtime._revoke_lease(lease)  # noqa: SLF001 - the core owns lease lifecycles
+                staged = runtime.freeze_staged(lease)
             if abort.is_set() or host.closed:
                 raise InterruptedError(f"driver action {action_id!r} was cancelled")
-            (
-                staged_state,
-                staged_events,
-                staged_conts,
-                staged_cancels,
-                staged_receipts,
-                staged_budget,
-                staged_wakeups,
-                staged_wakeup_cancels,
-            ) = staged
-            staged_budget_updates: list[StagedBudgetUpdate] = []
-            if staged_budget == "clear":
-                staged_budget_updates.append(StagedBudgetUpdate(owner=owner, action="clear"))
-            elif isinstance(staged_budget, PluginBudget):
-                staged_budget_updates.append(StagedBudgetUpdate(owner=staged_budget.owner, action="set", budget=staged_budget))
+            staged_budgets = staged.budget_updates(default_owner=owner)
             committed = False
             for _attempt in range(8):
                 if abort.is_set() or host.closed:
@@ -422,14 +399,14 @@ def invoke_driver_callback[T](
                     host.commit_pipeline.commit_public_staged(
                         session_id,
                         revision_id=snapshot.revision_id,
-                        events=staged_events,
-                        staged_state=staged_state,
-                        staged_continuations=staged_conts,
-                        staged_cancellations=staged_cancels,
-                        staged_wakeups=staged_wakeups,
-                        staged_wakeup_cancels=staged_wakeup_cancels,
-                        staged_budgets=tuple(staged_budget_updates),
-                        observer_receipts=staged_receipts,
+                        events=staged.events,
+                        staged_state=staged.state,
+                        staged_continuations=staged.continuations,
+                        staged_cancellations=staged.cancellations,
+                        staged_wakeups=staged.wakeups,
+                        staged_wakeup_cancels=staged.wakeup_cancels,
+                        staged_budgets=staged_budgets,
+                        observer_receipts=staged.observer_receipts,
                         root_action_id=context._root_action_id,
                         initial_root_budget=context._initial_root_budget,
                     )
@@ -442,13 +419,13 @@ def invoke_driver_callback[T](
     except ActivationFenced as exc:
         raise InterruptedError(f"driver action {action_id!r} interrupted by capability activation") from exc
     background.notify_tool_waiters()
-    if staged_cancels:
+    if staged.cancellations:
         host.owner_cancel_claimed_work(
             session_id,
-            staged_cancels,
+            staged.cancellations,
             f"owner {owner} cancelled its durable work",
         )
-    if any(event.event_type == EventType.TOOL_DEFERRED and event.payload.get(action_key) == action_id for event in staged_events):
+    if any(event.event_type == EventType.TOOL_DEFERRED and event.payload.get(action_key) == action_id for event in staged.events):
         host.drain_deferred_requests(
             session_id,
             background_action_id=None if foreground else action_id,

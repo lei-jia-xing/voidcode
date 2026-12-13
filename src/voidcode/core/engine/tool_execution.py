@@ -5,32 +5,27 @@ from __future__ import annotations
 import concurrent.futures
 import time
 from contextvars import Context, copy_context
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from ...sdk.codec import encode_tool_call
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
-from ...sdk.services import BudgetExhaustion, PluginBudget
-from ...sdk.tools import Change, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from ...sdk.services import BudgetExhaustion
+from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
 from ..activation import ActivationFenced
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
 from ..log_context import bind_log_context
-from ..plugins import EffectiveTool, ToolInvocationOutcome, ToolSuspension
+from ..plugins import EMPTY_STAGED, EffectiveTool, FrozenStaged, ToolInvocationOutcome, ToolSuspension
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
     EventDraft,
-    ObserverReceiptRecord,
     SessionStatus,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
 )
 from ._arguments import ReloadToolArgs
 from ._tool_contracts import (
@@ -161,19 +156,21 @@ class ToolExecutionManager:
                     execution,
                     call,
                     result,
-                    staged_events=(
-                        EventDraft(
-                            EventType.ACTIVATION_REQUESTED,
-                            "core",
-                            "model",
-                            {
-                                "request_id": request_id,
-                                "source": "model",
-                                "run_id": execution.run_id,
-                                "logical_turn": execution.cursor.logical_turn,
-                                "reason": args.reason or "",
-                                "target_revision_id": intent.payload.get("target_revision_id"),
-                            },
+                    staged=FrozenStaged(
+                        events=(
+                            EventDraft(
+                                EventType.ACTIVATION_REQUESTED,
+                                "core",
+                                "model",
+                                {
+                                    "request_id": request_id,
+                                    "source": "model",
+                                    "run_id": execution.run_id,
+                                    "logical_turn": execution.cursor.logical_turn,
+                                    "reason": args.reason or "",
+                                    "target_revision_id": intent.payload.get("target_revision_id"),
+                                },
+                            ),
                         ),
                     ),
                     original_call=original_call,
@@ -220,15 +217,7 @@ class ToolExecutionManager:
                     )
                 elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = outcome.result
-                staged_state = outcome.staged_state
-                staged_events = outcome.staged_events
-                staged_conts = outcome.staged_continuations
-                staged_cancels = outcome.staged_cancellations
-                staged_receipts = outcome.staged_observer_receipts
-                staged_budget = outcome.staged_budget
-                staged_wakeups = outcome.staged_wakeups
-                staged_wakeup_cancels = outcome.staged_wakeup_cancels
-                staged_observations = outcome.staged_observations
+                staged = outcome.staged
                 child_pub = None if isinstance(result, ToolFailure) else outcome.child_publication
             except ToolSuspension as suspension:
                 return self.park_suspended_tool(
@@ -249,15 +238,7 @@ class ToolExecutionManager:
             except Exception as exc:
                 elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = ToolFailure(call.tool_name, f"tool failed: {type(exc).__name__}: {exc}")
-                staged_state = ()
-                staged_events = ()
-                staged_conts = ()
-                staged_cancels = ()
-                staged_budget = None
-                staged_receipts = ()
-                staged_wakeups = ()
-                staged_wakeup_cancels = ()
-                staged_observations = ()
+                staged = EMPTY_STAGED
                 child_pub = None
 
             if result.tool_name != call.tool_name:
@@ -267,27 +248,19 @@ class ToolExecutionManager:
                 stop_cause = effective_abort.stop_cause or "user_stop"
                 if decide_cancelled_tool_result(result) is CancelledToolDecision.REPORT_FAILURE_BEFORE_STOP:
                     execution.cursor.stop_cause = stop_cause
-                    result = merge_result_changes(result, staged_observations)
                     self.report(
                         execution,
                         call,
                         result,
                         interrupted=True,
-                        staged_state=staged_state,
-                        staged_events=staged_events,
-                        staged_conts=staged_conts,
-                        staged_cancels=staged_cancels,
-                        staged_budget=staged_budget,
-                        staged_receipts=staged_receipts,
-                        staged_wakeups=staged_wakeups,
-                        staged_wakeup_cancels=staged_wakeup_cancels,
+                        staged=staged,
                         elapsed_ms=elapsed_ms,
                         original_call=original_call,
                         rewrites=rewrites,
                     )
                 return self._host.turn_driver.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
-            result = merge_result_changes(result, staged_observations)
+            result = merge_result_changes(result, staged.observations)
             result = self._host.governance.post_tool_hooks(execution, snapshot, call, result)
 
             if child_pub is not None and not isinstance(result, ToolFailure):
@@ -297,20 +270,13 @@ class ToolExecutionManager:
                 }
                 if child_pub.data is not None:
                     pub_payload["data"] = json_wire_object(child_pub.data)
-                staged_events = (*staged_events, EventDraft(EventType.CHILD_YIELDED, "plugin", "plugin", pub_payload))
+                staged = replace(staged, events=(*staged.events, EventDraft(EventType.CHILD_YIELDED, "plugin", "plugin", pub_payload)))
 
             self.report(
                 execution,
                 call,
                 result,
-                staged_state=staged_state,
-                staged_events=staged_events,
-                staged_conts=staged_conts,
-                staged_cancels=staged_cancels,
-                staged_budget=staged_budget,
-                staged_receipts=staged_receipts,
-                staged_wakeups=staged_wakeups,
-                staged_wakeup_cancels=staged_wakeup_cancels,
+                staged=staged,
                 elapsed_ms=elapsed_ms,
                 original_call=original_call,
                 rewrites=rewrites,
@@ -331,7 +297,7 @@ class ToolExecutionManager:
                 return None
             claim_id = execution.cursor.continuation_id
             claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
-            if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged_cancels):
+            if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged.cancellations):
                 return self._host.turn_driver.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
             return None
 
@@ -450,53 +416,30 @@ class ToolExecutionManager:
 
                 if isinstance(outcome, ToolInvocationOutcome):
                     result = outcome.result
-                    staged_state = outcome.staged_state
-                    staged_events = outcome.staged_events
-                    staged_conts = outcome.staged_continuations
-                    staged_cancels = outcome.staged_cancellations
-                    staged_receipts = outcome.staged_observer_receipts
-                    staged_budget = outcome.staged_budget
-                    staged_wakeups = outcome.staged_wakeups
-                    staged_wakeup_cancels = outcome.staged_wakeup_cancels
-                    staged_observations = outcome.staged_observations
+                    staged = outcome.staged
                 else:
                     result = ToolFailure(call.tool_name, f"tool failed: {type(outcome).__name__}: {outcome}")
-                    staged_state = ()
-                    staged_events = ()
-                    staged_conts = ()
-                    staged_cancels = ()
-                    staged_budget = None
-                    staged_receipts = ()
-                    staged_wakeups = ()
-                    staged_wakeup_cancels = ()
-                    staged_observations = ()
+                    staged = EMPTY_STAGED
 
                 if result.tool_name != call.tool_name:
                     return self._host.turn_driver.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
 
                 self._commit_tool_intent(execution, call, effective, invocation_id)
 
-                result = merge_result_changes(result, staged_observations)
+                result = merge_result_changes(result, staged.observations)
                 result = self._host.governance.post_tool_hooks(execution, snapshot, call, result)
 
                 self.report(
                     execution,
                     call,
                     result,
-                    staged_state=staged_state,
-                    staged_events=staged_events,
-                    staged_conts=staged_conts,
-                    staged_cancels=staged_cancels,
-                    staged_budget=staged_budget,
-                    staged_receipts=staged_receipts,
-                    staged_wakeups=staged_wakeups,
-                    staged_wakeup_cancels=staged_wakeup_cancels,
+                    staged=staged,
                     elapsed_ms=worker_elapsed_ms,
                 )
 
                 claim_id = execution.cursor.continuation_id
                 claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
-                if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged_cancels):
+                if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged.cancellations):
                     return self._host.turn_driver.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
 
             return None
@@ -534,16 +477,8 @@ class ToolExecutionManager:
         result: ToolResult,
         *,
         interrupted: bool = False,
-        staged_state: tuple[StagedStateUpdate, ...] = (),
-        staged_events: tuple[EventDraft, ...] = (),
-        staged_conts: tuple[StagedContinuationDraft, ...] = (),
-        staged_cancels: tuple[StagedCancellation, ...] = (),
-        staged_budget: PluginBudget | None | Literal["clear"] = None,
-        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-        staged_wakeups: tuple[StagedWakeup, ...] = (),
-        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
+        staged: FrozenStaged = EMPTY_STAGED,
         budget_exhaustion: BudgetExhaustion | None = None,
-        staged_observations: tuple[Change, ...] = (),
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
         prefix_events: tuple[EventDraft, ...] = (),
@@ -558,16 +493,8 @@ class ToolExecutionManager:
             call,
             result,
             interrupted=interrupted,
-            staged_state=staged_state,
-            staged_events=staged_events,
-            staged_conts=staged_conts,
-            staged_cancels=staged_cancels,
-            staged_budget=staged_budget,
-            staged_receipts=staged_receipts,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
+            staged=staged,
             budget_exhaustion=budget_exhaustion,
-            staged_observations=staged_observations,
             pinned_run_id=pinned_run_id,
             enforce_pin=enforce_pin,
             prefix_events=prefix_events,
