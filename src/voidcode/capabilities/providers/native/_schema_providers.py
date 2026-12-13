@@ -535,6 +535,30 @@ def _prune_unused_defs(schema: dict[str, object]) -> None:
         schema.pop("$defs", None)
 
 
+def _describe_union_branches(object_branches: list[Mapping[str, object]]) -> str:
+    """Summarize mutually exclusive flattened union branches so models do not mix keys."""
+    if len(object_branches) < 2:
+        return ""
+    summaries: list[str] = []
+    for branch in object_branches:
+        raw_props = branch.get("properties")
+        props = raw_props if isinstance(raw_props, Mapping) else {}
+        raw_req = branch.get("required")
+        req_set = {r for r in raw_req if isinstance(r, str)} if isinstance(raw_req, list) else set()
+        # Highlight any discriminator const value (e.g. mode='range', op='start').
+        tag_parts: list[str] = []
+        key_parts: list[str] = []
+        for name, sub in props.items():
+            key_str = str(name)
+            if isinstance(sub, Mapping) and "const" in sub and isinstance(sub["const"], str):
+                tag_parts.append(f"{key_str}={sub['const']!r}")
+            key_parts.append(key_str if key_str in req_set else f"{key_str}?")
+        keys_text = ", ".join(key_parts)
+        prefix = f"{', '.join(tag_parts)}: " if tag_parts else ""
+        summaries.append(f"({prefix}{{{keys_text}}})")
+    return "Mutually exclusive argument shapes — pass ONLY keys from one shape (do not mix fields across shapes): " + "; ".join(summaries) + "."
+
+
 def flatten_top_level_object_schema(schema: Mapping[str, object]) -> tuple[dict[str, object], bool]:
     """Ensure a function tool schema has top-level ``type: "object"`` with no top-level combinators.
 
@@ -606,6 +630,10 @@ def flatten_top_level_object_schema(schema: Mapping[str, object]) -> tuple[dict[
                     required.append(name)
         if "additionalProperties" not in out and all_closed:
             out["additionalProperties"] = False
+        branch_hint = _describe_union_branches(object_branches)
+        if branch_hint:
+            existing_desc = out.get("description")
+            out["description"] = f"{existing_desc}\n{branch_hint}" if isinstance(existing_desc, str) and existing_desc else branch_hint
 
     out["type"] = "object"
     out["properties"] = {name: _merge_property_variants(variants) for name, variants in prop_variants.items()}

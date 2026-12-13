@@ -303,6 +303,8 @@ def test_top_level_combinator_schemas_flatten_across_all_native_providers() -> N
     assert _node(resp_multi, "properties", "op") == {"type": "string", "enum": ["single", "batch"]}
     assert resp_multi["required"] == ["op", "path"]
     assert sorted(_node(resp_multi, "$defs")) == ["Item"]
+    assert "Mutually exclusive argument shapes" in str(resp_multi["description"])
+    assert "op='single'" in str(resp_multi["description"]) and "op='batch'" in str(resp_multi["description"])
 
     # Anthropic Messages
     anth_payload = AnthropicMessagesProvider()._payload(

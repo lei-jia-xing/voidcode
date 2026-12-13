@@ -248,6 +248,51 @@ class GovernanceHost(Protocol):
     def notify_commit(self) -> None: ...
 
 
+def _format_single_schema_error(exc: jsonschema.ValidationError) -> str:
+    field_path = ".".join(str(part) for part in exc.absolute_path)
+    if exc.validator == "additionalProperties" and isinstance(exc.instance, Mapping):
+        allowed = set(exc.schema.get("properties", ())) if isinstance(exc.schema, Mapping) else set()
+        extras = sorted(str(k) for k in exc.instance if str(k) not in allowed)
+        if extras:
+            msg = f"unexpected field(s): {', '.join(extras[:6])}"
+            return f"{field_path}: {msg}" if field_path else msg
+    if exc.validator == "required" and isinstance(exc.validator_value, list) and isinstance(exc.instance, Mapping):
+        missing = [str(k) for k in exc.validator_value if k not in exc.instance]
+        if missing:
+            msg = f"missing required field(s): {', '.join(missing[:6])}"
+            return f"{field_path}: {msg}" if field_path else msg
+    if exc.validator == "type":
+        msg = f"expected {exc.validator_value}, got {type(exc.instance).__name__}"
+        return f"{field_path}: {msg}" if field_path else msg
+    if exc.validator == "const":
+        msg = f"expected {exc.validator_value!r}"
+        return f"{field_path}: {msg}" if field_path else msg
+    if exc.validator == "enum" and isinstance(exc.validator_value, list):
+        msg = f"expected one of {exc.validator_value!r}"
+        return f"{field_path}: {msg}" if field_path else msg
+    msg = exc.message
+    if len(msg) > 160:
+        msg = msg[:157] + "..."
+    return f"{field_path}: {msg}" if field_path else msg
+
+
+def _format_schema_validation_denial(exc: jsonschema.ValidationError) -> str:
+    if exc.validator in ("anyOf", "oneOf") and exc.context:
+        reasons: list[str] = []
+        for sub in exc.context:
+            reason = _format_single_schema_error(sub)
+            if reason not in reasons:
+                reasons.append(reason)
+            if len(reasons) >= 3:
+                break
+        detail = "did not match any allowed argument shape (" + "; ".join(reasons) + ")"
+    else:
+        detail = _format_single_schema_error(exc)
+    if len(detail) > 280:
+        detail = detail[:277] + "..."
+    return f"tool arguments failed the admitted JSON schema ({detail})"
+
+
 class ToolGovernance:
     """Enforces tool visibility, pre-tool gates, approval modes, and post-tool hooks."""
 
@@ -377,11 +422,7 @@ class ToolGovernance:
             try:
                 binding.validator.validate(json_wire_object(call.arguments))
             except jsonschema.ValidationError as exc:
-                field_path = ".".join(str(part) for part in exc.absolute_path)
-                detail = f"{field_path}: {exc.message}" if field_path else exc.message
-                if len(detail) > 240:
-                    detail = detail[:237] + "..."
-                return f"tool arguments failed the admitted JSON schema ({detail})"
+                return _format_schema_validation_denial(exc)
         if read_only and denied_under_restriction(binding.definition.effects):
             return "read-only policy denies the declared tool effects"
         return None

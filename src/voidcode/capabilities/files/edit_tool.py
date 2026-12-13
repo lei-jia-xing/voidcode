@@ -135,11 +135,14 @@ class _BatchEdit(Arguments):
 _EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs)
 
 _EDIT_DESCRIPTION = (
-    "Edit files. Text mode replaces exact current file text (single replacement or ordered batch) and checks only expectedHash. "
-    "Range mode (mode='range') applies 1-based line/character or whole-line edits (omit startCharacter and endCharacter) across one or more files, "
-    "asks any active document-state provider, and refuses a document whose provider hash or requested version is stale. "
-    "Notebook mode (mode='notebook') edits .ipynb cells while round-tripping cell and notebook metadata. "
-    "Every edit carries expectedHash; version optionally binds the provider's version answer. "
+    "Edit files. Pass ONLY the keys for one mutually exclusive mode (do not combine keys from different modes): "
+    "(1) text single replacement: {path, expectedHash, oldString, newString, replaceAll?}; "
+    "(2) text batch replacements: {path, expectedHash, edits: [{oldString, newString, replaceAll?}]}; "
+    "(3) range mode: {mode: 'range', edits: [{path, expectedHash, startLine, endLine, newText, "
+    "startCharacter?, endCharacter?, version?}], positionEncoding?}; "
+    "(4) notebook mode: {mode: 'notebook', path, expectedHash, edits: [{cellIndex, action?, source?, cellType?}]}. "
+    "Text modes check only expectedHash. Range mode asks any active document-state provider and refuses stale hashes or versions. "
+    "Notebook mode edits .ipynb cells while round-tripping cell and notebook metadata. "
     "One call may supply at most 64 KiB of replacement text in total. Symlinks are refused. "
     "When constructing oldString from read output, omit any leading line-number prefix such as '42: ' and pass only the file's actual text. "
     "Line endings are matched EOL-insensitively; mixed-ending files are refused."

@@ -173,7 +173,7 @@ def test_rewrite_to_invalid_arguments_is_regoverned_and_denied(tmp_path: Path) -
         outcome = decode_tool_result(completed[0].payload["result"])
         assert isinstance(outcome, ToolFailure)
         assert "tool arguments failed the admitted JSON schema" in outcome.error
-        assert "text:" in outcome.error or "is not of type" in outcome.error or "required" in outcome.error
+        assert "text:" in outcome.error or "expected" in outcome.error or "required" in outcome.error
         # Never admitted: no intent was committed for the denied call.
         assert not [event for event in core.events_after("sess-rewrite") if event.event_type == "core.tool_intent"]
         assert "effective_call" not in completed[0].payload
