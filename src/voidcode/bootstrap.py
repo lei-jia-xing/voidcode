@@ -238,10 +238,12 @@ def _plugin_inputs(
     workspace: Path,
     bundled_sources: Mapping[str, Path],
     use_environment: bool,
+    discover_plugins: bool = True,
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
-    entries = merged_entries(config, bundled_sources, discover_plugin_entries(workspace))
+    discovered = discover_plugin_entries(workspace) if discover_plugins else None
+    entries = merged_entries(config, bundled_sources, discovered)
     provider_entry = entries.get("providers")
     # Stored logins are live credentials like environment keys: a recorded
     # admission (use_environment=False) never reads them, and the resolved
@@ -425,7 +427,15 @@ def restore_admission(
     payload = json_wire_object(payload)
     snapshot = json_wire_object(snapshot)
     recorded = _recorded_plugins(payload, snapshot)
-    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=False)
+    # Recovery restores the recorded plugin composition verbatim without
+    # scanning .voidcode/plugins/ for newly written, not-yet-reloaded plugins.
+    inputs = _plugin_inputs(
+        config,
+        workspace=workspace,
+        bundled_sources=bundled_sources,
+        use_environment=False,
+        discover_plugins=False,
+    )
     if recorded != {plugin.plugin_id for plugin in inputs.plugins}:
         raise ValueError("recorded plugin composition does not match the recorded configuration")
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)

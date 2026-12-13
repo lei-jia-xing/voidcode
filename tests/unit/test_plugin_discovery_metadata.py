@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config
-from voidcode.bootstrap import admit_live, bundled_sources, discover_plugin_entries, merged_entries
+from voidcode.bootstrap import admit_live, bundled_sources, config_from_snapshot, discover_plugin_entries, merged_entries, restore_admission
 from voidcode.config import PluginEntry, parse_config
 from voidcode.sdk.commands import CommandCatalog, PluginCatalogEntry
 
@@ -128,3 +128,37 @@ def test_merged_entries_without_discovery_unchanged(tmp_path: Path) -> None:
     assert entries["files"].enabled is True
     assert entries["archive"].enabled is False
     assert PluginEntry(enabled=True) == PluginEntry(enabled=True)
+
+
+def test_restore_admission_ignores_unadmitted_discovered_workspace_plugins(tmp_path: Path) -> None:
+    """Writing a new .voidcode/plugins/<id> directory before reload must not break recorded recovery."""
+    config = _config(dict(_all_bundled_disabled()))
+    sources = bundled_sources()
+    initial = admit_live(config, workspace=tmp_path, bundled_sources=sources, revision_id="rev-before")
+    assert [plugin.plugin_id for plugin in initial.plugins] == []
+
+    # A new workspace plugin appears on disk before any reload admits it.
+    _discovered(tmp_path, "greeter")
+
+    restored_before = restore_admission(
+        initial.revision_payload,
+        initial.private_snapshot,
+        revision_id="rev-before",
+        workspace=tmp_path,
+        bundled_sources=sources,
+        config=config_from_snapshot(initial.private_snapshot),
+    )
+    assert [plugin.plugin_id for plugin in restored_before.plugins] == []
+
+    # Live admission (reload) discovers and records greeter; restoring that revision preserves it.
+    reloaded = admit_live(config, workspace=tmp_path, bundled_sources=sources, revision_id="rev-after")
+    assert [plugin.plugin_id for plugin in reloaded.plugins] == ["greeter"]
+    restored_after = restore_admission(
+        reloaded.revision_payload,
+        reloaded.private_snapshot,
+        revision_id="rev-after",
+        workspace=tmp_path,
+        bundled_sources=sources,
+        config=config_from_snapshot(reloaded.private_snapshot),
+    )
+    assert [plugin.plugin_id for plugin in restored_after.plugins] == ["greeter"]
