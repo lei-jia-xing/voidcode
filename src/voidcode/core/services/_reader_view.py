@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.resources import ResourceProcessStatus
@@ -43,6 +44,11 @@ class ResourceReaderServicesView:
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
         return self._services.read_artifact(sha256, offset=offset, limit=limit)
+
+    def session_local_dir(self) -> Path | None:
+        if self._services._runtime._local_root is None:
+            return None
+        return self._services.session_local_dir(create=False)
 
     def tool_definition(self, name: str) -> ToolDefinition | None:
         return self._services.tool_definition(name)

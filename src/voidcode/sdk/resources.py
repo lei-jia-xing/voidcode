@@ -353,6 +353,10 @@ class ResourceReaderServices(Protocol):
         """Read one byte page of content-addressed workspace state; ``FileNotFoundError`` means not stored."""
         ...
 
+    def session_local_dir(self) -> Path | None:
+        """Read-only path to this session's ``local://`` directory, or None when unavailable."""
+        ...
+
     def tool_definition(self, name: str) -> ToolDefinition | None:
         """The definition of ``name`` with this session's visibility applied."""
         ...

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ...sdk.maintenance import PrunePlan
+from ..local_store import LOCAL_DIRECTORY, delete_session_local_dir
 from ._database import atomic_transaction
 from ._values import StoreConflict
 from .prune_plan import read_prune_plan
@@ -54,6 +55,7 @@ _MEMBERS = "SELECT session_id FROM sessions WHERE root_session_id = ?"
 
 def prune_branch(connection: sqlite3.Connection, *, directory: Path, workspace: str, session_id: str) -> PruneReceipt:
     """Recheck the plan and remove its branch in one write transaction."""
+    member_ids: tuple[str, ...] = ()
     with atomic_transaction(connection):
         previous = connection.execute(
             """
@@ -71,8 +73,13 @@ def prune_branch(connection: sqlite3.Connection, *, directory: Path, workspace: 
             plan = read_prune_plan(connection, directory=directory, workspace=workspace, session_id=session_id)
             if plan.known_blockers:
                 raise PruneBlocked(plan)
+            member_ids = tuple(str(row[0]) for row in connection.execute(_MEMBERS, (plan.session_id,)).fetchall())
             result = _remove_branch(connection, workspace, plan)
-        return result
+    if member_ids:
+        local_root = directory / LOCAL_DIRECTORY
+        for member_id in member_ids:
+            delete_session_local_dir(local_root, member_id)
+    return result
 
 
 def _remove_branch(connection: sqlite3.Connection, workspace: str, plan: PrunePlan) -> PruneReceipt:

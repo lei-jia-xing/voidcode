@@ -111,6 +111,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         session_read_only_callback: Callable[[str], bool] | None = None,
         validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
         artifacts_dir: Path | None = None,
+        local_root: Path | None = None,
         sandbox_backend: SandboxBackend | None = None,
         process_host: ProcessHost | None = None,
     ) -> None:
@@ -148,6 +149,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.background_action_notify_callback: Callable[[], None] | None = None
         self.background_claim_live_callback = None
         self._artifacts = None if artifacts_dir is None else ArtifactStore(artifacts_dir)
+        self._local_root = None if local_root is None else Path(local_root).resolve()
         self._namespace = f"voidcode_runtime_{uuid4().hex}"
         self._modules = []
 

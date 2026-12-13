@@ -96,6 +96,8 @@ def encode_tool_definition(definition: ToolDefinition | Mapping[str, object]) ->
         payload.pop("deferred", None)
     if not payload.get("reads_resources"):
         payload.pop("reads_resources", None)
+    if not payload.get("supports_local_uris"):
+        payload.pop("supports_local_uris", None)
     return payload
 
 

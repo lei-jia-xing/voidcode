@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from .artifacts import ArtifactPageReader, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
@@ -155,6 +156,10 @@ class StateServices(Protocol):
 
     def session_read_only(self) -> bool:
         """Effective read-only for the bound session: the frozen core policy or any owner overlay."""
+        ...
+
+    def session_local_dir(self, *, create: bool = False) -> Path:
+        """Resolved root directory backing ``local://`` URIs for this session."""
         ...
 
 

@@ -1112,7 +1112,11 @@ class TurnDriver:
             if intent_payload.effective_call is not None:
                 call = decode_tool_call(wire_object(intent_payload.effective_call, "pinned effective tool call"))
                 rewrites = intent_payload.rewrites
-        denial = self._host.governance.denial(call, effective, read_only=effective_read_only)
+        allow_local_uris = self._host.governance.allows_local_uri_in_overlay(
+            execution.session.session_id,
+            cursor.deferred_origin_readonly,
+        )
+        denial = self._host.governance.denial(call, effective, read_only=effective_read_only, allow_local_uris=allow_local_uris)
         if denial is None:
             gate = self._host.governance.gate_decision(execution, snapshot, call, readonly=effective_read_only, allow_rewrite=not pinned)
             denial = gate.denial
@@ -1121,7 +1125,7 @@ class TurnDriver:
                 if gate.rewrites:
                     rewrites = gate.rewrites
                     # Re-govern the rewritten call (tool identity unchanged).
-                    denial = self._host.governance.denial(call, effective, read_only=effective_read_only)
+                    denial = self._host.governance.denial(call, effective, read_only=effective_read_only, allow_local_uris=allow_local_uris)
             late_abort = self.abort_stop(execution, session_abort)
             if late_abort is not None:
                 return late_abort
@@ -1138,7 +1142,7 @@ class TurnDriver:
             return "continue"
         policy_ask = policy_decision if isinstance(policy_decision, ToolPolicyAsk) else None
         approval_required = policy_ask is not None or (
-            policy_decision is None and cursor.intent_sequence is None and self._host.governance.needs_approval(definition)
+            policy_decision is None and cursor.intent_sequence is None and self._host.governance.needs_approval(definition, call.arguments)
         )
         # Session grants satisfy only the core approval decision. A policy Ask is
         # the policy's own ruling: it always parks (and refuses while unattended),

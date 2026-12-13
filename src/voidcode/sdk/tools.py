@@ -66,6 +66,17 @@ def required_str(value: object, field: str) -> str:
     return value
 
 
+LOCAL_URI_PREFIX: Final = "local://"
+
+
+def is_local_uri(path: str) -> bool:
+    """Whether *path* is a syntactically valid non-root ``local://<path>`` target."""
+    if not isinstance(path, str) or not path.startswith(LOCAL_URI_PREFIX):
+        return False
+    suffix = path[len(LOCAL_URI_PREFIX) :]
+    return bool(suffix.strip()) and "\0" not in suffix
+
+
 type ChangeOperation = Literal["create", "update", "delete", "move"]
 
 
@@ -220,6 +231,10 @@ class ToolDefinition:
     #: Rich on-demand help page rendered by ``tool://<name>`` (never placed on
     #: the provider tool-calling wire alongside ``description``).
     manual: str | None = None
+    #: Whether every declared path target resolves to ``local://`` when invoked on
+    #: session scratch files, letting Core permit scratch edits during workspace-read-only
+    #: overlays without hardcoding tool names.
+    supports_local_uris: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_schema", own_json_object(self.input_schema))
@@ -239,6 +254,8 @@ class ToolDefinition:
             raise ValueError("tool definition reads_resources must be a boolean")
         if self.manual is not None and not isinstance(self.manual, str):
             raise ValueError("tool definition manual must be a string")
+        if type(self.supports_local_uris) is not bool:
+            raise ValueError("tool definition supports_local_uris must be a boolean")
 
     @property
     def effective_replay_policy(self) -> ToolReplayPolicy:
@@ -247,6 +264,34 @@ class ToolDefinition:
         if self.effects == frozenset({ToolEffect.READ}):
             return "safe"
         return "never"
+
+
+def _extract_path_values(arguments: Mapping[str, object], key_spec: str) -> list[object]:
+    if key_spec.endswith("[]"):
+        return []
+    head, sep, tail = key_spec.partition("[].")
+    if not sep:
+        return [arguments[key_spec]] if key_spec in arguments else []
+    collection = arguments.get(head)
+    if not isinstance(collection, (list, tuple)):
+        return []
+    extracted: list[object] = []
+    for item in collection:
+        if isinstance(item, Mapping) and tail in item:
+            extracted.append(item[tail])
+    return extracted
+
+
+def all_targets_are_local_uris(definition: ToolDefinition, arguments: Mapping[str, object]) -> bool:
+    """True when a local-URI-capable tool declares path targets and every supplied target is ``local://``."""
+    if not definition.supports_local_uris or not definition.path_argument_keys:
+        return False
+    values: list[object] = []
+    for key_spec in definition.path_argument_keys:
+        values.extend(_extract_path_values(arguments, key_spec))
+    if not values:
+        return False
+    return all(isinstance(value, str) and is_local_uri(value) for value in values)
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict
+from pathlib import Path
 from typing import Literal
 
 from ...sdk.provider import ProviderReasoningEffort
 from ...sdk.services import OverlayState
 from ..events import EventType
+from ..local_store import session_local_dir as _resolve_session_local_dir
 from ._lease import ServiceLease
 
 
@@ -83,3 +85,12 @@ class SessionServices(ServiceLease):
         if callback is None:
             return bool(self._runtime.require_store().session_overlays(lease.identity.session_id))
         return callback(lease.identity.session_id)
+
+    def session_local_dir(self, *, create: bool = False) -> Path:
+        lease = self._active_lease()
+        if create and lease.identity.hook:
+            raise PermissionError("hook leases cannot create session local storage")
+        local_root = self._runtime._local_root
+        if local_root is None:
+            raise RuntimeError("session local storage is unavailable")
+        return _resolve_session_local_dir(local_root, lease.identity.session_id, create=create)

@@ -17,6 +17,7 @@ from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindR
 from ...sdk.hooks import StopCause
 from ..events import CHILD_MESSAGE_OWNER
 from ..execution import bound_session_events
+from ..local_store import LOCAL_DIRECTORY, copy_session_local_dir
 from ..plugins import PluginRuntime
 from ..storage.store import SessionRecord, SessionStatus, SqliteStore, StoreConflict
 from ._rewind import list_rewind_points
@@ -31,6 +32,9 @@ class SessionRewindHost(Protocol):
 
     @property
     def workspace(self) -> Path: ...
+
+    @property
+    def state_dir(self) -> Path: ...
 
     @property
     def revision_id(self) -> str: ...
@@ -226,6 +230,10 @@ class SessionRewindManager:
                     continue
             if created is None:
                 raise StoreConflict(f"could not rewind session {session_id!r}: the workspace revision kept moving")
+            local_root = self._host.state_dir / LOCAL_DIRECTORY
+            copy_session_local_dir(local_root, session_id, created.session_id)
+            for child_spec in build_fork_child_specs(plan):
+                copy_session_local_dir(local_root, child_spec.source_child_id, child_spec.physical_child_id)
             all_cancelled_children = tuple(dict.fromkeys([*cancelled_children, *plan.active_descendants]))
             settled_fork_effects = runtime.settle_fork_effects(
                 plan.to_root_fork_context(

@@ -165,5 +165,6 @@ def governance_host() -> Mock:
     host.default_abort = None
     host.active_abort.return_value = None
     host.store.session_overlays.return_value = ()
+    host.store.session_overlay_records.return_value = ()
     host.commit_pipeline.commit_hook_events.side_effect = AssertionError("unexpected hook commit")
     return host

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -96,6 +97,8 @@ class FakeServices(PluginServices):
     overlay: str | None = None
     overlay_record: OverlayState | None = None
     read_only: bool = False
+    local_root: Path | None = None
+    _fallback_local_root: Path | None = field(default=None, init=False, repr=False)
 
     model_answer: str | None = None
     answer: str | None = None
@@ -569,6 +572,17 @@ class FakeServices(PluginServices):
 
     def session_read_only(self) -> bool:
         return self.read_only or self.overlay is not None
+
+    def session_local_dir(self, *, create: bool = False) -> Path:
+        root = self.local_root
+        if root is None:
+            if self._fallback_local_root is None:
+                self._fallback_local_root = Path(tempfile.mkdtemp(prefix="voidcode-fake-local-"))
+            root = self._fallback_local_root
+        target = (root / self.session_id).resolve()
+        if create:
+            target.mkdir(parents=True, exist_ok=True)
+        return target
 
     # --- Wakeups ---
 

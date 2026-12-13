@@ -42,6 +42,7 @@ from ...sdk.tools import (
     ToolFailure,
     ToolOutput,
     ToolResult,
+    all_targets_are_local_uris,
     composite_ordered_text,
     denied_under_restriction,
     has_external_mutations,
@@ -305,6 +306,13 @@ class ToolGovernance:
             return True
         return bool(self._host.store.session_overlays(session_id))
 
+    def allows_local_uri_in_overlay(self, session_id: str, origin_readonly: bool | None = None) -> bool:
+        """True when restriction comes solely from a plugin overlay (never strict policy/core child)."""
+        if self._host.policy_read_only or origin_readonly is True:
+            return False
+        overlays = self._host.store.session_overlay_records(session_id)
+        return bool(overlays) and not any(row.owner == "core" for row in overlays)
+
     @staticmethod
     def _context(execution: _Execution) -> ToolContext:
         return ToolContext(
@@ -338,6 +346,7 @@ class ToolGovernance:
         origin_readonly: bool | None,
     ) -> CatalogSnapshot:
         restrictive = origin_readonly is True or self.session_read_only(session.session_id)
+        allow_local = restrictive and self.allows_local_uri_in_overlay(session.session_id, origin_readonly)
         scope = session.tool_allowlist
         if scope is None and origin_tools is None and not restrictive:
             if bindings is snapshot.catalog.bindings:
@@ -352,7 +361,10 @@ class ToolGovernance:
             {
                 name: tool
                 for name, tool in bindings.items()
-                if name in allowed and not (restrictive and denied_under_restriction(tool.definition.effects))
+                if name in allowed
+                and not (
+                    restrictive and denied_under_restriction(tool.definition.effects) and not (allow_local and tool.definition.supports_local_uris)
+                )
             }
         )
         return replace(snapshot.catalog, bindings=bindings, visible=visible)
@@ -417,21 +429,34 @@ class ToolGovernance:
     def visible_tool_names_for_session(self, session_id: str, snapshot: ToolSnapshot) -> tuple[str, ...]:
         return tuple(self.session_catalog(session_id, snapshot).visible)
 
-    def denial(self, call: ToolCall, binding: EffectiveTool, *, read_only: bool) -> str | None:
+    def denial(
+        self,
+        call: ToolCall,
+        binding: EffectiveTool,
+        *,
+        read_only: bool,
+        allow_local_uris: bool = False,
+    ) -> str | None:
         if binding.validator is not None:
             try:
                 binding.validator.validate(json_wire_object(call.arguments))
             except jsonschema.ValidationError as exc:
                 return _format_schema_validation_denial(exc)
         if read_only and denied_under_restriction(binding.definition.effects):
+            if allow_local_uris and all_targets_are_local_uris(binding.definition, call.arguments):
+                return None
+            if allow_local_uris and binding.definition.supports_local_uris:
+                return "read-only overlay allows local:// targets only"
             return "read-only policy denies the declared tool effects"
         return None
 
-    def needs_approval(self, definition: ToolDefinition) -> bool:
+    def needs_approval(self, definition: ToolDefinition, arguments: Mapping[str, object] | None = None) -> bool:
         effects = definition.effects
         if not has_external_mutations(effects):
             # Reads and internal state operations (SESSION) mutate nothing
             # external, so no mode gates them behind a human decision.
+            return False
+        if arguments is not None and all_targets_are_local_uris(definition, arguments):
             return False
         mode = self._host.approval_mode
         if mode == "yolo":

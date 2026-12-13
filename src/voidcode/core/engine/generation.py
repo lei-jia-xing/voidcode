@@ -14,6 +14,7 @@ from ...sdk.services._read_protocols import ConfigPluginEntry, ConfigSummary, Ho
 from ...sdk.tools import ToolDefinition, ToolEffect
 from ...sdk.views import ViewCatalogEntry
 from ..activation import Admission, ExecutionConfig
+from ..local_store import LOCAL_DIRECTORY
 from ..plugins import CatalogSnapshot, EffectiveTool, LeaseContext, PluginRuntime, PluginSource
 from ..sandbox import SandboxBackend
 from ._arguments import HelpCommandArgs, NoArguments, ReloadToolArgs, ResumeCommandArgs
@@ -76,6 +77,7 @@ def _build_runtime(
         session_read_only_callback=host.governance.session_read_only,
         validate_model_callback=host.validate_model_target,
         artifacts_dir=host.state_dir / "artifacts",
+        local_root=host.state_dir / LOCAL_DIRECTORY,
         sandbox_backend=sandbox_backend,
         process_host=host.process_host,
     )
