@@ -109,7 +109,7 @@ def test_run_coordinator_run_success() -> None:
     )
     host.store.session.return_value = sess
     host.store.events.return_value = ()
-    host.drive.return_value = CoreResult(
+    host.turn_driver.drive.return_value = CoreResult(
         session_id="s1",
         run_id="r1",
         revision_id="rev-1",

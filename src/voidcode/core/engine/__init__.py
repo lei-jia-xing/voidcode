@@ -1,11 +1,4 @@
-"""Governed turns over immutable revisions and durable native tool batches.
-
-`Core` is the stable public facade. Construction and facade delegates live
-here because it is the one place that wires every responsibility together;
-behaviour lives in manager objects and the remaining private responsibility
-mixins. Only the facade and the result types callers already depend on are
-exported.
-"""
+"""Public session operations and assembly of the governed engine."""
 
 from __future__ import annotations
 
@@ -18,10 +11,11 @@ from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_common import SessionRow, validated_session_id
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
-from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
+from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
 from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
@@ -34,15 +28,11 @@ from ...sdk.services import (
     ContinuationResult,
     DescendantNode,
     ParentSendReceipt,
-    PluginBudget,
-    SessionUsageReport,
     StructuredModelResult,
 )
-from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolResult
-from ...sdk.trace import SessionTraceReport
+from ...sdk.tools import ToolCall, ToolResult
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewsSnapshot
-from .._snapshot_contracts import ToolVisibilitySnapshot
 from ..activation import Admission, ExecutionConfig, PrivateSnapshotStore
 from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
 from ..artifacts import ArtifactStore
@@ -55,32 +45,28 @@ from ..commit_pipeline import CommitPipeline
 from ..context_projection import ContextProjector
 from ..delegation import DelegationManager
 from ..events import EventType
-from ..execution import RewriteStep, _Cursor, _Execution
+from ..execution import _Cursor, _Execution
 from ..fact_delivery import BirthAuthorization, FactDelivery
 from ..output_projection import ResultProjector
-from ..plugins import EffectiveTool, PluginRuntime, PluginSource
+from ..plugins import PluginRuntime, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
+from ..state_gc import collect_state_garbage
 from ..state_lock import state_directory_lease
+from ..storage.prune_plan import inspect_prune_plan
 from ..storage.store import (
     DATABASE_FILENAME,
     CheckpointKind,
     ContinuationRecord,
     EventDraft,
-    ObserverReceiptRecord,
     SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
     SqliteStore,
     StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoredEvent,
 )
 from ..workspace_lock import acquire_workspace_lock
-from ._capability import _Snapshot
 from ._lifecycle import CoreLifecycle
 from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
@@ -88,13 +74,14 @@ from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import ClaimedFollowup, FollowupManager, FollowupSubmission
 from .foreground_composition import ForegroundCompositionManager
-from .governance import GateOutcome, GovernanceSnapshot, ToolGovernance
+from .generation import CapabilityGeneration
+from .governance import ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
-from .session_reads import SessionReadManager, TraceProjectorPort, UsageProjectorPort
+from .session_reports import SessionReports, TraceProjectorPort, UsageProjectorPort
 from .session_rewind import SessionRewindManager
-from .tool_execution import ToolExecutionManager, ToolExecutionSnapshot
+from .tool_execution import ToolExecutionManager
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
 from .wakeups import WakeupManager, WakeupTickOutcome, WakeupTickStatus
 
@@ -185,6 +172,7 @@ class Core(
             self._process_host = process_host if process_host is not None else ProcessHost(spool_dir=self._process_spool_dir())
             _ = self._process_host.spool_dir
             self.store = SqliteStore(state_dir / DATABASE_FILENAME, clock=self._clock)
+            resources.callback(self.store.close)
             self._delegation.attach_store(self.store)
             self._activation = ActivationCoordinator(self)
             self._projection = ResultProjector(self._artifacts)
@@ -200,7 +188,7 @@ class Core(
             self._continuation_scheduler = ContinuationScheduler(self)
             self._turn_driver = TurnDriver(self)
             self._run_coordinator = RunCoordinator(self)
-            self._session_reads = SessionReadManager(
+            self.reports = SessionReports(
                 self,
                 usage_projector=usage_projector_factory(self.store),
                 trace_projector=trace_projector_factory(self.store),
@@ -210,7 +198,6 @@ class Core(
             self._deferred_cancellation = DeferredCancellationManager(self)
             self._foreground_composition = ForegroundCompositionManager(self)
             self._wakeups = WakeupManager(self)
-            resources.callback(self.store.close)
             runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
             # A runtime whose registry cannot be published is closed here: nothing may outlive a
             # failed construction, and the late-bound cleanup callback is registered only after
@@ -221,7 +208,7 @@ class Core(
                 self.store.put_revision(revision_payload, revision_id=revision_id)
                 if admission is not None and admission.revision_id != revision_id:
                     raise ValueError("admission does not describe the generation it was opened with")
-                self._snapshot = _Snapshot.build(
+                self._snapshot = CapabilityGeneration.build(
                     revision_id=revision_id,
                     config=config,
                     admission=admission,
@@ -265,14 +252,6 @@ class Core(
             self.store.record_workspace_revision(str(self.workspace), revision_id)
             self._resources = resources.pop_all()
 
-    # Background-action facade: logic lives in BackgroundActionRegistry,
-    # BackgroundExecution, and RunCoordinator; these Core methods are the
-    # surface their host protocols and external callers bind to.
-
-    def drive_background_action(self, claimed: ContinuationRecord, abort: threading.Event) -> None:
-        """Delegate one claimed action to the background executor."""
-        self._background_execution.drive(claimed, abort)
-
     def wait_background_actions(
         self, session_id: str, *, action_id: str | None = None, timeout_seconds: float = 300.0
     ) -> tuple[BackgroundActionWaitEntry, ...]:
@@ -301,25 +280,11 @@ class Core(
     # Approval-policy and session-store facade: policy logic lives in
     # ToolGovernance; the rest delegates straight to the store/projection.
 
-    def has_approval_policy(
-        self,
-        session_id: str,
-        tool_name: str,
-        arguments: Mapping[str, object],
-        *,
-        definition_digest: str = "",
-        target_id: str = "",
-    ) -> bool:
-        return self._governance.has_approval_policy(session_id, tool_name, arguments, definition_digest=definition_digest, target_id=target_id)
-
     def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
         return self._governance.list_approval_policies(session_id)
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         return self._governance.revoke_approval_policy(session_id, rule_id)
-
-    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]:
-        return self.store.session_budgets(session_id)
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
         self.store.cancel_pending_continuations(session_id, reason)
@@ -404,206 +369,9 @@ class Core(
     def commit_control_event(self, session_id: str, event: EventDraft) -> None:
         return self._commit_pipeline.commit_control_event(session_id, event)
 
-    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
-        return self._commit_pipeline.commit_hook_events(execution, events)
-
-    def lifecycle_events(
-        self,
-        execution: _Execution,
-        snapshot: GovernanceSnapshot,
-        kind: Literal["session_start", "session_end"],
-        *,
-        status: Literal["completed", "failed", "interrupted", ""] = "",
-        error: str | None = None,
-    ) -> tuple[EventDraft, ...]:
-        return self._governance.lifecycle_events(execution, snapshot, kind, status=status, error=error)
-
-    def report_provider_progress(
-        self,
-        session_id: str,
-        *,
-        run_id: str,
-        dispatch_id: str,
-        dispatch_sequence: int,
-        channel: str,
-        text_delta: str | None,
-    ) -> None:
-        return self._commit_pipeline.report_provider_progress(
-            session_id,
-            run_id=run_id,
-            dispatch_id=dispatch_id,
-            dispatch_sequence=dispatch_sequence,
-            channel=channel,
-            text_delta=text_delta,
-        )
-
-    # Governance facade: decisions live in ToolGovernance; these Core methods
-    # are the surface turn/tool host protocols bind to.
-
-    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
-        return self._governance.denial(call, definition, read_only=read_only)
-
-    def gate_denial(self, execution: _Execution, snapshot: GovernanceSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
-        return self._governance.gate_denial(execution, snapshot, call, readonly=readonly)
-
-    def gate_decision(
-        self,
-        execution: _Execution,
-        snapshot: GovernanceSnapshot,
-        call: ToolCall,
-        *,
-        readonly: bool,
-        allow_rewrite: bool,
-    ) -> GateOutcome:
-        return self._governance.gate_decision(execution, snapshot, call, readonly=readonly, allow_rewrite=allow_rewrite)
-
-    def needs_approval(self, definition: ToolDefinition) -> bool:
-        return self._governance.needs_approval(definition)
-
-    def tool_policy_decision(
-        self,
-        execution: _Execution,
-        snapshot: GovernanceSnapshot,
-        call: ToolCall,
-        definition: ToolDefinition,
-        effective: EffectiveTool,
-        *,
-        restrictive: bool,
-        phase: ToolPolicyPhase,
-    ) -> tuple[str, ToolPolicyDecision] | None:
-        return self._governance.tool_policy_decision(execution, snapshot, call, definition, effective, restrictive=restrictive, phase=phase)
-
-    def catalog_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
-        return self._governance.catalog_tool(execution, snapshot, name)
-
-    def effective_tool(self, execution: _Execution, snapshot: GovernanceSnapshot, name: str) -> EffectiveTool | None:
-        return self._governance.effective_tool(execution, snapshot, name)
-
-    def visible_tools(
-        self,
-        execution: _Execution,
-        snapshot: GovernanceSnapshot,
-        *,
-        refresh: bool = False,
-    ) -> tuple[ToolDefinition, ...]:
-        return self._governance.visible_tools(execution, snapshot, refresh=refresh)
-
-    def post_tool_hooks(
-        self,
-        execution: _Execution,
-        snapshot: ToolExecutionSnapshot,
-        call: ToolCall,
-        result: ToolResult,
-    ) -> ToolResult:
-        return self._governance.post_tool_hooks(execution, snapshot, call, result)
-
-    def visible_tool_names_for_session(self, session_id: str, snapshot: ToolVisibilitySnapshot) -> tuple[str, ...]:
-        return self._governance.visible_tool_names_for_session(session_id, snapshot)
-
     def session_read_only(self, session_id: str) -> bool:
         """Effective read-only for one session: the frozen core policy OR owner overlays."""
         return self._governance.session_read_only(session_id)
-
-    # Tool/turn facade: invocation and reporting live in ToolExecutionManager,
-    # turn outcomes in TurnDriver, projections in their projectors.
-
-    def stop(
-        self,
-        execution: _Execution,
-        reason: str,
-        *,
-        stop_cause: StopCause = "user_stop",
-        budget_exhaustion: BudgetExhaustion | None = None,
-    ) -> CoreResult:
-        return self._turn_driver.stop(execution, reason, stop_cause=stop_cause, budget_exhaustion=budget_exhaustion)
-
-    def result(
-        self,
-        execution: _Execution,
-        *,
-        output: str | None = None,
-        error: str | None = None,
-        pending_approval: Mapping[str, object] | None = None,
-        pending_composition: Mapping[str, object] | None = None,
-        pending_ask: Mapping[str, object] | None = None,
-        stop_cause: StopCause | None = None,
-        budget_exhaustion: BudgetExhaustion | None = None,
-    ) -> CoreResult:
-        return self._turn_driver.result(
-            execution,
-            output=output,
-            error=error,
-            pending_approval=pending_approval,
-            pending_composition=pending_composition,
-            pending_ask=pending_ask,
-            stop_cause=stop_cause,
-            budget_exhaustion=budget_exhaustion,
-        )
-
-    def drive(self, execution: _Execution) -> CoreResult:
-        return self._turn_driver.drive(execution)
-
-    def invoke(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        effective: EffectiveTool,
-        *,
-        original_call: ToolCall | None = None,
-        rewrites: tuple[RewriteStep, ...] = (),
-    ) -> CoreResult | None:
-        return self._tool_execution.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
-
-    def invoke_readonly_batch(
-        self,
-        execution: _Execution,
-        calls: tuple[ToolCall, ...],
-        bindings: tuple[EffectiveTool, ...],
-    ) -> CoreResult | None:
-        return self._tool_execution.invoke_readonly_batch(execution, calls, bindings)
-
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        interrupted: bool = False,
-        staged_state: tuple[StagedStateUpdate, ...] = (),
-        staged_events: tuple[EventDraft, ...] = (),
-        staged_conts: tuple[StagedContinuationDraft, ...] = (),
-        staged_cancels: tuple[StagedCancellation, ...] = (),
-        staged_budget: PluginBudget | None | Literal["clear"] = None,
-        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-        staged_wakeups: tuple[StagedWakeup, ...] = (),
-        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
-        budget_exhaustion: BudgetExhaustion | None = None,
-        staged_observations: tuple[Change, ...] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None:
-        self._tool_execution.report(
-            execution,
-            call,
-            result,
-            interrupted=interrupted,
-            staged_state=staged_state,
-            staged_events=staged_events,
-            staged_conts=staged_conts,
-            staged_cancels=staged_cancels,
-            staged_budget=staged_budget,
-            staged_receipts=staged_receipts,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
-            budget_exhaustion=budget_exhaustion,
-            staged_observations=staged_observations,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
-            prefix_events=prefix_events,
-            ask_answer_guard=ask_answer_guard,
-        )
 
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
         return self._activation_manager.bound_target(execution, call)
@@ -613,21 +381,6 @@ class Core(
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]:
         return self._projection.prepare_report(result)
-
-    def project_messages(
-        self,
-        execution: _Execution,
-        *,
-        model: str = "",
-        tool_schema_characters: int = 0,
-        allow_pending: bool = False,
-    ) -> tuple[ProviderMessage, ...]:
-        return self._context_projection.messages(
-            execution,
-            model=model,
-            tool_schema_characters=tool_schema_characters,
-            allow_pending=allow_pending,
-        )
 
     def messages(self, execution: _Execution, *, completed_only: bool, model: str) -> tuple[ProviderMessage, ...]:
         return self._context_projection.messages(execution, completed_only=completed_only, model=model)
@@ -699,67 +452,51 @@ class Core(
         self.ensure_open()
         return self.store.session_overlay(session_id, owner) is not None
 
-    # Session-read facade: projections live in SessionReadManager; session
-    # lookup and archive/restore are lifecycle primitives inherited above.
+    def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRow, ...]:
+        self.ensure_open()
+        return self.store.session_rows(str(self.workspace), limit=limit, include_archived=include_archived)
 
-    def sessions(self, *, limit: int = 100, include_archived: bool = False) -> tuple[SessionRecord, ...]:
-        return self._session_reads.sessions(limit=limit, include_archived=include_archived)
+    def session_row(self, session_id: str) -> SessionRow:
+        self.ensure_open()
+        row = self.store.session_row(session_id)
+        if row.workspace != str(self.workspace):
+            raise ValueError("session belongs to another workspace")
+        return row
 
     def session_prune_plan(self, session_id: str) -> PrunePlan:
-        return self._session_reads.session_prune_plan(session_id)
+        """Inspect a committed branch without pausing the live Core."""
+        self.ensure_open()
+        return inspect_prune_plan(self.store.path, workspace=str(self.workspace), session_id=validated_session_id(session_id))
 
     def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
-        return self._session_reads.state_gc_plan(spool_age_days=spool_age_days)
+        """Preview reclaimable state files without taking the directory offline."""
+        self.ensure_open()
+        return collect_state_garbage(self.state_dir, spool_age_days=spool_age_days)
 
     def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
-        return self._session_reads.plugin_query(session_id, name, arguments)
-
-    def show(self, session_id: str, *, events: bool = False) -> dict[str, object]:
-        return self._session_reads.show(session_id, events=events)
+        self.session(session_id)
+        return self.plugin_runtime.execute_query(name, arguments, session_id=session_id, workspace=self.workspace)
 
     def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
-        return self._session_reads.events_after(session_id, after_sequence=after_sequence, limit=limit)
-
-    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
-        return self._session_reads.tail_window(session_id, after_sequence=after_sequence, tail_limit=tail_limit)
-
-    def recent_user_prompts(self, session_id: str, *, until_sequence: int, limit: int = 100) -> tuple[str, ...]:
-        return self._session_reads.recent_user_prompts(session_id, until_sequence=until_sequence, limit=limit)
-
-    def latest_model_turn_metrics(self, session_id: str, *, until_sequence: int) -> tuple[int | None, float | None]:
-        return self._session_reads.latest_model_turn_metrics(session_id, until_sequence=until_sequence)
+        """Read one bounded page of committed events."""
+        self.session(session_id)
+        return self.store.events(session_id, after_sequence=after_sequence, limit=limit)
 
     def transcript_page(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:
-        return self._session_reads.transcript_page(session_id, after_sequence=after_sequence, limit=limit)
+        """One bounded transcript page; advance to next_sequence while has_more, even when empty."""
+        self.session(session_id)
+        if type(after_sequence) is not int or after_sequence < 0:
+            raise ValueError("after_sequence must be a non-negative integer")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer in 1..1000")
+        return self.plugin_runtime.transcript_page(session_id, after_sequence, limit)
 
     def context_history(self, session_id: str, *, limit: int = 100) -> ContextHistory:
-        return self._session_reads.context_history(session_id, limit=limit)
-
-    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
-        return self._session_reads.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence)
-
-    def prefix_usage(self, session_id: str, *, through_sequence: int) -> SessionUsageReport:
-        return self._session_reads.prefix_usage(session_id, through_sequence=through_sequence)
-
-    def get_session_usage(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int | None = None,
-        session: SessionRecord | None = None,
-    ) -> SessionUsageReport:
-        seq = 0 if since_sequence is None else since_sequence
-        return self._session_reads.get_session_usage(session_id, since_sequence=seq, session=session)
-
-    def trace(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int = 0,
-        until_sequence: int | None = None,
-        include_children: bool = True,
-    ) -> SessionTraceReport:
-        return self._session_reads.trace(session_id, since_sequence=since_sequence, until_sequence=until_sequence, include_children=include_children)
+        """One bounded context prefix from the session's first record."""
+        self.session(session_id)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer in 1..1000")
+        return self.plugin_runtime.context_history(session_id, limit)
 
     # Session-run facade: execution lives in RunCoordinator, asks in
     # InteractiveAskManager, deferred drives in ContinuationScheduler.
@@ -991,9 +728,6 @@ class Core(
 
     # Delegated-child facade: durable mechanics live in DelegationManager.
 
-    def _spawn_child_callback(self, request: ChildSpawnRequest) -> str:
-        return self._delegation.spawn_child_from_request(request)
-
     def birth_record(self, session_id: str) -> BirthAuthorization | None:
         """Decode one child's durable birth into its captured root authorization."""
         return self._delegation.birth_record(session_id)
@@ -1022,21 +756,23 @@ class Core(
         workspace_override: str | None = None,
     ) -> str:
         return self._delegation.spawn_child(
-            parent_session_id,
-            prompt,
-            label=label,
-            tool_allowlist=tool_allowlist,
-            max_steps=max_steps,
-            readonly=readonly,
-            notify_on_completion=notify_on_completion,
-            owner=owner,
-            idempotency_key=idempotency_key,
-            root_action_id=root_action_id,
-            initial_root_budget=initial_root_budget,
-            admission_guard=admission_guard,
-            result_schema=result_schema,
-            model=model,
-            workspace_override=workspace_override,
+            ChildSpawnRequest(
+                parent_session_id=parent_session_id,
+                prompt=prompt,
+                label=label,
+                tool_allowlist=tool_allowlist,
+                max_steps=max_steps,
+                readonly=readonly,
+                notify_on_completion=notify_on_completion,
+                owner=owner,
+                idempotency_key=idempotency_key,
+                root_action_id=root_action_id,
+                initial_root_budget=initial_root_budget,
+                admission_guard=admission_guard,
+                result_schema=result_schema,
+                model=model,
+                workspace_override=workspace_override,
+            )
         )
 
     def find_keyed_child(self, parent_session_id: str, owner: str, idempotency_key: str) -> str | None:
@@ -1082,9 +818,6 @@ class Core(
             admission_guard=admission_guard,
         )
 
-    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
-        return self._delegation.unresolved_parent_awaits(parent_session_id)
-
     def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool:
         return self._delegation.cancel_child(parent_session_id, child_id, reason=reason)
 
@@ -1113,9 +846,6 @@ class Core(
 
     def first_child_message(self, session_id: str) -> ContinuationRecord | None:
         return self._delegation._first_child_message(session_id)
-
-    def merge_child_messages(self, execution: _Execution) -> None:
-        self._delegation.merge_child_messages(execution)
 
     def chain_of(self, session_id: str) -> frozenset[str]:
         return self._delegation._chain_of(session_id)
@@ -1276,9 +1006,6 @@ class Core(
 
     def flush_old_generation_facts(self, deferred_to_candidate: frozenset[str]) -> None:
         self._activation_manager.flush_old_generation_facts(deferred_to_candidate)
-
-    def park_background_drivers(self, reason: str) -> None:
-        self._activation_manager.park_background_drivers(reason)
 
     def stage_queued_activation_requests(self, execution: _Execution) -> None:
         self._activation_manager.stage_queued_activation_requests(execution)

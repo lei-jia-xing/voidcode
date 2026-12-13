@@ -118,7 +118,7 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         _mock_transport(monkeypatch, handle)
         session = core.create_session("web-fetch-runtime")
         runtime = core.plugin_runtime
-        fetch_def = next(d for d in runtime.tools if d.name == "web_fetch")
+        fetch_def = runtime.tool_bindings["web_fetch"].definition
         assert {e.value for e in fetch_def.effects} == {"read", "network"}
         assert fetch_def.effective_replay_policy == "never"
         context = ToolContext(
@@ -161,7 +161,7 @@ def test_webfetch_admitted_runtime_serves_snapshot_then_survives_web_removal(tmp
         (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": {"web": {"enabled": False}}}), encoding="utf-8")
         reloaded = core.invoke_command(session.session_id, "reload", {}, expected_revision=core.command_catalog().revision_id)
         assert reloaded.status == "ok", reloaded.error
-        assert "web_fetch" not in {d.name for d in core.plugin_runtime.tools}
+        assert "web_fetch" not in core.plugin_runtime.tool_bindings
         context = ToolContext(
             workspace=workspace,
             session_id=session.session_id,

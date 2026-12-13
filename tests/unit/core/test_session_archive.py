@@ -16,8 +16,11 @@ from voidcode.config import dumps_toml
 from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
+from voidcode.core.storage import open_read_only
+from voidcode.core.storage.event_stream import read_session_snapshot
 from voidcode.core.storage.store import APPLICATION_ID, ForeignDatabaseError, SessionArchived, SessionStatus, SqliteStore, StoreConflict
 from voidcode.private_snapshots import FilePrivateSnapshotStore
+from voidcode.projections.session import show_session
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 
@@ -71,7 +74,7 @@ def test_archive_pauses_one_branch_and_preserves_its_history(core: Core) -> None
     assert core.session("child").archived_at == archived.archived_at
     assert {row.session_id for row in core.sessions()} == {"original", "nested"}
     assert {row.session_id for row in core.sessions(include_archived=True)} == {"original", "branch", "nested", "child"}
-    assert core.show("branch")["archived_at"] == archived.archived_at
+    assert show_session(core, "branch")["archived_at"] == archived.archived_at
     assert core.store.events("branch")[:-1] == branch_history
     assert core.store.events("child") == child_history
     with pytest.raises(SessionArchived, match="unarchive"):
@@ -89,6 +92,23 @@ def test_archive_pauses_one_branch_and_preserves_its_history(core: Core) -> None
         EventType.SESSION_UNARCHIVED,
     ]
     assert core.store.events("child") == child_history
+
+
+def test_offline_show_observes_one_snapshot_during_archive(core: Core) -> None:
+    original = core.create_session("branch")
+
+    def archive_before_checkpoint_read(sql: str) -> None:
+        if "FROM checkpoints" in sql:
+            core.set_session_archived("branch", archived=True)
+
+    with closing(open_read_only(core.store.path)) as reader:
+        reader.set_trace_callback(archive_before_checkpoint_read)
+        snapshot = read_session_snapshot(reader, "branch", workspace=str(core.workspace), events=True)
+    assert snapshot.session == original
+    assert snapshot.events == ()
+    assert core.session("branch").archived_at is not None
+    assert show_session(core, "branch", events=True)["last_event_sequence"] == 1
+    assert "events" not in show_session(core, "branch")
 
 
 def test_archive_refuses_an_active_child_atomically(core: Core) -> None:

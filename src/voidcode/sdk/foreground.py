@@ -1,18 +1,14 @@
-"""Foreground suspension: the driver-owned composition contract for eval cells.
+"""Foreground compositions run plugin actions across short leases.
 
-A tool callback suspends by calling
-``PluginServices.suspend_foreground_composition`` (which stages the
-wait-intent and raises ``SuspendComposition``); a Core-supervised driver
-thread claims the composition, runs each step under a fresh short lease via
-``ForegroundContext.invoke``, waits unleased for inner deferred tools, and
-stages exactly one terminal result for adoption without re-invoking the tool.
+The driver waits unleased for nested tools and stages one terminal result
+for adoption without invoking the original tool again.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter
@@ -52,49 +48,29 @@ class CompositionReceipt:
 
 @dataclass(frozen=True, slots=True)
 class CompositionDraft:
-    """What the suspending callback asks the driver to run. JSON-ownable, size-honest."""
+    """A plugin-owned action and an optional restriction on nested tools."""
 
-    cell_source: str | None = None
-    namespace_key: str | None = None
+    action: str
+    payload: Mapping[str, object] = field(default_factory=dict)
     tool_allowlist: tuple[str, ...] | None = None
-    action: str | None = None
-    payload: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        if self.action is not None:
-            if not isinstance(self.action, str) or not self.action:
-                raise ValueError("composition draft action must be non-empty text")
-            if self.cell_source is not None or self.namespace_key is not None:
-                raise ValueError("composition draft cannot combine action with cell_source or namespace_key")
-            if self.payload is not None:
-                if not isinstance(self.payload, Mapping):
-                    raise ValueError("composition draft payload must be an object")
-                object.__setattr__(self, "payload", own_json_object(self.payload))
-        else:
-            if self.payload is not None:
-                raise ValueError("composition draft payload requires an action")
-            if not isinstance(self.cell_source, str) or not self.cell_source:
-                raise ValueError("composition draft requires non-empty cell_source")
-            if not isinstance(self.namespace_key, str) or not self.namespace_key:
-                raise ValueError("composition draft requires a non-empty namespace_key")
-        if self.tool_allowlist is not None:
-            allowlist = tuple(self.tool_allowlist)
-            if any(not isinstance(name, str) or not name for name in allowlist) or len(set(allowlist)) != len(allowlist):
-                raise ValueError("composition draft tool_allowlist must hold unique non-empty tool names")
-            object.__setattr__(self, "tool_allowlist", allowlist)
+        if not isinstance(self.action, str) or not self.action:
+            raise ValueError("composition draft action must be non-empty text")
+        if not isinstance(self.payload, Mapping):
+            raise ValueError("composition draft payload must be an object")
+        object.__setattr__(self, "payload", own_json_object(self.payload))
+        names = self.tool_allowlist
+        if names is not None and (
+            not isinstance(names, tuple) or any(not isinstance(name, str) or not name for name in names) or len(set(names)) != len(names)
+        ):
+            raise ValueError("composition draft tool_allowlist must hold unique non-empty tool names")
 
     def as_payload(self) -> dict[str, object]:
-        allowlist = None if self.tool_allowlist is None else list(self.tool_allowlist)
-        if self.action is not None:
-            return {
-                "action": self.action,
-                "payload": None if self.payload is None else json_wire_object(self.payload),
-                "tool_allowlist": allowlist,
-            }
         return {
-            "cell_source": self.cell_source,
-            "namespace_key": self.namespace_key,
-            "tool_allowlist": allowlist,
+            "action": self.action,
+            "payload": json_wire_object(self.payload),
+            "tool_allowlist": None if self.tool_allowlist is None else list(self.tool_allowlist),
         }
 
     @staticmethod
@@ -120,9 +96,7 @@ class ForegroundContext(Protocol):
     def owner(self) -> str: ...
 
     @property
-    def payload(self) -> Mapping[str, object]:
-        """The immutable CompositionDraft.as_payload() this composition was claimed for."""
-        ...
+    def draft(self) -> CompositionDraft: ...
 
     @property
     def abort_signal(self) -> threading.Event:

@@ -14,46 +14,43 @@ from voidcode.sdk.foreground import (
 from voidcode.sdk.suspend import ParkError
 
 
-def test_composition_draft_round_trip() -> None:
-    draft = CompositionDraft(cell_source="print(1)", namespace_key="ns-1", tool_allowlist=("read", "glob"))
+def test_composition_draft_owns_a_single_json_shape() -> None:
+    nested = ["item"]
+    draft = CompositionDraft("collect", {"items": nested}, ("read", "glob"))
+    nested.clear()
+    assert draft.as_payload() == {"action": "collect", "payload": {"items": ["item"]}, "tool_allowlist": ["read", "glob"]}
     assert CompositionDraft.from_payload(draft.as_payload()) == draft
-    bare = CompositionDraft(cell_source="x = 1", namespace_key="ns-2")
-    assert bare.tool_allowlist is None
-    assert CompositionDraft.from_payload(bare.as_payload()) == bare
+    bare = CompositionDraft.from_payload({"action": "collect"})
+    assert bare.as_payload() == {"action": "collect", "payload": {}, "tool_allowlist": None}
+    assert CompositionDraft.from_payload({"action": "collect", "tool_allowlist": []}).tool_allowlist == ()
 
 
 @pytest.mark.parametrize(
-    ("cell_source", "namespace_key", "tool_allowlist"),
+    "fields",
     [
-        ("", "ns", None),
-        ("x", "", None),
-        ("x", "ns", ("read", "")),
-        ("x", "ns", ("read", "read")),
-        (None, "ns", None),
+        {},
+        {"action": ""},
+        {"action": None},
+        {"action": "collect", "payload": None},
+        {"action": "collect", "payload": []},
+        {"action": "collect", "tool_allowlist": ["read", ""]},
+        {"action": "collect", "tool_allowlist": ["read", "read"]},
+        {"action": "collect", "tool_allowlist": ["read", 3]},
+        {"action": "collect", "tool_allowlist": "read"},
+        {"action": "collect", "extra": 1},
+        {"cell_source": "x", "namespace_key": "ns"},
     ],
 )
-def test_composition_draft_rejects_bad_shape(cell_source: str | None, namespace_key: str | None, tool_allowlist: tuple[str, ...] | None) -> None:
+def test_composition_draft_rejects_bad_shape(fields: dict[str, object]) -> None:
     with pytest.raises(ValueError):
-        CompositionDraft(cell_source=cell_source, namespace_key=namespace_key, tool_allowlist=tool_allowlist)
+        CompositionDraft.from_payload(fields)
 
 
-def test_composition_draft_rejects_bad_tool_allowlist_type() -> None:
-    with pytest.raises(ValueError):
-        CompositionDraft(cell_source="x", namespace_key="ns", tool_allowlist=("read", 3))  # ty: ignore[invalid-argument-type]
-
-
-def test_composition_draft_from_payload_is_strict() -> None:
-    good = {"cell_source": "x", "namespace_key": "ns", "tool_allowlist": ["read"]}
-    assert CompositionDraft.from_payload(good).tool_allowlist == ("read",)
-    assert CompositionDraft.from_payload({"cell_source": "x", "namespace_key": "ns"}).tool_allowlist is None
-    with pytest.raises(ValueError, match="Unexpected keyword argument"):
-        CompositionDraft.from_payload({**good, "extra": 1})
-    with pytest.raises(ValueError, match="namespace_key"):
-        CompositionDraft.from_payload({"cell_source": "x"})
-    with pytest.raises(ValueError):
-        CompositionDraft.from_payload({**good, "tool_allowlist": "read"})
-    with pytest.raises(ValueError, match="object"):
-        CompositionDraft.from_payload([])  # ty: ignore[invalid-argument-type]
+def test_composition_draft_rejects_non_json_values_before_staging() -> None:
+    with pytest.raises(ValueError, match="non-JSON"):
+        CompositionDraft("collect", {"bad": object()})
+    with pytest.raises(ValueError, match="tool_allowlist"):
+        CompositionDraft("collect", tool_allowlist=("read", "read"))
 
 
 def test_composition_receipt_payload_and_validation() -> None:
@@ -70,7 +67,7 @@ def test_composition_receipt_payload_and_validation() -> None:
 
 
 def test_suspend_composition_carries_draft_intent() -> None:
-    draft = CompositionDraft(cell_source="x", namespace_key="ns")
+    draft = CompositionDraft("collect")
     raised = SuspendComposition(draft, idempotency_key="idem-1")
     assert raised.draft == draft
     assert raised.idempotency_key == "idem-1"
@@ -89,27 +86,4 @@ def test_composition_nested_refused_is_park_error() -> None:
 def test_fake_services_suspend_stub_raises() -> None:
     fake = FakeServices()
     with pytest.raises(NotImplementedError):
-        fake.suspend_foreground_composition(CompositionDraft(cell_source="x", namespace_key="ns"))
-
-
-def test_action_composition_draft_round_trip_and_mutual_exclusion() -> None:
-    draft = CompositionDraft(
-        action="mcp_elicitation",
-        payload={"call_id": "c1", "server": "demo", "nested": {"ok": True}},
-        tool_allowlist=("ask",),
-    )
-    assert draft.cell_source is None
-    assert draft.namespace_key is None
-    assert CompositionDraft.from_payload(draft.as_payload()) == draft
-
-    bare = CompositionDraft(action="custom")
-    assert CompositionDraft.from_payload(bare.as_payload()) == bare
-
-    with pytest.raises(ValueError, match="cannot combine action"):
-        CompositionDraft(cell_source="x", namespace_key="ns", action="custom")
-    with pytest.raises(ValueError, match="requires an action"):
-        CompositionDraft(cell_source="x", namespace_key="ns", payload={"k": "v"})
-    with pytest.raises(ValueError, match="cannot combine action"):
-        CompositionDraft.from_payload({"action": "custom", "cell_source": "x"})
-    with pytest.raises(ValueError, match="requires an action"):
-        CompositionDraft.from_payload({"cell_source": "x", "namespace_key": "ns", "payload": {"k": 1}})
+        fake.suspend_foreground_composition(CompositionDraft("collect"))

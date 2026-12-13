@@ -40,70 +40,18 @@ def _resolve_command_name(core: Core, name: str) -> str:
 
 
 def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) -> int:
-    from .core.storage import DATABASE_FILENAME, open_read_only
+    from contextlib import closing
 
-    database = directory / DATABASE_FILENAME
+    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage.event_stream import read_session_snapshot
+    from .projections.session import session_details
+
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
-    connection = open_read_only(database)
-    try:
-        row = connection.execute(
-            """
-            SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence, archived_at
-            FROM sessions
-            WHERE session_id = ?
-            """,
-            (session_id,),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"unknown session: {session_id}")
-        if str(row["workspace"]) != str(workspace):
-            raise ValueError("session belongs to another workspace")
-        checkpoint_row = connection.execute(
-            "SELECT kind, payload_json FROM checkpoints WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        if checkpoint_row is None:
-            checkpoint = None
-        else:
-            checkpoint_payload = json.loads(str(checkpoint_row["payload_json"]))
-            if not isinstance(checkpoint_payload, dict):
-                raise ValueError("checkpoint payload is not an object")
-            checkpoint = {"kind": str(checkpoint_row["kind"]), "payload": json_wire_object(checkpoint_payload)}
-        payload: dict[str, object] = {
-            "session_id": str(row["session_id"]),
-            "status": str(row["status"]),
-            "run_id": None if row["run_id"] is None else str(row["run_id"]),
-            "revision_id": str(row["active_revision_id"]),
-            "turn": int(row["turn"]),
-            "last_event_sequence": int(row["last_event_sequence"]),
-            "checkpoint": checkpoint,
-        }
-        if row["archived_at"] is not None:
-            payload["archived_at"] = int(row["archived_at"])
-        if events:
-            payload["events"] = [
-                {
-                    "sequence": int(event_row["sequence"]),
-                    "type": str(event_row["event_type"]),
-                    "run_id": str(event_row["run_id"]),
-                    "revision_id": str(event_row["revision_id"]),
-                    "source": str(event_row["source"]),
-                    "actor": str(event_row["actor"]),
-                    "payload": json_wire_object(json.loads(str(event_row["payload_json"]))),
-                }
-                for event_row in connection.execute(
-                    """
-                    SELECT sequence, event_type, run_id, revision_id, source, actor, payload_json
-                    FROM session_events
-                    WHERE session_id = ?
-                    ORDER BY sequence ASC
-                    """,
-                    (session_id,),
-                ).fetchall()
-            ]
-    finally:
-        connection.close()
+    with closing(open_read_only(database)) as connection:
+        snapshot = read_session_snapshot(connection, session_id, workspace=str(workspace), events=events)
+    payload = session_details(snapshot)
     print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     return 0
 
@@ -120,21 +68,10 @@ def _inspection_directory(workspace: Path, directory: Path) -> Path:
 def _list_sessions(workspace: Path, directory: Path, *, limit: int, include_archived: bool) -> int:
     from .core.storage import DATABASE_FILENAME
     from .core.storage.session_queries import inspect_session_list
-    from .transport.session_projection import session_payload
 
     directory = _inspection_directory(workspace, directory)
     entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit, include_archived=include_archived)
-    payloads = [
-        session_payload(
-            entry.record,
-            summary=entry.summary,
-            created_at=entry.created_at,
-            updated_at=entry.updated_at,
-            forked_from_session_id=None if entry.fork_origin is None else entry.fork_origin[0],
-            forked_through_sequence=None if entry.fork_origin is None else entry.fork_origin[1],
-        )
-        for entry in entries
-    ]
+    payloads = [row.as_payload() for row in entries]
     print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
     return 0
 
@@ -194,7 +131,6 @@ def _change_session_archive(workspace: Path, directory: Path, session_id: str, *
     from .core.storage.store import DATABASE_FILENAME, SqliteStore
     from .core.workspace_lock import workspace_lease
     from .sdk._client_common import validated_session_id
-    from .transport.session_projection import session_payload
 
     validated_session_id(session_id)
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
@@ -202,16 +138,7 @@ def _change_session_archive(workspace: Path, directory: Path, session_id: str, *
         raise FileNotFoundError("database does not exist")
     with state_directory_lease(database.parent), workspace_lease(workspace), SqliteStore(database, create=False) as store:
         record = store.set_session_archived(session_id, workspace=str(workspace), archived=archived)
-        summary, created_at, updated_at = store.session_meta(record.session_id)
-        origin = store.session_fork_origin(record.session_id)
-        payload = session_payload(
-            record,
-            summary=summary,
-            created_at=created_at,
-            updated_at=updated_at,
-            forked_from_session_id=None if origin is None else origin[0],
-            forked_through_sequence=None if origin is None else origin[1],
-        )
+        payload = store.session_row(record.session_id).as_payload()
     print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     return 0
 
@@ -586,7 +513,6 @@ def _auth_check(workspace: Path, provider: str) -> int:
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
-    from .transport.session_projection import session_payload
 
     if args.command == "run":
         prompt = _resolve_run_prompt(args.prompt)
@@ -640,7 +566,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         return 0
     if args.command == "create-session":
         record = core.create_session(args.session_id)
-        print(json.dumps(session_payload(record), ensure_ascii=False, allow_nan=False))
+        print(json.dumps(core.session_row(record.session_id).as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "rewind":
         if args.points:
@@ -720,11 +646,11 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         print(json.dumps({"continuations": [item.as_payload() for item in results]}, ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "usage":
-        report = core.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
+        report = core.reports.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
         print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
     if args.command == "trace":
-        report = core.trace(
+        report = core.reports.trace(
             args.session_id,
             since_sequence=args.since_sequence,
             until_sequence=args.until_sequence,

@@ -412,7 +412,7 @@ def test_driver_failure_abandons_the_claim_and_records_one_interruption(tmp_path
         def _boom(_execution) -> None:
             raise RuntimeError("driver exploded")
 
-        monkeypatch.setattr(core, "drive", _boom)
+        monkeypatch.setattr(core.turn_driver, "drive", _boom)
         core.wakeups.drive_claimed_wakeup_safely(wakeup, session)
 
         assert core.store.session(session_id).status is SessionStatus.INTERRUPTED

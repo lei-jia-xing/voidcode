@@ -40,7 +40,9 @@ from ..storage.store import (
 from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
 
 if TYPE_CHECKING:
-    from .turn_execution import CoreResult
+    from ..context_projection import ContextProjector
+    from .tool_execution import ToolExecutionManager
+    from .turn_execution import CoreResult, TurnDriver
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +143,15 @@ class InteractiveAskHost(ResumeSettlementHost, Protocol):
     """Core capabilities required by the interactive ask runtime."""
 
     @property
+    def context_projection(self) -> ContextProjector: ...
+
+    @property
+    def tool_execution(self) -> ToolExecutionManager: ...
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
+
+    @property
     def revision_id(self) -> str: ...
 
     @property
@@ -167,20 +178,6 @@ class InteractiveAskHost(ResumeSettlementHost, Protocol):
     def background_stop_cause(self, action_id: str) -> StopCause: ...
 
     def child_captured_root_id(self, child_session_id: str) -> str: ...
-
-    def project_messages(self, execution: _Execution, *, allow_pending: bool = False) -> object: ...
-
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None: ...
-
-    def drive(self, execution: _Execution) -> CoreResult: ...
 
 
 class InteractiveAskManager:
@@ -234,7 +231,7 @@ class InteractiveAskManager:
 
         result, answered = _ask_terminal_projection(binding, call, outcome)
         try:
-            self._host.report(execution, call, result, prefix_events=(answered,), ask_answer_guard=request.request_id)
+            self._host.tool_execution.report(execution, call, result, prefix_events=(answered,), ask_answer_guard=request.request_id)
         except AskAnswerConflict as exc:
             raise AskError(f"ask {request.request_id!r} was already answered") from exc
 
@@ -303,9 +300,9 @@ class InteractiveAskManager:
         execution = _Execution(session, cursor, bound_session_events(self._host.store, session), effective_run_id)
         if cursor.deferred_only and cursor.foreground_resume_payload is not None:
             parent_cursor = _Cursor.model_validate(cursor.foreground_resume_payload)
-            self._host.project_messages(_Execution(session, parent_cursor, execution.events, effective_run_id), allow_pending=True)
+            self._host.context_projection.messages(_Execution(session, parent_cursor, execution.events, effective_run_id), allow_pending=True)
         else:
-            self._host.project_messages(execution, allow_pending=True)
+            self._host.context_projection.messages(execution, allow_pending=True)
         binding = self.resolve_ask_binding(execution, cursor)
         if binding.request.request_id != request_id:
             raise AskError(f"ask {request_id!r} is not the live parked ask of session {session_id!r}")
@@ -332,7 +329,7 @@ class InteractiveAskManager:
                 expired = self.is_ask_binding_expired(binding)
                 outcome = AskExpired() if expired else outcome_resolver(binding)
                 self.adopt_ask_terminal(execution, binding, outcome)
-                result = self._host.drive(execution)
+                result = self._host.turn_driver.drive(execution)
                 resumed_notice = publish_resumed_child(self._host, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)
@@ -409,7 +406,7 @@ class InteractiveAskManager:
                     return
                 session = execution.session
                 self.adopt_ask_terminal(execution, binding, AskExpired())
-                result = self._host.drive(execution)
+                result = self._host.turn_driver.drive(execution)
                 resumed_notice = publish_resumed_child(self._host, session, result)
             finally:
                 self._host.cancellations.unregister_run(session_id)

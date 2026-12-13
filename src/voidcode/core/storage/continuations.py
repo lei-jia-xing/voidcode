@@ -35,7 +35,8 @@ from ._values import (
     UnknownContinuation,
     canonical_json,
 )
-from .writes import insert_session_event_locked, read_session
+from .session_queries import read_session
+from .writes import insert_session_event_locked
 
 
 class _ContinuationsMixin(_ConnectionStore):
@@ -69,6 +70,28 @@ class _ContinuationsMixin(_ConnectionStore):
                 (session_id, CHILD_MESSAGE_OWNER),
             ).fetchall()
             return tuple(continuation_id for (continuation_id,) in rows)
+
+    def pending_child_questions(self, session_id: str) -> tuple[tuple[str, str], ...]:
+        """Read logical child and message IDs without loading unrelated continuations."""
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                SELECT json_extract(payload_json, '$.child_session_id'), continuation_id
+                FROM continuations
+                WHERE session_id = ? AND owner = ? AND status = 'pending'
+                  AND json_extract(payload_json, '$.kind') = 'child_parent_message'
+                  AND json_type(payload_json, '$.await_reply') = 'true'
+                ORDER BY insertion_order
+                """,
+                (session_id, CHILD_MESSAGE_OWNER),
+            )
+            questions: list[tuple[str, str]] = []
+            for child_id, message_id in rows:
+                if not isinstance(child_id, str) or not child_id:
+                    raise StoreConflict(f"child question {message_id!r} has no child identity")
+                questions.append((child_id, message_id))
+            return tuple(questions)
 
     def child_wait_registrations(self, child_session_ids: Sequence[str]) -> tuple[tuple[SessionRecord, tuple[str, ...]], ...]:
         """Snapshot current child runs and their registered child messages atomically."""

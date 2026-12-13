@@ -8,7 +8,9 @@ import sys
 import textwrap
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import uuid4
 
@@ -125,18 +127,17 @@ class ComposeProbe:
         allowlist = call.arguments.get("tool_allowlist")
         if allowlist is not None and not isinstance(allowlist, (list, tuple)):
             return ToolFailure("compose_probe", "tool_allowlist must be a list or tuple")
-        cell_source = (
+        action = (
             "hold"
             if call.arguments.get("hold")
             else "call_write"
             if call.arguments.get("call_write")
             else "call_hidden"
             if call.arguments.get("call_hidden")
-            else "1"
+            else "complete"
         )
         draft = CompositionDraft(
-            cell_source=cell_source,
-            namespace_key="ns",
+            action=action,
             tool_allowlist=None if allowlist is None else tuple(allowlist),
         )
         services.suspend_foreground_composition(draft)
@@ -155,16 +156,16 @@ class HiddenProbe:
 def _composition_driver(context):
     from time import sleep
 
-    draft = CompositionDraft.from_payload(context.payload)
-    if draft.cell_source == "hold":
+    action = context.draft.action
+    if action == "hold":
         sleep(0.5)
         context.stage_terminal(ToolSuccess("compose_probe", TextOutput("driver completed")), for_tool="compose_probe")
         return
-    if draft.cell_source not in ("call_hidden", "call_write"):
+    if action not in ("call_hidden", "call_write"):
         context.stage_terminal(ToolSuccess("compose_probe", TextOutput("driver completed")), for_tool="compose_probe")
         return
     sleep(0.1)
-    tool_name = "write_probe" if draft.cell_source == "call_write" else "hidden_probe"
+    tool_name = "write_probe" if action == "call_write" else "hidden_probe"
     try:
         receipt = context.invoke(lambda ctx, services: services.invoke_tool(tool_name, {}, expected_revision=ctx.revision_id))
         awaited = context.wait_tool(receipt)
@@ -620,6 +621,47 @@ def test_composition_suspend_parks_and_adopts_driver_result(tmp_path: Path) -> N
             outcome = decode_tool_result(_completions(core, "s")[0].payload["result"])
             assert isinstance(outcome, ToolSuccess) and isinstance(outcome.output, TextOutput)
             assert outcome.output.text == "driver completed"
+
+
+def test_shutdown_waits_for_the_adopted_composition_to_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode.core.engine import foreground_composition
+
+    with loopback_server([_turn(_call("c1", "compose_probe")), _turn(output="done")]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core, ThreadPoolExecutor(max_workers=1) as pool:
+            adopting = Event()
+            release = Event()
+            quiescing = Event()
+            settled: list[SessionStatus] = []
+            settle = foreground_composition.finish_resumed_settlement
+            quiesce = core.background.quiesce
+
+            def hold_settlement(*args, **kwargs) -> None:
+                adopting.set()
+                assert release.wait(10)
+                try:
+                    settle(*args, **kwargs)
+                finally:
+                    settled.append(core.store.session("s").status)
+
+            def observe_shutdown() -> None:
+                quiescing.set()
+                quiesce()
+
+            monkeypatch.setattr(foreground_composition, "finish_resumed_settlement", hold_settlement)
+            monkeypatch.setattr(core.background, "quiesce", observe_shutdown)
+            core.create_session("s")
+            assert core.run("compose", session_id="s").status == "waiting"
+            assert adopting.wait(10)
+            closing = pool.submit(core.close)
+            try:
+                assert quiescing.wait(10)
+                with pytest.raises(TimeoutError):
+                    closing.result(timeout=0.2)
+            finally:
+                release.set()
+            closing.result(timeout=10)
+            assert settled == [SessionStatus.COMPLETED]
 
 
 def test_cancel_parked_composition_settles_before_driver_deferred_request(tmp_path: Path) -> None:

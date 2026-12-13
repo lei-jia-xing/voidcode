@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import loopback_server, write_loopback_config
 from tests.fixtures.seam_plugin import PLUGIN_ID, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
-from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.plugins import PluginRuntime, PluginSource
 from voidcode.sdk._client_run_models import ResumeSpec
@@ -28,19 +27,7 @@ def _turn(*calls: dict[str, object], output: str | None = None) -> dict[str, obj
 def _configure(tmp_path: Path, server: OpenAILoopbackServer) -> Path:
     source = write_seam_plugin(tmp_path / "source", policy=True)
     workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    (workspace / "voidcode.toml").write_text(
-        dumps_toml(
-            {
-                "schema_version": 1,
-                "model": {"model": "endpoint/exact-model"},
-                "policy": {"approval_mode": "ask", "read_only": False},
-                "providers": {"endpoint": {"api_key": "secret", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
-                "plugins": {PLUGIN_ID: {"path": str(source)}},
-            }
-        ),
-        encoding="utf-8",
-    )
+    write_loopback_config(workspace, server, source, plugin_id=PLUGIN_ID, approval_mode="ask")
     return workspace
 
 
@@ -180,52 +167,18 @@ def test_duplicate_tool_policy_is_refused_at_admission(tmp_path: Path) -> None:
         PluginRuntime(sources, workspace=tmp_path, revision_id="rev-1")
 
 
-def test_policy_never_rules_on_native_tools() -> None:
-    """Native tools (reload) keep the core approval + pin path even under a match-all policy."""
-    from types import SimpleNamespace
-
-    from voidcode.core.engine.governance import ToolGovernance
-    from voidcode.sdk.hooks import ToolPolicyAllow
-    from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect
-
-    calls: list[str] = []
-
-    class _Runtime:
-        def tool_policy_owner_for(self, tool_name: str, effects: object) -> str:
-            return "policy-plugin"
-
-        def tool_policy(self, owner: str, intent: object, **kwargs: object) -> ToolPolicyAllow:
-            calls.append(intent.tool_name)  # type: ignore[attr-defined]
-            return ToolPolicyAllow()
-
-    host = SimpleNamespace(
-        default_abort=None,
-        active_abort=lambda session_id: None,
-        store=SimpleNamespace(approval_policies=lambda session_id: ()),
-    )
-    governance = ToolGovernance(host)  # type: ignore[arg-type]
-    snapshot = SimpleNamespace(plugin_runtime=_Runtime(), native_tools=frozenset({"reload"}))
-    execution = SimpleNamespace(session=SimpleNamespace(session_id="s1"), cursor=SimpleNamespace(logical_turn=""), run_id="r1")
-
-    def rule(tool_name: str, owner: str) -> object:
-        definition = ToolDefinition(
-            name=tool_name,
-            description="t",
-            input_schema={"type": "object"},
-            effects=frozenset({ToolEffect.EXECUTE}),
-        )
-        return governance.tool_policy_decision(
-            execution,  # type: ignore[arg-type]
-            snapshot,  # type: ignore[arg-type]
-            ToolCall(tool_name=tool_name, tool_call_id="c1", arguments={}),
-            definition,
-            SimpleNamespace(owner=owner, definition=definition, digest="d1", target_id="t1"),  # type: ignore[arg-type]
-            restrictive=False,
-            phase="initial",
-        )
-
-    assert rule("reload", "core") is None
-    assert calls == []
-    ruled = rule("other_tool", "someone")
-    assert ruled is not None and ruled[0] == "policy-plugin"
-    assert calls == ["other_tool"]
+def test_policy_never_rules_on_native_tools(tmp_path: Path) -> None:
+    """A match-all policy can allow a plugin write but cannot approve reload."""
+    workspace = tmp_path / "workspace"
+    policy = _policy_only_plugin(tmp_path / "policy")
+    calls = (_call("call_1", "write", path="allowed.txt", content="ok"), _call("call_2", "reload"))
+    with loopback_server([_turn(*calls)]) as server:
+        write_loopback_config(workspace, server, policy, plugin_id="allow-all", bundled=("files",), approval_mode="ask")
+        with _open(tmp_path) as core:
+            result = core.run("Write and reload")
+            assert (workspace / "allowed.txt").read_text() == "ok"
+            assert result.status == "waiting" and result.pending_approval is not None
+            assert result.pending_approval["owner"] == "core"
+            assert result.pending_approval["target_id"] == "reload"
+            assert result.pending_approval["target_revision_id"] != core.revision_id
+            assert "policy_owner" not in result.pending_approval

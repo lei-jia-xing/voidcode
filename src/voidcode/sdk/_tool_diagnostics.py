@@ -32,6 +32,7 @@ type ToolDiagnosticKind = Literal[
     "tool_execution_error",
     "tool_input_mismatch",
     "tool_input_validation",
+    "tool_unavailable",
 ]
 
 _TOOL_DIAGNOSTIC_KINDS: Final[frozenset[str]] = frozenset(value for value in get_args(ToolDiagnosticKind.__value__) if isinstance(value, str))

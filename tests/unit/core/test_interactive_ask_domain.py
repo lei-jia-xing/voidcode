@@ -331,14 +331,14 @@ def test_adopt_ask_terminal_branches() -> None:
     # 2. AskAnswerConflict raises AskError
     cursor = _Cursor(batch_sequence=1, next_call=0, intent_sequence=2, ask_sequence=3, ask_request_id="req-1")
     exec_ok = _Execution(sess, cursor, [model_event, intent_event, event_req], "a1")
-    host.report.side_effect = AskAnswerConflict("s1", "req-1")
+    host.tool_execution.report.side_effect = AskAnswerConflict("s1", "req-1")
     with pytest.raises(AskError, match="was already answered"):
         manager.adopt_ask_terminal(exec_ok, binding, AskAnswered({}))
 
     # 3. Successful answered
-    host.report.side_effect = None
+    host.tool_execution.report.side_effect = None
     manager.adopt_ask_terminal(exec_ok, binding, AskAnswered({"q1": "hello"}))
-    args, kwargs = host.report.call_args
+    args, kwargs = host.tool_execution.report.call_args
     assert args[1] == call
     assert isinstance(args[2], ToolSuccess)
     assert args[2].body is not None
@@ -351,7 +351,7 @@ def test_adopt_ask_terminal_branches() -> None:
 
     # 4. Cancelled
     manager.adopt_ask_terminal(exec_ok, binding, AskCancelled())
-    args, kwargs = host.report.call_args
+    args, kwargs = host.tool_execution.report.call_args
     assert isinstance(args[2], ToolFailure)
     assert args[2].error == "ask req-1 was cancelled by the user"
     (cancelled,) = kwargs["prefix_events"]
@@ -361,7 +361,7 @@ def test_adopt_ask_terminal_branches() -> None:
 
     # 5. Expired
     manager.adopt_ask_terminal(exec_ok, binding, AskExpired())
-    args, kwargs = host.report.call_args
+    args, kwargs = host.tool_execution.report.call_args
     assert isinstance(args[2], ToolFailure)
     assert args[2].error == "ask req-1 expired without an answer"
     (expired,) = kwargs["prefix_events"]

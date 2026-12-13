@@ -15,7 +15,7 @@ from ..storage.store import (
     StagedStateUpdate,
 )
 from ._catalog import PluginCatalog
-from ._contracts import LeaseContext, LeaseIdentity, _Staged
+from ._contracts import LeaseCatalog, LeaseContext, LeaseIdentity, _Staged
 
 
 class PluginLeases(PluginCatalog):
@@ -48,6 +48,7 @@ class PluginLeases(PluginCatalog):
         background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         abort_signal: ProviderAbortSignal | None = None,
+        catalog: LeaseCatalog | None = None,
     ) -> LeaseContext:
         lease = LeaseContext(
             identity=LeaseIdentity(
@@ -72,6 +73,7 @@ class PluginLeases(PluginCatalog):
                 tool_callback=tool_callback,
             ),
             abort_signal=abort_signal,
+            catalog=catalog if catalog is not None else LeaseCatalog(),
         )
         with self._lease_lock:
             self._active_leases[lease.identity.token] = lease

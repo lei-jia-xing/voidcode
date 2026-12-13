@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from unittest.mock import Mock
 
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine._tool_suspension import park_suspended_tool
+from voidcode.core.engine.tool_execution import ToolExecutionHost
 from voidcode.core.execution import RewriteStep, _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, ToolSuspension
 from voidcode.core.plugins._contracts import FrozenStaged
@@ -16,36 +17,13 @@ from voidcode.sdk.foreground import CompositionDraft, SuspendComposition
 from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect
 
 
-class _Host:
-    revision_id = "rev"
-
-    def now_ms(self) -> int:
-        return 1_700_000_000_000
-
-    def __init__(self) -> None:
-        self.captured: dict[str, Any] = {}
-
-    @property
-    def commit_pipeline(self):
-        return self
-
-    def commit(self, execution: _Execution, status: SessionStatus, kind: object, *events: object, **kwargs: Any) -> tuple:
-        _ = execution, status, kind, events
-        self.captured = kwargs
-        return ()
-
-    def result(self, execution: _Execution, **kwargs: Any) -> str:
-        _ = execution, kwargs
-        return "parked"
-
-
 def test_composition_park_action_binds_original_call(tmp_path: Path) -> None:
     definition = ToolDefinition(
         name="eval_tool",
         description="Eval.",
         effects=frozenset({ToolEffect.EXECUTE}),
     )
-    effective = EffectiveTool(definition=definition, tool=None, owner="fixture", target_id="eval_tool", digest="d0")
+    effective = EffectiveTool(definition=definition, tool=None, owner="fixture", target_id="eval_tool")
     cursor = _Cursor()
     cursor.intent_sequence = 7
     cursor.root_id = "root-1"
@@ -55,7 +33,10 @@ def test_composition_park_action_binds_original_call(tmp_path: Path) -> None:
         [],
         "run",
     )
-    host = _Host()
+    host = Mock(spec_set=ToolExecutionHost)
+    host.revision_id = "rev"
+    host.now_ms.return_value = 1_700_000_000_000
+    host.turn_driver.result.return_value = "parked"
     suspension = ToolSuspension(
         SuspendComposition(CompositionDraft(action="run", payload={"k": 1})),
         FrozenStaged(),
@@ -63,7 +44,7 @@ def test_composition_park_action_binds_original_call(tmp_path: Path) -> None:
     original = ToolCall("eval_tool", {"text": "original"}, "c1")
     rewritten = ToolCall("eval_tool", {"text": "rewritten"}, "c1")
     outcome = park_suspended_tool(
-        host,  # ty: ignore[invalid-argument-type]
+        host,
         execution,
         rewritten,
         effective,
@@ -75,7 +56,7 @@ def test_composition_park_action_binds_original_call(tmp_path: Path) -> None:
         rewrites=(RewriteStep(owner="fixture", arguments={"text": "rewritten"}),),
     )
     assert outcome == "parked"
-    staged = host.captured["staged_continuations"]
+    staged = host.commit_pipeline.commit.call_args.kwargs["staged_continuations"]
     assert len(staged) == 1
     action = staged[0].payload["action"]
     # The background driver validates action.call against the intent's original

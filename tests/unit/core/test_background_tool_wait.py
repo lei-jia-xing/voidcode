@@ -766,7 +766,7 @@ def test_delayed_tool_request_keeps_original_root_budget(tmp_path: Path) -> None
                 root_id=original_root,
                 root_action_budget=1,
                 authority={
-                    "visible_tools": list(core.visible_tool_names_for_session("parent", core.snapshot)),
+                    "visible_tools": list(core.governance.visible_tool_names_for_session("parent", core.snapshot)),
                     "readonly": False,
                     "revision_id": core.revision_id,
                 },
@@ -814,7 +814,7 @@ def test_hidden_stale_and_missing_wait_authority_are_refused(tmp_path: Path) -> 
         _configure(tmp_path, server)
         with _open(tmp_path) as core:
             core.create_session("parent")
-            visible = list(core.visible_tool_names_for_session("parent", core.snapshot))
+            visible = list(core.governance.visible_tool_names_for_session("parent", core.snapshot))
             visible.remove("root_probe")
             core.store.enqueue_background_action(
                 "hidden-tool-wait",
@@ -933,7 +933,7 @@ def test_activation_retires_live_tool_wait_before_new_revision(tmp_path: Path) -
             assert record is not None and record.status == "claimed"
             assert target.read_text(encoding="utf-8") == "unchanged\n"
             # Separately exercise the safe-boundary park transition before retirement.
-            core.park_background_drivers(reason="capability activation")
+            core.background.park()
             record = core.store.background_action(action_id)
             assert record is not None and record.status == "cancelled"
             assert target.read_text(encoding="utf-8") == "unchanged\n"

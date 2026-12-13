@@ -15,7 +15,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ..cancellation import Cancellation
@@ -27,6 +27,9 @@ from ..plugins import PluginRuntime
 from ..storage.store import SessionRecord, SessionStatus, SqliteStore, StoreConflict, WakeupRecord, WakeupSkip
 from ._turn_contracts import CoreRunStatus
 from .turn_execution import CoreResult
+
+if TYPE_CHECKING:
+    from .turn_execution import TurnDriver
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +75,9 @@ class WakeupHost(Protocol):
     """Core capabilities required by the wakeup ticker and driver."""
 
     @property
+    def turn_driver(self) -> TurnDriver: ...
+
+    @property
     def store(self) -> SqliteStore: ...
 
     @property
@@ -106,8 +112,6 @@ class WakeupHost(Protocol):
     def register_run(self, session_id: str, run_id: str | None, abort: Cancellation) -> None: ...
 
     def unregister_run(self, session_id: str) -> None: ...
-
-    def drive(self, execution: _Execution) -> CoreResult: ...
 
 
 class WakeupManager:
@@ -268,7 +272,7 @@ class WakeupManager:
                     execution,
                     (committed_event(execution, wakeup_sequence, EventType.WAKEUP_FIRED),),
                 )
-                result = self._host.drive(execution)
+                result = self._host.turn_driver.drive(execution)
         finally:
             self._host.unregister_run(session.session_id)
         terminal = self._wakeup_terminal_status(result)

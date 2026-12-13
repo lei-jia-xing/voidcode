@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from voidcode.projections.model_usage import compute_output_tps
 from voidcode.sdk import ui
-from voidcode.sdk.trace import SessionTraceReport, TraceSpan, TraceSpanStatus, compute_output_tps
+from voidcode.sdk.trace import SessionTraceReport, TraceSpan, TraceSpanStatus
 
 from .formatting import format_cost_usd, format_tokens_per_second
 from .term import escape_terminal_controls

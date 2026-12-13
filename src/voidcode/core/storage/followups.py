@@ -21,7 +21,8 @@ from ._values import (
     StoreConflict,
     UnknownContinuation,
 )
-from .writes import insert_session_event_locked, read_session
+from .session_queries import read_session
+from .writes import insert_session_event_locked
 
 
 def _decode_followup_payload(cid: str, payload_json: str) -> tuple[str, int | None, list[dict[str, object]], Mapping[str, object]]:

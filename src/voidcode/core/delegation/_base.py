@@ -62,8 +62,8 @@ class DelegationBase:
     _cancel_fences: dict[str, int]
     #: Active synchronous wait_children waiters: parent_id -> awaited child_ids (under _child_finished_lock).
     _active_waits: dict[str, set[str]]
-    #: Unresolved child-to-parent reply waits: child_id -> (parent_id, message_id, preview).
-    _awaiting_parent: dict[str, tuple[str, str, str]]
+    #: Unresolved child-to-parent reply waits: child_id -> (parent_id, message_id).
+    _awaiting_parent: dict[str, tuple[str, str]]
     #: Message ids explicitly resolved/cleared by send_child or cancellation in this process.
     _cleared_await_messages: set[str]
     #: One bounded pool for child drivers and notice deliveries instead of bare

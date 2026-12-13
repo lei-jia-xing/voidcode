@@ -10,6 +10,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from tests.fixtures.core_factory import readonly_services
 from voidcode.core.plugins import PluginRuntime, PluginSource
 from voidcode.core.storage.store import SqliteStore
 from voidcode.sdk.invocation import ToolContext
@@ -74,7 +75,8 @@ def test_review_plugin_exposes_git_uri_reader_with_secret_and_ref_guards(tmp_pat
         PluginSource(root=REVIEW_ROOT, plugin_id="review", config={}),
     )
     with _open_runtime(tmp_path, workspace, plugins=sources, session_id="sess-git") as (runtime, ctx):
-        enum_page = runtime.enumerate_resource(ResourceEnumRequest(uri="git://status"), context=ctx)
+        with readonly_services(runtime, ctx, owner="files") as (_, services):
+            enum_page = services.enumerate_resource(ResourceEnumRequest(uri="git://status"))
         assert enum_page is not None
         assert [entry.uri for entry in enum_page.entries] == ["git://status", "git://diff", "git://log"]
 

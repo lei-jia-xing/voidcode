@@ -8,12 +8,61 @@ and the domain transactions that own their atomic boundaries.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from ..events import EventType
-from ._database import _ConnectionStore
+from ._database import _ConnectionStore, atomic_transaction
 from ._rows import _decode_checkpoint, _decode_event, _decode_usage_event, _decode_waiting_ask
-from ._values import Checkpoint, ProviderUsageEventRow, StoredEvent, WaitingAskPark
+from ._values import Checkpoint, ProviderUsageEventRow, SessionRecord, StoredEvent, WaitingAskPark
+from .session_queries import read_session
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSnapshot:
+    session: SessionRecord
+    checkpoint: Checkpoint | None
+    events: tuple[StoredEvent, ...] | None
+
+
+def read_session_snapshot(connection: sqlite3.Connection, session_id: str, *, workspace: str, events: bool) -> SessionSnapshot:
+    """Read the session, checkpoint and optional history from the same committed state."""
+    with atomic_transaction(connection, immediate=False):
+        session = read_session(connection, session_id)
+        if session.workspace != workspace:
+            raise ValueError("session belongs to another workspace")
+        return SessionSnapshot(session, _read_checkpoint(connection, session_id), _read_events(connection, session_id) if events else None)
+
+
+def _read_checkpoint(connection: sqlite3.Connection, session_id: str) -> Checkpoint | None:
+    row = connection.execute(
+        "SELECT kind, revision_id, run_id, last_event_sequence, payload_json FROM checkpoints WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    return None if row is None else _decode_checkpoint(row)
+
+
+def _read_events(
+    connection: sqlite3.Connection, session_id: str, after_sequence: int = 0, limit: int | None = None, until_sequence: int | None = None
+) -> tuple[StoredEvent, ...]:
+    if until_sequence is not None and until_sequence <= after_sequence:
+        return ()
+    sql = """
+        SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
+        FROM session_events
+        WHERE session_id = ? AND sequence > ?
+    """
+    params: list[object] = [session_id, after_sequence]
+    if until_sequence is not None:
+        sql += " AND sequence <= ?"
+        params.append(until_sequence)
+    sql += " ORDER BY sequence ASC"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(max(1, limit))
+    cursor = connection.execute(sql, tuple(params))
+    return tuple(_decode_event(row) for row in cursor)
 
 
 class _EventStreamMixin(_ConnectionStore):
@@ -31,27 +80,7 @@ class _EventStreamMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             self.session(session_id)
-            if until_sequence is not None and until_sequence <= after_sequence:
-                return ()
-            sql = """
-                SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
-                FROM session_events
-                WHERE session_id = ? AND sequence > ?
-            """
-            params: list[object] = [session_id, after_sequence]
-            if until_sequence is not None:
-                sql += " AND sequence <= ?"
-                params.append(until_sequence)
-            sql += " ORDER BY sequence ASC"
-            if limit is not None:
-                sql += " LIMIT ?"
-                params.append(max(1, limit))
-            cursor = self._connection.execute(sql, tuple(params))
-            return tuple(_decode_event(row) for row in cursor.fetchall())
-
-    def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
-        """Bounded tail read of stored events for continuous SSE streaming."""
-        return self.events(session_id, after_sequence=after_sequence, limit=limit)
+            return _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
 
     def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
         """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` events after ``after_sequence``."""
@@ -295,20 +324,13 @@ class _EventStreamMixin(_ConnectionStore):
         """Fetch the current checkpoint of a session, or None if none has been committed."""
         with self._lock:
             self._check_open()
-            # Verify session exists
             self.session(session_id)
-            cursor = self._connection.execute(
-                """
-                SELECT kind, revision_id, run_id, last_event_sequence, payload_json
-                FROM checkpoints
-                WHERE session_id = ?
-                """,
-                (session_id,),
-            )
-            row = cursor.fetchone()
-            if row is None:
-                return None
-            return _decode_checkpoint(row)
+            return _read_checkpoint(self._connection, session_id)
+
+    def session_snapshot(self, session_id: str, *, workspace: str, events: bool) -> SessionSnapshot:
+        with self._lock:
+            self._check_open()
+            return read_session_snapshot(self._connection, session_id, workspace=workspace, events=events)
 
     def waiting_ask_parks(self) -> tuple[WaitingAskPark, ...]:
         """Waiting sessions holding a live ask binding, from checkpoint columns only.

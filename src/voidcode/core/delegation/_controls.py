@@ -23,7 +23,7 @@ from ..storage.store import (
     StoreConflict,
     StoredEvent,
 )
-from ._outcomes import _decode_terminal_run_capture, _utf8_preview
+from ._outcomes import _decode_terminal_run_capture
 from ._wait import _DelegationWait
 
 type _Delivery = Literal["started", "queued", "parked"]
@@ -228,7 +228,7 @@ class _DelegationControls(_DelegationWait):
             header = f"[Progress update from delegated child session {tag}; interim status only, no reply needed]"
         elif await_reply:
             kind = "question"
-            header = f"[Question from delegated child session {tag}; child is awaiting your reply via send]"
+            header = f"[Question from delegated child session {tag}; child is awaiting your reply]"
         else:
             kind = "note"
             header = f"[Message from delegated child session {tag}; untrusted child input, not a direct user message]"
@@ -258,7 +258,7 @@ class _DelegationControls(_DelegationWait):
         )
         if await_reply:
             with self._child_finished_lock:
-                self._awaiting_parent[child_session_id] = (parent_id, message_id, _utf8_preview(prompt, 160))
+                self._awaiting_parent[child_session_id] = (parent_id, message_id)
         outstanding = parent.status in (SessionStatus.RUNNING, SessionStatus.WAITING)
         delivery: _Delivery = "queued"
         started_run: str | None = None
@@ -281,28 +281,6 @@ class _DelegationControls(_DelegationWait):
             run_id=started_run,
             message_id=message_id,
         )
-
-    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
-        """Return ``(child_session_id, message_id, prompt_preview)`` for awaiting direct children."""
-        with self._child_finished_lock:
-            entries = [
-                (child_id, message_id, preview)
-                for child_id, (target_parent, message_id, preview) in self._awaiting_parent.items()
-                if target_parent == parent_session_id
-            ]
-            cleared = set(self._cleared_await_messages)
-        seen_children = {entry[0] for entry in entries}
-        for cont in self.core.store.pending_continuations(parent_session_id, limit=100):
-            if cont.owner != CHILD_MESSAGE_OWNER or cont.payload.get("kind") != "child_parent_message":
-                continue
-            if cont.payload.get("await_reply") is not True or cont.continuation_id in cleared:
-                continue
-            child_id = cont.payload.get("child_session_id")
-            if isinstance(child_id, str) and child_id and child_id not in seen_children:
-                preview = str(cont.payload.get("prompt") or "")[:160]
-                entries.append((child_id, cont.continuation_id, preview))
-                seen_children.add(child_id)
-        return tuple(entries)
 
     def cancel_child(self, parent_session_id: str, child_id: str, reason: str = "owner cancellation") -> bool:
         """Cancel a child (executing, parked, reserved-but-unstarted, or with queued follow-ups).

@@ -32,7 +32,7 @@ def test_zero_plugins_core_manages_sessions_and_database(tmp_path: Path) -> None
     state_dir = tmp_path / "state"
     with open_core(workspace, state_dir=state_dir) as core:
         assert core.plugin_runtime.plugin_ids == ()
-        assert len(core.plugin_runtime.tools) == 0
+        assert not core.plugin_runtime.tool_bindings
         assert len(core.plugin_runtime.providers) == 0
 
         session = core.create_session("sess-zero-1")
@@ -46,7 +46,7 @@ def test_zero_plugins_core_manages_sessions_and_database(tmp_path: Path) -> None
     # Reopening restores persisted state without plugins
     with open_core(workspace, state_dir=state_dir) as reopened:
         assert reopened.plugin_runtime.plugin_ids == ()
-        assert len(reopened.plugin_runtime.tools) == 0
+        assert not reopened.plugin_runtime.tool_bindings
         sessions = reopened.sessions()
         assert len(sessions) == 1
         assert sessions[0].session_id == "sess-zero-1"
@@ -74,7 +74,7 @@ def test_core_truth_and_catalog_surface_work_without_plugins(tmp_path: Path) -> 
         )
         assert {cmd.name for cmd in core.command_catalog().commands} == {"resume", "help", "reload"}
         assert core.store.event_type_counts(session_id) == {"core.command_completed": 1, "core.user_message": 1}
-        assert core.usage(session_id).turn_count == 0
+        assert core.reports.usage(session_id).turn_count == 0
         assert {item.owner: item.max_total_tokens for item in core.store.session_budgets(session_id)} == {"goal": 100, "probe": 50}
         help_res = core.invoke_command(session_id, "help", {}, expected_revision=revision)
         assert help_res.status == "ok" and "Available commands:" in (help_res.output or "")

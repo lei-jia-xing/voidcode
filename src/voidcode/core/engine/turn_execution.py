@@ -19,14 +19,12 @@ from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolic
 from ...sdk.provider import (
     ProviderDoneReason,
     ProviderExecutionError,
-    ProviderMessage,
     ProviderReasoningEffort,
     ProviderTurnRequest,
     ProviderTurnResult,
 )
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
-from ..budget import budget_block
 from ..cancellation import Cancellation
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
@@ -54,7 +52,7 @@ from ..storage.store import (
     StoreConflict,
     StoredEvent,
 )
-from ._loop_guard import ToolCallLoopGuard, last_completed_native_batch
+from ._loop_guard import ToolCallLoopGuard
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
 from .governance import request_window, tool_schema_characters
 
@@ -190,12 +188,16 @@ class _ProviderDispatch:
     """One admitted provider dispatch: the request plus its billing identity."""
 
     request: ProviderTurnRequest
-    messages: tuple[ProviderMessage, ...]
+    catalog_digest: str
     provider_name: str
     model_name: str
     dispatch_id: str
     start_time_ms: int
     effective_abort: Cancellation
+
+    @property
+    def identity(self) -> dict[str, str]:
+        return {"dispatch_id": self.dispatch_id, "provider": self.provider_name, "model": self.model_name}
 
 
 class TurnDriver:
@@ -232,12 +234,12 @@ class TurnDriver:
         if foreground_resume is not None:
             cursor.stop_cause = stop_cause
             if decision.interrupt_foreground_batch:
-                self._host.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
+                self._host.tool_execution.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
             cursor = final_cursor
             execution.cursor = cursor
         cursor.stop_cause = stop_cause
         if decision.interrupt_active_batch:
-            self._host.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
+            self._host.tool_execution.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
         self._host.cancel_pending_continuations(execution.session.session_id, "core")
         stop_payload: dict[str, object] = {
             "reason": message,
@@ -341,7 +343,7 @@ class TurnDriver:
         # commit as RUN_INTERRUPTED, and the durable per-run guard prevents a duplicate
         # end when this session is later resumed under a new run identity.
         terminal_events.extend(
-            self._host.lifecycle_events(
+            self._host.governance.lifecycle_events(
                 execution,
                 self._host.snapshot,
                 "session_end",
@@ -384,7 +386,7 @@ class TurnDriver:
                     **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
                 },
             ),
-            *self._host.lifecycle_events(execution, self._host.snapshot, "session_end", status="failed", error=message),
+            *self._host.governance.lifecycle_events(execution, self._host.snapshot, "session_end", status="failed", error=message),
             completed_continuation_id=execution.cursor.continuation_id,
             completed_continuation_status=ContinuationStatus.FAILED,
         )
@@ -436,25 +438,12 @@ class TurnDriver:
         )
 
     def budget_admission(self, execution: _Execution) -> CoreResult | None:
-        """Refuse dispatch when an active owner budget is already satisfied.
-
-        Each metric is checked independently with its own unknown flag: a known
-        input total with an unknown output total must still obey an input cap,
-        and only the caps whose metric is genuinely unknown fail visibly.
-        """
-        for budget in self._host.session_budgets(execution.session.session_id):
-            report = self._host.get_session_usage(
-                execution.session.session_id,
-                since_sequence=budget.since_sequence,
-                session=execution.session,
-            )
-            block = budget_block(report, budget)
-            if block is None:
-                continue
-            if block.unknown or block.exhaustion is None:
-                return self.fail(execution, block.message)
-            return self.stop(execution, block.message, stop_cause="limit_reached", budget_exhaustion=block.exhaustion)
-        return None
+        block = self._host.reports.budget_block(execution.session)
+        if block is None:
+            return None
+        if block.unknown or block.exhaustion is None:
+            return self.fail(execution, block.message)
+        return self.stop(execution, block.message, stop_cause="limit_reached", budget_exhaustion=block.exhaustion)
 
     def abort_stop(self, execution: _Execution, session_abort: Cancellation | None) -> CoreResult | None:
         """Stop the run when the core or its session was cancelled."""
@@ -488,25 +477,21 @@ class TurnDriver:
             return False
         if execution.cursor.deferred_origin_tools is not None and call.tool_name not in execution.cursor.deferred_origin_tools:
             return False
-        effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
+        effective = self._host.governance.catalog(execution, snapshot).bindings.get(call.tool_name)
         if effective is None:
             return False
         definition = effective.definition
         if not frozenset(definition.effects).issubset({ToolEffect.READ}):
             return False
-        if call.tool_name in snapshot.native_tools:
+        if effective.tool is None:
             return False
-        if self._host.denial(call, definition, read_only=effective_read_only) is not None:
+        if self._host.governance.denial(call, effective, read_only=effective_read_only) is not None:
             return False
-        matcher = getattr(snapshot.plugin_runtime, "pre_tool_hooks_for", None)
-        if matcher is not None:
-            if matcher(call.tool_name, frozenset(definition.effects)):
-                return False
-        elif any(call.tool_name in hook[1] or "*" in hook[1] for hook in snapshot.plugin_runtime.pre_tool_hooks):
+        if snapshot.plugin_runtime.pre_tool_hooks_for(call.tool_name, frozenset(definition.effects)):
             return False
         if snapshot.plugin_runtime.tool_policy_owner_for(call.tool_name, frozenset(definition.effects)) is not None:
             return False
-        if self._host.needs_approval(definition) and not self._host.has_approval_policy(
+        if self._host.governance.needs_approval(definition) and not self._host.governance.has_approval_policy(
             execution.session.session_id,
             call.tool_name,
             call.arguments,
@@ -594,7 +579,7 @@ class TurnDriver:
                         _mark_first_byte()
                         parts = reasoning_parts if event.channel == "reasoning" else text_parts
                         parts.append(event.text)
-                        self._host.report_provider_progress(
+                        self._host.commit_pipeline.report_provider_progress(
                             session_id,
                             run_id=execution.run_id,
                             dispatch_id=dispatch_id,
@@ -681,7 +666,7 @@ class TurnDriver:
             cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
             if cursor.deferred_authority_missing:
                 call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
-                self._host.report(
+                self._host.tool_execution.report(
                     execution,
                     call,
                     ToolFailure(
@@ -783,12 +768,13 @@ class TurnDriver:
         self,
         execution: _Execution,
         dispatch_snapshot: TurnExecutionSnapshot,
+        guard: ToolCallLoopGuard,
         session_abort: Cancellation | None,
         default_abort: Cancellation,
     ) -> _ProviderDispatch | CoreResult:
         cursor = execution.cursor
         if not execution.lifecycle_started:
-            self._host.lifecycle_events(execution, dispatch_snapshot, "session_start")
+            self._host.governance.lifecycle_events(execution, dispatch_snapshot, "session_start")
             execution.lifecycle_started = True
         try:
             overlays = self._host.session_overlay_records(execution.session.session_id)
@@ -812,23 +798,16 @@ class TurnDriver:
         # budget they set (even a zero cap) or cancellation they raise is
         # already durable when the admission checks below read it.
         self._host.settle_unsettled_dispatches(execution)
-        guard = execution.loop_guard
-        if not isinstance(guard, ToolCallLoopGuard):
-            guard = ToolCallLoopGuard()
-            execution.loop_guard = guard
-        completed_batch = last_completed_native_batch(execution.events)
-        if completed_batch is not None and completed_batch[0] != execution.last_guarded_batch_sequence:
-            b_seq, b_calls, b_results, b_interrupted = completed_batch
-            execution.last_guarded_batch_sequence = b_seq
-            guard_action = guard.record_batch(b_calls, b_results, interrupted_count=b_interrupted)
-            if guard_action is not None:
-                if guard_action.kind == "abort":
-                    return self.fail(execution, guard_action.message)
-                execution.ephemeral_steering.append(guard_action.message)
+        action = guard.check(execution.events)
+        if action is not None:
+            if action.kind == "abort":
+                return self.fail(execution, action.message)
+            execution.ephemeral_steering.append(action.message)
         try:
-            visible_tools = self._host.visible_tools(execution, dispatch_snapshot, refresh=True)
+            catalog = self._host.governance.catalog(execution, dispatch_snapshot, refresh=True)
+            visible_tools = self._host.governance.model_tools(execution, dispatch_snapshot, catalog)
             schema_chars = tool_schema_characters(visible_tools)
-            messages = self._host.project_messages(
+            messages = self._host.context_projection.messages(
                 execution,
                 model=model,
                 tool_schema_characters=schema_chars,
@@ -887,7 +866,7 @@ class TurnDriver:
 
         return _ProviderDispatch(
             request=request,
-            messages=tuple(messages),
+            catalog_digest=catalog.digest,
             provider_name=provider_name,
             model_name=model_name,
             dispatch_id=dispatch_id,
@@ -899,29 +878,24 @@ class TurnDriver:
         self,
         dispatch_snapshot: TurnExecutionSnapshot,
         execution: _Execution,
-        request: ProviderTurnRequest,
-        *,
-        provider_name: str,
-        model_name: str,
-        dispatch_id: str,
+        dispatch: _ProviderDispatch,
         intent_seq: int,
-        effective_abort: Cancellation,
-        first_token_ms: list[int],
-    ) -> tuple[ProviderTurnResult, int] | CoreResult:
+    ) -> CoreResult | Literal["continue"] | None:
+        first_token_ms: list[int] = []
         t0 = time.monotonic()
         try:
-            if dispatch_snapshot.plugin_runtime.provider_supports_streaming(provider_name):
+            if dispatch_snapshot.plugin_runtime.provider_supports_streaming(dispatch.provider_name):
                 turn = self.stream_provider_turn(
                     dispatch_snapshot,
                     execution,
-                    request,
-                    provider_name=provider_name,
-                    dispatch_id=dispatch_id,
+                    dispatch.request,
+                    provider_name=dispatch.provider_name,
+                    dispatch_id=dispatch.dispatch_id,
                     dispatch_sequence=intent_seq,
                     first_token_ms=first_token_ms,
                 )
             else:
-                turn = dispatch_snapshot.plugin_runtime.propose_turn(request, provider=provider_name)
+                turn = dispatch_snapshot.plugin_runtime.propose_turn(dispatch.request, provider=dispatch.provider_name)
             elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
         except Exception as exc:
             # A join observing the first interrupted checkpoint must already
@@ -934,32 +908,35 @@ class TurnDriver:
                     "error": str(exc),
                     "unknown_usage": True,
                     "dispatch_sequence": intent_seq,
-                    "dispatch_id": dispatch_id,
+                    **dispatch.identity,
                     "elapsed_ms": max(0, int((time.monotonic() - t0) * 1000)),
-                    "provider": provider_name,
-                    "model": model_name,
                 },
             )
-            if isinstance(exc, ProviderExecutionError) and effective_abort.cancelled:
-                return self.stop(execution, str(exc), interrupted, stop_cause=effective_abort.stop_cause)
+            if isinstance(exc, ProviderExecutionError) and dispatch.effective_abort.cancelled:
+                return self.stop(execution, str(exc), interrupted, stop_cause=dispatch.effective_abort.stop_cause)
             detail = str(exc) if isinstance(exc, ProviderExecutionError) else f"{type(exc).__name__}: {exc}"
             return self.fail(execution, f"provider failed: {detail}", interrupted)
 
-        return (turn, elapsed_ms)
+        return self._settle_model_turn(
+            execution,
+            turn,
+            dispatch_snapshot,
+            dispatch,
+            intent_seq=intent_seq,
+            elapsed_ms=elapsed_ms,
+            ttft_ms=first_token_ms[0] if first_token_ms else None,
+        )
 
     def _settle_model_turn(
         self,
         execution: _Execution,
         turn: ProviderTurnResult,
         dispatch_snapshot: TurnExecutionSnapshot,
+        dispatch: _ProviderDispatch,
         *,
         intent_seq: int,
-        dispatch_id: str,
         elapsed_ms: int,
-        first_token_ms: list[int],
-        provider_name: str,
-        model_name: str,
-        effective_abort: Cancellation,
+        ttft_ms: int | None,
     ) -> CoreResult | Literal["continue"] | None:
         cursor = execution.cursor
         cursor.step += 1
@@ -971,17 +948,17 @@ class TurnDriver:
         model_turn_payload: dict[str, object] = {
             "result": encode_provider_result(turn),
             "dispatch_sequence": intent_seq,
-            "dispatch_id": dispatch_id,
+            **dispatch.identity,
             "elapsed_ms": elapsed_ms,
-            "provider": provider_name,
-            "model": model_name,
-            "tool_catalog_digest": execution.effective_tools_digest,
+            "tool_catalog_digest": dispatch.catalog_digest,
         }
-        if first_token_ms:
-            model_turn_payload["ttft_ms"] = first_token_ms[0]
+        if ttft_ms is not None:
+            model_turn_payload["ttft_ms"] = ttft_ms
         model_turn = EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload)
-        if effective_abort.cancelled and turn.done_reason == "cancelled":
-            return self.stop(execution, effective_abort.reason or "run cancelled", model_turn, stop_cause=effective_abort.stop_cause)
+        if dispatch.effective_abort.cancelled and turn.done_reason == "cancelled":
+            return self.stop(
+                execution, dispatch.effective_abort.reason or "run cancelled", model_turn, stop_cause=dispatch.effective_abort.stop_cause
+            )
 
         if has_duplicate_or_missing_ids:
             return self.fail(execution, "provider returned missing/duplicate native call identities", model_turn)
@@ -1010,17 +987,8 @@ class TurnDriver:
             return "continue"
         else:
             execution.paused_turn_continuations = 0
-            pending_awaits = [
-                item for item in self._host.unresolved_parent_awaits(execution.session.session_id) if item[1] not in execution.reminded_parent_awaits
-            ]
-            if pending_awaits and (cursor.max_steps is None or cursor.step < cursor.max_steps):
-                execution.reminded_parent_awaits.update(msg_id for _, msg_id, _ in pending_awaits)
+            if (cursor.max_steps is None or cursor.step < cursor.max_steps) and self._host.delegation.remind_parent(execution):
                 self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
-                details = "; ".join(f"{child_id} ({preview})" for child_id, _msg_id, preview in pending_awaits)
-                execution.ephemeral_steering.append(
-                    f"[Stalled child notice: delegated child session(s) awaiting your reply: {details}. "
-                    "Reply via task(operation='send', ...) or cancel them before ending your turn.]"
-                )
                 return "continue"
             self._host.commit_pipeline.commit(
                 execution,
@@ -1036,7 +1004,7 @@ class TurnDriver:
                         **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
                     },
                 ),
-                *self._host.lifecycle_events(execution, dispatch_snapshot, "session_end", status="completed"),
+                *self._host.governance.lifecycle_events(execution, dispatch_snapshot, "session_end", status="completed"),
                 completed_continuation_id=execution.cursor.continuation_id,
                 completed_continuation_status=ContinuationStatus.COMPLETED,
             )
@@ -1053,12 +1021,12 @@ class TurnDriver:
         call: ToolCall,
     ) -> CoreResult | Literal["continue"]:
         cursor = execution.cursor
-        if cursor.batch_sequence is not None and execution.effective_tools is None:
+        if cursor.batch_sequence is not None and execution.catalog is None:
             expected_digest = batch.payload.get("tool_catalog_digest")
             try:
-                self._host.visible_tools(execution, snapshot, refresh=True)
+                catalog = self._host.governance.catalog(execution, snapshot)
             except Exception as exc:
-                self._host.report(
+                self._host.tool_execution.report(
                     execution,
                     call,
                     ToolFailure(
@@ -1068,27 +1036,24 @@ class TurnDriver:
                     ),
                 )
                 return "continue"
-            if isinstance(expected_digest, str) and expected_digest and expected_digest != execution.effective_tools_digest:
-                self._host.interrupt_batch(execution)
+            if isinstance(expected_digest, str) and expected_digest and expected_digest != catalog.digest:
+                self._host.tool_execution.interrupt_batch(execution)
                 return "continue"
         if cursor.deferred_sequence is None and cursor.intent_sequence is None and cursor.batch_sequence is not None:
             batch_turn = decode_provider_result(wire_object(batch.payload["result"], "model turn"))
             remaining_calls = batch_turn.tool_calls[cursor.next_call :]
             readonly_prefix = self.concurrent_readonly_prefix(execution, snapshot, remaining_calls) if len(remaining_calls) > 1 else ()
             if len(readonly_prefix) > 1:
-                bindings = tuple(self._host.catalog_tool(execution, snapshot, c.tool_name) for c in readonly_prefix)
-                assert all(binding is not None for binding in bindings)
-                stopped = self._host.invoke_readonly_batch(
-                    execution,
-                    readonly_prefix,
-                    tuple(binding for binding in bindings if binding is not None),
+                catalog = self._host.governance.catalog(execution, snapshot)
+                stopped = self._host.tool_execution.invoke_readonly_batch(
+                    execution, readonly_prefix, tuple(catalog.bindings[c.tool_name] for c in readonly_prefix)
                 )
                 if stopped is not None:
                     return stopped
                 return "continue"
 
         if cursor.deferred_sequence is not None and batch.payload["expected_revision"] != snapshot.revision_id:
-            self._host.report(
+            self._host.tool_execution.report(
                 execution,
                 call,
                 ToolFailure(
@@ -1100,36 +1065,36 @@ class TurnDriver:
             return "continue"
         scope = execution.session.tool_allowlist
         if scope is not None and call.tool_name not in scope:
-            self._host.report(
+            self._host.tool_execution.report(
                 execution,
                 call,
                 ToolFailure(
                     call.tool_name,
                     "tool is outside this session's profile scope",
-                    diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "outside_profile_scope"}),
+                    diagnostics=ToolDiagnostics(kind="tool_unavailable", details={"reason": "outside_profile_scope"}),
                 ),
             )
             return "continue"
         if cursor.deferred_origin_tools is not None and call.tool_name not in cursor.deferred_origin_tools:
-            self._host.report(
+            self._host.tool_execution.report(
                 execution,
                 call,
                 ToolFailure(
                     call.tool_name,
                     "tool is outside the captured origin scope",
-                    diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "outside_origin_scope"}),
+                    diagnostics=ToolDiagnostics(kind="tool_unavailable", details={"reason": "outside_origin_scope"}),
                 ),
             )
             return "continue"
-        effective = self._host.catalog_tool(execution, snapshot, call.tool_name)
+        effective = self._host.governance.catalog(execution, snapshot).bindings.get(call.tool_name)
         if effective is None:
-            self._host.report(
+            self._host.tool_execution.report(
                 execution,
                 call,
                 ToolFailure(
                     call.tool_name,
                     "tool is not in the active capability revision",
-                    diagnostics=ToolDiagnostics(kind="tool_input_mismatch", details={"reason": "not_in_active_revision"}),
+                    diagnostics=ToolDiagnostics(kind="tool_unavailable", details={"reason": "not_in_active_revision"}),
                 ),
             )
             return "continue"
@@ -1137,7 +1102,7 @@ class TurnDriver:
         if cursor.deferred_sequence is not None:
             expected_binding_digest = batch.payload.get("definition_digest")
             if isinstance(expected_binding_digest, str) and expected_binding_digest and expected_binding_digest != effective.digest:
-                self._host.report(
+                self._host.tool_execution.report(
                     execution,
                     call,
                     ToolFailure(
@@ -1157,41 +1122,39 @@ class TurnDriver:
             if intent_payload.effective_call is not None:
                 call = decode_tool_call(wire_object(intent_payload.effective_call, "pinned effective tool call"))
                 rewrites = intent_payload.rewrites
-        denial = self._host.denial(call, definition, read_only=effective_read_only)
+        denial = self._host.governance.denial(call, effective, read_only=effective_read_only)
         if denial is None:
-            gate = self._host.gate_decision(execution, snapshot, call, readonly=effective_read_only, allow_rewrite=not pinned)
+            gate = self._host.governance.gate_decision(execution, snapshot, call, readonly=effective_read_only, allow_rewrite=not pinned)
             denial = gate.denial
             if denial is None:
                 call = gate.call
                 if gate.rewrites:
                     rewrites = gate.rewrites
                     # Re-govern the rewritten call (tool identity unchanged).
-                    denial = self._host.denial(call, definition, read_only=effective_read_only)
+                    denial = self._host.governance.denial(call, effective, read_only=effective_read_only)
             late_abort = self.abort_stop(execution, session_abort)
             if late_abort is not None:
                 return late_abort
         policy_owner: str | None = None
         policy_decision: ToolPolicyDecision | None = None
         if denial is None and cursor.intent_sequence is None:
-            ruled = self._host.tool_policy_decision(
-                execution, snapshot, call, definition, effective, restrictive=effective_read_only, phase="initial"
-            )
+            ruled = self._host.governance.tool_policy_decision(execution, snapshot, call, effective, restrictive=effective_read_only, phase="initial")
             if ruled is not None:
                 policy_owner, policy_decision = ruled
                 if isinstance(policy_decision, ToolPolicyDeny):
                     denial = f"tool policy {policy_owner} denied the call: {policy_decision.reason}"
         if denial:
-            self._host.report(execution, original_call, ToolFailure(original_call.tool_name, denial))
+            self._host.tool_execution.report(execution, original_call, ToolFailure(original_call.tool_name, denial))
             return "continue"
         policy_ask = policy_decision if isinstance(policy_decision, ToolPolicyAsk) else None
         approval_required = policy_ask is not None or (
-            policy_decision is None and cursor.intent_sequence is None and self._host.needs_approval(definition)
+            policy_decision is None and cursor.intent_sequence is None and self._host.governance.needs_approval(definition)
         )
         # Session grants satisfy only the core approval decision. A policy Ask is
         # the policy's own ruling: it always parks (and refuses while unattended),
         # never silently executes under a grant written for the core decision.
         approval_policy_satisfied = (
-            self._host.has_approval_policy(
+            self._host.governance.has_approval_policy(
                 execution.session.session_id,
                 call.tool_name,
                 call.arguments,
@@ -1212,7 +1175,7 @@ class TurnDriver:
             # D3: an unattended run refuses the approval park at the
             # park-commit site with a typed failure and continues; the
             # model sees explicit unsupported, never a hang or a fabricated allow.
-            self._host.report(
+            self._host.tool_execution.report(
                 execution,
                 original_call,
                 ToolFailure(original_call.tool_name, f"approval is unsupported while unattended; {original_call.tool_name} was not executed"),
@@ -1240,7 +1203,7 @@ class TurnDriver:
                 preview = extract_diff_preview(call.arguments, spec=definition.approval_preview)
                 if preview is not None:
                     payload["approval_preview"] = preview.as_payload()
-            if call.tool_name in snapshot.native_tools:
+            if effective.tool is None:
                 # Pin the exact candidate this approval is about, before the user is asked:
                 # admission imports nothing, and after approval the already-pinned artifact
                 # is activated, so editing the workspace source in between cannot change it.
@@ -1255,7 +1218,7 @@ class TurnDriver:
                 checkpoint_bindings=(CheckpointBinding("approval_sequence", EventType.APPROVAL_REQUESTED),),
             )
             return self.result(execution, pending_approval=payload)
-        stopped = self._host.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
+        stopped = self._host.tool_execution.invoke(execution, call, effective, original_call=original_call, rewrites=rewrites)
         if stopped is not None:
             return stopped
         if execution.accepted_yield_output is not None and cursor.batch_sequence is None and cursor.deferred_sequence is None:
@@ -1263,7 +1226,7 @@ class TurnDriver:
             execution.accepted_yield_output = None
             execution.paused_turn_continuations = 0
             with self._host.dispatch("session_end") as end_snapshot:
-                end_events = self._host.lifecycle_events(execution, end_snapshot, "session_end", status="completed")
+                end_events = self._host.governance.lifecycle_events(execution, end_snapshot, "session_end", status="completed")
             self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.COMPLETED,
@@ -1288,6 +1251,7 @@ class TurnDriver:
         return "continue"
 
     def drive(self, execution: _Execution) -> CoreResult:
+        guard = ToolCallLoopGuard()
         while True:
             # The process abort stays on self; the live run abort lives in the registry.
             session_abort = self._host.active_abort(execution.session.session_id)
@@ -1314,20 +1278,13 @@ class TurnDriver:
                 # committed, so messages addressed to this running session may join THIS run
                 # before the next provider dispatch. Never across an in-flight tool call, an
                 # approval checkpoint, or a token stream.
-                self._host.merge_child_messages(execution)
+                self._host.delegation.merge_child_messages(execution)
 
                 with self._host.dispatch("provider") as dispatch_snapshot:
-                    setup = self._dispatch_setup(execution, dispatch_snapshot, session_abort=session_abort, default_abort=default_abort)
+                    setup = self._dispatch_setup(execution, dispatch_snapshot, guard, session_abort=session_abort, default_abort=default_abort)
                     if isinstance(setup, CoreResult):
                         return setup
-                    request = setup.request
-                    messages = setup.messages
-                    provider_name = setup.provider_name
-                    model_name = setup.model_name
-                    dispatch_id = setup.dispatch_id
-                    start_time_ms = setup.start_time_ms
-                    effective_abort = setup.effective_abort
-                    window = request_window(messages, request.available_tools)
+                    window = request_window(setup.request.messages, setup.request.available_tools)
                     allocation = execution.projection_allocation
                     allocation_payload: dict[str, object] | None = None
                     if allocation is not None:
@@ -1344,15 +1301,13 @@ class TurnDriver:
                                 "core",
                                 {
                                     "attempt": cursor.step,
-                                    "provider": provider_name,
-                                    "model": model_name,
-                                    "dispatch_id": dispatch_id,
-                                    "start_time_ms": start_time_ms,
+                                    **setup.identity,
+                                    "start_time_ms": setup.start_time_ms,
                                     "logical_turn": execution.cursor.logical_turn,
                                     # Measured inventory of this exact request: a client
                                     # panel reads facts here instead of estimating tokens.
                                     "request_window": window.as_payload(),
-                                    "tool_catalog_digest": execution.effective_tools_digest,
+                                    "tool_catalog_digest": setup.catalog_digest,
                                     # The sizing decision behind the tool projections above.
                                     "projection_allocation": allocation_payload,
                                 },
@@ -1372,34 +1327,7 @@ class TurnDriver:
                         return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
                     intent_seq = next(ev.sequence for ev in intent_events if ev.event_type == EventType.PROVIDER_INTENT)
 
-                    first_token_ms: list[int] = []
-                    called = self._call_provider(
-                        dispatch_snapshot,
-                        execution,
-                        request,
-                        provider_name=provider_name,
-                        model_name=model_name,
-                        dispatch_id=dispatch_id,
-                        intent_seq=intent_seq,
-                        effective_abort=effective_abort,
-                        first_token_ms=first_token_ms,
-                    )
-                    if isinstance(called, CoreResult):
-                        return called
-                    turn, elapsed_ms = called
-
-                    settled = self._settle_model_turn(
-                        execution,
-                        turn,
-                        dispatch_snapshot,
-                        intent_seq=intent_seq,
-                        dispatch_id=dispatch_id,
-                        elapsed_ms=elapsed_ms,
-                        first_token_ms=first_token_ms,
-                        provider_name=provider_name,
-                        model_name=model_name,
-                        effective_abort=effective_abort,
-                    )
+                    settled = self._call_provider(dispatch_snapshot, execution, setup, intent_seq)
                     if settled == "continue":
                         continue
                     if settled is not None:

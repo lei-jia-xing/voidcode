@@ -174,7 +174,7 @@ def test_query_usage_is_counted_once_and_owner_attributed(tmp_path: Path) -> Non
     with loopback_server([reply]) as server:
         core = _open(tmp_path, server)
         result = core.governed_model_query_structured("sess-structured", "extract", dict(_SCHEMA), owner="find")
-        report = core.usage("sess-structured")
+        report = core.reports.usage("sess-structured")
         events = [event for event in core.events_after("sess-structured") if event.event_type == "core.model_query"]
     assert result.data is not None and dict(result.data) == {"path": "a.py", "line": 3}
     # The provider's one bill is reported exactly once, never doubled by another path.
@@ -195,7 +195,7 @@ def test_query_missing_usage_stays_unknown(tmp_path: Path) -> None:
     with loopback_server([_usage_reply("plain answer", usage=None)]) as server:
         core = _open(tmp_path, server)
         assert core.governed_model_query("sess-structured", "bare", owner="btw") == "plain answer"
-        report = core.usage("sess-structured")
+        report = core.reports.usage("sess-structured")
         events = [event for event in core.events_after("sess-structured") if event.event_type == "core.model_query"]
     assert report.input_tokens is None
     assert report.output_tokens is None
@@ -223,7 +223,7 @@ def test_query_refuses_an_exhausted_budget_before_dispatch(tmp_path: Path) -> No
         _stage_budget(core, "sess-structured", max_total_tokens=0)
         with pytest.raises(ModelQueryBudgetExhausted, match="budget limit exceeded: total tokens 0 >= 0 for owner find"):
             core.governed_model_query("sess-structured", "bare", owner="find")
-        report = core.usage("sess-structured")
+        report = core.reports.usage("sess-structured")
         events = [event for event in core.events_after("sess-structured") if event.event_type == "core.model_query"]
     assert server.requests == []
     assert report.input_tokens == 0 and report.output_tokens == 0 and report.turn_count == 0
@@ -299,7 +299,7 @@ def test_goal_accounts_model_query_usage_once_and_closed_window_spend(tmp_path: 
 
         state = _goal_state(core, session)
         query_events = [event for event in core.events_after(session) if event.event_type == "core.model_query"]
-        report = core.usage(session)
+        report = core.reports.usage(session)
         facts = [fact for fact in _all_facts(core, session) if isinstance(fact, UsageFact) and fact.source == "model_query"]
 
         assert state["status"] == "active"
@@ -359,7 +359,7 @@ def test_goal_keeps_unknown_model_query_usage_unknown(tmp_path: Path) -> None:
         assert _command(core, session, "goal.set", {"objective": "Keep unknowns honest", "token_budget": 100}).status == "ok"
         assert core.governed_model_query(session, "unknown side usage", owner="btw") == "side answer"
         state = _goal_state(core, session)
-        report = core.usage(session)
+        report = core.reports.usage(session)
         facts = [fact for fact in _all_facts(core, session) if isinstance(fact, UsageFact) and fact.source == "model_query"]
     assert state["status"] == "usage-limited"
     assert state["tokens_used"] is None
@@ -385,6 +385,6 @@ def test_query_with_an_unexpected_tool_call_still_charges_its_usage(tmp_path: Pa
         core = _open(tmp_path, server)
         with pytest.raises(ModelQueryToolCalls, match="returned tool calls"):
             core.governed_model_query("sess-structured", "bare", owner="find")
-        report = core.usage("sess-structured")
+        report = core.reports.usage("sess-structured")
     assert (report.input_tokens, report.output_tokens) == (7, 2)
     assert report.turn_count == 1

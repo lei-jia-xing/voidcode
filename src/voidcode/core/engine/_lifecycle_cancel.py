@@ -154,7 +154,7 @@ def settle_parked_cancel(
             parent_payload = cursor.foreground_resume_payload
             cursor.stop_cause = cause
             if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
-                host.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
+                host.tool_execution.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
             cursor = _Cursor.model_validate(parent_payload)
             execution.cursor = cursor
         cursor.stop_cause = cause
@@ -168,7 +168,7 @@ def settle_parked_cancel(
         )
         if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
             # The parked batch is never replayed: report its members as interrupted first.
-            host.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
+            host.tool_execution.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
         lifecycle_events = host._governance.lifecycle_events(execution, host.snapshot, "session_end", status="interrupted", error=reason)
         cursor = execution.cursor
         terminal_events: list[EventDraft] = []

@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -15,7 +15,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.engine import Core
 from voidcode.core.log_context import bind_log_context
-from voidcode.core.storage.store import SessionRecord
+from voidcode.projections.session import show_session
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
     SessionRow,
@@ -52,7 +52,7 @@ from .models import (
     RPC_QUEUE_MESSAGES,
     RpcRequest,
 )
-from .projection import FOLLOW_TAIL_LIMIT, core_error_status, event_payload, resolve_head_stream_start, safe_projection_error, session_payload
+from .projection import FOLLOW_TAIL_LIMIT, core_error_status, event_payload, resolve_head_stream_start, safe_projection_error
 
 logger = logging.getLogger(__name__)
 
@@ -68,47 +68,6 @@ class RpcMethod:
     invoke: Callable[[Core, Any], object]
 
 
-class _Unset:
-    pass
-
-
-_UNSET: Final[_Unset] = _Unset()
-
-
-def _project_session(
-    core: Core,
-    record: SessionRecord,
-    *,
-    meta: tuple[str | None, int | None, int | None] | None = None,
-    fork_origin: tuple[str, int] | None | _Unset = _UNSET,
-) -> dict[str, object]:
-    summary, created_at, updated_at = core.store.session_meta(record.session_id) if meta is None else meta
-    resolved_origin = core.store.session_fork_origin(record.session_id) if isinstance(fork_origin, _Unset) else fork_origin
-    return session_payload(
-        record,
-        summary=summary,
-        created_at=created_at,
-        updated_at=updated_at,
-        forked_from_session_id=None if resolved_origin is None else resolved_origin[0],
-        forked_through_sequence=None if resolved_origin is None else resolved_origin[1],
-    )
-
-
-def _project_sessions(core: Core, records: tuple[SessionRecord, ...]) -> list[dict[str, object]]:
-    session_ids = [record.session_id for record in records]
-    metas = core.store.session_metas(session_ids)
-    origins = core.store.session_fork_origins(session_ids)
-    return [
-        _project_session(
-            core,
-            record,
-            meta=metas.get(record.session_id, (None, None, None)),
-            fork_origin=origins.get(record.session_id),
-        )
-        for record in records
-    ]
-
-
 METHODS: dict[str, RpcMethod] = {
     "artifact.read": RpcMethod(
         m.ArtifactReadParams,
@@ -119,14 +78,18 @@ METHODS: dict[str, RpcMethod] = {
     "session.list": RpcMethod(
         m.ListSessionsParams,
         m.SessionsBody,
-        lambda c, p: {"sessions": _project_sessions(c, c.sessions(limit=p.limit, include_archived=p.include_archived))},
+        lambda c, p: {"sessions": [row.as_payload() for row in c.sessions(limit=p.limit, include_archived=p.include_archived)]},
     ),
     "session.set_archived": RpcMethod(
-        m.SessionArchiveParams, SessionRow, lambda c, p: _project_session(c, c.set_session_archived(p.session_id, archived=p.archived))
+        m.SessionArchiveParams,
+        SessionRow,
+        lambda c, p: c.session_row(c.set_session_archived(p.session_id, archived=p.archived).session_id).as_payload(),
     ),
     "session.prune_plan": RpcMethod(m.SessionParams, PrunePlan, lambda c, p: c.session_prune_plan(p.session_id).as_payload()),
     "state.gc_plan": RpcMethod(m.StateGcParams, StateGcPlan, lambda c, p: c.state_gc_plan(spool_age_days=p.spool_age_days).as_payload()),
-    "session.create": RpcMethod(m.CreateSessionRequest, SessionRow, lambda c, p: _project_session(c, c.create_session(p.session_id))),
+    "session.create": RpcMethod(
+        m.CreateSessionRequest, SessionRow, lambda c, p: c.session_row(c.create_session(p.session_id).session_id).as_payload()
+    ),
     "session.rewind_points": RpcMethod(
         m.SessionParams,
         m.RewindPointsBody,
@@ -152,8 +115,8 @@ METHODS: dict[str, RpcMethod] = {
             cancel_active=p.cancel_active,
         ).as_payload(),
     ),
-    "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: _project_session(c, c.session(p.session_id))),
-    "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: c.show(p.session_id, events=p.events)),
+    "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: c.session_row(p.session_id).as_payload()),
+    "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: show_session(c, p.session_id, events=p.events)),
     "session.run": RpcMethod(
         m.RunRequest,
         RunResult,
@@ -224,12 +187,12 @@ METHODS: dict[str, RpcMethod] = {
     "session.usage": RpcMethod(
         m.UsageParams,
         SessionUsageReport,
-        lambda c, p: c.usage(p.session_id, since_sequence=p.since_sequence, until_sequence=p.until_sequence).as_payload(),
+        lambda c, p: c.reports.usage(p.session_id, since_sequence=p.since_sequence, until_sequence=p.until_sequence).as_payload(),
     ),
     "session.trace": RpcMethod(
         m.TraceParams,
         SessionTraceReport,
-        lambda c, p: c.trace(
+        lambda c, p: c.reports.trace(
             p.session_id,
             since_sequence=p.since_sequence,
             until_sequence=p.until_sequence,
@@ -464,7 +427,7 @@ class RpcConnection:
         cancelled = asyncio.Event()
         self.subscription_starts[params.subscription_id] = cancelled
         try:
-            record = await asyncio.to_thread(self.core.session, params.session_id)
+            row = await asyncio.to_thread(self.core.session_row, params.session_id)
             start_cursor, hydration = await asyncio.to_thread(
                 resolve_head_stream_start,
                 self.core,
@@ -478,7 +441,7 @@ class RpcConnection:
             self.subscription_starts.pop(params.subscription_id, None)
         ready = asyncio.Event()
         self.windows[params.subscription_id] = SubscriptionWindow(start_cursor, start_cursor, hydration=hydration)
-        task = asyncio.create_task(self._events(params, _project_session(self.core, record), ready))
+        task = asyncio.create_task(self._events(params, row.as_payload(), ready))
         self.subscriptions[params.subscription_id] = (task, ready)
         return {"subscription_id": params.subscription_id}
 

@@ -108,19 +108,17 @@ class _ForegroundCompositionContext(ForegroundContext):
         origin_visible_tools: tuple[str, ...] | None,
         origin_readonly: bool | None,
         abort: threading.Event,
-        tool_allowlist: tuple[str, ...] | None,
     ) -> None:
         self._execution = execution
         self._composition_id = composition_id
         self._owner = owner
         self._session_id = session_id
-        self._payload = own_json_object(draft.as_payload())
+        self._draft = draft
         self._tool_name = tool_name
         self._revision_id = revision_id
         self._root_action_id = root_action_id
         self._initial_root_budget = initial_root_budget
         self._origin_visible_tools = origin_visible_tools
-        self._tool_allowlist = tool_allowlist
         self._origin_readonly = origin_readonly
         self._abort = abort
         self._terminal: ToolResult | None = None
@@ -138,8 +136,8 @@ class _ForegroundCompositionContext(ForegroundContext):
         return self._owner
 
     @property
-    def payload(self) -> Mapping[str, object]:
-        return self._payload
+    def draft(self) -> CompositionDraft:
+        return self._draft
 
     @property
     def abort_signal(self) -> threading.Event:

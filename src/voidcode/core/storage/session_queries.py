@@ -6,16 +6,40 @@ import json
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ...sdk.services import SessionInfo
 from ..events import EventType
-from ._database import _ConnectionStore, atomic_transaction, open_read_only
+from ._database import _ConnectionStore, open_read_only
 from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
-_META_BATCH_SIZE = 500
+if TYPE_CHECKING:
+    from ...sdk._client_common import SessionRow
+    from ...sdk.services import SessionInfo
+
+_SESSION_COLUMNS = """
+    session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
+    parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
+"""
+
+# The (session_id, event_type, sequence) index serves both ends of each stream.
+_SESSION_ROWS = f"""
+    SELECT {_SESSION_COLUMNS}, created_at, updated_at,
+           (SELECT payload_json FROM session_events e
+            WHERE e.session_id = s.session_id AND e.event_type = ? ORDER BY sequence ASC LIMIT 1),
+           (SELECT payload_json FROM session_events e
+            WHERE e.session_id = s.session_id AND e.event_type = ? ORDER BY sequence DESC LIMIT 1)
+    FROM sessions s
+"""
+_ROW_EVENTS = (EventType.USER_MESSAGE, EventType.SESSION_REWOUND)
+
+
+def read_session(connection: sqlite3.Connection, session_id: str) -> SessionRecord:
+    row = connection.execute(f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"unknown session: {session_id}")
+    return _decode_session(row)
 
 
 def _extract_summary(raw_payload_json: object) -> str | None:
@@ -34,75 +58,44 @@ def _extract_summary(raw_payload_json: object) -> str | None:
     return None
 
 
-def _session_metas(connection: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int, int]]:
-    ordered_unique = list(dict.fromkeys(session_ids))
-    results: dict[str, tuple[str | None, int, int]] = {}
-    for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
-        chunk = ordered_unique[start : start + _META_BATCH_SIZE]
-        placeholders = ", ".join("?" for _ in chunk)
-        rows = connection.execute(
-            f"""
-            SELECT s.session_id,
-                   s.created_at,
-                   s.updated_at,
-                   (
-                       SELECT e.payload_json
-                       FROM session_events e
-                       WHERE e.session_id = s.session_id AND e.event_type = ?
-                       ORDER BY e.sequence ASC
-                       LIMIT 1
-                   ) AS first_user_payload
-            FROM sessions s
-            WHERE s.session_id IN ({placeholders})
-            """,
-            (EventType.USER_MESSAGE, *chunk),
-        ).fetchall()
-        for row in rows:
-            sid, created_at, updated_at, raw_payload = row
-            results[str(sid)] = (_extract_summary(raw_payload), int(created_at), int(updated_at))
-    return results
+def _fork_origin(raw: str | None) -> tuple[str | None, int | None]:
+    if raw is None:
+        return None, None
+    payload = json.loads(raw)
+    if isinstance(payload, Mapping):
+        source, through = payload.get("source_session_id"), payload.get("through_sequence")
+        if isinstance(source, str) and source and type(through) is int and through >= 0:
+            return source, through
+    raise ValueError("invalid session rewind origin")
 
 
-def _session_fork_origins(connection: sqlite3.Connection, session_ids: Sequence[str]) -> dict[str, tuple[str, int]]:
-    ordered_unique = list(dict.fromkeys(session_ids))
-    results: dict[str, tuple[str, int]] = {}
-    for start in range(0, len(ordered_unique), _META_BATCH_SIZE):
-        chunk = ordered_unique[start : start + _META_BATCH_SIZE]
-        placeholders = ", ".join("?" for _ in chunk)
-        rows = connection.execute(
-            f"""
-            SELECT session_id, payload_json
-            FROM session_events
-            WHERE session_id IN ({placeholders})
-              AND event_type = ?
-            ORDER BY session_id ASC, sequence DESC
-            """,
-            (*chunk, EventType.SESSION_REWOUND),
-        ).fetchall()
-        for row in rows:
-            sid, raw_payload = row
-            sid_str = str(sid)
-            if sid_str in results:
-                continue
-            try:
-                payload = json.loads(raw_payload)
-            except ValueError, OSError:
-                continue
-            if not isinstance(payload, Mapping):
-                continue
-            source_id = payload.get("source_session_id")
-            through_seq = payload.get("through_sequence")
-            if isinstance(source_id, str) and source_id and type(through_seq) is int and through_seq >= 0:
-                results[sid_str] = (source_id, through_seq)
-    return results
+def _decode_session_row(row: Sequence[object]) -> SessionRow:
+    from ...sdk._client_common import SessionRow
+
+    record = _decode_session(row[:12])
+    created_at, updated_at, message, rewind = row[12:]
+    if type(created_at) is not int or type(updated_at) is not int or not isinstance(rewind, str | None):
+        raise ValueError("invalid session metadata")
+    source, through = _fork_origin(rewind)
+    return SessionRow(
+        session_id=record.session_id,
+        workspace=record.workspace,
+        status=record.status.value,
+        active_revision_id=record.active_revision_id,
+        run_id=record.run_id,
+        turn=record.turn,
+        last_event_sequence=record.last_event_sequence,
+        archived_at=record.archived_at,
+        created_at=created_at,
+        updated_at=updated_at,
+        summary=_extract_summary(message),
+        forked_from_session_id=source,
+        forked_through_sequence=through,
+    )
 
 
 def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int | None, *, include_archived: bool) -> tuple[SessionRecord, ...]:
-    sql = """
-        SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-               parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
-        FROM sessions WHERE 1 = 1
-    """
+    sql = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE 1 = 1"
     params: tuple[object, ...] = ()
     if workspace is not None:
         sql += " AND workspace = ?"
@@ -117,55 +110,39 @@ def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int 
     return tuple(_decode_session(row) for row in cursor.fetchall())
 
 
-@dataclass(frozen=True, slots=True)
-class SessionListEntry:
-    record: SessionRecord
-    summary: str | None
-    created_at: int
-    updated_at: int
-    fork_origin: tuple[str, int] | None
+def _session_rows(connection: sqlite3.Connection, workspace: str, *, limit: int, include_archived: bool) -> tuple[SessionRow, ...]:
+    sql = _SESSION_ROWS + " WHERE workspace = ?"
+    if not include_archived:
+        sql += " AND archived_at IS NULL"
+    sql += " ORDER BY updated_at DESC LIMIT ?"
+    return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, max(1, limit))))
 
 
-def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionListEntry, ...]:
+def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
     """Read the workspace list and its metadata from one committed SQLite snapshot."""
     try:
         database.lstat()
     except FileNotFoundError:
         return ()
-    with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
-        records = _sessions(connection, workspace, limit, include_archived=include_archived)
-        session_ids = [record.session_id for record in records]
-        metas = _session_metas(connection, session_ids)
-        origins = _session_fork_origins(connection, session_ids)
-        return tuple(SessionListEntry(record, *metas[record.session_id], origins.get(record.session_id)) for record in records)
+    with closing(open_read_only(database)) as connection:
+        return _session_rows(connection, workspace, limit=limit, include_archived=include_archived)
 
 
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
 
-    def session_metas(self, session_ids: Sequence[str]) -> dict[str, tuple[str | None, int, int]]:
-        """Batch-project (summary, created_at, updated_at) for many sessions via index seek."""
-        if not session_ids:
-            return {}
+    def session_rows(self, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
         with self._lock:
             self._check_open()
-            return _session_metas(self._connection, session_ids)
+            return _session_rows(self._connection, workspace, limit=limit, include_archived=include_archived)
 
-    def session_meta(self, session_id: str) -> tuple[str | None, int | None, int | None]:
-        """Project summary (first user message), created_at, and updated_at for one session."""
-        return self.session_metas((session_id,)).get(session_id, (None, None, None))
-
-    def session_fork_origins(self, session_ids: Sequence[str]) -> dict[str, tuple[str, int]]:
-        """Batch-project ``(source_session_id, through_sequence)`` for rewound sessions."""
-        if not session_ids:
-            return {}
+    def session_row(self, session_id: str) -> SessionRow:
         with self._lock:
             self._check_open()
-            return _session_fork_origins(self._connection, session_ids)
-
-    def session_fork_origin(self, session_id: str) -> tuple[str, int] | None:
-        """Project ``(source_session_id, through_sequence)`` for one rewound session, if forked."""
-        return self.session_fork_origins((session_id,)).get(session_id)
+            row = self._connection.execute(_SESSION_ROWS + " WHERE session_id = ?", (*_ROW_EVENTS, session_id)).fetchone()
+            if row is None:
+                raise KeyError(f"unknown session: {session_id}")
+            return _decode_session_row(row)
 
     def latest_stop_payload(self, session_id: str, run_id: str | None) -> Mapping[str, object] | None:
         """Return the exact latest committed interruption payload for one run."""

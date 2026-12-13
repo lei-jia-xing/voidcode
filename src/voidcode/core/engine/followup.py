@@ -37,7 +37,8 @@ from ..storage.store import (
 )
 
 if TYPE_CHECKING:
-    from .turn_execution import CoreResult
+    from .tool_execution import ToolExecutionManager
+    from .turn_execution import CoreResult, TurnDriver
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +78,12 @@ class FollowupHost(Protocol):
     """Core capabilities required by the follow-up queue runtime."""
 
     @property
+    def tool_execution(self) -> ToolExecutionManager: ...
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
+
+    @property
     def commit_pipeline(self) -> CommitPipeline: ...
 
     @property
@@ -104,15 +111,11 @@ class FollowupHost(Protocol):
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
 
-    def interrupt_batch(self, execution: _Execution) -> None: ...
-
     def session(self, session_id: str) -> SessionRecord: ...
 
     def check_expected_revision(self, expected_revision: str) -> None: ...
 
     def notify_commit(self) -> None: ...
-
-    def drive(self, execution: _Execution) -> CoreResult: ...
 
     def notify_child_state_changed(self) -> None: ...
 
@@ -441,7 +444,7 @@ class FollowupManager:
                         execution.cursor.step = 0
                         execution.cursor.stop_cause = None
                     if execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
-                        self._host.interrupt_batch(execution)
+                        self._host.tool_execution.interrupt_batch(execution)
                     execution.cursor = _Cursor(
                         root_id=root_id,
                         initial_root_budget=root_action_budget,
@@ -461,7 +464,7 @@ class FollowupManager:
                     start_turn=True,
                 )
                 self._host.store.set_continuation_run_id(continuation_id, execution.run_id)
-                result = self._host.drive(execution)
+                result = self._host.turn_driver.drive(execution)
                 status: ContinuationStatus
                 if result.status in ("completed", "idle"):
                     status = ContinuationStatus.COMPLETED

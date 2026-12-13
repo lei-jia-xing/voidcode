@@ -35,19 +35,19 @@ revision identity without publishing a secret.
 
 ## One immutable snapshot per generation
 
-`Core` holds exactly one `_Snapshot` pointer: revision id, the effective
-`CoreConfig` (model, providers, policy, plugin entries), the admission, the plugin runtime, the tool
-definitions/validators, the command catalog, and the core-owned tools. Every read of
-`Core.plugin_runtime`, `Core.config`, `Core.revision_id`, `Core.command_catalog()` and
-`Core.plugin_views()` comes from that one pointer, so configuration, catalog, tool schema,
-context and dispatch always describe the same generation. Publication is a single assignment.
+`Core` publishes one immutable `CapabilityGeneration` in a single assignment.
+It holds the revision ID, `ExecutionConfig`, admission, plugin runtime, static
+catalog and redacted configuration summary. Each model request binds dynamic
+contributions and applies session visibility to this catalog. The resulting
+snapshot stays fixed through the native tool batch. A resumed batch verifies
+the recorded digest before dispatching its remaining calls.
 
 ### Dispatch units
 
-Each runtime dispatch (provider turn, tool call, command, view render, observer notification, context
-contribution) runs inside `Core._dispatch(...)`: under a short lock it checks the fence, captures
-the current snapshot and registers an active call; the call stays registered until the callback's
-result is committed. No lock and no SQLite transaction is ever held across a plugin call.
+Each provider turn, tool call, command, view, observer or context contribution
+runs inside `Core.dispatch(...)`. A short lock protects the fence check, snapshot
+capture and active call registration. The registration lasts through the result
+commit. Plugin callbacks run outside the fence lock and SQLite transactions.
 
 ### Activation fence
 

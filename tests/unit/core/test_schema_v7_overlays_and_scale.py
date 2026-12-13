@@ -1,4 +1,4 @@
-"""Schema v7 overlays, precedence/validation, batch session_metas, and 10k-event scale tests."""
+"""Schema v7 overlays, precedence/validation, indexed session rows, and 10k-event scale tests."""
 
 from __future__ import annotations
 
@@ -394,7 +394,7 @@ def test_child_birth_model_beats_overlay_and_overlay_beats_config(tmp_path: Path
         core.close()
 
 
-def test_session_metas_batch_projection_and_index_plan(tmp_path: Path) -> None:
+def test_session_rows_share_indexed_list_and_single_projection(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with SqliteStore(tmp_path / "voidcode.db") as store:
@@ -416,33 +416,26 @@ def test_session_metas_batch_projection_and_index_plan(tmp_path: Path) -> None:
                     events=(EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": msg}),),
                     status=SessionStatus.IDLE,
                 )
-            expected[sid] = store.session_meta(sid)
+            row = store.session_row(sid)
+            expected[sid] = (row.summary, row.created_at, row.updated_at)
 
-        plan_rows = store._connection.execute(
-            "EXPLAIN QUERY PLAN SELECT session_id FROM sessions WHERE workspace = ? ORDER BY updated_at DESC LIMIT 100",
-            (str(workspace),),
-        ).fetchall()
-        plan_text = " ".join(str(r[-1]) for r in plan_rows)
-        assert "sessions_workspace_updated_idx" in plan_text
-
-        queries: list[str] = []
-        store._connection.set_trace_callback(queries.append)
-        try:
-            listed = store.sessions(workspace=str(workspace), limit=None)
-            metas = store.session_metas([r.session_id for r in listed])
-        finally:
-            store._connection.set_trace_callback(None)
-
-        # 620 sessions -> 1 sessions scan + ceil(620/500)=2 batch session_metas queries = 3 SQL statements (not 1 + 2*620 = 1241!).
-        assert len(listed) == total
-        assert len(queries) == 3, f"expected 3 batched queries, got {len(queries)}"
-        assert set(metas) == set(expected)
-        for sid, vals in expected.items():
-            assert metas[sid] == vals
-
-        # Missing ids omitted cleanly, empty input short-circuits cleanly.
-        assert store.session_metas(()) == {}
-        assert "nonexistent" not in store.session_metas(("nonexistent", "s-0001"))
+        for archived, index in ((False, "sessions_workspace_active_updated_idx"), (True, "sessions_workspace_updated_idx")):
+            queries: list[str] = []
+            store._connection.set_trace_callback(queries.append)
+            try:
+                listed = store.session_rows(str(workspace), limit=total, include_archived=archived)
+            finally:
+                store._connection.set_trace_callback(None)
+            assert len(listed) == total
+            assert {row.session_id: (row.summary, row.created_at, row.updated_at) for row in listed} == expected
+            [query] = queries
+            plan = store._connection.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+            details = " ".join(str(step[-1]) for step in plan)
+            assert index in details
+            assert details.count("session_events_lookup_idx") == 2
+        assert store.session_rows("other-workspace", limit=1) == ()
+        with pytest.raises(KeyError, match="unknown session"):
+            store.session_row("nonexistent")
 
     # Also verify CoreLocalClient.list_sessions uses batch projection.
     from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
@@ -472,7 +465,7 @@ def test_session_metas_batch_projection_and_index_plan(tmp_path: Path) -> None:
             core.store._connection.set_trace_callback(None)
         assert len(rows) == 15
         session_queries = [q for q in traced if "FROM sessions" in q]
-        assert len(session_queries) == 2  # 1 sessions SELECT + 1 batch session_metas SELECT
+        assert len(session_queries) == 1
     finally:
         core.close()
 
@@ -675,8 +668,8 @@ def test_usage_projector_rejects_corrupted_turn_usage_and_preserves_unknowns(tmp
             UsageProjector(store).report(store.session("u1"))
 
 
-def test_session_fork_origins_batch_projection_and_client_lineage(tmp_path: Path) -> None:
-    """Verify chunked SQL ``session_fork_origins`` and client ``SessionRow`` fork metadata."""
+def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> None:
+    """Project each fork origin in one query regardless of how many sessions exist."""
     from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
     from voidcode.core.engine import Core
     from voidcode.tui.local_client import CoreLocalClient
@@ -688,14 +681,10 @@ def test_session_fork_origins_batch_projection_and_client_lineage(tmp_path: Path
         store.record_workspace_revision(str(workspace), rev)
 
         total_forks = 520
-        root_ids: list[str] = []
-        fork_ids: list[str] = []
         expected_origins: dict[str, tuple[str, int]] = {}
         for idx in range(total_forks):
             src_id = f"src-{idx:04d}"
             dst_id = f"dst-{idx:04d}"
-            root_ids.append(src_id)
-            fork_ids.append(dst_id)
             store.create_session(src_id, str(workspace), rev)
             store.commit_staged(
                 src_id,
@@ -719,19 +708,21 @@ def test_session_fork_origins_batch_projection_and_client_lineage(tmp_path: Path
             )
             expected_origins[dst_id] = (src_id, 1)
 
-        assert store.session_fork_origins(()) == {}
         queries: list[str] = []
         store._connection.set_trace_callback(queries.append)
         try:
-            origins = store.session_fork_origins([*root_ids, *fork_ids])
+            rows = store.session_rows(str(workspace), limit=total_forks * 2)
         finally:
             store._connection.set_trace_callback(None)
 
-        # 1040 unique IDs chunked by 500 -> ceil(1040/500) = 3 SQL statements; roots omitted cleanly.
-        assert len(queries) == 3
-        assert origins == expected_origins
-        assert store.session_fork_origin("src-0000") is None
-        assert store.session_fork_origin("dst-0000") == ("src-0000", 1)
+        assert len(queries) == 1
+        assert len(rows) == total_forks * 2
+        assert {
+            row.session_id: (row.forked_from_session_id, row.forked_through_sequence) for row in rows if row.forked_from_session_id is not None
+        } == expected_origins
+        assert store.session_row("src-0000").forked_from_session_id is None
+        fork = store.session_row("dst-0000")
+        assert (fork.forked_from_session_id, fork.forked_through_sequence) == ("src-0000", 1)
 
     core = Core(
         workspace=workspace,

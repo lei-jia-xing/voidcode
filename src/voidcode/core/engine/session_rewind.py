@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
-from ...sdk._client_common import SessionRow, validated_session_id
+from ...sdk._client_common import validated_session_id
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk.hooks import StopCause
 from ..events import CHILD_MESSAGE_OWNER
@@ -233,8 +233,7 @@ class SessionRewindManager:
                     cancelled_children=all_cancelled_children,
                 )
             )
-            summary, created_at, updated_at = self._host.store.session_meta(created.session_id)
-            fork_origin = self._host.store.session_fork_origin(created.session_id)
+            session = self._host.store.session_row(created.session_id)
             self._host.notify_commit()
             effects = plan.to_effect_summary(
                 cancelled_children=tuple(dict.fromkeys(cancelled_children)),
@@ -242,20 +241,7 @@ class SessionRewindManager:
                 extra_irreversible_effects=settled_fork_effects,
             )
             return RewindReceipt(
-                session=SessionRow(
-                    session_id=created.session_id,
-                    workspace=created.workspace,
-                    status=created.status.value,
-                    active_revision_id=created.active_revision_id,
-                    run_id=created.run_id,
-                    turn=created.turn,
-                    last_event_sequence=created.last_event_sequence,
-                    summary=summary,
-                    created_at=created_at,
-                    updated_at=updated_at,
-                    forked_from_session_id=None if fork_origin is None else fork_origin[0],
-                    forked_through_sequence=None if fork_origin is None else fork_origin[1],
-                ),
+                session=session,
                 source_session_id=session_id,
                 through_sequence=plan.through_sequence,
                 rewound_user_sequence=plan.rewound_user_sequence,

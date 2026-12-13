@@ -6,12 +6,12 @@ import threading
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Literal, Protocol, TypeGuard
+from typing import TYPE_CHECKING, Literal, Protocol, TypeGuard
 
 from ..sdk.hooks import StopCause
 from ..sdk.services import ArtifactPage
 from ..sdk.tools import ConfirmedStop, ExecutionObservation, UnconfirmedStop
-from ._snapshot_contracts import ToolVisibilitySnapshot
+from ._snapshot_contracts import ToolSnapshot
 from .commit_pipeline import CommitPipeline
 from .storage.store import (
     SessionRecord,
@@ -19,19 +19,15 @@ from .storage.store import (
     StagedCancellation,
 )
 
+if TYPE_CHECKING:
+    from .engine.governance import ToolGovernance
+
 CancellationStatus = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
 
 def is_cancellation_status(value: object) -> TypeGuard[CancellationStatus]:
     """Validate whether a serialized cancellation payload carries a known status."""
     return value in ("cancelled", "interrupted", "core_lost", "budget_exhausted")
-
-
-class BackgroundSnapshot(ToolVisibilitySnapshot, Protocol):
-    """One capability generation the executor may run under."""
-
-    @property
-    def revision_id(self) -> str: ...
 
 
 class BackgroundToolContext(Protocol):
@@ -55,6 +51,9 @@ class BackgroundToolContext(Protocol):
 
 class BackgroundExecutionHost(Protocol):
     """Explicit Core surface exposed to background and foreground composition executors."""
+
+    @property
+    def governance(self) -> ToolGovernance: ...
 
     @property
     def store(self) -> SqliteStore: ...
@@ -125,13 +124,11 @@ class BackgroundExecutionHost(Protocol):
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage: ...
 
     @property
-    def snapshot(self) -> BackgroundSnapshot | None: ...
+    def snapshot(self) -> ToolSnapshot | None: ...
 
-    def dispatch(self, description: str) -> AbstractContextManager[BackgroundSnapshot]: ...
+    def dispatch(self, description: str) -> AbstractContextManager[ToolSnapshot]: ...
 
     def check_session(self, session: SessionRecord) -> None: ...
-
-    def visible_tool_names_for_session(self, session_id: str, snapshot: BackgroundSnapshot) -> tuple[str, ...]: ...
 
     def session_read_only(self, session_id: str) -> bool: ...
 

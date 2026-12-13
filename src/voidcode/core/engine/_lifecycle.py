@@ -26,7 +26,6 @@ from ...sdk._client_common import validated_session_id
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
-from ...sdk.services import BudgetExhaustion
 from ..activation import Admission, ExecutionConfig, validate_state_payload
 from ..activation_coordinator import ActivationCoordinator, ActivationFenced
 from ..artifacts import ArtifactStore
@@ -52,7 +51,6 @@ from ..storage.store import (
     StoredEvent,
 )
 from ..workspace_lock import WorkspaceLease
-from ._capability import _Snapshot
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
 from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
@@ -60,11 +58,12 @@ from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
 from .followup import FollowupManager
 from .foreground_composition import ForegroundCompositionManager
+from .generation import CapabilityGeneration
 from .governance import ToolGovernance
 from .interactive_ask import InteractiveAskManager
 from .model_query import ModelQueryRuntime
 from .run_coordinator import RunCoordinator
-from .session_reads import SessionReadManager
+from .session_reports import SessionReports
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
@@ -84,7 +83,7 @@ class CoreLifecycle:
     workspace: Path
     store: SqliteStore
     _clock: Clock
-    _snapshot: _Snapshot
+    _snapshot: CapabilityGeneration
     _closed: bool
     _abort: Cancellation
     _session_locks: dict[str, Lock]
@@ -120,7 +119,7 @@ class CoreLifecycle:
     _continuation_scheduler: ContinuationScheduler
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
-    _session_reads: SessionReadManager
+    reports: SessionReports
     _activation_manager: ActivationManager
     _session_rewind: SessionRewindManager
     _deferred_cancellation: DeferredCancellationManager
@@ -179,16 +178,19 @@ class CoreLifecycle:
 
     def _stop_background_work(self) -> None:
         """Join coordination workers before runtime/store callbacks close their resources."""
-        self.cancel("core shutdown", cause="shutdown")
-        self._background.park("core shutdown")
         with self._session_locks_guard:
             self._closed = True
             self._shutdown_event.set()
             workers, self._background_workers = self._background_workers, []
-        self._background.notify()
+        self.cancel("core shutdown", cause="shutdown")
+        self._background.signal_stop()
+        self._delegation.close()
+        self._drain_session_locks()
         for worker in workers:
             worker.join()
         self._wakeups.stop()
+        self._background.quiesce()
+        self._process_host.stop_background()
 
     @contextmanager
     def _session_lock(self, session_id: str, *, blocking: bool = True) -> Generator[None]:
@@ -285,7 +287,7 @@ class CoreLifecycle:
             return self._commit_generation
 
     @contextmanager
-    def dispatch(self, description: str, *, session_id: str | None = None) -> Generator[_Snapshot]:
+    def dispatch(self, description: str, *, session_id: str | None = None) -> Generator[CapabilityGeneration]:
         """Capture the current generation and hold a call slot until the caller's result commits.
 
         The slot is what makes an activation safe: a switch is refused while any foreign
@@ -386,23 +388,10 @@ class CoreLifecycle:
         self._delegation.notify_child_state_changed()
 
     def close(self) -> None:
-        self.cancel("core shutdown", cause="shutdown")
+        """Release the same stack that unwinds a failed startup, once."""
         with self._session_locks_guard:
-            if self._closed:
-                return
-            self._closed = True
-            self._shutdown_event.set()
-        self._background.signal_stop("core shutdown")
-        self._delegation.close()
-        # No new session work can start (run/resume check `_closed` under their lock), so
-        # draining every session lock now waits only for work that was already admitted.
-        self._drain_session_locks()
-        self._background.quiesce("core shutdown")
-        # The core's own shutdown is an owner shutdown: every background job, including ones
-        # started by an earlier generation, ends here. A reload is not an owner shutdown and
-        # never calls this; the shared host keeps those jobs alive.
-        self._process_host.stop_background()
-        self._resources.close()
+            resources = self._resources.pop_all()
+        resources.close()
 
     def ensure_open(self) -> None:
         """Refuse work on a closed core; also the explicit host-protocol open check."""
@@ -515,10 +504,6 @@ class CoreLifecycle:
         return self._activation
 
     @property
-    def session_reads(self) -> SessionReadManager:
-        return self._session_reads
-
-    @property
     def delegation(self) -> DelegationManager:
         return self._delegation
 
@@ -547,7 +532,7 @@ class CoreLifecycle:
         return self._config_filename
 
     @property
-    def snapshot(self) -> _Snapshot:
+    def snapshot(self) -> CapabilityGeneration:
         return self._snapshot
 
     @property
@@ -567,7 +552,7 @@ class CoreLifecycle:
     def reasoning_effort(self) -> ProviderReasoningEffort | None:
         return self.config.reasoning_effort
 
-    def validate_model_target(self, model: str, *, snapshot: _Snapshot | TurnExecutionSnapshot | None = None) -> tuple[str, str]:
+    def validate_model_target(self, model: str, *, snapshot: CapabilityGeneration | TurnExecutionSnapshot | None = None) -> tuple[str, str]:
         """Validate `<provider>/<model>` against registered plugins and admitted provider config."""
         if not isinstance(model, str) or model != model.strip() or not model or "\0" in model:
             raise ValueError("model must name a configured provider/model")
@@ -621,21 +606,6 @@ class CoreLifecycle:
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
 
-    def interrupt_batch(
-        self,
-        execution: _Execution,
-        *,
-        budget_exhaustion: BudgetExhaustion | None = None,
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-    ) -> None:
-        self._tool_execution.interrupt_batch(
-            execution,
-            budget_exhaustion=budget_exhaustion,
-            pinned_run_id=pinned_run_id,
-            enforce_pin=enforce_pin,
-        )
-
     def begin_activation(self) -> None:
         """Enter the dispatch fence after bounded cooperation from long-lived drivers.
 
@@ -667,7 +637,7 @@ class CoreLifecycle:
             self._activating_thread = None
             self._calls_lock.notify_all()
 
-    def install_snapshot(self, snapshot: _Snapshot) -> None:
+    def install_snapshot(self, snapshot: CapabilityGeneration) -> None:
         """Swap the generation pointer and release the fence in one critical section."""
         with self._calls_lock:
             self._snapshot = snapshot

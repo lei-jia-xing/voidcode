@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
+from voidcode.sdk.foreground import ForegroundContext
 from voidcode.sdk.tools import ConfirmedStop, OpaqueToolBody, TextOutput, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 
 from .types import McpCallError, McpToolCallResult
@@ -462,8 +462,8 @@ def make_mcp_foreground_driver(
     def _driver(context: ForegroundContext) -> None:
         from mcp import types
 
-        draft = CompositionDraft.from_payload(context.payload)
-        if draft.action != MCP_ELICITATION_ACTION or not isinstance(draft.payload, Mapping):
+        draft = context.draft
+        if draft.action != MCP_ELICITATION_ACTION:
             raise RuntimeError(f"MCP driver received unsupported action {draft.action!r}")
         raw_call_id = draft.payload.get("call_id")
         raw_server = draft.payload.get("server")

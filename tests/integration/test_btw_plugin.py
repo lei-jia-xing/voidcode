@@ -193,7 +193,7 @@ def test_btw_answers_without_polluting_history(tmp_path: Path) -> None:
         # The side query's real provider bill is part of the session report exactly once.
         query = next(event for event in core.events_after(session_id) if event.event_type == "core.model_query")
         assert query.payload["owner"] == "btw"
-        report = core.usage(session_id)
+        report = core.reports.usage(session_id)
         assert (report.input_tokens, report.output_tokens) == (22, 7)
         assert report.turn_count == 2
         assert report.has_unknown_usage is False
@@ -231,7 +231,7 @@ def test_btw_query_cannot_bypass_an_exhausted_owner_budget(tmp_path: Path) -> No
             ),
         )
         result = _invoke(core, session_id, "btw", {"question": "budgeted?"})
-        report = core.usage(session_id)
+        report = core.reports.usage(session_id)
     assert result.status == "error"
     assert result.data == {"error": "budget"}
     assert server.requests == []
@@ -349,7 +349,7 @@ def test_btw_retries_side_commits_after_sequence_conflict(tmp_path: Path, monkey
         monkeypatch.setattr(core.store, "commit_staged", flaky_commit)
         result = _invoke(core, session_id, "btw", {"question": "still safe?"})
         events = core.events_after(session_id)
-        report = core.usage(session_id)
+        report = core.reports.usage(session_id)
 
     assert result.status == "ok"
     assert result.output == "side answer"
@@ -439,7 +439,7 @@ def test_btw_tool_call_reply_is_a_typed_error_and_never_an_answer(tmp_path: Path
         assert core.run("main question", session_id=session_id).status == "completed"
         result = _invoke(core, session_id, "btw", {"question": "call a tool?"})
         payload = _completion_payload(core, session_id)
-        report = core.usage(session_id)
+        report = core.reports.usage(session_id)
     assert result.status == "error"
     assert result.data == {"error": "tool_call"}
     assert at_path(payload, "result", "output") is None

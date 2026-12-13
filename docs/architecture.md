@@ -39,7 +39,7 @@ graph TD
     subgraph Core["Core (src/voidcode/core/)"]
         Engine["engine/ — Core facade over governed turns, approvals, budgets, continuations"]
         Activation["activation.py — admission types, private snapshots"]
-        Runtime["plugins.py — in-process plugin runtime"]
+        Runtime["plugins/ — in-process plugin runtime"]
         Services["services/ — invocation lease services"]
         Processes["processes/ — child and supervised processes"]
         Storage["storage/ — append-only SQLite store"]
@@ -81,9 +81,11 @@ graph TD
 
 ### Core (`src/voidcode/core/`)
 
-- **`engine/` (`Core`)** — the authority for a run: it plans against admitted tools, classifies tool effects (`READ`, `WRITE`, `EXECUTE`, `SPAWN`, `SESSION`, `NETWORK`), applies the neutral execution policy (`approval_mode` ∈ `ask` / `write` / `yolo` plus `read_only`) — or, when a single admitted `tool_policy` matches the call, that policy's allow/deny/ask ruling in place of the approval park (schema validation and the restrictive stance remain core-enforced) — gates externally mutating work, appends durable events and checkpoints, drives durable continuations, and settles cancellations and budget exhaustion. The commit pipeline writes tool approval, ask, and foreground composition events with their run checkpoints. Ask and composition carry validated SDK drafts through the invocation lease into Core. Command confirmation commits its event and state-version guard through the same pipeline as other command writes. When a run resumes, Core publishes a terminal child outcome under the session lock, then delivers the notice and drains queued work after releasing the lock. Reserved core commands (`resume`, `help`, `reload`) and the reserved `reload` tool are dispatched through the same typed command/tool contracts plugins use. `engine/__init__.py` is the deliberate public facade; construction, state, activation, commands, sessions, children, wakeups, background actions, persistence hooks, and host adapters live in private responsibility mixins behind it.
-- **`activation.py`** — neutral admission types (`Admission`, `ExecutionConfig`, `ExecutionPolicy`, `SandboxPolicy`), the `PrivateSnapshotStore` protocol (snapshot *files* are product-layer IO in `private_snapshots.py`, injected by the bootstrap), and state validation/deactivation plans for capability switches. No product configuration concepts live here. Read projections follow the same split: `projections/trace.py` and `projections/usage.py` in the product layer compute `SessionTraceReport`/`SessionUsageReport` over committed events and are injected into the core as projector factories, while the core keeps only budget decisions (`core/budget.py`) over those reports.
-- **`plugins.py` (`PluginRuntime`)** — the in-process plugin runtime: loads each configured plugin package (`__init__.py:create_plugin`) under a unique namespace per generation, and dispatches tool, command, provider, hook, view, observer, and query calls by direct synchronous call. Cancellation is cooperative: a hung plugin blocks its dispatch until the core restarts.
+- **`engine/` (`Core`)** assembles the managers that govern turns, approvals, budgets, cancellation and recovery. `CoreLifecycle` holds the generation pointer, dispatch fence and session locks. The commit pipeline writes events, staged state and checkpoints together. After publishing a child outcome under the session lock, Core delivers the notice and drains queued work outside the lock.
+- **`engine/generation.py`** binds the admitted runtime to static tools, commands and redacted metadata. Reserved commands (`resume`, `help`, `reload`) and the `reload` tool use SDK descriptors. A plugin policy may allow, deny or ask about a matching plugin call. Schema checks, session restrictions and authorization of a native reload remain in Core.
+- **`engine/session_reports.py`** connects the injected usage and trace projectors to sessions. Both the main loop and plugin model queries check the same owner budgets before dispatch. Each check reuses a report for budgets with the same starting event.
+- **`activation.py`** defines the neutral admission and execution types, the private snapshot protocol, and state validation and deactivation plans. Product bootstrap supplies the private snapshot implementation.
+- **`plugins/` (`PluginRuntime`)** loads each configured package under a unique namespace per generation. It dispatches synchronous calls and binds invocation leases. Plugin cancellation is cooperative.
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
 - **`processes/` (`ProcessRegistry`, `ProcessHost`)** — core-owned child processes. `ProcessHost` is the Core-lifetime supervisor for detached background jobs and their stable `state_dir/process-spool` logs: every runtime generation shares it, so reloads keep jobs listable/readable/writable/stoppable and only `Core.close()` stops them; exited entries are retained up to a small per-owner/session cap. `ProcessRegistry` owns one-shot runs (killed by process group on timeout or cancellation) and generation-owned service processes (stopped on reload), delegating background operations to the shared host. Private modules own capture/streams, procfs signaling, supervised entries, one-shot exec, and cleanup. When a `SandboxBackend` is present, every spawn runs under OS-enforced confinement; the backend is transparent — plugins make zero sandbox changes.
 - **`sandbox.py` (`SandboxBackend`)** — the transparent exec backend: helper argv + explicit env + protected paths built from the neutral policy, availability probe, and supervisor report decoding. Enforcement lives in the native helper (`native/sandbox-adapter/`); observation (snapshot-diff changes) stages onto the lease for the engine to merge.
@@ -96,6 +98,7 @@ graph TD
 - **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`): `run`, `resume`, `show`, `adopt`, `create-session`, `sessions`, `catalog`, `invoke`, `confirm`, `views`, `drain`, `usage`, `trace`, `answer-ask`, `cancel-ask`, `approval-policies`, `serve`, and the bare command (in-process local TUI server, or `--server`/`--token` for a remote one). `show` is a config-free SQLite rescue reader and `adopt` runs `adopt_generation`.
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
 - **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the default and optional bundled plugin id lists (`BUNDLED_PLUGIN_IDS`, `OPTIONAL_BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
+- **`projections/`** renders session details, model metrics, usage and trace reports. The CLI can read session history through a read-only SQLite connection even when startup fails. Local and remote clients use the same session and event shapes.
 - **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, and `server.py` binds loopback, handing endpoint+bearer token to clients through a 0600 `server.json` in the state dir (removed on shutdown; a bare `--server` client without `--token` reads it from there).
 - **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. Local and RPC implementations satisfy `sdk._client_protocol.SessionClient`; the embedded arm calls the core directly, while the remote arm uses WebSocket JSON-RPC. The UI thread owns a worker loop with task cancellation and generation isolation.
 
@@ -136,12 +139,13 @@ Which ids are admitted by default is decided in `bootstrap.py` (`BUNDLED_PLUGIN_
 
 ### Tool boundary
 
-Model tools are SDK contracts plus owner-registered handlers: each plugin's
-`create_plugin` returns `Plugin.tools` with definitions next to the handlers,
-the runtime serves them as the init catalog, and the
-core admits, validates, approves, dispatches, and records every call. The
-engine-owned model tool `reload` is not plugin-declared; `reload`
-is the corresponding user command. Product tools belong in plugins, not in core.
+Plugins supply tools through `Plugin.tools` and passive `Plugin.tool_source` contributions.
+`ToolGovernance` applies the session scope, captured origin and read-only policy.
+The model request and its native batch share a catalog. SDK discovery and URI readers
+use these bindings under the caller's authority. Each tool intent identifies its
+owner, target and definition digest. A resumed approval cannot authorize a replacement
+under the same name.
+
 `edit` accepts exact text replacements (single replacement or ordered batch) and
 LSP-style range edits (`mode="range"`) across one or more files. File editing
 uses Python filesystem operations and does not require Git; unified diffs are

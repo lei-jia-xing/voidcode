@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-import jsonschema
-
-from voidcode.sdk.codec import encode_tool_definition
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.tools import PydanticTool, Tool, ToolContribution, ToolDefinition
+from voidcode.sdk.tools import Tool, ToolContribution, ToolDefinition
 
 from ..services import ToolSourceServicesView
 from ._base import RESERVED_TOOL_NAMES
@@ -25,22 +19,11 @@ if TYPE_CHECKING:
 _PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
 
-def tool_binding_digest(owner: str, target_id: str, definition: ToolDefinition) -> str:
-    payload = {
-        "owner": owner,
-        "target_id": target_id,
-        "definition": encode_tool_definition(definition),
-    }
-    encoded = json.dumps(json_wire_object(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 class PluginDynamic:
     """Generation-static registration with passive session/turn-scoped contributions."""
 
-    def contribute_tools(self: PluginRuntime, context: ToolContext) -> tuple[EffectiveTool, ...]:
-        contributed: list[EffectiveTool] = []
-        seen: set[str] = set()
+    def contribute_tools(self: PluginRuntime, context: ToolContext) -> dict[str, EffectiveTool]:
+        contributed: dict[str, EffectiveTool] = {}
         for owner, source in self._tool_sources.items():
             lease = self._open_lease(
                 owner=owner,
@@ -87,41 +70,9 @@ class PluginDynamic:
                     raise ValueError(f"Dynamic tool {name!r} must use 1-64 portable letters, digits, underscores, or hyphens")
                 if name in RESERVED_TOOL_NAMES:
                     raise ValueError(f"Dynamic tool {name!r} is a reserved tool name")
-                if name in seen:
+                if name in contributed:
                     raise ValueError(f"Dynamic tool sources returned duplicate tool name: {name}")
-                seen.add(name)
-                if definition.input_schema:
-                    schema_json = json_wire_object(definition.input_schema)
-                    try:
-                        jsonschema.Draft202012Validator.check_schema(schema_json)
-                    except jsonschema.exceptions.SchemaError as exc:
-                        raise ValueError(f"Dynamic tool {name!r} has an invalid input schema: {exc.message}") from exc
-                if isinstance(value.tool, PydanticTool):
-                    declared = json_wire_object(definition.input_schema)
-                    generated = json_wire_object(value.tool.argument_schema())
-                    if declared != generated:
-                        raise ValueError(f"Dynamic tool {name!r} argument schema must match its Pydantic declaration")
-                contributed.append(
-                    EffectiveTool(
-                        definition=definition,
-                        tool=value.tool,
-                        owner=owner,
-                        target_id=value.target_id,
-                        digest=tool_binding_digest(owner, value.target_id, definition),
-                    )
-                )
-        return tuple(contributed)
-
-    def resolve_tool(self: PluginRuntime, name: str, context: ToolContext) -> EffectiveTool | None:
-        entry = self._tools.get(name)
-        if entry is not None:
-            tool, owner = entry
-            definition = self._tool_map[name]
-            return EffectiveTool(
-                definition=definition,
-                tool=tool,
-                owner=owner,
-                target_id=name,
-                digest=tool_binding_digest(owner, name, definition),
-            )
-        return next((tool for tool in self.contribute_tools(context) if tool.definition.name == name), None)
+                if name in self._tools:
+                    raise ValueError(f"dynamic tool {name!r} collides with an admitted tool")
+                contributed[name] = EffectiveTool(definition, value.tool, owner, value.target_id)
+        return dict(sorted(contributed.items()))

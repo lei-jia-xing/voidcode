@@ -26,14 +26,14 @@ from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..fact_delivery import FactDelivery
 from ..log_context import bind_log_context
-from ..plugins import LeaseIdentity, PluginRuntime, PluginSource
+from ..plugins import CatalogSnapshot, LeaseContext, LeaseIdentity, PluginRuntime, PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..storage.store import CheckpointKind, EventDraft, SessionStatus, SqliteStore, StoreConflict
-from ._capability import _Snapshot
+from .generation import CapabilityGeneration
 from .governance import ToolGovernance
 from .model_query import ModelQueryRuntime
-from .session_reads import SessionReadManager
+from .session_reports import SessionReports
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,10 @@ class ActivationManagerHost(Protocol):
     def admits(self) -> Callable[..., Admission] | None: ...
 
     @property
-    def session_reads(self) -> SessionReadManager: ...
+    def reports(self) -> SessionReports: ...
+
+    @property
+    def snapshot(self) -> CapabilityGeneration: ...
 
     @property
     def delegation(self) -> DelegationManager: ...
@@ -80,11 +83,11 @@ class ActivationManagerHost(Protocol):
     @property
     def process_host(self) -> ProcessHost: ...
 
-    def install_snapshot(self, snapshot: _Snapshot) -> None: ...
+    def install_snapshot(self, snapshot: CapabilityGeneration) -> None: ...
 
     def wire_background_runtime(self, runtime: PluginRuntime) -> None: ...
 
-    def validate_model_target(self, model: str, *, snapshot: _Snapshot | None = None) -> tuple[str, str]: ...
+    def validate_model_target(self, model: str, *, snapshot: CapabilityGeneration | None = None) -> tuple[str, str]: ...
 
 
 class ActivationManager:
@@ -142,11 +145,14 @@ class ActivationManager:
             target_revision_id=target_revision_id,
         )
 
-    def park_background_drivers(self, reason: str) -> None:
-        self._host.background.park(reason)
-
     def flush_old_generation_facts(self, deferred_to_candidate: frozenset[str]) -> None:
         self._host.fact_delivery.replay_pending(require_complete=True, defer_to_candidate=deferred_to_candidate)
+
+    def _catalog(self, lease: LeaseContext) -> CatalogSnapshot:
+        snapshot = self._host.snapshot
+        if snapshot.revision_id != lease.identity.revision_id:
+            raise ValueError("the lease's revision is no longer the active capability revision")
+        return self._host.governance.session_catalog(lease.identity.session_id, snapshot, lease=lease)
 
     def build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime:
         """Assemble one runtime generation with every host callback bound to this core."""
@@ -156,9 +162,9 @@ class ActivationManager:
             workspace=host.workspace,
             revision_id=revision_id,
             store=host.store,
-            usage_callback=host.session_reads.get_session_usage,
+            usage_callback=host.reports.usage,
             budget_callback=host.store.owner_budget,
-            spawn_child_callback=host.delegation.spawn_child_from_request,
+            spawn_child_callback=host.delegation.spawn_child,
             find_child_callback=host.delegation.find_keyed_child,
             join_child_callback=lambda parent, child, timeout: host.delegation.join_child(parent, child, timeout_seconds=timeout),
             wait_children_callback=lambda _owner, parent, children, guard: host.delegation.wait_children(parent, children, admission_guard=guard),
@@ -188,13 +194,10 @@ class ActivationManager:
             model_query_callback=host.model_query.query,
             model_query_structured_callback=host.model_query.query_structured,
             progress_callback=host.commit_pipeline.report_progress,
-            tool_definition_callback=host.governance.visible_tool_definition,
-            catalog_callback=host.session_reads.catalog_snapshot,
-            config_summary_callback=host.session_reads.config_summary,
+            catalog_callback=self._catalog,
+            config_summary_callback=lambda: host.snapshot.config_summary,
             activation_request_callback=self.enqueue_activation_request,
-            trace_callback=lambda sid, since, until, inc: host.session_reads.trace(
-                sid, since_sequence=since, until_sequence=until, include_children=inc
-            ),
+            trace_callback=host.reports.trace,
             session_read_only_callback=host.governance.session_read_only,
             validate_model_callback=host.validate_model_target,
             artifacts_dir=host.state_dir / "artifacts",
@@ -214,7 +217,7 @@ class ActivationManager:
         """Swap the generation pointer, release the fence, and retire the old runtime."""
         admission = prepared.admission
         self._host.install_snapshot(
-            _Snapshot.build(
+            CapabilityGeneration.build(
                 revision_id=admission.revision_id,
                 config=admission.config,
                 admission=admission,

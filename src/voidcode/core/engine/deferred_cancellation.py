@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.codec import encode_tool_result
@@ -30,8 +30,10 @@ from ..storage.store import (
     SqliteStore,
     StoreConflict,
 )
-from ._capability import _Snapshot
-from .governance import GovernanceSnapshot
+from .generation import CapabilityGeneration
+
+if TYPE_CHECKING:
+    from .governance import ToolGovernance
 
 _DEFERRED_CANCEL_STATUS = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
@@ -40,23 +42,16 @@ class DeferredCancellationHost(Protocol):
     """Core capabilities required by the deferred-request cancellation sweeps."""
 
     @property
+    def governance(self) -> ToolGovernance: ...
+
+    @property
     def store(self) -> SqliteStore: ...
 
     @property
-    def snapshot(self) -> _Snapshot: ...
+    def snapshot(self) -> CapabilityGeneration: ...
 
     @property
     def background_execution(self) -> BackgroundExecution: ...
-
-    def lifecycle_events(
-        self,
-        execution: _Execution,
-        snapshot: GovernanceSnapshot,
-        kind: Literal["session_start", "session_end"],
-        *,
-        status: Literal["completed", "failed", "interrupted", ""] = "",
-        error: str | None = None,
-    ) -> tuple[EventDraft, ...]: ...
 
     def commit_tool_wait_events(
         self,
@@ -272,7 +267,7 @@ class DeferredCancellationManager:
                         terminal_run_id = expected_session.run_id or (checkpoint.run_id if checkpoint is not None else None) or uuid4().hex
                         execution = _Execution(expected_session, cursor, events, terminal_run_id)
                         terminal_events.extend(
-                            self._host.lifecycle_events(
+                            self._host.governance.lifecycle_events(
                                 execution,
                                 self._host.snapshot,
                                 "session_end",

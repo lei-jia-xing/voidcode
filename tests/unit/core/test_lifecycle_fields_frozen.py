@@ -51,7 +51,7 @@ _FROZEN_FIELDS = frozenset(
         "_run_coordinator",
         "_session_locks",
         "_session_locks_guard",
-        "_session_reads",
+        "reports",
         "_session_rewind",
         "_shutdown_event",
         "_snapshot",

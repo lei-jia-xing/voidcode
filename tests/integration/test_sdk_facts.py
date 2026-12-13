@@ -203,7 +203,7 @@ def test_owner_budget_stop_fact_names_the_metric_and_measured_spend(tmp_path):
             core.create_session(session)
             first = core.run("first turn", session_id=session)
             assert first.status == "completed", first.error
-            report = core.usage(session)
+            report = core.reports.usage(session)
             assert report.input_tokens is not None and report.output_tokens is not None
             consumed = report.input_tokens + report.output_tokens
 

@@ -13,6 +13,7 @@ import pytest
 from voidcode.bootstrap import open_core
 from voidcode.core.engine import MODEL_CONFIGURATION_GUIDANCE
 from voidcode.core.storage.store import SqliteStore
+from voidcode.projections.session import show_session
 from voidcode.sdk.commands import SlashEntry
 from voidcode.sdk.services import ModelQueryModelUnavailable
 
@@ -45,7 +46,7 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
         assert help_result.status == "ok"
         assert "Available commands:" in (help_result.output or "")
 
-        shown = core.show("fresh-session", events=False)
+        shown = show_session(core, "fresh-session")
         assert {key: shown[key] for key in ("session_id", "status", "run_id", "revision_id", "turn", "last_event_sequence")} == {
             "session_id": "fresh-session",
             "status": "idle",
@@ -55,7 +56,7 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
             "last_event_sequence": 0,
         }
         assert core.store.event_type_counts("fresh-session") == {}
-        assert core.usage("fresh-session").turn_count == 0
+        assert core.reports.usage("fresh-session").turn_count == 0
         assert core.store.session_budgets("fresh-session") == ()
 
         failed = core.run("hello", session_id="fresh-session")

@@ -68,7 +68,9 @@ def test_eval_tool_parks_a_first_class_composition() -> None:
     assert isinstance(result, ToolSuccess)
     assert tool.definition.effects == frozenset({ToolEffect.EXECUTE})
     assert tool.definition.effective_replay_policy == "never"
-    assert services.draft == CompositionDraft("raise RuntimeError('sandbox only')", "default", ())
+    assert services.draft == CompositionDraft(
+        action="run", payload={"cell_source": "raise RuntimeError('sandbox only')", "namespace_key": "default"}, tool_allowlist=()
+    )
     assert services.idempotency_key == "invocation-1"
     assert plugin.state.schema is not None
 

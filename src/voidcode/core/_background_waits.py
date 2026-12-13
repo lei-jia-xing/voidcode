@@ -155,16 +155,12 @@ def drain_pending_requests(
         action_id = str(request.payload["background_action_id"])
         record = host.store.background_action(action_id)
         action_abort = background.abort_event(action_id)
-        live = background.is_live(action_id)
-        if record is None or record.status is not ContinuationStatus.CLAIMED or not live:
+        if record is None or record.status is not ContinuationStatus.CLAIMED or action_abort is None:
             reconcile_lost_requests(host, background, session_id)
             record = host.store.background_action(action_id)
             action_abort = background.abort_event(action_id)
-            live = background.is_live(action_id)
-            if record is None or record.status is not ContinuationStatus.CLAIMED or not live:
+            if record is None or record.status is not ContinuationStatus.CLAIMED or action_abort is None:
                 return
-        if action_abort is None:
-            raise StoreConflict(f"live background action {action_id!r} has no cancellation binding")
         before = host.store.session(session_id).last_event_sequence
         host.drain_deferred_requests(session_id, background_action_id=action_id, action_abort=action_abort)
         current = host.store.session(session_id)

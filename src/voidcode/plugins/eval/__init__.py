@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
@@ -54,8 +54,8 @@ _STATE_SCHEMA: Mapping[str, object] = {
 }
 
 
-class _EvalArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _EvalCell(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     cell_source: str = Field(
         min_length=1,
@@ -69,6 +69,16 @@ class _EvalArguments(BaseModel):
         pattern=r"^[A-Za-z0-9_.-]+$",
         description="Persistent namespace identity within this session.",
     )
+
+    @field_validator("cell_source")
+    @classmethod
+    def _bound_source(cls, source: str) -> str:
+        if len(source.encode("utf-8")) > _MAX_CELL_SOURCE_BYTES:
+            raise ValueError(f"Python cell exceeds {_MAX_CELL_SOURCE_BYTES} UTF-8 bytes")
+        return source
+
+
+class _EvalArguments(_EvalCell):
     tool_allowlist: list[str] | None = Field(
         default=None,
         max_length=256,
@@ -154,12 +164,10 @@ class _EvalTool(PydanticTool[_EvalArguments]):
         )
 
     def invoke_args(self, args: _EvalArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        if len(args.cell_source.encode("utf-8")) > _MAX_CELL_SOURCE_BYTES:
-            return ToolFailure(_TOOL_NAME, f"Python cell exceeds {_MAX_CELL_SOURCE_BYTES} UTF-8 bytes")
         try:
             draft = CompositionDraft(
-                cell_source=args.cell_source,
-                namespace_key=args.namespace_key,
+                action="run",
+                payload=args.model_dump(exclude={"tool_allowlist"}),
                 tool_allowlist=None if args.tool_allowlist is None else tuple(args.tool_allowlist),
             )
         except ValueError as exc:
@@ -350,11 +358,11 @@ def _text(frame: EvalResultFrame, *, success: bool) -> str:
 
 
 def _foreground_driver(context: ForegroundContext) -> None:
-    draft = CompositionDraft.from_payload(context.payload)
-    cell_source = draft.cell_source
-    namespace_key = draft.namespace_key
-    if cell_source is None or namespace_key is None:
-        raise RuntimeError("eval driver requires cell_source and namespace_key")
+    draft = context.draft
+    if draft.action != "run":
+        raise RuntimeError(f"eval driver received unsupported action {draft.action!r}")
+    cell = _EvalCell.model_validate(json_wire_object(draft.payload))
+    namespace_key = cell.namespace_key
     process_id = _process_id(context.session_id, namespace_key)
     calls = 0
     started_at = time.monotonic()
@@ -365,7 +373,7 @@ def _foreground_driver(context: ForegroundContext) -> None:
                 services,
                 namespace_key=namespace_key,
                 process_id=process_id,
-                request={"op": "run", "cell_source": cell_source},
+                request={"op": draft.action, "cell_source": cell.cell_source},
             )
         )
         while step.receipt is not None:

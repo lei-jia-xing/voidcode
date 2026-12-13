@@ -39,7 +39,6 @@ from ._tool_contracts import (
     AskParkState,
     CancelledToolDecision,
     ToolExecutionHost,
-    ToolExecutionSnapshot,
     cancels_claimed,
     decide_ask_park,
     decide_cancelled_tool_result,
@@ -61,7 +60,6 @@ __all__ = [
     "CancelledToolDecision",
     "ToolExecutionHost",
     "ToolExecutionManager",
-    "ToolExecutionSnapshot",
     "cancels_claimed",
     "decide_ask_park",
     "decide_cancelled_tool_result",
@@ -138,7 +136,7 @@ class ToolExecutionManager:
             effective_abort = session_abort or self._host.default_abort
             if effective_abort.cancelled:
                 reason = effective_abort.reason or "cancelled"
-                return self._host.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
+                return self._host.turn_driver.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
             if cursor.intent_sequence is None:
                 invocation_id = uuid4().hex
                 self._commit_tool_intent(execution, call, effective, invocation_id, original_call=original_call, rewrites=rewrites)
@@ -146,7 +144,7 @@ class ToolExecutionManager:
                 intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                 invocation_id = str(intent.payload["invocation_id"])
 
-            if call.tool_name in snapshot.native_tools:
+            if effective.tool is None:
                 args = ReloadToolArgs.model_validate(wire_object(call.arguments, "tool arguments"))
                 request_id = uuid4().hex
                 target = str(self._host.bound_target(execution, call) or "")
@@ -179,7 +177,8 @@ class ToolExecutionManager:
                 return None
             current_readonly = self._host.session_read_only(execution.session.session_id)
             origin_readonly = current_readonly or cursor.deferred_origin_readonly is True
-            origin_visible_tools = tuple(tool.name for tool in self._host.visible_tools(execution, snapshot))
+            catalog = self._host.governance.catalog(execution, snapshot)
+            origin_visible_tools = tuple(catalog.visible)
             workspace_path, workspace_override = self._effective_workspace(execution)
             context = ToolContext(
                 workspace=workspace_path,
@@ -200,8 +199,6 @@ class ToolExecutionManager:
             )
             t0 = time.monotonic()
             try:
-                if effective.tool is None:
-                    raise ValueError("effective tool has no plugin runtime binding")
                 with bind_log_context(
                     session_id=execution.session.session_id,
                     run_id=execution.run_id,
@@ -210,9 +207,8 @@ class ToolExecutionManager:
                 ):
                     outcome = snapshot.plugin_runtime.invoke_resolved(
                         call,
-                        tool=effective.tool,
-                        owner=effective.owner,
-                        definition=effective.definition,
+                        binding=effective,
+                        bindings=catalog.bindings,
                         context=context,
                         readonly=origin_readonly,
                         workspace_override=workspace_override,
@@ -243,8 +239,8 @@ class ToolExecutionManager:
                 )
             except ActivationFenced as exc:
                 if effective_abort.cancelled:
-                    return self._host.stop(execution, str(exc), stop_cause=effective_abort.stop_cause or "user_stop")
-                return self._host.stop(execution, str(exc), stop_cause="error")
+                    return self._host.turn_driver.stop(execution, str(exc), stop_cause=effective_abort.stop_cause or "user_stop")
+                return self._host.turn_driver.stop(execution, str(exc), stop_cause="error")
             except Exception as exc:
                 elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
                 result = ToolFailure(call.tool_name, f"tool failed: {type(exc).__name__}: {exc}")
@@ -260,7 +256,7 @@ class ToolExecutionManager:
                 child_pub = None
 
             if result.tool_name != call.tool_name:
-                return self._host.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
+                return self._host.turn_driver.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
 
             if effective_abort.cancelled:
                 stop_cause = effective_abort.stop_cause or "user_stop"
@@ -284,10 +280,10 @@ class ToolExecutionManager:
                         original_call=original_call,
                         rewrites=rewrites,
                     )
-                return self._host.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
+                return self._host.turn_driver.stop(execution, "tool invocation was cancelled", stop_cause=stop_cause)
 
             result = merge_result_changes(result, staged_observations)
-            result = self._host.post_tool_hooks(execution, snapshot, call, result)
+            result = self._host.governance.post_tool_hooks(execution, snapshot, call, result)
 
             if child_pub is not None and not isinstance(result, ToolFailure):
                 pub_payload: dict[str, object] = {
@@ -318,7 +314,7 @@ class ToolExecutionManager:
                 execution.cursor.abandon_batch = True
                 while execution.cursor.batch_sequence is not None and execution.cursor.deferred_sequence is None:
                     _, rem_call = pending_tool_call(execution)
-                    rem_effective = self._host.catalog_tool(execution, snapshot, rem_call.tool_name)
+                    rem_effective = self._host.governance.catalog(execution, snapshot).bindings.get(rem_call.tool_name)
                     if rem_effective is not None:
                         self._commit_tool_intent(execution, rem_call, rem_effective, uuid4().hex)
                     self.report(
@@ -331,7 +327,7 @@ class ToolExecutionManager:
             claim_id = execution.cursor.continuation_id
             claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
             if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged_cancels):
-                return self._host.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
+                return self._host.turn_driver.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
             return None
 
     def invoke_readonly_batch(
@@ -345,14 +341,15 @@ class ToolExecutionManager:
         effective_abort = session_abort or self._host.default_abort
         if effective_abort.cancelled:
             reason = effective_abort.reason or "cancelled"
-            return self._host.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
+            return self._host.turn_driver.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
 
         cursor = execution.cursor
         current_readonly = self._host.session_read_only(execution.session.session_id)
         origin_readonly = current_readonly or cursor.deferred_origin_readonly is True
 
         with self._host.dispatch("tools:readonly_batch") as snapshot:
-            origin_visible_tools = tuple(tool.name for tool in self._host.visible_tools(execution, snapshot))
+            catalog = self._host.governance.catalog(execution, snapshot)
+            origin_visible_tools = tuple(catalog.visible)
             workspace_path, workspace_override = self._effective_workspace(execution)
 
             prepared: list[tuple[ToolCall, EffectiveTool, str, ToolContext]] = []
@@ -384,8 +381,6 @@ class ToolExecutionManager:
             ) -> tuple[ToolInvocationOutcome | ToolSuspension | Exception, int]:
                 started = time.monotonic()
                 try:
-                    if binding.tool is None:
-                        raise ValueError("effective tool has no plugin runtime binding")
                     with bind_log_context(
                         session_id=ctx.session_id,
                         run_id=ctx.run_id,
@@ -394,9 +389,8 @@ class ToolExecutionManager:
                     ):
                         result_val = snapshot.plugin_runtime.invoke_resolved(
                             c,
-                            tool=binding.tool,
-                            owner=binding.owner,
-                            definition=binding.definition,
+                            binding=binding,
+                            bindings=catalog.bindings,
                             context=ctx,
                             readonly=True,
                             workspace_override=workspace_override,
@@ -427,10 +421,12 @@ class ToolExecutionManager:
 
             for (call, effective, invocation_id, _context), (outcome, worker_elapsed_ms) in zip(prepared, outcomes, strict=True):
                 if effective_abort.cancelled:
-                    return self._host.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
+                    return self._host.turn_driver.stop(
+                        execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop"
+                    )
 
                 if isinstance(outcome, ActivationFenced):
-                    return self._host.stop(execution, str(outcome), stop_cause="error")
+                    return self._host.turn_driver.stop(execution, str(outcome), stop_cause="error")
 
                 if isinstance(outcome, ToolSuspension):
                     self._commit_tool_intent(execution, call, effective, invocation_id)
@@ -471,12 +467,12 @@ class ToolExecutionManager:
                     staged_observations = ()
 
                 if result.tool_name != call.tool_name:
-                    return self._host.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
+                    return self._host.turn_driver.stop(execution, "tool result identity differs from the dispatched native call", stop_cause="error")
 
                 self._commit_tool_intent(execution, call, effective, invocation_id)
 
                 result = merge_result_changes(result, staged_observations)
-                result = self._host.post_tool_hooks(execution, snapshot, call, result)
+                result = self._host.governance.post_tool_hooks(execution, snapshot, call, result)
 
                 self.report(
                     execution,
@@ -496,7 +492,7 @@ class ToolExecutionManager:
                 claim_id = execution.cursor.continuation_id
                 claim_owner = self._host.store.continuation_owner(claim_id) if claim_id is not None else None
                 if any(cancels_claimed(cancellation, claim_id, claim_owner) for cancellation in staged_cancels):
-                    return self._host.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
+                    return self._host.turn_driver.stop(execution, "tool cancelled its own durable work", stop_cause="owner_cancel")
 
             return None
 

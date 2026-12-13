@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Protocol
 
-from ..sdk.tools import ToolDefinition
-from .plugins import PluginRuntime
+from .plugins import CatalogSnapshot, PluginRuntime
 
 
-class ToolVisibilitySnapshot(Protocol):
+class ToolSnapshot(Protocol):
     """Snapshot fields needed to compose a session's visible tool catalog."""
 
     @property
-    def tools(self) -> tuple[ToolDefinition, ...]: ...
+    def revision_id(self) -> str: ...
 
     @property
-    def native_tools(self) -> Mapping[str, ToolDefinition]: ...
+    def catalog(self) -> CatalogSnapshot: ...
 
     @property
     def plugin_runtime(self) -> PluginRuntime: ...

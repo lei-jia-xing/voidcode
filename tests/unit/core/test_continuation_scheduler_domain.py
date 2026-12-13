@@ -140,7 +140,7 @@ def test_continuation_scheduler_drain_success() -> None:
     run_res.error = None
     run_res.stop_cause = "completed"
     run_res.budget_exhaustion = None
-    host.drive.return_value = run_res
+    host.turn_driver.drive.return_value = run_res
 
     @contextmanager
     def lock_cm(sid: str):

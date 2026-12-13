@@ -33,7 +33,8 @@ from ._values import (
     StoredValueError,
     canonical_json,
 )
-from .writes import apply_state_updates_locked, insert_session_event_locked, read_session, record_event_indexes, set_window_projection_locked
+from .session_queries import read_session
+from .writes import apply_state_updates_locked, insert_session_event_locked, record_event_indexes, set_window_projection_locked
 
 
 def _decode_approval_policy_grant(payload: dict[str, object], *, sequence: int) -> ApprovalPolicyRecord:

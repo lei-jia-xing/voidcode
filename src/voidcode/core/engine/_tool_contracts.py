@@ -2,24 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from jsonschema.protocols import Validator
-
-from ...sdk.hooks import StopCause
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import PluginBudget
-from ...sdk.tools import Change, ToolCall, ToolDefinition, ToolFailure, ToolResult
+from ...sdk.tools import Change, ToolCall, ToolFailure, ToolResult
+from .._snapshot_contracts import ToolSnapshot
 from ..cancellation import Cancellation
 from ..commit_pipeline import CommitPipeline
 from ..events import EventType
 from ..execution import _Execution
-from ..plugins import EffectiveTool, PluginRuntime
 from ..storage.store import (
     SqliteStore,
     StagedBudgetUpdate,
@@ -27,7 +23,8 @@ from ..storage.store import (
 )
 
 if TYPE_CHECKING:
-    from .turn_execution import CoreResult
+    from .governance import ToolGovernance
+    from .turn_execution import TurnDriver
 
 MAX_MERGED_OBSERVATIONS = MAX_OBSERVED_CHANGES
 
@@ -79,30 +76,14 @@ def decide_cancelled_tool_result(result: ToolResult) -> CancelledToolDecision:
     return CancelledToolDecision.STOP_WITHOUT_REPORT
 
 
-class ToolExecutionSnapshot(Protocol):
-    """Snapshot capability surface needed during tool dispatch and invocation."""
-
-    @property
-    def revision_id(self) -> str: ...
-
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
-
-    @property
-    def native_tools(self) -> Mapping[str, ToolDefinition]: ...
-
-    @property
-    def tools(self) -> tuple[ToolDefinition, ...]: ...
-
-    def definition_of(self, name: str) -> ToolDefinition | None: ...
-
-    def validator_of(self, name: str) -> Validator | None: ...
-
-    def owner_of(self, tool_name: str) -> str: ...
-
-
 class ToolExecutionHost(Protocol):
     """Host requirements for invoking tools, reporting results, and settling batches."""
+
+    @property
+    def governance(self) -> ToolGovernance: ...
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
 
     @property
     def commit_pipeline(self) -> CommitPipeline: ...
@@ -121,43 +102,15 @@ class ToolExecutionHost(Protocol):
 
     def now_ms(self) -> int: ...
 
-    def dispatch(self, description: str) -> AbstractContextManager[ToolExecutionSnapshot]: ...
+    def dispatch(self, description: str) -> AbstractContextManager[ToolSnapshot]: ...
 
     def active_abort(self, session_id: str) -> Cancellation | None: ...
 
     def session_read_only(self, session_id: str) -> bool: ...
 
-    def catalog_tool(self, execution: _Execution, snapshot: ToolExecutionSnapshot, name: str) -> EffectiveTool | None: ...
-    def effective_tool(self, execution: _Execution, snapshot: ToolExecutionSnapshot, name: str) -> EffectiveTool | None: ...
-    def visible_tools(self, execution: _Execution, snapshot: ToolExecutionSnapshot) -> Sequence[ToolDefinition]: ...
-
-    def post_tool_hooks(
-        self,
-        execution: _Execution,
-        snapshot: ToolExecutionSnapshot,
-        call: ToolCall,
-        result: ToolResult,
-    ) -> ToolResult: ...
-
     def bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]: ...
-
-    def stop(
-        self,
-        execution: _Execution,
-        reason: str,
-        *,
-        stop_cause: StopCause,
-    ) -> CoreResult: ...
-
-    def result(
-        self,
-        execution: _Execution,
-        *,
-        pending_composition: Mapping[str, object] | None = None,
-        pending_ask: Mapping[str, object] | None = None,
-    ) -> CoreResult: ...
 
 
 def merge_result_changes(result: ToolResult, staged_observations: tuple[Change, ...]) -> ToolResult:

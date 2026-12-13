@@ -18,6 +18,8 @@ from tests.fixtures.tui_stubs import StubTerminal, plain_rows
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
+from voidcode.projections.model_usage import ModelUsage, compute_output_tps
+from voidcode.projections.usage import UsageProjector
 from voidcode.sdk._client_common import CoreClientError
 from voidcode.sdk._client_frames import (
     EventFrame,
@@ -26,7 +28,6 @@ from voidcode.sdk._client_frames import (
 )
 from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.services.budgets import SessionUsageReport
-from voidcode.sdk.trace import compute_output_tps
 from voidcode.transport.http import create_core_app
 from voidcode.transport.projection import resolve_head_stream_start
 from voidcode.tui.client import CoreRpcClient
@@ -193,7 +194,8 @@ def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> N
         )
         assert prefix_prompts == expected_prefix_prompts
 
-        assert core.latest_model_turn_metrics(session_id, until_sequence=0) == (None, None)
+        usage = UsageProjector(core.store)
+        assert usage.latest_model_turn(core.session(session_id), through_sequence=0) == ModelUsage()
         prefix_model_turns = [ev for ev in events if ev.sequence <= cursor and ev.event_type == EventType.MODEL_TURN]
         assert prefix_model_turns
         last_prefix_turn = prefix_model_turns[-1]
@@ -212,9 +214,10 @@ def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> N
             elapsed_ms=elapsed_ms,
             ttft_ms=ttft_ms,
         )
-        got_in, got_tps = core.latest_model_turn_metrics(session_id, until_sequence=cursor)
-        assert got_in == expected_in
-        assert got_tps == pytest.approx(expected_tps)
+        _, head = resolve_head_stream_start(core, session_id, after_sequence=0, tail_limit=6)
+        assert head is not None
+        assert head.latest_input_tokens == expected_in
+        assert head.latest_output_tps == pytest.approx(expected_tps)
 
 
 def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path) -> None:
@@ -285,7 +288,9 @@ def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path
                 assert resume_head.hydration is not None
                 assert resume_head.hydration.skipped_events == 0
                 assert resume_head.hydration.through_sequence == intent_seq
-                assert resume_head.hydration.prefix_usage == core.prefix_usage(session_id, through_sequence=intent_seq)
+                assert resume_head.hydration.prefix_usage == UsageProjector(core.store).committed_prefix_report(
+                    core.session(session_id), through_sequence=intent_seq
+                )
                 assert resume_head.hydration.prefix_usage is not None
                 assert resume_head.hydration.prefix_usage.has_unknown_usage is False
                 tail_in = 0
@@ -294,7 +299,7 @@ def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path
                         raw_input_tokens = at_path(ev.payload, "result", "usage", "input_tokens")
                         assert isinstance(raw_input_tokens, int), f"expected int input_tokens, got {type(raw_input_tokens).__name__}"
                         tail_in += raw_input_tokens
-                assert (resume_head.hydration.prefix_usage.input_tokens or 0) + tail_in == core.usage(session_id).input_tokens
+                assert (resume_head.hydration.prefix_usage.input_tokens or 0) + tail_in == core.reports.usage(session_id).input_tokens
 
             # 2) Live RPC follow after skipped head-tail subscription delivers new events without window stall.
             async def rpc_follow_after_tail_skip() -> list[int]:
@@ -332,10 +337,11 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
 
         last_a = core.session(sess_a).last_event_sequence
         last_b = core.session(sess_b).last_event_sequence
-        expected_usage_a = core.usage(sess_a)
-        expected_usage_b = core.usage(sess_b)
-        expected_in_a, expected_tps_a = core.latest_model_turn_metrics(sess_a, until_sequence=last_a)
-        expected_in_b, expected_tps_b = core.latest_model_turn_metrics(sess_b, until_sequence=last_b)
+        expected_usage_a = core.reports.usage(sess_a)
+        expected_usage_b = core.reports.usage(sess_b)
+        usage = UsageProjector(core.store)
+        latest_a = usage.latest_model_turn(core.session(sess_a), through_sequence=last_a)
+        latest_b = usage.latest_model_turn(core.session(sess_b), through_sequence=last_b)
 
         client = CoreLocalClient(core, workspace=workspace)
         terminal = StubTerminal(width=100, height=24)
@@ -360,8 +366,8 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
             assert app.state.cumulative_output_tokens == expected_usage_a.output_tokens
             assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
             assert app.state.has_unknown_cost is False
-            assert app.state.latest_input_tokens == expected_in_a
-            assert app.state.latest_output_tps == pytest.approx(expected_tps_a)
+            assert app.state.latest_input_tokens == latest_a.input_tokens
+            assert app.state.latest_output_tps == pytest.approx(latest_a.output_tps)
             for earlier_prompt in ("alpha-1", "alpha-2", "alpha-3", "alpha-4"):
                 assert earlier_prompt in app.composer.history
 
@@ -374,8 +380,8 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
             assert app.state.cumulative_input_tokens == expected_usage_b.input_tokens
             assert app.state.cumulative_output_tokens == expected_usage_b.output_tokens
             assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_b.total_cost_usd)
-            assert app.state.latest_input_tokens == expected_in_b
-            assert app.state.latest_output_tps == pytest.approx(expected_tps_b)
+            assert app.state.latest_input_tokens == latest_b.input_tokens
+            assert app.state.latest_output_tps == pytest.approx(latest_b.output_tps)
 
             # Switch back to session A where cursor is already at last_a (events=() on HeadFrame):
             # prefix hydration must still restore session A's full cumulative totals instead of 0.
@@ -387,7 +393,7 @@ def test_tui_tail_window_hydrates_usage_prompts_notice_and_session_switch(tmp_pa
             assert app.state.cumulative_output_tokens == expected_usage_a.output_tokens
             assert app.state.cumulative_cost_usd == pytest.approx(expected_usage_a.total_cost_usd)
             assert app.state.has_unknown_cost is False
-            assert app.state.latest_input_tokens == expected_in_a
-            assert app.state.latest_output_tps == pytest.approx(expected_tps_a)
+            assert app.state.latest_input_tokens == latest_a.input_tokens
+            assert app.state.latest_output_tps == pytest.approx(latest_a.output_tps)
         finally:
             _stop_tui(app)

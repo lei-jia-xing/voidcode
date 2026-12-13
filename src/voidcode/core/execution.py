@@ -24,7 +24,7 @@ from .events import EventType
 from .storage.store import EventDraft, SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
-    from .plugins import EffectiveTool
+    from .plugins import CatalogSnapshot
 
 
 _PARKED_INTERVENING_TYPES = frozenset(
@@ -178,10 +178,8 @@ class _Execution:
     ephemeral_steering: list[str] = field(default_factory=list)
     projection_allocation: ProjectionAllocation | None = None
     allocation_ineffective_tools: int = 0
-    #: Complete and visible effective catalogs pinned for the current provider dispatch/native batch.
-    catalog_tools: tuple[EffectiveTool, ...] | None = None
-    effective_tools: tuple[EffectiveTool, ...] | None = None
-    effective_tools_digest: str = ""
+    #: Pinned from the provider request through its native tool batch.
+    catalog: CatalogSnapshot | None = None
     #: Request-scoped interaction declaration for this drive (D3): None means
     #: interactive. Unattended drives refuse ask and approval parks at the
     #: park-commit site with a typed ToolFailure and continue. Ephemeral:
@@ -189,10 +187,6 @@ class _Execution:
     interaction: Literal["interactive", "unattended"] | None = None
     #: Ephemeral single-drive continuation counter for non-terminal ``pause_turn`` responses.
     paused_turn_continuations: int = 0
-    #: Sequence of the newest completed native batch already inspected by ``ToolCallLoopGuard``.
-    last_guarded_batch_sequence: int | None = None
-    #: Ephemeral in-memory consecutive failing-call streak tracker (never persisted).
-    loop_guard: object | None = None
     #: Accepted child yield output staged to complete the active delegated run normally.
     accepted_yield_output: str | None = None
     #: Post-tool output replacements applied to the result currently being reported

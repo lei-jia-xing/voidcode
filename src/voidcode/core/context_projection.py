@@ -14,7 +14,7 @@ import json
 import re
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from ..sdk.codec import decode_provider_result, decode_tool_result, encode_tool_call
 from ..sdk.hooks import DynamicContextSegment
@@ -28,6 +28,9 @@ from .events import EventType
 from .execution import _Execution, committed_event, wire_object
 from .plugins import PluginRuntime
 from .storage.store import EventDraft, SqliteStore
+
+if TYPE_CHECKING:
+    from .commit_pipeline import CommitPipeline
 
 _REFUSAL_BOILERPLATE_PATTERNS = (
     re.compile(r"^\s*Refusal\s*\([^)]+\)\s*:\s*.*$", re.IGNORECASE | re.DOTALL),
@@ -92,15 +95,14 @@ class ContextProjectionHost(Protocol):
     """The core capabilities context projection may use, stated explicitly."""
 
     @property
+    def commit_pipeline(self) -> CommitPipeline: ...
+
+    @property
     def store(self) -> SqliteStore: ...
 
     def dispatch(self, description: str) -> AbstractContextManager[ProjectionSnapshot]: ...
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage: ...
-
-    def commit_hook_events(self, execution: _Execution, events: tuple[EventDraft, ...]) -> None:
-        """Commit hook bookkeeping events without advancing the checkpoint."""
-        ...
 
 
 class ContextProjector:
@@ -316,7 +318,7 @@ class ContextProjector:
             "failure_truncated": truncated,
         }
         try:
-            self._host.commit_hook_events(execution, (EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload),))
+            self._host.commit_pipeline.commit_hook_events(execution, (EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload),))
         except Exception:
             pass  # Steering already made the fallback visible; retry next projection.
 

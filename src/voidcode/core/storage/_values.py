@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ...sdk.json_values import json_wire_object, json_wire_value, own_json_object
-from ...sdk.services import StateConflict as StateConflictBase
 from ..events import EventType
 from ._database import StorageError as StorageError
 
@@ -146,15 +145,6 @@ class SequenceConflict(StoreConflict):
 
     The transaction committed nothing, so retrying the same payload after reconciling to the
     fresh tip is safe; callers must never replay external work on this signal.
-    """
-
-
-class StateVersionConflict(StoreConflict, StateConflictBase):
-    """One owner-state row changed before this transaction could replace it.
-
-    Nothing committed. A caller that can re-read and re-apply its pure state mutation may
-    retry the whole callback; re-submitting the same staged payload cannot succeed because
-    its expected version is now stale.
     """
 
 

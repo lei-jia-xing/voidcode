@@ -18,7 +18,6 @@ from ..sdk.services import PluginServices, ToolAwaitResult, ToolInvocationReceip
 from ._background_contexts import BackgroundContext, _ForegroundCompositionContext
 from ._background_contracts import (
     BackgroundExecutionHost,
-    BackgroundSnapshot,
     BackgroundToolContext,
     CancellationStatus,
 )
@@ -81,7 +80,6 @@ __all__ = [
     "BackgroundContext",
     "BackgroundExecution",
     "BackgroundExecutionHost",
-    "BackgroundSnapshot",
     "BackgroundToolContext",
     "CancellationStatus",
     "_ForegroundCompositionContext",

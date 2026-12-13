@@ -5,11 +5,11 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 
+from voidcode.projections.model_usage import compute_output_tps
 from voidcode.sdk import ui
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.services import SessionUsageReport
 from voidcode.sdk.tools import ToolResult
-from voidcode.sdk.trace import compute_output_tps
 from voidcode.sdk.transcript import TranscriptTool
 
 from .artifact_viewer import artifact_sources

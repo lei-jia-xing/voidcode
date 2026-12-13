@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, NoReturn
 from uuid import uuid4
@@ -22,12 +21,11 @@ from ._lease import ServiceLease
 if TYPE_CHECKING:
     from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.foreground import CompositionDraft, CompositionReceipt
-    from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
-    from voidcode.sdk.services._read_protocols import CatalogSnapshot, ConfigSummary, HookCatalogEntry, ObserverCatalogEntry
+    from voidcode.sdk.services._read_protocols import ConfigSummary, HookCatalogEntry, ObserverCatalogEntry
     from voidcode.sdk.tools import ToolDefinition, ToolVisibility
     from voidcode.sdk.views import ViewCatalogEntry
 
-    from ..plugins import LeaseContext
+    from ..plugins import CatalogSnapshot, LeaseContext
 
 
 class SuspendOutsideTool(PermissionError):
@@ -37,71 +35,32 @@ class SuspendOutsideTool(PermissionError):
 class InvocationServices(ServiceLease):
     """Tool/resource/model-query requests and their typed suspension paths."""
 
-    def _abort_signal_for(self, lease: LeaseContext) -> _LeaseAbortSignal | _CancelledAbortSignal:
-        """The caller's cancellation handle, so reader paging can stop promptly."""
-        event = self._runtime.cancel_event_for(lease)
-        if event.is_set():
-            return _CancelledAbortSignal()
-        return _LeaseAbortSignal(event)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        """One definition from the active revision's dispatch snapshot, with this session's visibility.
-
-        Answered by the core, never from a runtime-local copy: only the core knows the reserved
-        core surface and the session's profile scope and read-only stance. ``None`` covers both an
-        unknown name and a name this session may not see.
-        """
-        from voidcode.sdk.tools import ToolDefinition as Definition
-
-        lease = self._active_lease()
-        callback = self._runtime.tool_definition_callback
-        if callback is None:
-            raise RuntimeError("tool definitions are unavailable")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("tool_definition requires a non-empty name")
-        definition, _reason = callback(lease.identity.session_id, name.strip(), lease.identity.revision_id)
-        if definition is None:
-            return None
-        if isinstance(definition, Definition):
-            return definition
-        if not isinstance(definition, Mapping):
-            raise RuntimeError("tool definitions are unavailable")
-        from voidcode.sdk.codec import decode_tool_definition
-
-        return decode_tool_definition(definition)
-
     def _catalog(self) -> CatalogSnapshot:
         lease = self._active_lease()
-        if self._catalog_cache is not None:
-            return self._catalog_cache
-        callback = self._runtime.catalog_callback
-        if callback is None:
-            raise RuntimeError("catalog service is unavailable in this runtime")
-        self._catalog_cache = callback(lease.identity.session_id)
-        return self._catalog_cache
+        if lease.catalog.snapshot is None:
+            callback = self._runtime.catalog_callback
+            if callback is None:
+                raise RuntimeError("catalog service is unavailable in this runtime")
+            lease.catalog.snapshot = callback(lease)
+        return lease.catalog.snapshot
+
+    def tool_definition(self, name: str) -> ToolDefinition | None:
+        binding = self._catalog().visible.get(_tool_name(name))
+        return binding.definition if binding is not None else None
 
     def tool_owner(self, name: str) -> str | None:
-        _lease = self._active_lease()
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("tool_owner requires a non-empty name")
-        return dict(self._catalog().tool_owners).get(name.strip())
+        binding = self._catalog().visible.get(_tool_name(name))
+        return binding.owner if binding is not None else None
 
     def tool_definition_status(self, name: str) -> ToolVisibility:
-        lease = self._active_lease()
-        callback = self._runtime.tool_definition_callback
-        if callback is None:
-            raise RuntimeError("tool definitions are unavailable")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("tool_definition_status requires a non-empty name")
-        definition, reason = callback(lease.identity.session_id, name.strip(), lease.identity.revision_id)
-        if definition is not None:
+        name = _tool_name(name)
+        catalog = self._catalog()
+        if name in catalog.visible:
             return "visible"
-        return "unknown" if reason == "unknown" else "invisible"
+        return "invisible" if name in catalog.bindings else "unknown"
 
     def list_tools(self) -> tuple[ToolDefinition, ...]:
-        catalog = self._catalog()
-        visible = set(catalog.visible_tools)
-        return tuple(definition for definition in catalog.tools if definition.name in visible)
+        return tuple(tool.definition for tool in self._catalog().visible.values())
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         return self._catalog().commands
@@ -146,24 +105,6 @@ class InvocationServices(ServiceLease):
             str(name), own_json_object(dict(arguments or {})), session_id=identity.session_id, workspace=identity.workspace
         )
 
-    def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
-        from voidcode.sdk.invocation import ToolContext
-
-        lease = self._active_lease()
-        self._check_hook("read_resource")
-        abort_signal = self._abort_signal_for(lease)
-        context = ToolContext(
-            workspace=lease.identity.workspace,
-            session_id=lease.identity.session_id,
-            run_id=lease.identity.run_id,
-            invocation_id=lease.identity.invocation_id,
-            revision_id=lease.identity.revision_id,
-            actor=lease.identity.actor,
-            invocation_depth=lease.identity.invocation_depth,
-            abort_signal=abort_signal,
-        )
-        return self._runtime.read_resource(request, context=context)
-
     def invoke_tool(
         self,
         name: str,
@@ -172,7 +113,6 @@ class InvocationServices(ServiceLease):
         expected_revision: str,
     ) -> ToolInvocationReceipt:
         from voidcode.sdk.codec import encode_tool_call
-        from voidcode.sdk.invocation import ToolContext
         from voidcode.sdk.tools import ToolCall
 
         from ..storage.store import EventDraft
@@ -197,21 +137,7 @@ class InvocationServices(ServiceLease):
         depth = lease.identity.invocation_depth + 1
         call = ToolCall(name, own_json_object(dict(arguments or {})), tool_call_id=request_id)
         root_id = lease.identity.root_action_id or ""
-        binding_context = ToolContext(
-            workspace=lease.identity.workspace,
-            session_id=lease.identity.session_id,
-            run_id=lease.identity.run_id,
-            invocation_id=lease.identity.invocation_id,
-            revision_id=lease.identity.revision_id,
-            actor=lease.identity.actor,
-            invocation_depth=lease.identity.invocation_depth,
-            abort_signal=lease.abort_signal,
-            origin_visible_tools=lease.identity.origin_visible_tools,
-            origin_readonly=lease.identity.origin_readonly,
-            foreground_composition_id=lease.identity.foreground_composition_id,
-            background_action_id=lease.identity.background_action_id,
-        )
-        binding = self._runtime.resolve_tool(name, binding_context)
+        binding = self._catalog().visible.get(name)
         payload: dict[str, object] = {
             "request_id": request_id,
             "call": encode_tool_call(call),
@@ -403,38 +329,7 @@ class InvocationServices(ServiceLease):
         )
 
 
-class _LeaseAbortSignal:
-    """A ``ProviderAbortSignal`` view over one lease's runtime cancel event."""
-
-    def __init__(self, event: threading.Event) -> None:
-        self._event = event
-
-    @property
-    def cancelled(self) -> bool:
-        return bool(self._event.is_set())
-
-    @property
-    def reason(self) -> str | None:
-        return "cancelled" if self.cancelled else None
-
-    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
-        del reason
-        if value:
-            self._event.set()
-        else:
-            self._event.clear()
-
-
-class _CancelledAbortSignal:
-    """An already-cancelled signal for a revoked parent lease."""
-
-    @property
-    def cancelled(self) -> bool:
-        return True
-
-    @property
-    def reason(self) -> str | None:
-        return "cancelled"
-
-    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
-        del value, reason
+def _tool_name(name: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("tool lookup requires a non-empty name")
+    return name.strip()

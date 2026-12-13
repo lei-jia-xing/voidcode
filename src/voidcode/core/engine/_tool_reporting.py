@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import Literal
 
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
+from ...sdk.resources import documented_tool_name
 from ...sdk.services import BudgetExhaustion, PluginBudget
 from ...sdk.tools import Change, ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
@@ -84,9 +85,10 @@ def report_tool_result(
         cursor.foreground_resume_payload = None
         cursor.foreground_resume_run_id = None
     with host.dispatch(f"tool_definition:{call.tool_name}") as snapshot:
-        effective = host.catalog_tool(execution, snapshot, call.tool_name) if execution.catalog_tools is not None else None
-        definition = effective.definition if effective is not None else snapshot.definition_of(call.tool_name)
-        snapshot_owner = effective.owner if effective is not None else snapshot.owner_of(call.tool_name) if definition else ""
+        bindings = (execution.catalog or snapshot.catalog).bindings
+        binding = bindings.get(call.tool_name)
+        definition = binding.definition if binding else None
+        snapshot_owner = binding.owner if binding else ""
     declaration = intent.payload if intent is not None else {}
     diagnostic = result.diagnostics if isinstance(result, ToolFailure) else None
     committed_result, result_bytes, projection_content_clipped = host.prepare_report(result)
@@ -145,14 +147,21 @@ def report_tool_result(
             cursor.next_call = 0
             cursor.abandon_batch = False
     reported_call = original_call if original_call is not None else call
+    encoded_result = encode_tool_result(committed_result)
     payload: dict[str, object] = {
         "batch_sequence": batch_sequence,
         "call": encode_tool_call(reported_call),
-        "result": encode_tool_result(committed_result),
+        "result": encoded_result,
         "fact_metadata": metadata,
         "icon": declaration.get("icon") if intent is not None else ({"glyph": definition.icon.glyph} if definition and definition.icon else None),
         "logical_turn": execution.cursor.logical_turn,
     }
+    if isinstance(committed_result, ToolSuccess) and not requester_only and not metadata["truncated"] and not metadata["partial"]:
+        name = documented_tool_name(encoded_result.get("body"))
+        if name is not None and execution.catalog is not None:
+            documented = execution.catalog.visible.get(name)
+            if documented is not None and documented.definition.deferred:
+                payload["documented_tool_digest"] = documented.digest
     if reported_call != call or rewrites:
         payload["effective_call"] = encode_tool_call(call)
     if rewrites:

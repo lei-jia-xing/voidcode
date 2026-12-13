@@ -135,14 +135,14 @@ def test_mcp_driver_stages_non_replay_failure_when_call_missing_after_restart() 
     staged: list[tuple[ToolResult, str]] = []
 
     class _FakeContext:
-        """ForegroundContext stub for the missing-bridge path, which only reads payload and stages."""
+        """ForegroundContext stub for the missing-bridge path, which only reads the draft and stages."""
 
         def __init__(self) -> None:
-            self._payload = CompositionDraft(
+            self._draft = CompositionDraft(
                 action=MCP_ELICITATION_ACTION,
                 payload={"call_id": "lost-call", "server": "demo", "tool": "deploy", "public_tool": "mcp__demo__deploy"},
                 tool_allowlist=("ask",),
-            ).as_payload()
+            )
             self._abort_signal = threading.Event()
 
         @property
@@ -158,8 +158,8 @@ def test_mcp_driver_stages_non_replay_failure_when_call_missing_after_restart() 
             return "test-owner"
 
         @property
-        def payload(self) -> Mapping[str, object]:
-            return self._payload
+        def draft(self) -> CompositionDraft:
+            return self._draft
 
         @property
         def abort_signal(self) -> threading.Event:

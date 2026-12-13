@@ -2514,7 +2514,7 @@ def test_concurrent_spawns_at_budget_accept_exactly_one_child(tmp_path: Path) ->
         assert len(refused) == 1 and "spawn budget exhausted" in refused[0]
         assert _join(core, parent, accepted[0]).status == "completed"
 
-        children = [record for record in core.sessions() if record.parent_session_id == parent]
+        children = [record for record in core.store.sessions(workspace=str(core.workspace)) if record.parent_session_id == parent]
         assert len(children) == 4, "exactly the budget, with lineage intact"
         assert {record.root_session_id for record in children} == {parent}
         assert {record.depth for record in children} == {1}

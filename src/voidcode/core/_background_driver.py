@@ -257,7 +257,6 @@ def drive_foreground_composition(
         origin_visible_tools=origin_visible_tools,
         origin_readonly=origin_readonly,
         abort=abort,
-        tool_allowlist=draft.tool_allowlist,
     )
     failure: str | None = None
     terminal_status = "completed"
@@ -340,10 +339,10 @@ def invoke_driver_callback[T](
             if captured_tools is None:
                 effective_origin_tools = None
             else:
-                current_visible = set(host.visible_tool_names_for_session(session_id, snapshot))
+                current_visible = set(host.governance.visible_tool_names_for_session(session_id, snapshot))
                 allowed = set(captured_tools) & current_visible
-                if foreground and context._tool_allowlist is not None:
-                    allowed.intersection_update(context._tool_allowlist)
+                if foreground and context.draft.tool_allowlist is not None:
+                    allowed.intersection_update(context.draft.tool_allowlist)
                 effective_origin_tools = tuple(name for name in captured_tools if name in allowed)
             captured_readonly = context._origin_readonly
             if captured_readonly is None:

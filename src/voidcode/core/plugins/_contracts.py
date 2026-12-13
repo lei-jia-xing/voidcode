@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+import jsonschema
+from jsonschema.protocols import Validator
+from referencing import Registry
+
 from voidcode.sdk._ask_validation import SuspendAsk
-from voidcode.sdk.commands import CommandResult
+from voidcode.sdk.codec import encode_tool_definition
+from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.foreground import SuspendComposition
-from voidcode.sdk.json_values import own_json_object
+from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
@@ -20,12 +27,15 @@ from voidcode.sdk.services import (
     ChildPublicationDraft,
     PluginBudget,
 )
+from voidcode.sdk.services._read_protocols import HookCatalogEntry, ObserverCatalogEntry
 from voidcode.sdk.tools import (
     Change,
+    PydanticTool,
     Tool,
     ToolDefinition,
     ToolResult,
 )
+from voidcode.sdk.views import ViewCatalogEntry
 
 from ..storage.store import (
     EventDraft,
@@ -35,6 +45,7 @@ from ..storage.store import (
     StagedStateUpdate,
     StagedWakeup,
     StagedWakeupCancel,
+    canonical_json,
 )
 
 
@@ -109,10 +120,19 @@ class LeaseIdentity:
         return self.readonly and not self.internal_work
 
 
+@dataclass(slots=True)
+class LeaseCatalog:
+    """An invocation and its reader leases share one lazy view of the batch."""
+
+    bindings: Mapping[str, EffectiveTool] | None = None
+    snapshot: CatalogSnapshot | None = None
+
+
 @dataclass
 class LeaseContext:
     identity: LeaseIdentity
     staging: LeaseStaging = field(default_factory=LeaseStaging)
+    catalog: LeaseCatalog = field(default_factory=LeaseCatalog)
     revoked: bool = False
     abort_signal: ProviderAbortSignal | None = None
     #: Unregister handle for the abort-signal cancel mirror, cleared at revoke.
@@ -128,7 +148,45 @@ class EffectiveTool:
     tool: Tool | None
     owner: str
     target_id: str
-    digest: str
+    digest: str = field(init=False)
+    validator: Validator | None = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        definition = self.definition
+        schema = json_wire_object(definition.input_schema)
+        if isinstance(self.tool, PydanticTool) and schema != json_wire_object(self.tool.argument_schema()):
+            raise ValueError(f"Plugin {self.owner} tool {definition.name} argument schema must match its Pydantic declaration")
+        output = json_wire_object(definition.output_schema) if definition.output_schema else None
+        for kind, value in (("input", schema), ("output", output)):
+            if value:
+                try:
+                    jsonschema.Draft202012Validator.check_schema(value)
+                except jsonschema.SchemaError as exc:
+                    raise ValueError(f"Plugin {self.owner} tool {definition.name} has an invalid {kind} schema: {exc.message}") from exc
+        validator = jsonschema.Draft202012Validator(schema, registry=Registry()) if schema else None
+        payload = {"owner": self.owner, "target_id": self.target_id, "definition": encode_tool_definition(definition)}
+        object.__setattr__(self, "validator", validator)
+        object.__setattr__(self, "digest", hashlib.sha256(canonical_json(payload).encode()).hexdigest())
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogSnapshot:
+    """Bindings for authorization and their visible subset for discovery."""
+
+    bindings: Mapping[str, EffectiveTool]
+    visible: Mapping[str, EffectiveTool]
+    commands: tuple[CommandDescriptor, ...]
+    providers: tuple[str, ...]
+    views: tuple[ViewCatalogEntry, ...]
+    queries: tuple[str, ...]
+    observers: tuple[ObserverCatalogEntry, ...]
+    hooks: tuple[HookCatalogEntry, ...]
+
+    @property
+    def digest(self) -> str:
+        payload = [{"name": name, "digest": tool.digest} for name, tool in self.visible.items()]
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

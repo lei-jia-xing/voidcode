@@ -105,24 +105,23 @@ def _apply_resumed_approval(
     # identity checks and failure reports. Gates re-ask deny-only on the effective call.
     approved_call = decode_tool_call(approval_payload.encoded_call)
     if resumed_decision == "allow":
-        effective = host.catalog_tool(execution, host.snapshot, call.tool_name)
+        catalog = host.governance.catalog(execution, host.snapshot)
+        effective = catalog.bindings.get(call.tool_name)
         if effective is None:
             raise ValueError("approved tool is not in the active effective catalog")
         binding_changed = approval_binding_changed(approval_payload, effective)
         if not binding_changed:
             resume_read_only = host.session_read_only(execution.session.session_id) or cursor.deferred_origin_readonly is True
-            visible = {tool.name for tool in host.visible_tools(execution, host.snapshot)}
-            in_visible_scope = call.tool_name in visible
+            in_visible_scope = call.tool_name in catalog.visible
             if in_visible_scope:
-                static_denial = host.denial(approved_call, effective.definition, read_only=resume_read_only)
+                static_denial = host.governance.denial(approved_call, effective, read_only=resume_read_only)
                 if static_denial is None:
-                    gate_denial = host.gate_denial(execution, host.snapshot, approved_call, readonly=resume_read_only)
+                    gate_denial = host.governance.gate_denial(execution, host.snapshot, approved_call, readonly=resume_read_only)
                 if static_denial is None and gate_denial is None and approval_payload.policy_owner is not None:
-                    ruled = host.tool_policy_decision(
+                    ruled = host.governance.tool_policy_decision(
                         execution,
                         host.snapshot,
                         approved_call,
-                        effective.definition,
                         effective,
                         restrictive=resume_read_only,
                         phase="resume",
@@ -142,10 +141,10 @@ def _apply_resumed_approval(
         gate_denial=gate_denial,
     )
     if outcome_decision.kind is ResumedApprovalOutcomeKind.FAILURE:
-        host.report(execution, call, ToolFailure(call.tool_name, outcome_decision.failure_message or "denied"))
+        host.tool_execution.report(execution, call, ToolFailure(call.tool_name, outcome_decision.failure_message or "denied"))
         return None
     assert effective is not None
-    return host.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
+    return host.tool_execution.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
 
 
 def execute_resume(
@@ -217,7 +216,7 @@ def execute_resume(
                 cursor.max_steps = max_steps
             events = list(host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
             execution = _Execution(session, cursor, events, run_abort_id, interaction=interaction)
-            host.project_messages(execution, allow_pending=True)
+            host.context_projection.messages(execution, allow_pending=True)
             if cursor.intent_sequence is not None:
                 intent_ev = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                 batch, call = pending_tool_call(execution)
@@ -277,7 +276,7 @@ def execute_resume(
                     grant_session_policy=grant_session_policy,
                 )
             elif _resume_interrupts_batch(cursor, False):
-                host.interrupt_batch(execution)
+                host.tool_execution.interrupt_batch(execution)
             elif cursor.intent_sequence is not None:
                 intent_ev = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
                 batch, call = pending_tool_call(execution)
@@ -285,9 +284,9 @@ def execute_resume(
                 if not decoded_intent.matches_call(batch.sequence, call):
                     raise ValueError("pending intent does not match its native batch member")
                 if _resume_interrupts_batch(cursor, decoded_intent.replay_policy == "never"):
-                    host.interrupt_batch(execution)
+                    host.tool_execution.interrupt_batch(execution)
                 # A safe read reuses the durable invocation identity below.
-            result = stopped_result if stopped_result is not None else host.drive(execution)
+            result = stopped_result if stopped_result is not None else host.turn_driver.drive(execution)
             resumed_notice = publish_resumed_child(host, session, result)
         finally:
             try:
@@ -407,6 +406,6 @@ def consume_resume_intent(host: RunCoordinatorHost, session_id: str) -> None:
                 run_id=execution.session.run_id,
                 revision_id=execution.session.active_revision_id,
             ):
-                host.drive(execution)
+                host.turn_driver.drive(execution)
         finally:
             host.unregister_run(session_id)

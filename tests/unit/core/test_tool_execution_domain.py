@@ -9,7 +9,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.fixtures.core_factory import tool_catalog
 from tests.fixtures.narrowing import as_mapping
+from voidcode.core._snapshot_contracts import ToolSnapshot
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine.tool_execution import (
     AskParkDecision,
@@ -17,7 +19,6 @@ from voidcode.core.engine.tool_execution import (
     CancelledToolDecision,
     ToolExecutionHost,
     ToolExecutionManager,
-    ToolExecutionSnapshot,
     cancels_claimed,
     decide_ask_park,
     decide_cancelled_tool_result,
@@ -42,10 +43,13 @@ from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk._ask_validation import SuspendAsk
 from voidcode.sdk.codec import decode_tool_result, encode_provider_result
 from voidcode.sdk.provider import ProviderTurnResult
+from voidcode.sdk.resources import TOOL_DOCUMENTATION_BODY_TYPE
 from voidcode.sdk.services import ChildPublicationDraft, PluginBudget
 from voidcode.sdk.tools import (
     Change,
     ConfirmedStop,
+    OpaqueToolBody,
+    OutputBounds,
     TextOutput,
     ToolCall,
     ToolDefinition,
@@ -138,6 +142,38 @@ def test_decide_cancelled_tool_result(result: ToolFailure | ToolSuccess, expecte
     assert decide_cancelled_tool_result(result) is expected
 
 
+@pytest.mark.parametrize(
+    ("bounds", "clipped", "requester_only"),
+    [
+        (OutputBounds(), False, False),
+        (OutputBounds(truncated=True), False, False),
+        (OutputBounds(partial=True), False, False),
+        (OutputBounds(), True, False),
+        (OutputBounds(), False, True),
+    ],
+)
+def test_documentation_must_reach_the_model_in_full(bounds: OutputBounds, clipped: bool, requester_only: bool) -> None:
+    call = ToolCall("read", {"path": "tool://lookup"}, "call")
+    execution = _make_execution(tool_calls=(call,))
+    target = EffectiveTool(ToolDefinition("lookup", "Lookup", deferred=True), None, "sample", "target-1")
+    execution.catalog = tool_catalog(target)
+    if requester_only:
+        execution.cursor.deferred_sequence = 2
+        request = {"request_id": "req", "result_delivery": "requester", "depth": 1}
+        execution.events.append(StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_DEFERRED, "core", "plugin", "rev-1", request))
+    body = OpaqueToolBody({"type": TOOL_DOCUMENTATION_BODY_TYPE, "tool_name": "lookup"})
+    result = ToolSuccess("read", TextOutput("tool documentation", bounds=bounds), body=body)
+    host = MagicMock(spec=ToolExecutionHost)
+    host.workspace = Path("/tmp/ws")
+    host.prepare_report.return_value = (result, 10, clipped)
+    ToolExecutionManager(host).report(execution, call, result)
+    report = host.commit_pipeline.commit.call_args.args[3]
+    if bounds.partial or bounds.truncated or clipped or requester_only:
+        assert "documented_tool_digest" not in report.payload
+    else:
+        assert report.payload["documented_tool_digest"] == target.digest
+
+
 def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
     host = MagicMock(spec=ToolExecutionHost)
     default_abort = Cancellation()
@@ -150,7 +186,8 @@ def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
     call = ToolCall(tool_name="test_tool", arguments={})
     defn = ToolDefinition(name="test_tool", description="", input_schema={})
 
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
+    snapshot = MagicMock(spec=ToolSnapshot)
+    snapshot.catalog = tool_catalog()
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -161,9 +198,9 @@ def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
     manager.invoke(
         execution,
         call,
-        EffectiveTool(definition=defn, tool=MagicMock(), owner="plugin-1", target_id="test_tool", digest="test-digest"),
+        EffectiveTool(definition=defn, tool=MagicMock(), owner="plugin-1", target_id="test_tool"),
     )
-    host.stop.assert_called_once_with(execution, "user abort", stop_cause="user_stop")
+    host.turn_driver.stop.assert_called_once_with(execution, "user abort", stop_cause="user_stop")
 
 
 def test_tool_execution_manager_invoke_native_tool() -> None:
@@ -174,11 +211,9 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     host.bound_target.return_value = "rev-target"
     host.prepare_report.return_value = (ToolSuccess("reload", TextOutput("ok")), 10, False)
 
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
+    snapshot = MagicMock(spec=ToolSnapshot)
     native_def = ToolDefinition(name="reload", description="", input_schema={})
-    snapshot.native_tools = {"reload": native_def}
-    snapshot.owner_of.return_value = "core"
-    snapshot.definition_of.return_value = native_def
+    snapshot.catalog = tool_catalog(EffectiveTool(native_def, None, "core", "reload"))
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -204,7 +239,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     result = manager.invoke(
         execution,
         call,
-        EffectiveTool(definition=native_def, tool=None, owner="core", target_id="reload", digest="native-digest"),
+        snapshot.catalog.bindings["reload"],
     )
     assert result is None
     # Verify commit called with intent and report called
@@ -217,13 +252,10 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
     host.default_abort = Cancellation()
     host.active_abort.return_value = None
     host.session_read_only.return_value = False
-    host.visible_tools.return_value = ()
+    host.governance.catalog.return_value = tool_catalog()
     host.prepare_report.return_value = (ToolSuccess("my_tool", TextOutput("ok")), 10, False)
 
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
-    snapshot.native_tools = {}
-    snapshot.owner_of.return_value = "plugin-1"
-    snapshot.definition_of.return_value = ToolDefinition(name="my_tool", description="", input_schema={})
+    snapshot = MagicMock(spec=ToolSnapshot)
     snapshot.revision_id = "rev-1"
 
     tool_res = ToolSuccess("my_tool", TextOutput("ok"))
@@ -237,12 +269,13 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
 
     host.dispatch.side_effect = dispatch_cm
 
-    host.post_tool_hooks.side_effect = lambda exec_arg, snap_arg, c, res: res
+    host.governance.post_tool_hooks.side_effect = lambda exec_arg, snap_arg, c, res: res
 
     manager = ToolExecutionManager(host)
     call = ToolCall(tool_name="my_tool", arguments={})
     execution = _make_execution(tool_calls=(call,))
     defn = ToolDefinition(name="my_tool", description="", input_schema={})
+    snapshot.catalog = tool_catalog(EffectiveTool(defn, tool_instance, "plugin-1", "my_tool"))
 
     # Host commit records intent
     def fake_commit(exec_arg, status, kind, *events, checkpoint_bindings=(), **kwargs):
@@ -258,10 +291,10 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
     res = manager.invoke(
         execution,
         call,
-        EffectiveTool(definition=defn, tool=tool_instance, owner="plugin-1", target_id="my_tool", digest="tool-digest"),
+        snapshot.catalog.bindings["my_tool"],
     )
     assert res is None
-    host.post_tool_hooks.assert_called_once()
+    host.governance.post_tool_hooks.assert_called_once()
 
 
 def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
@@ -270,9 +303,8 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
     host.workspace = Path("/tmp/ws")
     host.prepare_report.return_value = (ToolFailure("ask_tool", "unattended"), 10, False)
 
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
-    snapshot.definition_of.return_value = ToolDefinition(name="ask_tool", description="", input_schema={})
-    snapshot.owner_of.return_value = "plugin-1"
+    snapshot = MagicMock(spec=ToolSnapshot)
+    snapshot.catalog = tool_catalog()
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -291,12 +323,12 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
     )
 
     effective = EffectiveTool(
-        definition=snapshot.definition_of.return_value,
+        definition=ToolDefinition(name="ask_tool", description="", input_schema={}),
         tool=MagicMock(),
         owner="plugin-1",
         target_id="ask_tool",
-        digest="ask-digest",
     )
+    snapshot.catalog = tool_catalog(effective)
     res = manager.park_suspended_tool(
         execution,
         call,
@@ -319,9 +351,8 @@ def test_tool_execution_manager_interrupt_batch() -> None:
     host.workspace = Path("/tmp/ws")
     host.prepare_report.return_value = (ToolFailure("tool_a", "interrupted"), 10, False)
 
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
-    snapshot.definition_of.return_value = None
-    snapshot.owner_of.return_value = ""
+    snapshot = MagicMock(spec=ToolSnapshot)
+    snapshot.catalog = tool_catalog()
 
     @contextmanager
     def dispatch_cm(desc: str):
@@ -361,16 +392,13 @@ def _cancelled_invocation(
     abort = Cancellation()
     host.active_abort.return_value = abort
     host.session_read_only.return_value = False
-    host.visible_tools.return_value = ()
+    host.governance.catalog.return_value = tool_catalog()
     host.prepare_report.side_effect = lambda reported: (reported, 10, False)
     sentinel = object()
-    host.stop.return_value = sentinel
+    host.turn_driver.stop.return_value = sentinel
 
     definition = ToolDefinition(name="my_tool", description="", input_schema={})
-    snapshot = MagicMock(spec=ToolExecutionSnapshot)
-    snapshot.native_tools = {}
-    snapshot.owner_of.return_value = "plugin-1"
-    snapshot.definition_of.return_value = definition
+    snapshot = MagicMock(spec=ToolSnapshot)
     snapshot.revision_id = "rev-1"
     outcome = ToolInvocationOutcome(
         result=result,
@@ -412,11 +440,12 @@ def _cancelled_invocation(
         return ()
 
     host.commit_pipeline.commit.side_effect = fake_commit
-    host.stop.side_effect = lambda *args, **kwargs: timeline.append(("stop", (), {})) or sentinel
+    host.turn_driver.stop.side_effect = lambda *args, **kwargs: timeline.append(("stop", (), {})) or sentinel
 
     call = ToolCall(tool_name="my_tool", arguments={})
     execution = _make_execution(tool_calls=(call,))
-    effective = EffectiveTool(definition=definition, tool=tool_instance, owner="plugin-1", target_id="my_tool", digest="tool-digest")
+    effective = EffectiveTool(definition=definition, tool=tool_instance, owner="plugin-1", target_id="my_tool")
+    snapshot.catalog = tool_catalog(effective)
     assert ToolExecutionManager(host).invoke(execution, call, effective) is sentinel
     return host, timeline, execution, call, effective, sentinel
 
@@ -463,8 +492,8 @@ def test_cancelled_tool_stop_observation_is_committed_before_stop(observation) -
     prepared = host.prepare_report.call_args.args[0]
     assert isinstance(prepared, ToolFailure)
     assert prepared.changes == staged_observations
-    host.post_tool_hooks.assert_not_called()
-    host.stop.assert_called_once_with(execution, "tool invocation was cancelled", stop_cause="owner_cancel")
+    host.governance.post_tool_hooks.assert_not_called()
+    host.turn_driver.stop.assert_called_once_with(execution, "tool invocation was cancelled", stop_cause="owner_cancel")
 
 
 @pytest.mark.parametrize(
@@ -478,5 +507,5 @@ def test_cancelled_tool_without_stop_observation_stops_without_report(result: To
     # Only the intent commit and the stop: an ordinary cancelled result is still not committed.
     assert [entry[0] for entry in timeline] == ["commit", "stop"]
     host.prepare_report.assert_not_called()
-    host.post_tool_hooks.assert_not_called()
-    host.stop.assert_called_once_with(execution, "tool invocation was cancelled", stop_cause="owner_cancel")
+    host.governance.post_tool_hooks.assert_not_called()
+    host.turn_driver.stop.assert_called_once_with(execution, "tool invocation was cancelled", stop_cause="owner_cancel")

@@ -14,6 +14,7 @@ from ...sdk.services import (
 )
 from ..child_contracts import ChildCompletionReceipt, ChildWaitDelivery
 from ..events import CHILD_OUTCOME_RECEIPT_OWNER, EventType, child_completion_notice_id
+from ..execution import _Execution
 from ..storage.store import (
     ContinuationStatus,
     SessionRecord,
@@ -34,25 +35,37 @@ class _DelegationWait(_DelegationCancellation):
         if self.core.store.has_pending_user_message(parent_session_id):
             raise InterruptedError("child wait was interrupted by queued user input")
 
+    def unresolved_parent_awaits(self, parent_id: str) -> dict[str, str]:
+        """Map each waiting physical child to its unanswered message."""
+        with self._child_finished_lock:
+            waiting = {child: message for child, (parent, message) in self._awaiting_parent.items() if parent == parent_id}
+            cleared = set(self._cleared_await_messages)
+        for child_id, message_id in self.core.store.pending_child_questions(parent_id):
+            if message_id not in cleared:
+                waiting.setdefault(self.core.store.resolve_child_binding(parent_id, child_id), message_id)
+        return waiting
+
+    def remind_parent(self, execution: _Execution) -> bool:
+        """Nudge at most once per unanswered message. The question travels as child input."""
+        parent_id = execution.session.session_id
+        children = []
+        for child_id, message_id in self.unresolved_parent_awaits(parent_id).items():
+            if message_id not in execution.reminded_parent_awaits:
+                execution.reminded_parent_awaits.add(message_id)
+                children.append(self.core.store.logical_child_id(parent_id, child_id))
+        if not children:
+            return False
+        execution.ephemeral_steering.append(f"[Stalled child notice] Waiting for your reply in child sessions {', '.join(children)}.")
+        return True
+
     def _detect_wait_cycle(self, parent_session_id: str, selected: Sequence[str]) -> tuple[str, ...] | None:
         """Detect blocking dependency cycles between ``wait_children`` waiters and ``await_reply`` children."""
         with self._child_finished_lock:
             edges: dict[str, set[str]] = {waiter: set(targets) for waiter, targets in self._active_waits.items()}
             edges[parent_session_id] = set(selected)
-            awaiting_snapshot = dict(self._awaiting_parent)
-            cleared = set(self._cleared_await_messages)
-        for child_id, (target_parent, message_id, _preview) in awaiting_snapshot.items():
-            if message_id not in cleared:
-                edges.setdefault(child_id, set()).add(target_parent)
         for waiter in tuple(edges):
-            for cont in self.core.store.pending_continuations(waiter, limit=100):
-                if cont.payload.get("kind") != "child_parent_message" or cont.payload.get("await_reply") is not True:
-                    continue
-                if cont.continuation_id in cleared:
-                    continue
-                child_id = cont.payload.get("child_session_id")
-                if isinstance(child_id, str) and child_id:
-                    edges.setdefault(child_id, set()).add(waiter)
+            for child_id in self.unresolved_parent_awaits(waiter):
+                edges.setdefault(child_id, set()).add(waiter)
 
         path: list[str] = []
         on_path: set[str] = set()

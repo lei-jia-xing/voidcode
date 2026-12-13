@@ -11,14 +11,21 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 from tests.provider_loopback import OpenAILoopbackServer
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
+from voidcode.core.activation import ExecutionConfig
 from voidcode.core.clock import Clock
 from voidcode.core.engine import Core
+from voidcode.core.engine.governance import GovernanceHost
+from voidcode.core.plugins import CatalogSnapshot, EffectiveTool, LeaseContext, PluginRuntime
+from voidcode.core.services import RuntimeServices
+from voidcode.sdk.invocation import ToolContext
 
 _CREATED: list[Core] = []
 
@@ -40,6 +47,26 @@ def loopback_server(replies: list[dict[str, object]] | None = None) -> Generator
         server.shutdown()
         worker.join(timeout=5)
         server.server_close()
+
+
+@contextmanager
+def readonly_services(runtime: PluginRuntime, context: ToolContext, *, owner: str) -> Generator[tuple[LeaseContext, RuntimeServices]]:
+    """Exercise the same scoped read services as an admitted plugin."""
+    lease = runtime._open_lease(
+        owner=owner,
+        session_id=context.session_id,
+        run_id=context.run_id,
+        invocation_id=context.invocation_id,
+        readonly=True,
+        actor=context.actor,
+        origin_visible_tools=context.origin_visible_tools,
+        origin_readonly=context.origin_readonly,
+        abort_signal=context.abort_signal,
+    )
+    try:
+        yield lease, RuntimeServices(runtime, lease)
+    finally:
+        runtime._revoke_lease(lease)
 
 
 def register_core(core: Core) -> Core:
@@ -75,6 +102,7 @@ def write_loopback_config(
     source: Path,
     *,
     plugin_id: str,
+    bundled: tuple[str, ...] = (),
     read_only: bool = False,
     enabled: bool = True,
     approval_mode: str = "yolo",
@@ -96,7 +124,7 @@ def write_loopback_config(
                 "base_url": f"http://127.0.0.1:{server.server_port}/v1",
             }
         },
-        "plugins": {**bundled_plugin_config("providers"), plugin_id: {"path": str(source), "enabled": enabled}},
+        "plugins": {**bundled_plugin_config("providers", *bundled), plugin_id: {"path": str(source), "enabled": enabled}},
     }
     (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 
@@ -110,3 +138,32 @@ def close_cores() -> Iterator[None]:
             core = _CREATED.pop()
             if not core.closed:
                 core.close()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSnapshotStub:
+    plugin_runtime: PluginRuntime
+    catalog: CatalogSnapshot
+    config: ExecutionConfig = field(default_factory=ExecutionConfig)
+    admission: None = None
+    revision_id: str = "rev"
+
+
+def tool_catalog(*bindings: EffectiveTool) -> CatalogSnapshot:
+    tools = {binding.definition.name: binding for binding in bindings}
+    return CatalogSnapshot(bindings=tools, visible=tools, commands=(), providers=(), views=(), queries=(), observers=(), hooks=())
+
+
+def tool_snapshot(runtime: PluginRuntime, *bindings: EffectiveTool) -> ToolSnapshotStub:
+    return ToolSnapshotStub(runtime, tool_catalog(*bindings))
+
+
+def governance_host() -> Mock:
+    host = Mock(spec_set=GovernanceHost)
+    host.policy_read_only = False
+    host.approval_mode = "yolo"
+    host.default_abort = None
+    host.active_abort.return_value = None
+    host.store.session_overlays.return_value = ()
+    host.commit_pipeline.commit_hook_events.side_effect = AssertionError("unexpected hook commit")
+    return host

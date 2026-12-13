@@ -1,126 +1,58 @@
-"""Single-drive in-memory guard against repeated failing tool-call loops."""
+"""Bound consecutive failed tool batches within one drive."""
 
 from __future__ import annotations
 
-import json
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from ...sdk.codec import decode_provider_result, decode_tool_result
-from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall, ToolFailure, ToolResult
 from ..events import EventType
 from ..execution import wire_object
-from ..storage.store import StoredEvent
+from ..storage.store import StoredEvent, canonical_json
 
-DEFAULT_LOOP_GUARD_THRESHOLD = 3
-DEFAULT_LOOP_GUARD_HARD_STOP = 5
-_ARGUMENT_SUMMARY_LIMIT = 400
-_ERROR_SUMMARY_LIMIT = 200
-
-_VERBATIM_ARG_KEY_RE = re.compile(
-    r"(?:^|[_-])(?:paths?|files?|filepaths?|filenames?|dirs?|directories?|cwd|urls?|uris?"
-    r"|skip|offset|limit|page(?:num|index|size)?|cursor|since|before|after|start|from|first|take|line)(?:[_-]|$)",
-    re.IGNORECASE,
-)
-_PATH_TOKEN_RE = re.compile(r"[/\\]|\.[A-Za-z0-9_-]{1,8}$")
-_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
-_DIGITS_RE = re.compile(r"\d+")
-_WS_RE = re.compile(r"\s+")
-_UNRESOLVED_MARKERS = (
-    "is not in the active capability revision",
-    "outside this session's profile scope",
-    "outside the captured origin scope",
-)
+_WARN_AFTER = 3
+_STOP_AFTER = 5
 
 
 @dataclass(frozen=True, slots=True)
 class LoopGuardAction:
-    """Corrective action raised when repeated failing tool calls stall a drive."""
-
-    kind: str  # "steer" | "abort"
+    kind: Literal["steer", "abort"]
     count: int
-    tool_name: str
     message: str
 
 
-def canonicalize_tool_value(value: object) -> object:
-    """Canonicalize arguments with sorted keys and deterministic primitive wrappers."""
-    if isinstance(value, (list, tuple)):
-        return [canonicalize_tool_value(item) for item in value]
-    if isinstance(value, Mapping):
-        return {str(key): canonicalize_tool_value(val) for key, val in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    return value
-
-
-def _normalize_digits(text: str) -> str:
-    parts = re.split(r"(\s+)", text)
-    return "".join(part if _PATH_TOKEN_RE.search(part) else _DIGITS_RE.sub("<n>", part) for part in parts)
-
-
-def normalize_tool_value(value: object, *, key: str | None = None) -> object:
-    """Normalize minor numeric prose tweaks while keeping paths and pagination keys verbatim."""
-    if isinstance(value, (list, tuple)):
-        return [normalize_tool_value(item, key=key) for item in value]
-    snake = None if key is None else _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key)
-    verbatim = snake is not None and bool(_VERBATIM_ARG_KEY_RE.search(snake))
-    if isinstance(value, str):
-        return ["str", value if verbatim else _normalize_digits(value)]
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value if verbatim else ["num"]
-    if isinstance(value, Mapping):
-        return _normalized_args_dict(value)
-    return value
-
-
-def _canonical_args_dict(arguments: Mapping[str, object]) -> dict[str, object]:
-    return {str(key): canonicalize_tool_value(val) for key, val in sorted(arguments.items(), key=lambda kv: str(kv[0]))}
-
-
-def _normalized_args_dict(arguments: Mapping[str, object]) -> dict[str, object]:
-    return {
-        str(item_key): normalize_tool_value(item_val, key=str(item_key))
-        for item_key, item_val in sorted(arguments.items(), key=lambda kv: str(kv[0]))
-    }
-
-
-def _summarize(text: str, limit: int) -> str:
-    compact = _WS_RE.sub(" ", text).strip()
-    if len(compact) <= limit:
-        return compact
-    return f"{compact[:limit]}..."
-
-
-def _is_unresolved_error(error_text: str) -> bool:
-    lowered = error_text.lower()
-    return any(marker in lowered for marker in _UNRESOLVED_MARKERS)
-
-
 class ToolCallLoopGuard:
-    """In-memory consecutive failing tool-call loop detector for one drive."""
+    def __init__(self) -> None:
+        self._last_batch = 0
+        self._last_calls: list[tuple[str, str]] = []
+        self._repeats = 0
+        self._unavailable = 0
 
-    def __init__(
-        self,
-        *,
-        threshold: int = DEFAULT_LOOP_GUARD_THRESHOLD,
-        hard_stop: int = DEFAULT_LOOP_GUARD_HARD_STOP,
-    ) -> None:
-        self._threshold = max(2, threshold)
-        self._hard_stop = max(self._threshold + 1, hard_stop)
-        self._last_exact_hash: str | None = None
-        self._last_normalized_hash: str | None = None
-        self._last_error_head: str | None = None
-        self._streak = 0
-        self._unresolved_streak = 0
-
-    def reset(self) -> None:
-        """Clear consecutive failing streak after productive progress or text answer."""
-        self._last_exact_hash = None
-        self._last_normalized_hash = None
-        self._last_error_head = None
-        self._streak = 0
-        self._unresolved_streak = 0
+    def check(self, events: Sequence[StoredEvent]) -> LoopGuardAction | None:
+        """Inspect only the latest committed native batch, once before dispatch."""
+        for index in range(len(events) - 1, -1, -1):
+            event = events[index]
+            if event.sequence <= self._last_batch or event.event_type == EventType.USER_MESSAGE:
+                return None
+            if event.event_type != EventType.MODEL_TURN:
+                continue
+            calls = decode_provider_result(wire_object(event.payload["result"], "model turn")).tool_calls
+            results: list[ToolResult] = []
+            interrupted = 0
+            for item in events[index + 1 :]:
+                if item.event_type not in (EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED):
+                    continue
+                if item.payload.get("deferred") is True or item.payload.get("batch_sequence") != event.sequence:
+                    continue
+                interrupted += item.event_type == EventType.TOOL_INTERRUPTED
+                results.append(decode_tool_result(wire_object(item.payload["result"], "tool result")))
+            if len(results) != len(calls):
+                return None
+            self._last_batch = event.sequence
+            return self.record_batch(calls, results, interrupted_count=interrupted)
+        return None
 
     def record_batch(
         self,
@@ -129,121 +61,23 @@ class ToolCallLoopGuard:
         *,
         interrupted_count: int = 0,
     ) -> LoopGuardAction | None:
-        """Record one completed native batch and return steering/abort on failing loop."""
-        if not calls or not results:
-            self.reset()
-            return None
-        # Only track turns where the entire batch failed without any successful call.
-        failures = [res for res in results if isinstance(res, ToolFailure)]
-        if interrupted_count > 0 or len(failures) != len(calls):
-            self.reset()
+        failures = [result for result in results if isinstance(result, ToolFailure)]
+        if not calls or interrupted_count or len(failures) != len(calls):
+            self._last_calls = []
+            self._repeats = self._unavailable = 0
             return None
 
-        error_heads = [_summarize(res.error, _ERROR_SUMMARY_LIMIT) for res in failures]
-        combined_error = error_heads[0] if error_heads else "tool failed"
-        if all(_is_unresolved_error(err) for err in error_heads):
-            self._unresolved_streak += 1
-            if self._unresolved_streak >= self._hard_stop:
-                return LoopGuardAction(
-                    kind="abort",
-                    count=self._unresolved_streak,
-                    tool_name=calls[-1].tool_name,
-                    message=(
-                        f"ToolCallLoopGuard stopped run after {self._unresolved_streak} consecutive turns "
-                        f"calling unavailable tool(s) (latest: {calls[-1].tool_name}: {combined_error})."
-                    ),
-                )
-            if self._unresolved_streak >= self._threshold:
-                return LoopGuardAction(
-                    kind="steer",
-                    count=self._unresolved_streak,
-                    tool_name=calls[-1].tool_name,
-                    message=(
-                        f"[Loop guard] Tool {calls[-1].tool_name!r} failed {self._unresolved_streak} consecutive times "
-                        f"as unavailable/denied ({combined_error}). Use only declared visible tools."
-                    ),
-                )
-        else:
-            self._unresolved_streak = 0
-
-        exact_calls = sorted(
-            json.dumps([c.tool_name, json_wire_object(_canonical_args_dict(c.arguments))], sort_keys=True, ensure_ascii=False) for c in calls
-        )
-        exact_hash = json.dumps(exact_calls)
-        normalized_calls = sorted(
-            json.dumps([c.tool_name, json_wire_object(_normalized_args_dict(c.arguments))], sort_keys=True, ensure_ascii=False) for c in calls
-        )
-        normalized_hash = json.dumps(normalized_calls)
-        error_sig = json.dumps(error_heads, ensure_ascii=False)
-
-        if exact_hash == self._last_exact_hash or (normalized_hash == self._last_normalized_hash and error_sig == self._last_error_head):
-            self._streak += 1
-        else:
-            self._streak = 1
-
-        self._last_exact_hash = exact_hash
-        self._last_normalized_hash = normalized_hash
-        self._last_error_head = error_sig
-
-        if self._streak < self._threshold:
+        # Call IDs and execution order may change across retries. Every argument matters.
+        signature = sorted((call.tool_name, canonical_json(call.arguments)) for call in calls)
+        self._repeats = self._repeats + 1 if signature == self._last_calls else 1
+        self._last_calls = signature
+        unavailable = all(f.diagnostics is not None and f.diagnostics.kind == "tool_unavailable" for f in failures)
+        self._unavailable = self._unavailable + 1 if unavailable else 0
+        count = max(self._repeats, self._unavailable)
+        if count < _WARN_AFTER:
             return None
-
-        primary = calls[0]
-        args_summary = _summarize(
-            json.dumps(json_wire_object(_canonical_args_dict(primary.arguments)), sort_keys=True, ensure_ascii=False),
-            _ARGUMENT_SUMMARY_LIMIT,
-        )
-        if self._streak >= self._hard_stop:
-            return LoopGuardAction(
-                kind="abort",
-                count=self._streak,
-                tool_name=primary.tool_name,
-                message=(
-                    f"ToolCallLoopGuard stopped run after {self._streak} consecutive identical failed calls "
-                    f"to {primary.tool_name}({args_summary}): {combined_error}."
-                ),
-            )
-        return LoopGuardAction(
-            kind="steer",
-            count=self._streak,
-            tool_name=primary.tool_name,
-            message=(
-                f"[Loop guard] {primary.tool_name} failed {self._streak} consecutive times with matching inputs "
-                f"({args_summary}): {combined_error}. Change arguments, investigate why it fails, or stop retrying."
-            ),
-        )
-
-
-def last_completed_native_batch(events: Sequence[StoredEvent]) -> tuple[int, tuple[ToolCall, ...], tuple[ToolResult, ...], int] | None:
-    """Return ``(batch_sequence, calls, results, interrupted_count)`` for the newest completed native batch."""
-    last_turn_seq: int | None = None
-    calls: tuple[ToolCall, ...] = ()
-    for event in reversed(events):
-        if event.event_type == EventType.MODEL_TURN:
-            turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
-            last_turn_seq = event.sequence
-            calls = turn.tool_calls
-            break
-        if event.event_type == EventType.USER_MESSAGE:
-            break
-    if last_turn_seq is None:
-        return None
-    if not calls:
-        return (last_turn_seq, (), (), 0)
-    results: list[ToolResult] = []
-    interrupted = 0
-    for event in events:
-        if event.sequence <= last_turn_seq:
-            continue
-        if event.payload.get("deferred") is True:
-            continue
-        if event.payload.get("batch_sequence") != last_turn_seq:
-            continue
-        if event.event_type == EventType.TOOL_COMPLETED:
-            results.append(decode_tool_result(wire_object(event.payload["result"], "tool result")))
-        elif event.event_type == EventType.TOOL_INTERRUPTED:
-            interrupted += 1
-            results.append(decode_tool_result(wire_object(event.payload["result"], "tool result")))
-    if len(results) != len(calls):
-        return None
-    return (last_turn_seq, calls, tuple(results), interrupted)
+        reason = "unavailable tools" if self._unavailable == count else "the same failed calls"
+        detail = f"{count} consecutive batches with {reason} (including {calls[0].tool_name})"
+        if count >= _STOP_AFTER:
+            return LoopGuardAction("abort", count, f"ToolCallLoopGuard stopped run after {detail}.")
+        return LoopGuardAction("steer", count, f"[Loop guard] {detail}.")

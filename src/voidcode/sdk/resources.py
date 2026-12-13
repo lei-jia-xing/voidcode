@@ -378,8 +378,7 @@ class ResourceReaderServices(Protocol):
         ...
 
     def tool_owner(self, name: str) -> str | None:
-        """The plugin id that admitted ``name`` (``"core"`` for reserved native tools), or
-        ``None`` for unknown names and dynamically contributed tools."""
+        """The visible binding's owner, or None for an unknown or hidden tool."""
         ...
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:

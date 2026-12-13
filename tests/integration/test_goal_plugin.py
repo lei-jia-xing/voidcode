@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
+from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, readonly_services, register_core
 from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -483,7 +483,7 @@ def test_long_objective_model_read_requires_files_plugin(tmp_path: Path) -> None
         state = _goal(_invoke(core, session, "goal", {}))
         ref = state["objective_file_ref"]
         assert isinstance(ref, str) and ref.startswith("artifact://")
-        assert "read" not in core.plugin_runtime.tool_definitions
+        assert "read" not in core.plugin_runtime.tool_bindings
         context = ToolContext(
             workspace=core.workspace,
             session_id=session,
@@ -492,8 +492,9 @@ def test_long_objective_model_read_requires_files_plugin(tmp_path: Path) -> None
             revision_id=core.revision_id,
             actor="model",
         )
-        with pytest.raises(ResourceUnavailable, match="artifact"):
-            core.plugin_runtime.read_resource(ResourceReadRequest(uri=ref), context=context)
+        with readonly_services(core.plugin_runtime, context, owner="goal") as (_, services):
+            with pytest.raises(ResourceUnavailable, match="artifact"):
+                services.read_resource(ResourceReadRequest(uri=ref))
 
         # The user-facing exact loader remains available without files.
         loaded = _invoke(core, session, "goal.load_objective", {})
@@ -548,11 +549,11 @@ def test_child_spend_does_not_change_parent_goal_counters(tmp_path: Path) -> Non
         child = core.spawn_child(parent, "child work", notify_on_completion=False)
         outcome = core.join_child(parent, child, timeout_seconds=30)
         assert outcome.status == "completed", outcome.error
-        child_usage = core.usage(child)
+        child_usage = core.reports.usage(child)
         assert child_usage.input_tokens == 40 and child_usage.output_tokens == 10
 
         after = as_mapping(_data(_invoke(core, parent, "goal", {}))["goal"])["tokens_used"]
         assert isinstance(after, int)
         assert after == before == 0
-        parent_usage = core.usage(parent)
+        parent_usage = core.reports.usage(parent)
         assert parent_usage.input_tokens == 0 and parent_usage.output_tokens == 0

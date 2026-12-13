@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jsonschema
-from referencing import Registry
 
 from voidcode.core.retry import run_with_retry
 from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
@@ -25,20 +24,7 @@ from voidcode.sdk.provider import (
     StreamableTurnProvider,
     TurnProvider,
 )
-from voidcode.sdk.resources import (
-    ResourceContractError,
-    ResourceEnumPage,
-    ResourceEnumRequest,
-    ResourcePage,
-    ResourceReadCaller,
-    ResourceReader,
-    ResourceReadRequest,
-    ResourceSchemeCaps,
-    ResourceSearchPage,
-    ResourceSearchRequest,
-    ResourceUnavailable,
-    ResourceUnsupported,
-)
+from voidcode.sdk.resources import ResourceReader, ResourceSchemeCaps, ResourceUnavailable
 from voidcode.sdk.services import (
     QueryUnavailable,
 )
@@ -47,9 +33,7 @@ from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     ConfirmedStop,
     TextOutput,
-    Tool,
     ToolCall,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolSuccess,
@@ -57,28 +41,13 @@ from voidcode.sdk.tools import (
 )
 from voidcode.sdk.views import PluginViewDescriptor
 
-from ..services import ResourceReaderServicesView, RuntimeServices
+from ..services import RuntimeServices
 from ._base import MAX_QUERY_RESULT_BYTES
-from ._contracts import CommandInvocationOutcome, FrozenStaged, ToolInvocationOutcome, ToolSuspension, _Staged
+from ._contracts import CommandInvocationOutcome, EffectiveTool, FrozenStaged, LeaseCatalog, ToolInvocationOutcome, ToolSuspension, _Staged
 
 if TYPE_CHECKING:
-    from voidcode.sdk.resources import ResourceReaderServices
-
     from . import PluginRuntime
 from ._leases import PluginLeases
-
-
-def _validate_resource_page_request(
-    request: ResourceEnumRequest | ResourceSearchRequest,
-    page: ResourceEnumPage | ResourceSearchPage,
-) -> None:
-    item_count = len(page.entries) if isinstance(page, ResourceEnumPage) else len(page.matches)
-    if request.limit is not None and item_count > request.limit:
-        raise ResourceContractError(f"resource reader {request.scheme!r} returned {item_count} items for requested limit {request.limit}")
-    if page.next_offset is not None and page.next_offset <= request.offset:
-        raise ResourceContractError(
-            f"resource reader {request.scheme!r} returned non-advancing next_offset {page.next_offset} for request offset {request.offset}"
-        )
 
 
 class PluginDispatch(PluginLeases):
@@ -107,135 +76,17 @@ class PluginDispatch(PluginLeases):
             raise ValueError(f"query {name!r} answer exceeded {MAX_QUERY_RESULT_BYTES} bytes")
         return owned
 
-    def _resource_reader(self: PluginRuntime, scheme: str) -> tuple[ResourceReader, str]:
+    def resource_reader(self: PluginRuntime, scheme: str) -> tuple[ResourceReader, str]:
         entry = self._resource_readers.get(scheme)
         if entry is None:
             raise ResourceUnavailable(f"no admitted plugin reads the resource scheme {scheme!r}")
         return entry
-
-    def _invoke_resource_reader[RequestT, PageT](
-        self: PluginRuntime,
-        request: RequestT,
-        *,
-        context: ToolContext,
-        scheme: str,
-        owner: str,
-        handler: Callable[[RequestT, ResourceReadCaller, ResourceReaderServices], PageT | None],
-        page_type: type[PageT],
-        operation: str | None = None,
-    ) -> PageT | None:
-        lease = self._open_lease(
-            owner=owner,
-            session_id=context.session_id,
-            run_id=context.run_id,
-            invocation_id=context.invocation_id,
-            readonly=True,
-            actor=context.actor,
-            workspace=context.workspace,
-            internal_work=False,
-            invocation_depth=context.invocation_depth,
-        )
-        try:
-            services = ResourceReaderServicesView(self, lease)
-            caller = ResourceReadCaller(
-                session_id=context.session_id,
-                workspace=context.workspace,
-                revision_id=context.revision_id,
-                run_id=context.run_id,
-                abort_signal=context.abort_signal,
-            )
-            page = handler(request, caller, services)
-        finally:
-            self._revoke_lease(lease)
-        if page is None:
-            return None
-        if not isinstance(page, page_type):
-            action = "" if operation is None else f" {operation}"
-            raise ResourceContractError(f"resource reader {scheme!r}{action} must answer with a {page_type.__name__} or None")
-        if isinstance(page, ResourceEnumPage):
-            uris = (entry.uri for entry in page.entries)
-        elif isinstance(page, ResourceSearchPage):
-            uris = (match.uri for match in page.matches)
-        else:
-            uris = ()
-        if any(uri.partition("://")[0].lower() != scheme for uri in uris):
-            raise ResourceContractError(f"resource reader {scheme!r} returned a URI outside its scheme")
-        return page
 
     def resource_capabilities(self: PluginRuntime) -> tuple[ResourceSchemeCaps, ...]:
         """Return registered capability declarations in stable scheme order."""
         return tuple(
             capabilities for scheme, (reader, _owner) in sorted(self._resource_readers.items()) if (capabilities := reader.capabilities) is not None
         )
-
-    def read_resource(
-        self: PluginRuntime,
-        request: ResourceReadRequest,
-        *,
-        context: ToolContext,
-    ) -> ResourcePage | None:
-        """Dispatch one ``scheme://`` URI to its registering provider's reader."""
-        reader, owner = self._resource_reader(request.scheme)
-        capabilities = reader.capabilities
-        if capabilities is not None:
-            if not capabilities.line_paging and (request.offset != 1 or request.limit is not None):
-                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support line paging")
-            if not capabilities.byte_paging and request.byte_offset is not None:
-                raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support byte paging")
-        return self._invoke_resource_reader(
-            request,
-            context=context,
-            scheme=request.scheme,
-            owner=owner,
-            handler=reader.handler,
-            page_type=ResourcePage,
-        )
-
-    def enumerate_resource(
-        self: PluginRuntime,
-        request: ResourceEnumRequest,
-        *,
-        context: ToolContext,
-    ) -> ResourceEnumPage | None:
-        """Enumerate one resource scope using the registered caller-scoped reader."""
-        reader, owner = self._resource_reader(request.scheme)
-        if reader.capabilities is None or not reader.capabilities.enumerable or reader.enumerate is None:
-            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support enumeration")
-        page = self._invoke_resource_reader(
-            request,
-            context=context,
-            scheme=request.scheme,
-            owner=owner,
-            handler=reader.enumerate,
-            page_type=ResourceEnumPage,
-            operation="enumeration",
-        )
-        if page is not None:
-            _validate_resource_page_request(request, page)
-        return page
-
-    def search_resource(
-        self: PluginRuntime,
-        request: ResourceSearchRequest,
-        *,
-        context: ToolContext,
-    ) -> ResourceSearchPage | None:
-        """Search one resource scope using the registered caller-scoped reader."""
-        reader, owner = self._resource_reader(request.scheme)
-        if reader.capabilities is None or not reader.capabilities.searchable or reader.search is None:
-            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support search")
-        page = self._invoke_resource_reader(
-            request,
-            context=context,
-            scheme=request.scheme,
-            owner=owner,
-            handler=reader.search,
-            page_type=ResourceSearchPage,
-            operation="search",
-        )
-        if page is not None:
-            _validate_resource_page_request(request, page)
-        return page
 
     def invoke(
         self: PluginRuntime,
@@ -246,53 +97,12 @@ class PluginDispatch(PluginLeases):
         workspace_override: Path | None = None,
     ) -> ToolInvocationOutcome:
         """Invoke one generation-static tool by direct call."""
-        expected_workspace = self.workspace if workspace_override is None else workspace_override
-        if context.workspace.resolve() != expected_workspace.resolve() or context.revision_id != self.revision_id:
-            raise ValueError(
-                f"Context mismatch: expected workspace {expected_workspace} revision {self.revision_id}, "
-                f"got {context.workspace} revision {context.revision_id}"
-            )
-        tool_entry = self._tools.get(call.tool_name)
-        if tool_entry is None:
+        binding = self._tools.get(call.tool_name)
+        if binding is None:
             raise ValueError(f"Unknown tool: {call.tool_name}")
-        tool_instance, tool_owner = tool_entry
-        tool_definition = self._tool_map[call.tool_name]
-        return self.invoke_resolved(
-            call,
-            tool=tool_instance,
-            owner=tool_owner,
-            definition=tool_definition,
-            context=context,
-            readonly=readonly,
-            workspace_override=workspace_override,
-        )
-
-    def invoke_resolved(
-        self: PluginRuntime,
-        call: ToolCall,
-        *,
-        tool: Tool,
-        owner: str,
-        definition: ToolDefinition,
-        context: ToolContext,
-        readonly: bool = False,
-        workspace_override: Path | None = None,
-    ) -> ToolInvocationOutcome:
-        """Invoke the exact tool binding pinned by the effective catalog."""
-        expected_workspace = self.workspace if workspace_override is None else workspace_override
-        if context.workspace.resolve() != expected_workspace.resolve() or context.revision_id != self.revision_id:
-            raise ValueError(
-                f"Context mismatch: expected workspace {expected_workspace} revision {self.revision_id}, "
-                f"got {context.workspace} revision {context.revision_id}"
-            )
-        if definition.name != call.tool_name:
-            raise ValueError("resolved tool definition does not match the dispatched call")
-        validator = (
-            jsonschema.Draft202012Validator(json_wire_object(definition.input_schema), registry=Registry()) if definition.input_schema else None
-        )
-        if validator is not None:
+        if binding.validator is not None:
             try:
-                validator.validate(json_wire_object(call.arguments))
+                binding.validator.validate(json_wire_object(call.arguments))
             except jsonschema.ValidationError as val_err:
                 return ToolInvocationOutcome(
                     result=ToolFailure(
@@ -302,9 +112,28 @@ class PluginDispatch(PluginLeases):
                         execution=ConfirmedStop(cancellation_signalled=False),
                     )
                 )
-        tool_instance = tool
-        tool_owner = owner
-        tool_definition = definition
+        return self.invoke_resolved(call, binding=binding, context=context, readonly=readonly, workspace_override=workspace_override)
+
+    def invoke_resolved(
+        self: PluginRuntime,
+        call: ToolCall,
+        *,
+        binding: EffectiveTool,
+        context: ToolContext,
+        bindings: Mapping[str, EffectiveTool] | None = None,
+        readonly: bool = False,
+        workspace_override: Path | None = None,
+    ) -> ToolInvocationOutcome:
+        """Run the binding whose arguments passed the direct or governed dispatch gate."""
+        expected_workspace = self.workspace if workspace_override is None else workspace_override
+        if context.workspace.resolve() != expected_workspace.resolve() or context.revision_id != self.revision_id:
+            raise ValueError(
+                f"Context mismatch: expected workspace {expected_workspace} revision {self.revision_id}, "
+                f"got {context.workspace} revision {context.revision_id}"
+            )
+        tool_instance, tool_owner, tool_definition = binding.tool, binding.owner, binding.definition
+        if tool_instance is None or tool_definition.name != call.tool_name:
+            raise ValueError("resolved tool binding does not match the dispatched call")
 
         # A tool lease is restricted when the session's effective stance is restrictive, even if
         # the tool's own effects are read-tier or spawn-tier. Internal SESSION staging stays
@@ -321,6 +150,7 @@ class PluginDispatch(PluginLeases):
             internal_work=(not readonly) or ToolEffect.SESSION in tool_definition.effects,
             invocation_depth=context.invocation_depth,
             tool_callback=True,
+            catalog=LeaseCatalog(bindings),
             root_action_id=context.root_action_id,
             initial_root_budget=context.initial_root_budget,
             origin_visible_tools=context.origin_visible_tools,

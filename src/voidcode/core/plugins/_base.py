@@ -47,8 +47,7 @@ if TYPE_CHECKING:
         SessionUsageReport,
         StructuredModelResult,
     )
-    from voidcode.sdk.services._read_protocols import CatalogSnapshot
-    from voidcode.sdk.tools import Tool, ToolDefinition, ToolEffect, ToolSource
+    from voidcode.sdk.tools import ToolEffect, ToolSource
     from voidcode.sdk.trace import SessionTraceReport
     from voidcode.sdk.views import PluginView
 
@@ -57,7 +56,7 @@ if TYPE_CHECKING:
     from ..processes import ProcessHost, ProcessRegistry
     from ..sandbox import SandboxBackend
     from ..storage.store import ContinuationRecord, SqliteStore
-    from ._contracts import LeaseContext, LeaseIdentity
+    from ._contracts import CatalogSnapshot, EffectiveTool, LeaseContext, LeaseIdentity
 
 RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
     {"run", "resume", "show", "reload", "cancel", "close", "init", "help", "status", "sessions", "catalog"}
@@ -96,8 +95,7 @@ class PluginRuntimeState:
         Callable[[str, str, Mapping[str, object], str | None, int | None, bool, str | None, ProviderAbortSignal | None], StructuredModelResult] | None
     )
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
-    tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None
-    catalog_callback: Callable[[str], CatalogSnapshot] | None
+    catalog_callback: Callable[[LeaseContext], CatalogSnapshot] | None
     activation_request_callback: Callable[[LeaseIdentity, str], None] | None
     trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None
     session_read_only_callback: Callable[[str], bool] | None
@@ -115,7 +113,7 @@ class PluginRuntimeState:
     _cancel_events: dict[str, threading.Event]
     _closed: bool
 
-    _tools: dict[str, tuple[Tool, str]]
+    _tools: dict[str, EffectiveTool]
     _tool_sources: dict[str, ToolSource]
     _providers: dict[str, tuple[TurnProvider, str]]
     _commands: dict[str, tuple[Command, str]]
@@ -149,11 +147,7 @@ class PluginRuntimeState:
     _plugin_ids: list[str]
     _plugin_states: dict[str, StateSchema]
 
-    _tool_defs: tuple[ToolDefinition, ...]
-    _tool_map: dict[str, ToolDefinition]
     _provider_names: tuple[str, ...]
-    _tool_owners: dict[str, str]
-    _validators: dict[str, Validator]
     _command_descs: tuple[CommandDescriptor, ...]
     _command_map: dict[str, CommandDescriptor]
     _command_map_view: Mapping[str, CommandDescriptor]
@@ -161,8 +155,6 @@ class PluginRuntimeState:
     _command_prep_validators: dict[str, Validator | None]
     _view_names: tuple[str, ...]
     _view_owners: dict[str, str]
-    _tool_map_view: Mapping[str, ToolDefinition]
-    _validators_view: Mapping[str, Validator]
     _observer_owners: dict[ObservedFactKind, tuple[str, ...]]
 
     @property

@@ -95,16 +95,17 @@ def test_approval_and_intent_boundary_decoders() -> None:
 
 def test_decide_resumed_approval_and_binding_check() -> None:
     definition = ToolDefinition(name="edit", description="edit")
+    binding = EffectiveTool(definition, None, "files", "t1")
     approval = ApprovalRequestPayload(
         request_id="r1",
         batch_sequence=1,
         encoded_call=encode_tool_call(ToolCall("edit", {}, "c1")),
-        definition_digest="d1",
+        definition_digest=binding.digest,
         target_id="t1",
     )
-    assert approval_binding_changed(approval, EffectiveTool(definition, None, "files", "t1", "d1")) is False
-    assert approval_binding_changed(approval, EffectiveTool(definition, None, "files", "t1", "d2")) is True
-    assert approval_binding_changed(approval, EffectiveTool(definition, None, "files", "t2", "d1")) is True
+    assert approval_binding_changed(approval, binding) is False
+    assert approval_binding_changed(approval, EffectiveTool(ToolDefinition(name="edit", description="changed"), None, "files", "t1")) is True
+    assert approval_binding_changed(approval, EffectiveTool(definition, None, "files", "t2")) is True
 
     assert decide_resumed_approval(
         decision="deny",
@@ -224,19 +225,19 @@ def test_hooks_event_typed_fields_and_session_meta_narrow_json_handling(tmp_path
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ("s1", 1, "r1", EventType.USER_MESSAGE, "client", "user", rev, "[]", 2),
             )
-        summary, created_at, updated_at = store.session_meta("s1")
-        assert summary is None
-        assert isinstance(created_at, int) and isinstance(updated_at, int)
+        row = store.session_row("s1")
+        assert row.summary is None
+        assert isinstance(row.created_at, int) and isinstance(row.updated_at, int)
 
         def _raise_json_err(_raw: str) -> object:
             raise json.JSONDecodeError("bad", _raw, 0)
 
         monkeypatch.setattr("voidcode.core.storage.session_queries.json.loads", _raise_json_err)
-        assert store.session_meta("s1")[0] is None
+        assert store.session_row("s1").summary is None
 
         def _raise_runtime(_raw: str) -> object:
             raise RuntimeError("unexpected decode bug")
 
         monkeypatch.setattr("voidcode.core.storage.session_queries.json.loads", _raise_runtime)
         with pytest.raises(RuntimeError, match="unexpected decode bug"):
-            store.session_meta("s1")
+            store.session_row("s1")

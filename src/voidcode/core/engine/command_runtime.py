@@ -33,10 +33,10 @@ from ...sdk.commands import (
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
-from ...sdk.services import ContinuationResult, PluginBudget, SessionUsageReport, StateConflict
+from ...sdk.services import ContinuationResult, PluginBudget, StateConflict
 from ...sdk.tools import ToolEffect, denied_under_restriction
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
-from .._snapshot_contracts import ToolVisibilitySnapshot
+from .._snapshot_contracts import ToolSnapshot
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..commit_pipeline import CommitPipeline
@@ -58,9 +58,10 @@ from ..storage.store import (
     StoreConflict,
 )
 from ._arguments import HelpCommandArgs, ResumeCommandArgs
-from ._capability import RELOAD_COMMAND_NAME
+from .generation import RELOAD_COMMAND
 
 if TYPE_CHECKING:
+    from .governance import ToolGovernance
     from .turn_execution import CoreResult
 
 #: Session states in which a busy-gated command may run.
@@ -96,11 +97,8 @@ class CommandOutcome:
         return any(event.event_type == EventType.TOOL_DEFERRED for event in self.staged_events)
 
 
-class CommandSnapshot(ToolVisibilitySnapshot, Protocol):
+class CommandSnapshot(ToolSnapshot, Protocol):
     """The one capability generation a command dispatch may use."""
-
-    @property
-    def revision_id(self) -> str: ...
 
     @property
     def commands(self) -> tuple[CommandDescriptor, ...]: ...
@@ -113,6 +111,9 @@ class CommandSnapshot(ToolVisibilitySnapshot, Protocol):
 
 class CommandHost(Protocol):
     """The core primitives the command runtime may use, stated explicitly."""
+
+    @property
+    def governance(self) -> ToolGovernance: ...
 
     @property
     def commit_pipeline(self) -> CommitPipeline: ...
@@ -140,8 +141,6 @@ class CommandHost(Protocol):
 
     def capture_root_authorization(self, session: SessionRecord) -> tuple[str, int | None]: ...
 
-    def visible_tool_names_for_session(self, session_id: str, snapshot: CommandSnapshot) -> tuple[str, ...]: ...
-
     @property
     def config(self) -> ExecutionConfig: ...
 
@@ -160,8 +159,6 @@ class CommandHost(Protocol):
     def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]: ...
 
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
-
-    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
 
@@ -320,7 +317,7 @@ class CommandRuntime:
             logical_turn=uuid4().hex,
             root_action_id=root_action_id,
             initial_root_budget=initial_root_budget,
-            origin_visible_tools=self._host.visible_tool_names_for_session(session_id, snapshot),
+            origin_visible_tools=self._host.governance.visible_tool_names_for_session(session_id, snapshot),
             origin_readonly=read_only,
         )
         plan = CommandPlan(
@@ -660,7 +657,7 @@ class CommandRuntime:
 
         with bind_log_context(session_id=session_id, revision_id=expected_revision, run_id=session.run_id):
             # Core reserved commands dispatch through the advertised typed contract.
-            if name == RELOAD_COMMAND_NAME:
+            if name == RELOAD_COMMAND.name:
                 return self._invoke_reload_command(session_id, arguments)
 
             snapshot = self._host.snapshot
@@ -674,7 +671,7 @@ class CommandRuntime:
             origin_visible_tools: tuple[str, ...] | None = None
             if not core_command:
                 root_action_id, initial_root_budget = self._host.capture_root_authorization(session)
-                origin_visible_tools = self._host.visible_tool_names_for_session(session_id, snapshot)
+                origin_visible_tools = self._host.governance.visible_tool_names_for_session(session_id, snapshot)
             plan = CommandPlan(
                 descriptor=descriptor,
                 arguments=arguments,

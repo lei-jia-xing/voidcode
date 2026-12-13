@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from voidcode.core.budget import budget_block
+from voidcode.core.engine.session_reports import SessionReports
 from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution, pending_tool_call
@@ -176,12 +177,31 @@ def test_budget_block_keeps_unknown_metrics_untyped(budget: PluginBudget, report
     assert block.message.endswith("unknown for owner goal")
 
 
+def test_budget_admission_reads_each_distinct_window_once() -> None:
+    from unittest.mock import MagicMock, call
+
+    host = MagicMock()
+    reports = SessionReports(host, host.projector, host.trace)
+    host.store.session_budgets.return_value = [
+        PluginBudget(owner="first", max_input_tokens=12),
+        PluginBudget(owner="second", max_input_tokens=5, since_sequence=8),
+        PluginBudget(owner="third", max_total_tokens=15),
+        PluginBudget(owner="fourth", max_output_tokens=15, since_sequence=12),
+    ]
+    session = MagicMock()
+    host.projector.report.side_effect = [_report(input_tokens=10, output_tokens=5), _report(input_tokens=3)]
+    block = reports.budget_block(session)
+    assert block is not None and block.message.endswith("for owner third")
+    assert host.projector.report.call_args_list == [call(session, since_sequence=0), call(session, since_sequence=8)]
+
+
 def test_budget_admission_attaches_the_typed_owner_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     host = MagicMock()
-    host.session_budgets.return_value = [PluginBudget(owner="goal", max_total_tokens=15)]
-    host.get_session_usage.return_value = _report(input_tokens=10, output_tokens=5)
+    host.reports = SessionReports(host, host.projector, host.trace)
+    host.store.session_budgets.return_value = [PluginBudget(owner="goal", max_total_tokens=15)]
+    host.projector.report.return_value = _report(input_tokens=10, output_tokens=5)
     driver = TurnDriver(host)
     stop = MagicMock(return_value="stopped")
     monkeypatch.setattr(driver, "stop", stop)
@@ -201,8 +221,9 @@ def test_budget_admission_keeps_an_unknown_metric_a_failure(monkeypatch: pytest.
     from unittest.mock import MagicMock
 
     host = MagicMock()
-    host.session_budgets.return_value = [PluginBudget(owner="goal", max_total_tokens=10)]
-    host.get_session_usage.return_value = _report(input_tokens=None)
+    host.reports = SessionReports(host, host.projector, host.trace)
+    host.store.session_budgets.return_value = [PluginBudget(owner="goal", max_total_tokens=10)]
+    host.projector.report.return_value = _report(input_tokens=None)
     driver = TurnDriver(host)
     fail = MagicMock(return_value="failed")
     stop = MagicMock()

@@ -58,7 +58,7 @@ class DelegationManager(_DelegationRecovery):
         self._lifecycle_lock = threading.Lock()
         self._cancel_fences: dict[str, int] = {}
         self._active_waits: dict[str, set[str]] = {}
-        self._awaiting_parent: dict[str, tuple[str, str, str]] = {}
+        self._awaiting_parent: dict[str, tuple[str, str]] = {}
         self._cleared_await_messages: set[str] = set()
         #: One bounded pool for child drivers and notice deliveries instead of bare
         #: threads. close() cancels queued work; in-flight drivers run to completion.

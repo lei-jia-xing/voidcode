@@ -195,29 +195,6 @@ class ConfigSummary:
     plugins: tuple[ConfigPluginEntry, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class CatalogSnapshot:
-    """One session's admitted catalog as bound for a lease: every admitted tool with the
-    visible subset marked, plus the admitted commands, provider ids, views, and query names.
-
-    Assembled by the core at callback time from the active revision's snapshot and the
-    session's visibility predicate — the same source ``tool_definition`` answers from.
-    Internal plumbing type for the catalog services below, not a plugin-facing DTO.
-    """
-
-    tools: tuple[ToolDefinition, ...]
-    visible_tools: tuple[str, ...]
-    commands: tuple[CommandDescriptor, ...]
-    providers: tuple[str, ...]
-    views: tuple[ViewCatalogEntry, ...]
-    queries: tuple[str, ...]
-    #: ``(tool name, owner plugin id)`` for every static/native tool above; ``"core"`` for
-    #: reserved native tools. Dynamically contributed tools are not in this snapshot.
-    tool_owners: tuple[tuple[str, str], ...] = ()
-    observers: tuple[ObserverCatalogEntry, ...] = ()
-    hooks: tuple[HookCatalogEntry, ...] = ()
-
-
 @runtime_checkable
 class ToolServices(Protocol):
     """Capability invocation and discovery: tools, plugin queries and model turns."""
@@ -251,12 +228,9 @@ class ToolServices(Protocol):
         ...
 
     def tool_owner(self, name: str) -> str | None:
-        """The plugin id that admitted ``name`` (``"core"`` for reserved native tools).
+        """The visible binding's owner, including dynamic contributions and reserved core tools.
 
-        Covers the static/native catalog only: ``None`` for unknown names and for
-        dynamically contributed tools, whose ownership is a dispatch-time binding fact.
-        Identity metadata only — it does not imply the tool is visible to this session;
-        use ``tool_definition_status`` for standing.
+        Unknown and hidden names return None. Use tool_definition_status to distinguish them.
         """
         ...
 

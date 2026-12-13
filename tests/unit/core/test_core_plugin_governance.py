@@ -493,7 +493,7 @@ def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
         core.create_session("sess-usage")
 
         # 1. Initial usage
-        u0 = core.usage("sess-usage")
+        u0 = core.reports.usage("sess-usage")
         assert u0.input_tokens == 0
         assert u0.output_tokens == 0
         assert u0.has_unknown_usage is False
@@ -501,7 +501,7 @@ def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
 
         # 2. Run real provider turn (LoopbackProvider reports 100 in, 50 out, 20 cache read, 80 uncached)
         core.run("first turn", session_id="sess-usage")
-        u1 = core.usage("sess-usage")
+        u1 = core.reports.usage("sess-usage")
         assert u1.input_tokens == 100
         assert u1.output_tokens == 50
         assert u1.cache_read_tokens == 20
@@ -512,7 +512,7 @@ def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
 
         # 3. Running a command afterwards preserves usage as known
         core.invoke_command("sess-usage", "hello_set", {"greeting": "test"}, expected_revision=core.command_catalog().revision_id)
-        u2 = core.usage("sess-usage")
+        u2 = core.reports.usage("sess-usage")
         assert u2.input_tokens == 100
         assert u2.has_unknown_usage is False
 
@@ -544,11 +544,11 @@ def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
             checkpoint_payload={},
         )
 
-        u3 = core.usage("sess-usage")
+        u3 = core.reports.usage("sess-usage")
         assert u3.has_unknown_usage is True
 
         # Windowed usage strictly before the interruption evaluates ONLY the first turn
-        u_windowed = core.usage("sess-usage", since_sequence=0, until_sequence=first_seq)
+        u_windowed = core.reports.usage("sess-usage", since_sequence=0, until_sequence=first_seq)
         assert u_windowed.input_tokens == 100
         assert u_windowed.has_unknown_usage is False
 

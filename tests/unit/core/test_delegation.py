@@ -12,6 +12,7 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.reload_plugin import DEACTIVATE_TOOL, DELEGATE_TOOL, PROBE_TOOL, write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.core.engine import Core
+from voidcode.core.events import CHILD_MESSAGE_OWNER
 from voidcode.sdk.json_values import json_wire_object
 
 PLUGIN_ID = "reload-fixture"
@@ -94,6 +95,29 @@ def test_delegated_children_run_and_join_with_a_narrowed_tool_scope(tmp_path: Pa
         assert len(finished) == 2
 
 
+def test_unanswered_child_messages_are_not_limited_by_unrelated_pending_work(tmp_path: Path) -> None:
+    core = open_core_for_test(tmp_path, auto_drain=False)
+    core.create_session("parent")
+
+    def enqueue(message: str, child: str, *, owner: str = CHILD_MESSAGE_OWNER, question: bool = False) -> None:
+        core.store.enqueue_continuation(
+            message,
+            owner,
+            "parent",
+            "core",
+            "run",
+            core.revision_id,
+            {"kind": "child_parent_message", "child_session_id": child, "await_reply": question},
+            root_id="root",
+        )
+
+    for index in range(101):
+        enqueue(f"progress-{index}", "reporter")
+    enqueue("foreign", "other", owner="plugin", question=True)
+    enqueue("question", "waiting", question=True)
+    assert core.delegation.unresolved_parent_awaits("parent") == {"waiting": "question"}
+
+
 def test_child_limits_and_scope_are_enforced_by_the_core(tmp_path: Path) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1", delegating=True)
@@ -155,7 +179,7 @@ def test_child_cannot_call_a_tool_outside_its_scope(tmp_path: Path) -> None:
         core = open_core_for_test(tmp_path)
         core.create_session("parent")
         assert core.run("delegate", session_id="parent").status == "completed"
-        children = [record for record in core.sessions() if record.parent_session_id == "parent"]
+        children = [record for record in core.store.sessions(workspace=str(core.workspace)) if record.parent_session_id == "parent"]
         assert len(children) == 1
         child_events = list(core.events_after(children[0].session_id))
         denied = [

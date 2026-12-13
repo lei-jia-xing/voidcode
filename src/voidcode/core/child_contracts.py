@@ -61,7 +61,7 @@ class ChildFinishedNoticePayload:
 
 @dataclass(frozen=True, slots=True)
 class ChildSpawnRequest:
-    """One already-validated delegated-spawn request from an active service lease."""
+    """Inputs to one child reservation, including the caller’s captured scope."""
 
     parent_session_id: str
     prompt: str
@@ -72,12 +72,13 @@ class ChildSpawnRequest:
     notify_on_completion: bool
     owner: str
     idempotency_key: str | None
-    root_action_id: str
+    root_action_id: str | None
     initial_root_budget: int | None
     admission_guard: Callable[[], bool] | None
     result_schema: Mapping[str, object] | None
     model: str | None = None
     workspace_override: str | None = None
+    origin_visible_tools: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

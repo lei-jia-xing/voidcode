@@ -37,7 +37,7 @@ from ._values import (
     WindowProjectionRecord,
     canonical_json,
 )
-from .writes import read_session
+from .session_queries import read_session
 
 
 class _StateMixin(_ConnectionStore):

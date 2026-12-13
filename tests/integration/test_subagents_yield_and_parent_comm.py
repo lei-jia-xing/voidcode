@@ -291,6 +291,9 @@ def test_send_parent_progress_and_wait_cycle_detection_and_stalled_waiter(tmp_pa
             spawn_msg = next(m for m in msgs if isinstance(m, Mapping) and m.get("tool_call_id") == "p-spawn-2")
             child_id = _extract_agent_id(str(spawn_msg["content"]))
             assert child_id in notice_text
+            assert "task(operation=" not in notice_text
+            assert "Should I proceed?" not in notice_text
+            assert any("Should I proceed?" in str(m.get("content")) for m in msgs if isinstance(m, Mapping) and m.get("role") == "user")
             return openai_response(
                 message={
                     "role": "assistant",

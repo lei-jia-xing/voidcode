@@ -10,13 +10,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ...sdk.codec import decode_tool_result, encode_tool_call, encode_tool_result
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
-from ...sdk.tools import ToolCall, ToolFailure, ToolResult
+from ...sdk.tools import ToolFailure
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..commit_pipeline import CommitPipeline
@@ -32,9 +32,12 @@ from ..storage.store import (
     SessionStatus,
     StoreConflict,
 )
-from ._capability import _Snapshot
 from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
-from .turn_execution import CoreResult
+from .generation import CapabilityGeneration
+
+if TYPE_CHECKING:
+    from .tool_execution import ToolExecutionManager
+    from .turn_execution import TurnDriver
 
 _DEFERRED_CANCEL_STATUS = Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"]
 
@@ -43,13 +46,19 @@ class ForegroundCompositionHost(ResumeSettlementHost, Protocol):
     """Core capabilities required by foreground-composition driving."""
 
     @property
+    def tool_execution(self) -> ToolExecutionManager: ...
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
+
+    @property
     def workspace(self) -> Path: ...
 
     @property
     def revision_id(self) -> str: ...
 
     @property
-    def snapshot(self) -> _Snapshot | None: ...
+    def snapshot(self) -> CapabilityGeneration | None: ...
 
     @property
     def closed(self) -> bool: ...
@@ -72,19 +81,6 @@ class ForegroundCompositionHost(ResumeSettlementHost, Protocol):
     def session_lock(self, session_id: str) -> AbstractContextManager[None]: ...
 
     def notify_commit(self) -> None: ...
-
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        interrupted: bool = False,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None: ...
-
-    def drive(self, execution: _Execution) -> CoreResult: ...
 
     def cancel_foreground_tool_requests(
         self,
@@ -192,8 +188,8 @@ class ForegroundCompositionManager:
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(record.session_id, run_abort_id, abort)
             try:
-                self._host.report(execution, call, result)
-                result_after = self._host.drive(execution)
+                self._host.tool_execution.report(execution, call, result)
+                result_after = self._host.turn_driver.drive(execution)
                 resumed_notice = publish_resumed_child(self._host, session, result_after)
             except StoreConflict:
                 if store.session(record.session_id).status is not SessionStatus.WAITING:
@@ -375,7 +371,7 @@ class ForegroundCompositionManager:
                 cursor.stop_cause = "owner_cancel" if status == "cancelled" else ("error" if status == "failed" else "shutdown")
                 if cursor.intent_sequence is not None:
                     try:
-                        self._host.report(
+                        self._host.tool_execution.report(
                             execution,
                             nested_call,
                             ToolFailure(nested_call.tool_name, reason),

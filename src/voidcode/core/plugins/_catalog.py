@@ -27,14 +27,11 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.services import BackgroundContext
 from voidcode.sdk.tools import (
-    PydanticTool,
-    Tool,
-    ToolDefinition,
     ToolEffect,
 )
 
 from ._base import RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
-from ._contracts import PluginSource
+from ._contracts import EffectiveTool, PluginSource
 from ._state import PluginState
 
 #: Factory-config keys the product layer injects (never user config — admission
@@ -122,35 +119,30 @@ class PluginCatalog(PluginState):
         self._plugin_states[plugin_id] = plugin_instance.state
         _validate_plugin_config(plugin_id, plugin_instance, source.config)
 
-        seen_tools: set[str] = set()
         for tool in plugin_instance.tools:
-            name = tool.definition.name
+            definition = tool.definition
+            name = definition.name
             if name in RESERVED_TOOL_NAMES:
                 raise ValueError(f"Tool '{name}' in plugin {plugin_id} is a reserved tool name")
-            if name in seen_tools or name in self._tools:
+            if name in self._tools:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate tool name: {name}")
-            if isinstance(tool, PydanticTool):
-                _check_model_schema(plugin_id, f"tool {name}", tool.definition.input_schema, tool.argument_schema())
-            seen_tools.add(name)
-            self._tools[name] = (tool, plugin_id)
+            self._tools[name] = EffectiveTool(definition, tool, plugin_id, name)
 
         if plugin_instance.tool_source is not None:
             _check_arity(plugin_instance.tool_source, 2, f"Plugin {plugin_id} tool source")
             self._tool_sources[plugin_id] = plugin_instance.tool_source
 
-        seen_commands: set[str] = set()
         for command in plugin_instance.commands:
             definition = command.definition
             name = definition.name
             if name in RESERVED_COMMAND_NAMES or any(name.startswith(prefix) for prefix in RESERVED_COMMAND_PREFIXES):
                 raise ValueError(f"Command '{name}' in plugin {plugin_id} is a reserved command name or prefix")
-            if name in seen_commands or name in self._commands:
+            if name in self._commands:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate command name: {name}")
             if isinstance(command, PydanticCommand) and definition.argument_schema:
                 raise ValueError(f"Plugin {plugin_id} command {name} must use args_model as its only argument schema")
             if isinstance(command, CommandInput):
                 _check_arity(command.prepare_input, 2, f"Plugin {plugin_id} command {name} input preparation")
-            seen_commands.add(name)
             self._commands[name] = (command, plugin_id)
 
         seen_providers: set[str] = set()
@@ -243,27 +235,7 @@ class PluginCatalog(PluginState):
             self._resource_readers[reader.scheme] = (reader, plugin_id)
 
     def _build_catalog(self) -> None:
-        self._tool_defs = tuple(tool.definition for tool, _ in self._tools.values())
-        self._tool_map = {definition.name: definition for definition in self._tool_defs}
         self._provider_names = tuple(self._providers)
-        self._tool_owners = {name: plugin_id for name, (_, plugin_id) in self._tools.items()}
-        self._validators: dict[str, Validator] = {}
-        for name, definition in self._tool_map.items():
-            if definition.input_schema:
-                schema_json = json_wire_object(definition.input_schema)
-                try:
-                    jsonschema.Draft202012Validator.check_schema(schema_json)
-                except jsonschema.exceptions.SchemaError as err:
-                    plugin_id = self._tool_owners.get(name, "unknown")
-                    raise ValueError(f"Plugin {plugin_id} tool {name} has an invalid input schema: {err.message}") from err
-                self._validators[name] = jsonschema.Draft202012Validator(schema_json)
-            if definition.output_schema:
-                output_json = json_wire_object(definition.output_schema)
-                try:
-                    jsonschema.Draft202012Validator.check_schema(output_json)
-                except jsonschema.exceptions.SchemaError as err:
-                    plugin_id = self._tool_owners.get(name, "unknown")
-                    raise ValueError(f"Plugin {plugin_id} tool {name} has an invalid output schema: {err.message}") from err
         descriptors: list[CommandDescriptor] = []
         prefix_claims: dict[str, str] = {}
         for command, plugin_id in self._commands.values():
@@ -317,15 +289,9 @@ class PluginCatalog(PluginState):
                 self._command_prep_validators[desc.name] = None
         self._view_names = tuple(self._views)
         self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
-        self._tool_map_view: Mapping[str, ToolDefinition] = MappingProxyType(self._tool_map)
-        self._validators_view: Mapping[str, Validator] = MappingProxyType(self._validators)
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
             fact_type: tuple(pid for _, obs_facts, pid in self._observers if fact_type in obs_facts) for fact_type in get_args(ObservedFactKind)
         }
-
-    @property
-    def tools(self) -> tuple[ToolDefinition, ...]:
-        return self._tool_defs
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -362,16 +328,8 @@ class PluginCatalog(PluginState):
         return self._command_descs
 
     @property
-    def tool_definitions(self) -> Mapping[str, ToolDefinition]:
-        return self._tool_map_view
-
-    def tool_instance(self, name: str) -> Tool | None:
-        entry = self._tools.get(name)
-        return None if entry is None else entry[0]
-
-    @property
-    def tool_validators(self) -> Mapping[str, Validator]:
-        return self._validators_view
+    def tool_bindings(self) -> Mapping[str, EffectiveTool]:
+        return MappingProxyType(self._tools)
 
     @property
     def command_descriptors(self) -> Mapping[str, CommandDescriptor]:
@@ -385,11 +343,6 @@ class PluginCatalog(PluginState):
     @property
     def views(self) -> tuple[str, ...]:
         return self._view_names
-
-    def owner(self, tool_name: str) -> str:
-        if tool_name not in self._tool_owners:
-            raise KeyError(f"Tool {tool_name} not found in catalog")
-        return self._tool_owners[tool_name]
 
     def view_owner(self, view_name: str) -> str:
         if view_name not in self._view_owners:

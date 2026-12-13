@@ -12,7 +12,7 @@ from ..events import EventType
 from ..state_gc import retained_state_files
 from ._database import atomic_transaction, open_read_only
 from ._references import DOCUMENTS
-from .writes import read_session
+from .session_queries import read_session
 
 if TYPE_CHECKING:
     import sqlite3

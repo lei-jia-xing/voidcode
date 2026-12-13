@@ -24,8 +24,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...sdk.json_values import own_json_object
-from ...sdk.provider import validate_reasoning_effort
-from ...sdk.services import OverlayState, PluginBudget, SessionInfo
 from ..events import EventType
 from ._values import (
     ActionConfirmationRecord,
@@ -54,6 +52,7 @@ from ._values import (
 if TYPE_CHECKING:
     from ...sdk.plugin import StateScope
     from ...sdk.provider import ProviderReasoningEffort
+    from ...sdk.services import PluginBudget, SessionInfo
 
 
 class _SessionColumns(NamedTuple):
@@ -349,6 +348,8 @@ def _decode_session(row: Sequence[Any]) -> SessionRecord:
 
 def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
     """Map the session/checkpoint/budget join row onto the SDK's neutral facts."""
+    from ...sdk.services import PluginBudget, SessionInfo
+
     session = _decode_session(row[:12])
     tail = _SessionInfoTailColumns(*row[12:])
     budget = (
@@ -566,6 +567,8 @@ def _decode_confirmation(row: Sequence[Any]) -> ActionConfirmationRecord:
 
 
 def _decode_budget(row: Sequence[Any]) -> PluginBudget:
+    from ...sdk.services import PluginBudget
+
     cols = _BudgetColumns(*row)
     return PluginBudget(
         owner=cols.owner,
@@ -579,6 +582,9 @@ def _decode_budget(row: Sequence[Any]) -> PluginBudget:
 
 
 def _decode_overlay(row: Sequence[Any]) -> SessionOverlayRecord:
+    from ...sdk.services import OverlayState
+    from ...sdk.services.common import validate_reasoning_effort
+
     cols = _OverlayColumns(*row)
     if cols.tier != "read-only":
         raise StoredValueError(f"unsupported overlay tier {cols.tier!r}", field="tier", value=cols.tier)

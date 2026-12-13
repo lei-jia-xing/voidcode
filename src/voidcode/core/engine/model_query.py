@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from typing import Protocol
 from uuid import uuid4
@@ -34,17 +34,15 @@ from ...sdk.services import (
     ModelQueryModelUnavailable,
     ModelQueryPromptTooLong,
     ModelQueryToolCalls,
-    PluginBudget,
-    SessionUsageReport,
     StructuredModelResult,
     StructuredQueryParseError,
 )
-from ..budget import budget_block
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events
 from ..plugins import PluginRuntime
-from ..storage.store import EventDraft, SqliteStore
+from ..storage.store import EventDraft, SessionRecord, SqliteStore
+from .session_reports import SessionReports
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
 
@@ -77,9 +75,10 @@ class ModelQueryHost(Protocol):
 
     def dispatch(self, description: str, *, session_id: str | None = None) -> AbstractContextManager[ModelQuerySnapshot]: ...
 
-    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]: ...
+    def session(self, session_id: str) -> SessionRecord: ...
 
-    def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport: ...
+    @property
+    def reports(self) -> SessionReports: ...
 
     def commit_accounted_event(self, session_id: str, event: EventDraft) -> None: ...
 
@@ -224,10 +223,11 @@ class ModelQueryRuntime:
                 if type(max_output_tokens) is not int or max_output_tokens < 1:
                     raise ValueError("max_output_tokens must be a positive integer")
                 metadata["max_output_tokens"] = max_output_tokens
-            self._admit_budget(session_id)
+            session = self._host.session(session_id)
+            if block := self._host.reports.budget_block(session):
+                raise ModelQueryBudgetExhausted(block.message)
             context: tuple[ProviderMessage, ...] = ()
             if include_context:
-                session = self._host.store.session(session_id)
                 execution = _Execution(session, _Cursor(), bound_session_events(self._host.store, session), session.run_id or uuid4().hex)
                 try:
                     context = self._host.messages(execution, completed_only=True, model=selected)
@@ -257,14 +257,6 @@ class ModelQueryRuntime:
     def _abort_signal(self, abort_signal: ProviderAbortSignal | None) -> ProviderAbortSignal:
         """Use the invoking lease's signal, falling back to the core-wide default."""
         return self._host.abort_signal if abort_signal is None else abort_signal
-
-    def _admit_budget(self, session_id: str) -> None:
-        """Refuse a side query when an active session/plugin budget already blocks dispatch."""
-        for budget in self._host.session_budgets(session_id):
-            report = self._host.usage(session_id, since_sequence=budget.since_sequence)
-            block = budget_block(report, budget)
-            if block is not None:
-                raise ModelQueryBudgetExhausted(block.message)
 
     def _commit_usage(
         self,

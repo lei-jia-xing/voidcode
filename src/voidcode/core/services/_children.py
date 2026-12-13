@@ -85,6 +85,7 @@ class ChildServices(ServiceLease):
                 prompt=prompt,
                 label=label,
                 tool_allowlist=tool_allowlist,
+                origin_visible_tools=lease.identity.origin_visible_tools,
                 max_steps=max_steps,
                 readonly=readonly or lease.identity.readonly,
                 notify_on_completion=notify_on_completion,

@@ -1,11 +1,4 @@
-"""Background-action claim lifecycle and live-driver registry.
-
-The registry owns the in-process state for claimed background actions: which action ids
-this process is driving, each driver's abort event and stop cause, the condition callers
-wait on, and the claim loop. It does not execute tools: the host core implements
-`drive_background_action`, which runs the action's owner callback and commits through
-the ordinary governed path.
-"""
+"""Claim background actions and track their cancellation and worker lifetime."""
 
 from __future__ import annotations
 
@@ -13,14 +6,27 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ..sdk.hooks import StopCause
 from .plugins import PluginRuntime
 from .storage.store import ContinuationRecord, ContinuationStatus, SessionRecord, SqliteStore, StoreConflict
+
+if TYPE_CHECKING:
+    from .background_execution import BackgroundExecution
+
+
+@dataclass(slots=True)
+class _Driver:
+    abort: threading.Event = field(default_factory=threading.Event)
+    cause: StopCause | None = None
+
+    def cancel(self, cause: StopCause) -> None:
+        self.cause = cause
+        self.abort.set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +51,6 @@ class BackgroundActionWaitEntry:
         return payload
 
 
-class BackgroundSnapshot(Protocol):
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
-
-
 class BackgroundActionHost(Protocol):
     """The core capabilities the registry may use, stated explicitly."""
 
@@ -62,14 +63,12 @@ class BackgroundActionHost(Protocol):
     @property
     def closed(self) -> bool: ...
 
-    @property
-    def snapshot(self) -> BackgroundSnapshot | None: ...
-
     def ensure_open(self) -> None: ...
 
     def session(self, session_id: str) -> SessionRecord: ...
 
-    def drive_background_action(self, claimed: ContinuationRecord, abort: threading.Event) -> None: ...
+    @property
+    def background_execution(self) -> BackgroundExecution: ...
 
     def sweep_expired_asks(self) -> None: ...
 
@@ -99,10 +98,9 @@ class BackgroundActionRegistry:
 
     def __init__(self, host: BackgroundActionHost) -> None:
         self._host = host
-        self._live: set[str] = set()
-        self._claiming = 0
-        self._aborts: dict[str, threading.Event] = {}
-        self._abort_causes: dict[str, StopCause | None] = {}
+        self._live: dict[str, _Driver] = {}
+        self._claiming = False
+        self._workers = 0
         self._cond = threading.Condition()
         self._tool_wait_cond = threading.Condition()
         self._identity = {"pid": os.getpid(), "core": uuid4().hex}
@@ -122,8 +120,7 @@ class BackgroundActionRegistry:
 
     def claim_live(self, record: ContinuationRecord) -> bool:
         """Whether one claimed background row is driven by this process right now."""
-        with self._cond:
-            return record.continuation_id in self._live
+        return self.is_live(record.continuation_id)
 
     def is_live(self, action_id: str) -> bool:
         with self._cond:
@@ -131,57 +128,39 @@ class BackgroundActionRegistry:
 
     def abort_event(self, action_id: str) -> threading.Event | None:
         with self._cond:
-            return self._aborts.get(action_id)
+            driver = self._live.get(action_id)
+            return driver.abort if driver else None
 
     def abort_cause(self, action_id: str) -> StopCause | None:
         with self._cond:
-            return self._abort_causes.get(action_id)
+            driver = self._live.get(action_id)
+            return driver.cause if driver else None
 
     def stop_cause(self, action_id: str) -> StopCause:
+        return self.abort_cause(action_id) or "shutdown"
+
+    def park(self) -> None:
+        """Give live plugin drivers a bounded window to stop before activation."""
+        self.signal_stop()
         with self._cond:
-            return self._abort_causes.get(action_id) or "shutdown"
+            self._cond.wait_for(lambda: not self._live, timeout=30.0)
 
-    def park(self, reason: str) -> None:
-        """Signal every live driver to stop at its next invoke boundary, then wait for them.
-
-        Drivers settle their own rows (cancelled); rows whose driver never reaches a
-        boundary stay claimed-but-unattended and report `interrupted`. Nothing is
-        auto-replayed: resume is always an explicit new action.
-        """
-        _ = reason
-        self._signal_stop("shutdown")
-        deadline = time.monotonic() + 30.0
+    def quiesce(self) -> None:
+        """After the claim loop exits, wait through the last parent resumption."""
         with self._cond:
-            while self._live and time.monotonic() < deadline:
-                remaining = deadline - time.monotonic()
-                self._cond.wait(timeout=min(remaining, 0.2))
+            self._cond.wait_for(lambda: not self._workers)
 
-    def quiesce(self, reason: str) -> None:
-        """Signal and wait until no driver or in-flight claim remains (core shutdown)."""
-        _ = reason
-        self._signal_stop("shutdown")
+    def signal_stop(self) -> None:
         with self._cond:
-            while self._live or self._claiming:
-                self._cond.wait()
-
-    def signal_stop(self, reason: str) -> None:
-        """Set every live driver's abort cause without waiting for them to settle."""
-        _ = reason
-        self._signal_stop("shutdown")
-
-    def _signal_stop(self, cause: StopCause) -> None:
-        with self._cond:
-            for action_id, abort in self._aborts.items():
-                self._abort_causes[action_id] = cause
-                abort.set()
+            for driver in self._live.values():
+                driver.cancel("shutdown")
             self._cond.notify_all()
         self.notify_tool_waiters()
 
     def settle_driver(self, action_id: str) -> None:
         """Forget one finished driver and wake every lifecycle/tool waiter."""
         with self._cond:
-            self._live.discard(action_id)
-            self._abort_causes.pop(action_id, None)
+            self._live.pop(action_id, None)
             self._cond.notify_all()
         self.notify_tool_waiters()
 
@@ -207,46 +186,52 @@ class BackgroundActionRegistry:
             with self._cond:
                 if host.closed:
                     return
-                self._claiming += 1
+                self._claiming = True
             try:
-                claimed = host.store.claim_background_action(workspace=str(host.workspace), claim_identity=self._identity)
-            except StoreConflict:
-                # Lost a claim race; back off and retry. Anything else is a real
-                # store/contract failure and stays visible instead of idling as "no work".
-                claimed = None
-            except BaseException:
+                try:
+                    claimed = host.store.claim_background_action(workspace=str(host.workspace), claim_identity=self._identity)
+                except StoreConflict:
+                    claimed = None
+                if claimed is not None:
+                    self._start_driver(claimed)
+                    continue
+            finally:
                 with self._cond:
-                    self._claiming -= 1
+                    self._claiming = False
                     self._cond.notify_all()
-                raise
-            if claimed is None:
-                with self._cond:
-                    self._claiming -= 1
-                    self._cond.notify_all()
-                    if host.closed:
-                        return
-                    self._cond.wait(timeout=1.0)
-                # Existing 1s idle wake (no new thread): settle caller-declared ask
-                # expiries due now. Never kills the loop; per-session containment inside.
-                if not host.closed:
-                    host.sweep_expired_asks()
-                continue
-            abort = threading.Event()
             with self._cond:
-                self._live.add(claimed.continuation_id)
-                self._aborts[claimed.continuation_id] = abort
-                self._abort_causes[claimed.continuation_id] = "shutdown" if host.closed else None
                 if host.closed:
-                    abort.set()
-                self._claiming -= 1
+                    return
+                self._cond.wait(timeout=1.0)
+            if not host.closed:
+                host.sweep_expired_asks()
+
+    def _start_driver(self, claimed: ContinuationRecord) -> None:
+        driver = _Driver()
+        worker = threading.Thread(
+            target=self._drive,
+            args=(claimed, driver),
+            name=f"CoreBackground-{claimed.continuation_id[:8]}",
+            daemon=True,
+        )
+        with self._cond:
+            if self._host.closed:
+                driver.cancel("shutdown")
+            self._live[claimed.continuation_id] = driver
+            try:
+                worker.start()
+            except BaseException:
+                self._live.pop(claimed.continuation_id)
+                raise
+            self._workers += 1
+
+    def _drive(self, claimed: ContinuationRecord, driver: _Driver) -> None:
+        try:
+            self._host.background_execution.drive(claimed, driver.abort)
+        finally:
+            with self._cond:
+                self._workers -= 1
                 self._cond.notify_all()
-            worker = threading.Thread(
-                target=host.drive_background_action,
-                args=(claimed, abort),
-                name=f"CoreBackground-{claimed.continuation_id[:8]}",
-                daemon=True,
-            )
-            worker.start()
 
     def cancel_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool:
         """Cancel one owner action and only its own queued or in-flight tool requests."""
@@ -258,13 +243,11 @@ class BackgroundActionRegistry:
         if record.status in (ContinuationStatus.COMPLETED, ContinuationStatus.FAILED, ContinuationStatus.CANCELLED):
             return False
         with self._cond:
-            abort = self._aborts.get(action_id)
-            cancelling_live = action_id in self._live and abort is not None
-            if cancelling_live:
-                self._abort_causes[action_id] = "owner_cancel"
-                abort.set()
+            driver = self._live.get(action_id)
+            if driver is not None:
+                driver.cancel("owner_cancel")
                 self._cond.notify_all()
-        if cancelling_live:
+        if driver is not None:
             self.notify_tool_waiters()
         action = record.payload.get("action")
         foreground = isinstance(action, Mapping) and action.get("kind") == "foreground_composition"
@@ -276,7 +259,7 @@ class BackgroundActionRegistry:
             stop_cause="owner_cancel",
             reason=reason,
         )
-        if cancelling_live:
+        if driver is not None:
             return True
         try:
             host.store.complete_background_action(action_id, status=ContinuationStatus.CANCELLED)
@@ -310,7 +293,7 @@ class BackgroundActionRegistry:
                 # A claimed row outside the live set is stale — unless a claim is
                 # in flight, in which case its completion notifies this cond.
                 with self._cond:
-                    if self._claiming > 0:
+                    if self._claiming:
                         self._cond.wait(timeout=max(0.0, deadline - time.monotonic()))
                 pending = host.store.pending_background_actions(session_id)
                 with self._cond:
@@ -350,7 +333,7 @@ class BackgroundActionRegistry:
                 live = action_id in self._live
             if current.status is ContinuationStatus.CLAIMED and not live:
                 with self._cond:
-                    if self._claiming > 0:
+                    if self._claiming:
                         self._cond.wait(timeout=max(0.0, deadline - time.monotonic()))
                 reconfirmed = store.background_action(action_id)
                 assert reconfirmed is not None

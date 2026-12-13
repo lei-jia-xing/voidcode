@@ -18,6 +18,8 @@ from voidcode.core.storage.store import ProviderUsageEventRow, SessionRecord, Sq
 from voidcode.sdk.provider import ProviderTokenUsage
 from voidcode.sdk.services import SessionUsageReport
 
+from .model_usage import ModelUsage
+
 
 @dataclass(frozen=True, slots=True)
 class _DispatchUsage:
@@ -44,6 +46,10 @@ class UsageProjector:
     ) -> SessionUsageReport:
         """Calculate truthful token usage metrics strictly from immutable core facts."""
         return self._report(session, since_sequence=since_sequence, until_sequence=until_sequence, by_completion=False)
+
+    def latest_model_turn(self, session: SessionRecord, *, through_sequence: int) -> ModelUsage:
+        event = self._store.latest_model_turn_before(session.session_id, until_sequence=through_sequence)
+        return ModelUsage() if event is None else ModelUsage.from_event(event.payload)
 
     def committed_prefix_report(self, session: SessionRecord, *, through_sequence: int) -> SessionUsageReport:
         """Calculate cumulative usage from completion/query events at or before ``through_sequence``.

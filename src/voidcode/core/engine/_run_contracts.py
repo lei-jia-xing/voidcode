@@ -8,35 +8,31 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
-from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
-from ...sdk.observed_effects import Change
-from ...sdk.provider import ImageAttachment, ProviderMessage
-from ...sdk.services import BudgetExhaustion, ContinuationResult, PluginBudget
-from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
+from ...sdk.hooks import StopCause
+from ...sdk.provider import ImageAttachment
+from ...sdk.services import ContinuationResult
 from ..cancellation import Cancellation
 from ..commit_pipeline import CommitPipeline
 from ..events import EventType
-from ..execution import ApprovalRequestPayload, RewriteStep, _Cursor, _Execution
+from ..execution import ApprovalRequestPayload, _Cursor, _Execution
 from ..plugins import EffectiveTool
 from ..storage.store import (
     ContinuationRecord,
-    EventDraft,
-    ObserverReceiptRecord,
     SessionRecord,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoredEvent,
 )
 from ._resume_settlement import ResumeSettlementHost
 from .followup import ClaimedFollowup
-from .governance import GateOutcome
 from .interactive_ask import AskBinding, AskOutcome
 from .turn_execution import CoreResult, TurnExecutionSnapshot
+
+if TYPE_CHECKING:
+    from ..context_projection import ContextProjector
+    from .governance import ToolGovernance
+    from .tool_execution import ToolExecutionManager
+    from .turn_execution import TurnDriver
 
 
 def _reserved_cancelled(events: list[StoredEvent]) -> bool:
@@ -107,6 +103,18 @@ def decide_resumed_approval(
 
 class RunCoordinatorHost(ResumeSettlementHost, Protocol):
     @property
+    def context_projection(self) -> ContextProjector: ...
+
+    @property
+    def governance(self) -> ToolGovernance: ...
+
+    @property
+    def tool_execution(self) -> ToolExecutionManager: ...
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
+
+    @property
     def commit_pipeline(self) -> CommitPipeline: ...
 
     @property
@@ -160,89 +168,8 @@ class RunCoordinatorHost(ResumeSettlementHost, Protocol):
     def recover_child_publications(self) -> list[tuple[str, str]]: ...
     def first_child_message(self, session_id: str) -> ContinuationRecord | None: ...
 
-    def project_messages(
-        self,
-        execution: _Execution,
-        *,
-        model: str = "",
-        tool_schema_characters: int = 0,
-        allow_pending: bool = False,
-    ) -> tuple[ProviderMessage, ...]: ...
-
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        interrupted: bool = False,
-        staged_state: tuple[StagedStateUpdate, ...] = (),
-        staged_events: tuple[EventDraft, ...] = (),
-        staged_conts: tuple[StagedContinuationDraft, ...] = (),
-        staged_cancels: tuple[StagedCancellation, ...] = (),
-        staged_budget: PluginBudget | None | Literal["clear"] = None,
-        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-        staged_wakeups: tuple[StagedWakeup, ...] = (),
-        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
-        budget_exhaustion: BudgetExhaustion | None = None,
-        staged_observations: tuple[Change, ...] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None: ...
-    def invoke(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        effective: EffectiveTool,
-        *,
-        original_call: ToolCall | None = None,
-        rewrites: tuple[RewriteStep, ...] = (),
-    ) -> CoreResult | None: ...
-    def invoke_readonly_batch(
-        self,
-        execution: _Execution,
-        calls: tuple[ToolCall, ...],
-        bindings: tuple[EffectiveTool, ...],
-    ) -> CoreResult | None: ...
-    def interrupt_batch(
-        self,
-        execution: _Execution,
-        *,
-        budget_exhaustion: BudgetExhaustion | None = None,
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-    ) -> None: ...
-    def drive(self, execution: _Execution) -> CoreResult: ...
-
     def ask_binding(self, execution: _Execution, cursor: _Cursor) -> AskBinding: ...
     def ask_binding_expired(self, binding: AskBinding) -> bool: ...
     def adopt_ask_terminal(self, execution: _Execution, binding: AskBinding, outcome: AskOutcome) -> None: ...
 
-    def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
-    def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
     def session_read_only(self, session_id: str) -> bool: ...
-    def visible_tools(self, execution: _Execution, snapshot: TurnExecutionSnapshot) -> tuple[ToolDefinition, ...]: ...
-    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
-    def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None: ...
-    def tool_policy_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        definition: ToolDefinition,
-        effective: EffectiveTool,
-        *,
-        restrictive: bool,
-        phase: ToolPolicyPhase,
-    ) -> tuple[str, ToolPolicyDecision] | None: ...
-    def gate_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        *,
-        readonly: bool,
-        allow_rewrite: bool,
-    ) -> GateOutcome: ...

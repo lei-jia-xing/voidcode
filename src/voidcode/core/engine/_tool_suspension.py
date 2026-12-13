@@ -61,7 +61,7 @@ def park_suspended_tool(
     cursor = execution.cursor
     staged = suspension.staged
     if effective_abort.cancelled:
-        return host.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
+        return host.turn_driver.stop(execution, "tool invocation was cancelled", stop_cause=effective_abort.stop_cause or "user_stop")
     park = suspension.park
     if isinstance(park, SuspendComposition):
         return _park_foreground_composition(
@@ -118,7 +118,7 @@ def park_suspended_tool(
         staged,
         owner=effective.owner,
     )
-    return host.result(execution, pending_ask=envelope)
+    return host.turn_driver.result(execution, pending_ask=envelope)
 
 
 def _park_foreground_composition(
@@ -225,7 +225,7 @@ def _park_foreground_composition(
         owner=effective.owner,
         extra_continuations=(composition_action,),
     )
-    return host.result(execution, pending_composition=envelope)
+    return host.turn_driver.result(execution, pending_composition=envelope)
 
 
 def _commit_suspension(

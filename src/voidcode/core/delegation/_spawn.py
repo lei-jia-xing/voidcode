@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import uuid4
 
@@ -91,45 +91,14 @@ class _DelegationSpawn(_DelegationPublication):
             raise StoreConflict(f"session {session.session_id!r} has an invalid captured root budget")
         return root_id, root_budget
 
-    def spawn_child_from_request(self, request: ChildSpawnRequest) -> str:
-        return self.spawn_child(
-            request.parent_session_id,
-            request.prompt,
-            label=request.label,
-            tool_allowlist=request.tool_allowlist,
-            max_steps=request.max_steps,
-            readonly=request.readonly,
-            notify_on_completion=request.notify_on_completion,
-            owner=request.owner,
-            idempotency_key=request.idempotency_key,
-            root_action_id=request.root_action_id,
-            initial_root_budget=request.initial_root_budget,
-            admission_guard=request.admission_guard,
-            result_schema=request.result_schema,
-            model=request.model,
-            workspace_override=request.workspace_override,
-        )
-
-    def spawn_child(
-        self,
-        parent_session_id: str,
-        prompt: str,
-        *,
-        label: str = "",
-        tool_allowlist: tuple[str, ...] | None = None,
-        max_steps: int | None = None,
-        readonly: bool = False,
-        notify_on_completion: bool = False,
-        owner: str = "",
-        idempotency_key: str | None = None,
-        root_action_id: str | None = None,
-        initial_root_budget: int | None = None,
-        admission_guard: Callable[[], bool] | None = None,
-        result_schema: Mapping[str, object] | None = None,
-        model: str | None = None,
-        workspace_override: str | None = None,
-    ) -> str:
-        """Create and start a delegated child session under `parent_session_id`."""
+    def spawn_child(self, request: ChildSpawnRequest) -> str:
+        """Reserve and start a child session within the caller's authority."""
+        parent_session_id = request.parent_session_id
+        prompt = request.prompt
+        owner = request.owner
+        idempotency_key = request.idempotency_key
+        root_action_id = request.root_action_id
+        initial_root_budget = request.initial_root_budget
         if root_action_id is None:
             if initial_root_budget is not None:
                 raise ValueError("a finite child budget requires its captured root action identity")
@@ -167,37 +136,37 @@ class _DelegationSpawn(_DelegationPublication):
                 else:
                     root_action_id, initial_root_budget = self.capture_root_authorization(parent_sess)
         canonical_schema: dict[str, object] | None = None
-        if result_schema is not None:
-            if not isinstance(result_schema, Mapping):
+        if request.result_schema is not None:
+            if not isinstance(request.result_schema, Mapping):
                 raise ValueError("result_schema must be an object or null")
-            canonical_schema = canonical_result_schema(result_schema)
-        if model is not None:
-            if not isinstance(model, str) or model != model.strip() or not model:
+            canonical_schema = canonical_result_schema(request.result_schema)
+        if request.model is not None:
+            if not isinstance(request.model, str) or request.model != request.model.strip() or not request.model:
                 raise ValueError("child model must be a non-empty '<provider>/<model>' string")
-            prov, sep, mname = model.partition("/")
-            if not sep or not prov or not mname or prov not in self.core._snapshot.plugin_runtime.providers:
+            prov, sep, mname = request.model.partition("/")
+            if not sep or not prov or not mname or prov not in self.core.plugin_runtime.providers:
                 raise ValueError("child model must name a configured provider/model")
-        resolved_override = self._validate_workspace_override(workspace_override)
+        resolved_override = self._validate_workspace_override(request.workspace_override)
         effective_prompt = compose_child_prompt(prompt, canonical_schema)
         if not isinstance(prompt, str) or not prompt.strip() or len(effective_prompt.encode("utf-8")) > CHILD_PROMPT_MAX_BYTES:
             # A core guard, not a product budget: a delegated prompt may carry a whole
             # review diff, so owners enforce their own tighter caps before calling here.
             # The bound applies to the effective body (base text plus any delivery hint).
             raise ValueError(f"child prompt must be nonempty UTF-8 text within {CHILD_PROMPT_MAX_BYTES // 1024} KiB")
-        if not isinstance(label, str) or len(label.encode("utf-8")) > MAX_CHILD_LABEL_BYTES:
+        if not isinstance(request.label, str) or len(request.label.encode("utf-8")) > MAX_CHILD_LABEL_BYTES:
             raise ValueError(f"child birth label must be UTF-8 text within {MAX_CHILD_LABEL_BYTES // 1024} KiB")
-        if type(notify_on_completion) is not bool:
+        if type(request.notify_on_completion) is not bool:
             raise ValueError("notify_on_completion must be a boolean")
         from ..engine.governance import validate_steps
 
-        validate_steps(max_steps)
+        validate_steps(request.max_steps)
         self.core.ensure_open()
         parent = self.core.session(parent_session_id)
         depth = parent.depth + 1
         if depth > DELEGATION_MAX_DEPTH:
             raise ValueError(f"delegation depth limit exceeded: depth {depth} exceeds max {DELEGATION_MAX_DEPTH}")
         budget = self.core.config.max_root_children
-        scope = self._child_tool_scope(parent, tool_allowlist)
+        scope = self._child_tool_scope(parent, request)
         if not isinstance(root_action_id, str) or not root_action_id or "\0" in root_action_id:
             raise ValueError("captured root action identity is required at child reservation")
         if initial_root_budget is not None and (type(initial_root_budget) is not int or initial_root_budget < 0):
@@ -236,14 +205,14 @@ class _DelegationSpawn(_DelegationPublication):
         spec_hash = self._spawn_spec_hash(
             prompt,
             scope,
-            max_steps,
-            bool(readonly),
+            request.max_steps,
+            bool(request.readonly),
             root_id,
             root_cap,
-            label,
-            notify_on_completion,
+            request.label,
+            request.notify_on_completion,
             result_schema=canonical_schema,
-            model=model,
+            model=request.model,
             workspace_override=resolved_override,
         )
         if idempotency_key is not None:
@@ -251,11 +220,11 @@ class _DelegationSpawn(_DelegationPublication):
                 parent.session_id,
                 child_id,
                 depth=depth,
-                label=label,
+                label=request.label,
                 scope=scope,
-                max_steps=max_steps,
-                readonly=bool(readonly),
-                notify_on_completion=notify_on_completion,
+                max_steps=request.max_steps,
+                readonly=bool(request.readonly),
+                notify_on_completion=request.notify_on_completion,
                 spec_hash=spec_hash,
                 prompt=effective_prompt,
                 owner=owner,
@@ -270,20 +239,20 @@ class _DelegationSpawn(_DelegationPublication):
             "parent_session_id": parent.session_id,
             "root_id": root_id,
             "root_action_budget": root_cap,
-            "label": label,
+            "label": request.label,
             "depth": depth,
             "tool_allowlist": list(scope) if scope is not None else None,
-            "notify_on_completion": notify_on_completion,
-            "readonly": bool(readonly),
+            "notify_on_completion": request.notify_on_completion,
+            "readonly": bool(request.readonly),
             # The accepted spawn's exact driver input. Without it a restart can only
             # guess the work behind an idle reservation, so recovery must refuse.
             "prompt": effective_prompt,
-            "max_steps": max_steps,
+            "max_steps": request.max_steps,
         }
         if canonical_schema is not None:
             birth["result_schema"] = canonical_schema
-        if model is not None:
-            birth["model"] = model
+        if request.model is not None:
+            birth["model"] = request.model
         if resolved_override is not None:
             birth["workspace_override"] = resolved_override
         if idempotency_key is not None:
@@ -315,7 +284,7 @@ class _DelegationSpawn(_DelegationPublication):
                 max_root_children=budget,
                 birth=birth,
                 caller_chain=chain,
-                admission_guard=admission_guard,
+                admission_guard=request.admission_guard,
             )
             self.core.notify_commit()
         except FencedSubtree as exc:
@@ -333,11 +302,11 @@ class _DelegationSpawn(_DelegationPublication):
                 parent.session_id,
                 child_id,
                 depth=depth,
-                label=label,
+                label=request.label,
                 scope=scope,
-                max_steps=max_steps,
-                readonly=bool(readonly),
-                notify_on_completion=notify_on_completion,
+                max_steps=request.max_steps,
+                readonly=bool(request.readonly),
+                notify_on_completion=request.notify_on_completion,
                 spec_hash=spec_hash,
                 prompt=effective_prompt,
                 owner=owner,
@@ -347,7 +316,7 @@ class _DelegationSpawn(_DelegationPublication):
             if recovery is None:  # pragma: no cover - the colliding row vanished mid-race
                 raise sqlite3.IntegrityError("child session id collision")
             return recovery
-        if readonly:
+        if request.readonly:
             # Core-owned stance record: the child stays restricted even if the parent's
             # own overlay is later cleared, and no plugin can revoke it.
             try:
@@ -358,10 +327,10 @@ class _DelegationSpawn(_DelegationPublication):
             child_id=child_id,
             root_id=root_id,
             root_budget=root_cap,
-            label=label,
+            label=request.label,
             depth=depth,
             scope=scope,
-            notify_on_completion=notify_on_completion,
+            notify_on_completion=request.notify_on_completion,
             result_schema=canonical_schema,
             owner=owner,
             idempotency_key=idempotency_key,
@@ -381,7 +350,7 @@ class _DelegationSpawn(_DelegationPublication):
         except Exception as exc:
             raise ChildSpawnIncomplete(child_id) from exc
         try:
-            self.start_child_run(parent.session_id, child_id, effective_prompt, max_steps, label, notify_on_completion)
+            self.start_child_run(parent.session_id, child_id, effective_prompt, request.max_steps, request.label, request.notify_on_completion)
         except Exception as exc:
             raise ChildSpawnIncomplete(child_id) from exc
         return child_id
@@ -634,20 +603,25 @@ class _DelegationSpawn(_DelegationPublication):
         self._driver_executor.submit(self.run_child, parent_session_id, child_id, prompt, max_steps, label, notify_on_completion)
         return True
 
-    def _child_tool_scope(self, parent: SessionRecord, requested: tuple[str, ...] | None) -> tuple[str, ...] | None:
-        """Validate a requested child tool scope: known names, and never wider than the parent."""
+    def _child_tool_scope(self, parent: SessionRecord, request: ChildSpawnRequest) -> tuple[str, ...] | None:
+        """Grant names visible to the caller. Each child resolves its own bindings."""
+        requested = request.tool_allowlist
         if requested is None:
             return parent.tool_allowlist
-        if not isinstance(requested, (list, tuple)) or not requested:
+        if not isinstance(requested, (list, tuple)) or not requested or not all(isinstance(name, str) and name for name in requested):
             raise ValueError("tool_allowlist must be a non-empty sequence of tool names")
-        names = tuple(sorted({str(name) for name in requested}))
-        unknown = [name for name in names if self.core._snapshot.definition_of(name) is None]
-        if unknown:
-            raise ValueError(f"tool_allowlist names an unknown tool: {unknown[0]}")
+        names = tuple(sorted(set(requested)))
         if parent.tool_allowlist is not None:
             widened = sorted(set(names) - set(parent.tool_allowlist))
             if widened:
                 raise ValueError(f"tool_allowlist widens the parent scope: {widened[0]}")
+        visible = request.origin_visible_tools
+        if visible is None:
+            with self.core.dispatch("child_scope") as snapshot:
+                visible = self.core.governance.visible_tool_names_for_session(parent.session_id, snapshot)
+        unknown = sorted(set(names) - set(visible))
+        if unknown:
+            raise ValueError(f"tool_allowlist names an unknown tool: {unknown[0]}")
         return names
 
     def run_child(

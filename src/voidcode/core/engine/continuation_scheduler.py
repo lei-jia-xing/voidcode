@@ -40,7 +40,7 @@ from .governance import validate_steps
 from .tool_execution import cancels_claimed
 
 if TYPE_CHECKING:
-    from .turn_execution import CoreResult
+    from .turn_execution import TurnDriver
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +56,9 @@ class ContinuationDrainSpec:
 
 class ContinuationSchedulerHost(Protocol):
     """Host requirements for claiming, scheduling, and running continuations."""
+
+    @property
+    def turn_driver(self) -> TurnDriver: ...
 
     @property
     def commit_pipeline(self) -> CommitPipeline: ...
@@ -83,17 +86,6 @@ class ContinuationSchedulerHost(Protocol):
     def notify_commit(self) -> None: ...
 
     def chain_of(self, session_id: str) -> frozenset[str]: ...
-
-    def stop(
-        self,
-        execution: _Execution,
-        reason: str,
-        *,
-        stop_cause: StopCause,
-        budget_exhaustion: BudgetExhaustion | None = None,
-    ) -> CoreResult: ...
-
-    def drive(self, execution: _Execution) -> CoreResult: ...
 
     def publish_child_terminal(
         self,
@@ -321,14 +313,14 @@ class ContinuationScheduler:
                             remaining=max(0, root_state[0] - root_state[1]),
                             continue_with="extend_root_actions",
                         )
-                        run_res = self._host.stop(
+                        run_res = self._host.turn_driver.stop(
                             execution,
                             f"root action budget exhausted: consumed {root_state[1]} of {root_state[0]}, remaining 0",
                             stop_cause="limit_reached",
                             budget_exhaustion=exhaustion,
                         )
                     else:
-                        run_res = self._host.drive(execution)
+                        run_res = self._host.turn_driver.drive(execution)
 
                     status_str = ContinuationStatus.COMPLETED
                     if run_res.status in ("completed", "idle"):
@@ -516,7 +508,7 @@ class ContinuationScheduler:
                 self._host.cancellations.register_run(session_id, execution.run_id, abort)
                 try:
                     self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY)
-                    result = self._host.drive(execution)
+                    result = self._host.turn_driver.drive(execution)
                 finally:
                     self._host.cancellations.unregister_run(session_id)
                 if result.status not in ("completed", "idle"):

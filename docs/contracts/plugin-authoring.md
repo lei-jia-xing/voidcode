@@ -137,23 +137,25 @@ read owner state/artifacts through `ToolSourceServices`, but must not perform
 network/process work or mutate state. Discovery that needs external effects
 belongs in an ordinary governed tool or command.
 
-Core combines static and contributed tools into one effective catalog, rejects
-name/schema collisions, applies session scope/read-only filtering, and pins the
-catalog for the whole native batch. Dynamic intents record the exact target and
-definition digest. Approval resume and reporting use that pinned identity rather
-than re-resolving a changed live surface. Names must be portable
-(`A-Za-z0-9_-`, at most 64 characters). MCP uses this contract to project remote
-tools after `mcp_discover`.
+Core combines static and contributed tools, validates schemas and rejects
+name collisions. Tool names must use 1–64 portable characters
+(`A-Za-z0-9_-`). The model, SDK lookups and `tool://` readers share the
+bindings selected for a native batch. Session scope, the caller's captured
+scope and read-only restrictions all apply. Outside a batch, the first catalog
+read in a callback resolves the bindings for that callback and its readers.
+A child granted a tool name resolves the target in its own session.
 
-A tool may declare `ToolDefinition.deferred=True`: provider dispatches then
-advertise an index stub (name, description pointing at
-`read(path="tool://<name>")`, empty schema) instead of the full definition. Once
-the model reads that documentation — the standard `tool://` resource the files
-plugin serves — the full definition joins the advertised catalog from the next
-dispatch; the loaded set is derived from committed documentation-read results, so
-it survives restart with no extra state. Governance (effects, schema, approval)
-always applies to the real definition, stub or not. Deferred is an explicit
-author opt-in on the definition; tool volume alone never defers a tool.
+Tool intents pin the owner, target and definition digest. An approval cannot
+authorize a replacement binding under the same name. MCP uses this contract
+to project remote tools after `mcp_discover`.
+
+With `ToolDefinition.deferred=True` and an admitted `tool://` reader, the model
+initially sees a stub linking to `tool://<name>`. A complete documentation
+read visible to the model records the binding digest in the completion event.
+Partial, truncated and requester-only results leave the stub in place. Subsequent dispatches
+advertise that binding in full, including after a restart. Changing the target
+or definition requires another read. Without a reader, Core advertises the
+full definition immediately. All calls use the full schema and governance rules.
 
 The model receives `TextOutput.text` as the authoritative selected page, not
 another copy of its `ToolBody`. The complete structured result is recoverable
@@ -172,6 +174,19 @@ unknown stop cause. `ChildOutcome.budget_exhaustion` carries optional typed
 `BudgetExhaustion` data from the exact run's committed stop/fact. A recoverable
 budget pause remains interrupted and is not a terminal child fact; consumers
 must not infer its fields from current counters or acknowledge it as completion.
+
+### Foreground compositions
+
+A tool can park a multi-step action with
+`services.suspend_foreground_composition(CompositionDraft(action="collect", payload={"id": "a"}, tool_allowlist=("read",)))`.
+Core validates the envelope and gives the plugin's foreground driver an immutable
+`context.draft`. The plugin validates its own action and payload. Omit the
+allowlist to inherit the caller's scope or use `()` to forbid nested calls.
+
+Use `context.invoke` for a step that needs services. Wait for a nested tool with
+`context.wait_tool` outside that step, then call `context.stage_terminal` once
+with the result for the parked tool. The eval plugin owns its cell and namespace
+format. MCP uses the same contract for elicitation.
 
 ### Tool interception: pre-tool rewrite and post-tool replacement
 
@@ -376,30 +391,20 @@ never reconstruct a cursor from trimmed display text.
   run-bound operation; use a durable confirmation for a user-facing cancel.
   Scope, race receipts, and explicit-null unstarted nodes are defined in
   [agent collaboration](agent-collaboration.md#subagent-monitor).
-- Neutral cross-plugin reads: `services.tool_definition(name)` answers from
-  the active revision's dispatch snapshot with the caller's scope and stance
-  applied (`None` covers unknown/hidden equally; the runtime keeps no copy),
-  and `services.query(name, arguments)` asks a runtime-local read-only question
-  another plugin answers (`None` = "nothing to report"; a name nobody
-  answers raises `QueryUnavailable`, which callers catch by itself when
-  provider absence is expected).
-- Catalog introspection: `services.list_tools()` returns the admitted,
-  session-visible definitions (deferred tools in full, not model stubs);
-  `services.tool_definition_status(name)` classifies one name as
-  `"visible"` / `"invisible"` (admitted but scope- or stance-hidden) /
-  `"unknown"` (not admitted) under the same predicate as `tool_definition`;
-  `services.tool_owner(name)` returns the admitting plugin id (`"core"` for
-  reserved native tools) for static/native tools, `None` for unknown or
-  dynamically contributed names — identity only, never a visibility claim;
-  `list_commands()` / `list_providers()` / `list_views()` / `list_queries()`
-  enumerate the remaining admitted surfaces without rendering or invoking
-  anything; `list_observers()` / `list_hooks()` enumerate admitted fact
-  subscriptions and hook declarations by owner (generation-static — there is
-  no dynamic subscribe/unsubscribe surface); `config_summary()` returns the
-  revision's effective execution configuration (model/policy/quota/admitted
-  plugin sources) with secrets excluded by construction. `services.trace()`
-  returns the calling session's span projection (the same shape the client
-  trace surface renders).
+- `services.query(name, arguments)` asks another plugin a read-only question.
+  A handler may return `None` for a missing resource. An absent handler raises
+  `QueryUnavailable`. Catch only that exception when provider absence is expected.
+- `services.list_tools()` returns full definitions of visible tools, including
+  dynamic and deferred tools. `tool_definition(name)` and `tool_owner(name)`
+  return the same binding's definition and owner. The owner is the plugin id
+  or `"core"` for reserved tools. Both methods return `None` for hidden or unknown
+  names. `tool_definition_status(name)` distinguishes `"visible"`, `"invisible"`
+  (admitted but hidden) and `"unknown"`.
+- `list_commands()`, `list_providers()`, `list_views()` and `list_queries()`
+  enumerate the other admitted capabilities. `list_observers()` and
+  `list_hooks()` report fact subscriptions and hook declarations by owner.
+  `config_summary()` returns the revision's effective execution configuration
+  with secrets excluded. `services.trace()` returns the calling session's spans.
 - Self-bootstrap staging: `services.request_activation(reason)` queues a
   capability activation for this session at the next safe turn boundary (the
   same staged path as the reserved `reload` tool, one atomic generation swap,

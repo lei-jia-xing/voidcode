@@ -5,7 +5,7 @@ from tests.fixtures.core_factory import open_core_for_test
 
 def test_bundled_catalog_admits_model_schema_parity(tmp_path: Path) -> None:
     core = open_core_for_test(tmp_path)
-    tool_names = {definition.name for definition in core.plugin_runtime.tools}
+    tool_names = core.plugin_runtime.tool_bindings.keys()
     assert {
         "read",
         "write",

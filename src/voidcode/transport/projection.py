@@ -25,13 +25,12 @@ from voidcode.core.storage.store import (
     UnknownWorkspace,
 )
 from voidcode.core.transcript import transcript_entry
+from voidcode.projections.session import event_fields
+from voidcode.projections.usage import UsageProjector
 from voidcode.sdk._client_frames import HeadHydration
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.suspend import ParkRevisionError
 from voidcode.sdk.transcript import encode_transcript_entry
-
-from .session_projection import session_payload as session_payload
 
 if TYPE_CHECKING:
     from voidcode.core.engine import Core
@@ -56,24 +55,24 @@ def resolve_head_stream_start(
     """
     if tail_limit is None:
         return after_sequence, None
+    session = core.session(session_id)
     if after_sequence == 0:
-        cursor, skipped = core.tail_window(session_id, after_sequence=0, tail_limit=tail_limit)
+        cursor, skipped = core.store.tail_window(session_id, after_sequence=0, tail_limit=tail_limit)
     else:
         cursor, skipped = after_sequence, 0
     if cursor <= 0:
         return 0, None
-    prefix_usage = core.prefix_usage(session_id, through_sequence=cursor)
-    latest_input_tokens, latest_output_tps = core.latest_model_turn_metrics(session_id, until_sequence=cursor)
-    recent_prompts = core.recent_user_prompts(session_id, until_sequence=cursor, limit=100)
+    usage = UsageProjector(core.store)
+    latest = usage.latest_model_turn(session, through_sequence=cursor)
     return (
         cursor,
         HeadHydration(
             through_sequence=cursor,
             skipped_events=skipped,
-            prefix_usage=prefix_usage,
-            latest_input_tokens=latest_input_tokens,
-            latest_output_tps=latest_output_tps,
-            recent_prompts=recent_prompts,
+            prefix_usage=usage.committed_prefix_report(session, through_sequence=cursor),
+            latest_input_tokens=latest.input_tokens,
+            latest_output_tps=latest.output_tps,
+            recent_prompts=core.store.recent_user_prompts(session_id, until_sequence=cursor, limit=100),
         ),
     )
 
@@ -83,13 +82,7 @@ def event_payload(session_id: str, event: StoredEvent) -> dict[str, object]:
     entry = transcript_entry(event)
     return {
         "session_id": session_id,
-        "sequence": event.sequence,
-        "type": event.event_type,
-        "run_id": event.run_id,
-        "revision_id": event.revision_id,
-        "source": event.source,
-        "actor": event.actor,
-        "payload": json_wire_object(event.payload),
+        **event_fields(event),
         "transcript": None if entry is None else encode_transcript_entry(entry),
     }
 

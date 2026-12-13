@@ -27,6 +27,7 @@ from .activation import (
     StateCopyPlan,
     plan_state_copies,
 )
+from .background_actions import BackgroundActionRegistry
 from .events import EventType
 from .plugins import PluginRuntime
 from .sandbox import SandboxBackend
@@ -38,7 +39,7 @@ class ActivationFenced(RuntimeError):
 
 
 class ActivationSnapshot(Protocol):
-    """The immutable generation view the coordinator needs (structurally `engine._Snapshot`)."""
+    """The immutable generation view the coordinator needs."""
 
     @property
     def revision_id(self) -> str: ...
@@ -105,7 +106,8 @@ class ActivationHost(Protocol):
         """Set while an activation wants cooperative drivers to release dispatch slots."""
         ...
 
-    def park_background_drivers(self, reason: str) -> None: ...
+    @property
+    def background(self) -> BackgroundActionRegistry: ...
 
     def build_candidate_runtime(self, admission: Admission, target_revision_id: str) -> PluginRuntime: ...
 
@@ -219,8 +221,8 @@ class ActivationCoordinator:
         # Drivers hold no dispatch slot between invokes, so the busy check above cannot see
         # them: park them explicitly before the candidate builds, or an old-revision driver
         # would keep running (and its next invoke would only then be refused).
-        self._host.park_background_drivers("capability activation")
         try:
+            self._host.background.park()
             return self._prepare_activation_locked(snapshot, admission=admission, source=source)
         except Exception:
             self._host.end_activation()

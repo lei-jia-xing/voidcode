@@ -13,12 +13,13 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from voidcode import __version__
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.storage.store import SessionStatus
 from voidcode.core.transcript import transcript_entry
+from voidcode.projections.session import show_session
 from voidcode.sdk._client_common import (
     CoreClientError,
     HealthModel,
@@ -82,7 +83,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from voidcode.core.engine import Core, CoreResult
-    from voidcode.core.storage.store import SessionRecord, StoredEvent
+    from voidcode.core.storage.store import StoredEvent
 
 #: Idle wake cadence for follow streams: cancel/close recheck only. Commits
 #: notify immediately; this timer never drives data (and backstops missed wakes).
@@ -92,13 +93,6 @@ _FOLLOW_WAIT_TIMEOUT = 5.0
 #: executor on stream teardown, so waits must not park there (a cancelled
 #: wait lingers invisibly here instead of stalling thread join).
 _COMMIT_WAIT_POOL = ThreadPoolExecutor(thread_name_prefix="voidcode-commit-wait")
-
-
-class _UnsetOrigin:
-    pass
-
-
-_UNSET_ORIGIN: Final[_UnsetOrigin] = _UnsetOrigin()
 
 
 class CoreLocalClient(SessionClient):
@@ -138,32 +132,6 @@ class CoreLocalClient(SessionClient):
             return validated_session_id(session_id)
         except ValueError as exc:
             raise CoreClientError(str(exc), status_code=400, code="invalid_params") from None
-
-    def _session_row(
-        self,
-        record: SessionRecord,
-        *,
-        meta: tuple[str | None, int | None, int | None] | None = None,
-        fork_origin: tuple[str, int] | None | _UnsetOrigin = _UNSET_ORIGIN,
-    ) -> SessionRow:
-        summary, created_at, updated_at = self._core.store.session_meta(record.session_id) if meta is None else meta
-        resolved_origin = self._core.store.session_fork_origin(record.session_id) if isinstance(fork_origin, _UnsetOrigin) else fork_origin
-        raw_status = record.status.value if isinstance(record.status, SessionStatus) else str(record.status)
-        return SessionRow(
-            session_id=record.session_id,
-            workspace=record.workspace,
-            status=raw_status,
-            active_revision_id=record.active_revision_id,
-            run_id=record.run_id,
-            turn=record.turn,
-            last_event_sequence=record.last_event_sequence,
-            summary=summary,
-            created_at=created_at,
-            updated_at=updated_at,
-            forked_from_session_id=None if resolved_origin is None else resolved_origin[0],
-            forked_through_sequence=None if resolved_origin is None else resolved_origin[1],
-            archived_at=record.archived_at,
-        )
 
     @staticmethod
     def _run_result(result: CoreResult) -> RunResult:
@@ -218,18 +186,7 @@ class CoreLocalClient(SessionClient):
         return self._call(self._core.command_catalog)
 
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
-        records = self._call(lambda: self._core.sessions(limit=limit, include_archived=include_archived))
-        session_ids = [record.session_id for record in records]
-        metas = self._call(lambda: self._core.store.session_metas(session_ids))
-        origins = self._call(lambda: self._core.store.session_fork_origins(session_ids))
-        return [
-            self._session_row(
-                record,
-                meta=metas.get(record.session_id, (None, None, None)),
-                fork_origin=origins.get(record.session_id),
-            )
-            for record in records
-        ]
+        return list(self._call(lambda: self._core.sessions(limit=limit, include_archived=include_archived)))
 
     def create_session(self, session_id: str | None = None) -> SessionRow:
         if session_id is not None:
@@ -237,11 +194,12 @@ class CoreLocalClient(SessionClient):
                 raise CoreClientError("session_id must be a non-empty string", status_code=400, code="invalid_params")
             self._validated(session_id)
         record = self._call(lambda: self._core.create_session(session_id))
-        return self._session_row(record)
+        return self._call(lambda: self._core.session_row(record.session_id))
 
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
         session_id = self._validated(session_id)
-        return self._session_row(self._call(lambda: self._core.set_session_archived(session_id, archived=archived)))
+        self._call(lambda: self._core.set_session_archived(session_id, archived=archived))
+        return self._call(lambda: self._core.session_row(session_id))
 
     def session_prune_plan(self, session_id: str) -> PrunePlan:
         session_id = self._validated(session_id)
@@ -294,16 +252,13 @@ class CoreLocalClient(SessionClient):
             )
         )
 
-    def _session_record(self, session_id: str) -> SessionRecord:
-        return self._call(lambda: self._core.session(session_id))
-
     def get_session(self, session_id: str) -> SessionRow:
         self._validated(session_id)
-        return self._session_row(self._session_record(session_id))
+        return self._call(lambda: self._core.session_row(session_id))
 
     def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]:
         self._validated(session_id)
-        return self._call(lambda: self._core.show(session_id, events=events))
+        return self._call(lambda: show_session(self._core, session_id, events=events))
 
     def run(self, session_id: str, spec: RunSpec) -> RunResult:
         self._validated(session_id)
@@ -434,7 +389,7 @@ class CoreLocalClient(SessionClient):
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
         self._validated(session_id)
-        return self._call(lambda: self._core.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence))
+        return self._call(lambda: self._core.reports.usage(session_id, since_sequence=since_sequence, until_sequence=until_sequence))
 
     def trace(
         self,
@@ -446,7 +401,7 @@ class CoreLocalClient(SessionClient):
     ) -> SessionTraceReport:
         self._validated(session_id)
         return self._call(
-            lambda: self._core.trace(
+            lambda: self._core.reports.trace(
                 session_id,
                 since_sequence=since_sequence,
                 until_sequence=until_sequence,
@@ -496,7 +451,7 @@ class CoreLocalClient(SessionClient):
             if task is not None:
                 cancel.attach(asyncio.get_running_loop(), task)
         try:
-            record = await asyncio.to_thread(self._session_record, session_id)
+            row = await asyncio.to_thread(self.get_session, session_id)
             initial: list[StreamEvent] = []
             generation = self._core.commit_generation
             cursor, hydration = await asyncio.to_thread(
@@ -519,7 +474,7 @@ class CoreLocalClient(SessionClient):
                 cursor = chunk[-1].sequence
                 if len(chunk) < FOLLOW_TAIL_LIMIT:
                     break
-            yield HeadFrame(session=self._session_row(record), events=tuple(initial), hydration=hydration)
+            yield HeadFrame(session=row, events=tuple(initial), hydration=hydration)
             if not follow:
                 return
             loop = asyncio.get_running_loop()

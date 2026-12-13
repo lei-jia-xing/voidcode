@@ -7,6 +7,7 @@ import pytest
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, settle_app, strip_ansi
 from voidcode.config import parse_config
 from voidcode.core.events import EventType
+from voidcode.projections.model_usage import ModelUsage, compute_output_tps
 from voidcode.sdk._client_common import (
     CoreClientError,
     HealthModel,
@@ -18,13 +19,12 @@ from voidcode.sdk.trace import (
     SessionTraceReport,
     TraceSpan,
     TruncationMetrics,
-    compute_output_tps,
 )
 from voidcode.tui.chrome import resolve_chrome
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key
 from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
-from voidcode.tui.stream_handlers import _ModelTurnUsagePayload, handle_stream_event
+from voidcode.tui.stream_handlers import handle_stream_event
 from voidcode.tui.styles import Styles
 from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.ui_layout import InteractiveUiOverlay, render_ui_view
@@ -129,7 +129,7 @@ def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> No
         assert "6.0k · $0.042" in rendered1
 
         # Turn 2: unpriced model turn marks total approximate (~$0.042) and clears speed when unmeasured
-        malformed_decoded = _ModelTurnUsagePayload.from_event({"elapsed_ms": True, "cost_usd": float("nan"), "ttft_ms": -10}, None)
+        malformed_decoded = ModelUsage.from_event({"elapsed_ms": True, "cost_usd": float("nan"), "ttft_ms": -10}, None)
         assert malformed_decoded.elapsed_ms is None
         assert malformed_decoded.cost_usd is None
         assert malformed_decoded.ttft_ms is None

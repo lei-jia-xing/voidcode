@@ -207,7 +207,7 @@ class RunCoordinator:
                         execution.cursor.stop_cause = None
                     if execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
                         # The stopped batch is never replayed: report its members before the new turn.
-                        self._host.interrupt_batch(execution)
+                        self._host.tool_execution.interrupt_batch(execution)
                     # The new user turn has its own root identity and optional authorization.
                     execution.cursor = _Cursor(
                         root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps, model_override=birth_model
@@ -227,7 +227,7 @@ class RunCoordinator:
                     start_turn=True,
                 )
                 log_scope.enter_context(bind_log_context(run_id=execution.session.run_id, revision_id=execution.session.active_revision_id))
-                result = self._host.drive(execution)
+                result = self._host.turn_driver.drive(execution)
             finally:
                 try:
                     self._host.unregister_run(effective_session_id)

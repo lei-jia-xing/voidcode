@@ -25,7 +25,7 @@ from voidcode.sdk.services import (
     SessionUsageReport,
     StructuredModelResult,
 )
-from voidcode.sdk.services._read_protocols import CatalogSnapshot, ConfigSummary
+from voidcode.sdk.services._read_protocols import ConfigSummary
 from voidcode.sdk.trace import SessionTraceReport
 
 from ..artifacts import ArtifactStore
@@ -36,6 +36,7 @@ from ..storage.store import SqliteStore, UnknownWorkspace
 from ._base import MAX_QUERY_RESULT_BYTES, RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
 from ._contracts import (
     CallbackChanges,
+    CatalogSnapshot,
     CommandInvocationOutcome,
     EffectiveTool,
     FrozenStaged,
@@ -51,6 +52,7 @@ from ._lifecycle import PluginLifecycle
 
 __all__ = (
     "CallbackChanges",
+    "CatalogSnapshot",
     "CommandInvocationOutcome",
     "EffectiveTool",
     "FrozenStaged",
@@ -101,8 +103,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
             | None
         ) = None,
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
-        tool_definition_callback: Callable[[str, str, str], tuple[Mapping[str, object] | None, str]] | None = None,
-        catalog_callback: Callable[[str], CatalogSnapshot] | None = None,
+        catalog_callback: Callable[[LeaseContext], CatalogSnapshot] | None = None,
         config_summary_callback: Callable[[], ConfigSummary] | None = None,
         activation_request_callback: Callable[[LeaseIdentity, str], None] | None = None,
         trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None = None,
@@ -137,7 +138,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.model_query_callback = model_query_callback
         self.model_query_structured_callback = model_query_structured_callback
         self.progress_callback = progress_callback
-        self.tool_definition_callback = tool_definition_callback
         self.catalog_callback = catalog_callback
         self.config_summary_callback = config_summary_callback
         self.activation_request_callback = activation_request_callback

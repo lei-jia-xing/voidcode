@@ -2,38 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
-from jsonschema.protocols import Validator
-
-from ...sdk.hooks import StopCause, ToolPolicyDecision, ToolPolicyPhase
+from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
-from ...sdk.observed_effects import Change
-from ...sdk.provider import ProviderMessage
-from ...sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
-from ...sdk.tools import ToolCall, ToolDefinition, ToolResult
+from ...sdk.services import BudgetExhaustion
+from .._snapshot_contracts import ToolSnapshot
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation
 from ..commit_pipeline import CommitPipeline
-from ..execution import RewriteStep, _Execution
-from ..plugins import EffectiveTool, PluginRuntime
+from ..execution import _Execution
 from ..storage.store import (
-    EventDraft,
-    ObserverReceiptRecord,
     SessionOverlayRecord,
-    SessionRecord,
     SessionStatus,
     SqliteStore,
-    StagedCancellation,
-    StagedContinuationDraft,
-    StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
 )
-from .governance import GateOutcome
+
+if TYPE_CHECKING:
+    from ..context_projection import ContextProjector
+    from ..delegation import DelegationManager
+    from .governance import ToolGovernance
+    from .session_reports import SessionReports
+    from .tool_execution import ToolExecutionManager
 
 MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
 
@@ -75,25 +68,23 @@ class CoreResult:
         return payload
 
 
-class TurnExecutionSnapshot(Protocol):
-    @property
-    def revision_id(self) -> str: ...
+class TurnExecutionSnapshot(ToolSnapshot, Protocol):
     @property
     def config(self) -> ExecutionConfig: ...
     @property
     def admission(self) -> Admission | None: ...
-    @property
-    def plugin_runtime(self) -> PluginRuntime: ...
-    @property
-    def native_tools(self) -> Mapping[str, ToolDefinition]: ...
-    @property
-    def tools(self) -> tuple[ToolDefinition, ...]: ...
-    def definition_of(self, name: str) -> ToolDefinition | None: ...
-    def validator_of(self, name: str) -> Validator | None: ...
-    def owner_of(self, tool_name: str) -> str: ...
 
 
 class TurnExecutionHost(Protocol):
+    @property
+    def context_projection(self) -> ContextProjector: ...
+
+    @property
+    def governance(self) -> ToolGovernance: ...
+
+    @property
+    def tool_execution(self) -> ToolExecutionManager: ...
+
     @property
     def commit_pipeline(self) -> CommitPipeline: ...
 
@@ -110,135 +101,16 @@ class TurnExecutionHost(Protocol):
     def validate_model_target(self, model: str, *, snapshot: TurnExecutionSnapshot | None = None) -> tuple[str, str]: ...
     def session_overlay_records(self, session_id: str) -> tuple[SessionOverlayRecord, ...]: ...
     def session_read_only(self, session_id: str) -> bool: ...
-    def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
-    def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None: ...
-    def visible_tools(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        *,
-        refresh: bool = False,
-    ) -> tuple[ToolDefinition, ...]: ...
-    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None: ...
-    def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None: ...
-    def gate_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        *,
-        readonly: bool,
-        allow_rewrite: bool,
-    ) -> GateOutcome: ...
-    def needs_approval(self, definition: ToolDefinition) -> bool: ...
-    def tool_policy_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        definition: ToolDefinition,
-        effective: EffectiveTool,
-        *,
-        restrictive: bool,
-        phase: ToolPolicyPhase,
-    ) -> tuple[str, ToolPolicyDecision] | None: ...
-    def has_approval_policy(
-        self,
-        session_id: str,
-        tool_name: str,
-        arguments: Mapping[str, object],
-        *,
-        definition_digest: str = "",
-        target_id: str = "",
-    ) -> bool: ...
     def prepare_activation_target(self) -> tuple[str, Admission]: ...
     def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None: ...
     def stage_queued_activation_requests(self, execution: _Execution) -> None: ...
     def activate(self, *, session_id: str, source: str, request_id: str, target_revision_id: str) -> Mapping[str, object]: ...
-    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]: ...
-    def get_session_usage(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int | None = None,
-        session: SessionRecord | None = None,
-    ) -> SessionUsageReport: ...
+    @property
+    def reports(self) -> SessionReports: ...
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None: ...
-    def merge_child_messages(self, execution: _Execution) -> None: ...
-    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]: ...
-    def lifecycle_events(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        kind: Literal["session_start", "session_end"],
-        *,
-        status: Literal["completed", "failed", "interrupted", ""] = "",
-        error: str | None = None,
-    ) -> tuple[EventDraft, ...]: ...
-    def project_messages(
-        self,
-        execution: _Execution,
-        *,
-        model: str,
-        tool_schema_characters: int,
-        allow_pending: bool = False,
-    ) -> tuple[ProviderMessage, ...]: ...
+    @property
+    def delegation(self) -> DelegationManager: ...
     def settle_unsettled_dispatches(self, execution: _Execution) -> None: ...
-    def report_provider_progress(
-        self,
-        session_id: str,
-        *,
-        run_id: str,
-        dispatch_id: str,
-        dispatch_sequence: int,
-        channel: str,
-        text_delta: str | None,
-    ) -> None: ...
-    def invoke(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        effective: EffectiveTool,
-        *,
-        original_call: ToolCall | None = None,
-        rewrites: tuple[RewriteStep, ...] = (),
-    ) -> CoreResult | None: ...
-    def invoke_readonly_batch(
-        self,
-        execution: _Execution,
-        calls: tuple[ToolCall, ...],
-        bindings: tuple[EffectiveTool, ...],
-    ) -> CoreResult | None: ...
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        interrupted: bool = False,
-        staged_state: tuple[StagedStateUpdate, ...] = (),
-        staged_events: tuple[EventDraft, ...] = (),
-        staged_conts: tuple[StagedContinuationDraft, ...] = (),
-        staged_cancels: tuple[StagedCancellation, ...] = (),
-        staged_budget: PluginBudget | None | Literal["clear"] = None,
-        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-        staged_wakeups: tuple[StagedWakeup, ...] = (),
-        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
-        budget_exhaustion: BudgetExhaustion | None = None,
-        staged_observations: tuple[Change, ...] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None: ...
-    def interrupt_batch(
-        self,
-        execution: _Execution,
-        *,
-        budget_exhaustion: BudgetExhaustion | None = None,
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-    ) -> None: ...
     def measured_run_elapsed_fields(self, execution: _Execution, *, now_ms: int) -> dict[str, int]: ...
     @property
     def store(self) -> SqliteStore: ...

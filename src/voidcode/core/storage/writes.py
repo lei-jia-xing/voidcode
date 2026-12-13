@@ -12,18 +12,20 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
+from ...sdk.services import StateConflict
 from ..events import EventType
-from ._rows import _decode_session
 from ._values import (
     MAX_COMMITTED_EVENT_BYTES,
     EventDraft,
-    SessionRecord,
     StagedStateUpdate,
-    StateVersionConflict,
     StoreConflict,
     StoredEvent,
     canonical_json,
 )
+
+
+class StateVersionConflict(StoreConflict, StateConflict):
+    """The submitted owner state was stale and nothing was committed."""
 
 
 def set_window_projection_locked(
@@ -129,22 +131,6 @@ def apply_state_updates_locked(
                 """,
                 (st.scope_key, st.owner, at_sequence, new_version, st.schema_version, actual_rev_id, payload_json, now),
             )
-
-
-def read_session(connection: sqlite3.Connection, session_id: str) -> SessionRecord:
-    """Read one session row inside the caller's transaction; unknown ids raise like `SqliteStore.session`."""
-    row = connection.execute(
-        """
-        SELECT session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
-               parent_session_id, root_session_id, depth, tool_allowlist_json, archived_at
-        FROM sessions
-        WHERE session_id = ?
-        """,
-        (session_id,),
-    ).fetchone()
-    if row is None:
-        raise KeyError(f"unknown session: {session_id}")
-    return _decode_session(row)
 
 
 def record_event_indexes(connection: sqlite3.Connection, session_id: str, event_type: str, payload: Mapping[str, object], now: int) -> None:

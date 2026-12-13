@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
-from typing import Literal
+from unittest.mock import MagicMock
 
-from jsonschema.protocols import Validator
+import pytest
 
-from tests.fixtures.core_factory import loopback_server
+from tests.fixtures.core_factory import ToolSnapshotStub, loopback_server, tool_catalog
 from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import openai_response
@@ -31,10 +31,12 @@ from voidcode.core.coverage import (
     OUTPUT_FIT_HEADWAY_TOKENS,
     fit_output_tokens_to_context_window,
 )
-from voidcode.core.engine._capability import _Snapshot
+from voidcode.core.delegation import DelegationManager
 from voidcode.core.engine._loop_guard import ToolCallLoopGuard
 from voidcode.core.engine._turn_contracts import TurnExecutionSnapshot
-from voidcode.core.engine.governance import GateOutcome
+from voidcode.core.engine.governance import GateOutcome, ToolGovernance
+from voidcode.core.engine.session_reports import SessionReports
+from voidcode.core.engine.tool_execution import ToolExecutionManager
 from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution
@@ -60,8 +62,6 @@ from voidcode.core.storage.store import (
     WindowProjectionRecord,
 )
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
-from voidcode.sdk.hooks import ToolPolicyDecision, ToolPolicyPhase
-from voidcode.sdk.observed_effects import Change
 from voidcode.sdk.provider import (
     ModelContextLimits,
     ProviderMessage,
@@ -69,8 +69,8 @@ from voidcode.sdk.provider import (
     ProviderTurnRequest,
     ProviderTurnResult,
 )
-from voidcode.sdk.services import ArtifactPage, ArtifactReference, BudgetExhaustion, PluginBudget, SessionUsageReport
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.services import ArtifactPage, ArtifactReference
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolDiagnostics, ToolEffect, ToolFailure, ToolSuccess
 
 
 def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, object]:
@@ -129,17 +129,6 @@ class _TurnRuntime(PluginRuntime):
     def providers(self) -> tuple[str, ...]:
         return ("endpoint",)
 
-    @property
-    def tool_definitions(self) -> Mapping[str, ToolDefinition]:
-        return {}
-
-    @property
-    def tool_validators(self) -> Mapping[str, Validator]:
-        return {}
-
-    def owner(self, tool_name: str) -> str:
-        raise KeyError(f"Tool {tool_name} not found in catalog")
-
     def provider_supports_streaming(self, provider: str) -> bool:
         return False
 
@@ -156,10 +145,10 @@ class _TurnRuntime(PluginRuntime):
 class _SnapshotDispatch:
     """Dispatch context yielding the synthetic snapshot unchanged."""
 
-    def __init__(self, snapshot_: _Snapshot) -> None:
+    def __init__(self, snapshot_: ToolSnapshotStub) -> None:
         self._snapshot = snapshot_
 
-    def __enter__(self) -> _Snapshot:
+    def __enter__(self) -> ToolSnapshotStub:
         return self._snapshot
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None) -> bool:
@@ -169,13 +158,25 @@ class _SnapshotDispatch:
 class _TurnHost:
     """TurnExecutionHost stub for driver paths that never touch a real store or activation."""
 
-    def __init__(self, snapshot_: _Snapshot) -> None:
+    def __init__(self, snapshot_: ToolSnapshotStub) -> None:
         self._snapshot_value = snapshot_
         self._default_abort = Cancellation()
         self.project_text = "go"
         self.steering_seen: list[list[str]] | None = None
-        self.catalog_enabled = False
-        self.invoke_impl: Callable[[_Execution, ToolCall, EffectiveTool], CoreResult | None] | None = None
+        self.delegation = MagicMock(spec_set=DelegationManager)
+        self.delegation.remind_parent.return_value = False
+        self.reports = MagicMock(spec_set=SessionReports)
+        self.reports.budget_block.return_value = None
+        self.governance = MagicMock(spec_set=ToolGovernance)
+        self.governance.lifecycle_events.return_value = ()
+        self.governance.catalog.return_value = snapshot_.catalog
+        self.governance.model_tools.return_value = ()
+        self.context_projection = MagicMock(spec_set=ContextProjector)
+        self.context_projection.messages.side_effect = self._messages
+        self.tool_execution = MagicMock(spec_set=ToolExecutionManager)
+        self.tool_execution.invoke_readonly_batch.side_effect = AssertionError("unexpected readonly batch")
+        self.tool_execution.report.side_effect = AssertionError("unexpected tool report")
+        self.tool_execution.interrupt_batch.side_effect = AssertionError("unexpected batch interruption")
 
     @property
     def revision_id(self) -> str:
@@ -196,14 +197,14 @@ class _TurnHost:
         return None
 
     @property
-    def snapshot(self) -> _Snapshot:
+    def snapshot(self) -> ToolSnapshotStub:
         return self._snapshot_value
 
     @property
     def store(self) -> SqliteStore:
         raise AssertionError("synthetic host has no store; a pending activation must not consult it")
 
-    def dispatch(self, description: str) -> AbstractContextManager[_Snapshot]:
+    def dispatch(self, description: str) -> AbstractContextManager[ToolSnapshotStub]:
         _ = description
         return _SnapshotDispatch(self._snapshot_value)
 
@@ -220,82 +221,6 @@ class _TurnHost:
         _ = session_id
         return False
 
-    def catalog_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None:
-        _ = execution, snapshot
-        if not self.catalog_enabled:
-            raise AssertionError("catalog_tool must not be called before the loop-guard phase")
-        return EffectiveTool(
-            definition=ToolDefinition(name=name, description="bad", effects=frozenset({ToolEffect.WRITE})),
-            tool=None,
-            owner="o",
-            target_id="t",
-            digest="d",
-        )
-
-    def effective_tool(self, execution: _Execution, snapshot: TurnExecutionSnapshot, name: str) -> EffectiveTool | None:
-        _ = execution, snapshot, name
-        raise AssertionError("effective_tool must not be called by the synthetic host")
-
-    def visible_tools(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        *,
-        refresh: bool = False,
-    ) -> tuple[ToolDefinition, ...]:
-        _ = execution, snapshot, refresh
-        return (ToolDefinition(name="bad_tool", description="bad", effects=frozenset({ToolEffect.WRITE})),)
-
-    def denial(self, call: ToolCall, definition: ToolDefinition, *, read_only: bool) -> str | None:
-        _ = call, definition, read_only
-        return None
-
-    def gate_denial(self, execution: _Execution, snapshot: TurnExecutionSnapshot, call: ToolCall, *, readonly: bool) -> str | None:
-        _ = execution, snapshot, call, readonly
-        return None
-
-    def gate_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        *,
-        readonly: bool,
-        allow_rewrite: bool,
-    ) -> GateOutcome:
-        _ = execution, snapshot, readonly, allow_rewrite
-        return GateOutcome(denial=None, call=call)
-
-    def needs_approval(self, definition: ToolDefinition) -> bool:
-        _ = definition
-        return False
-
-    def tool_policy_decision(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        call: ToolCall,
-        definition: ToolDefinition,
-        effective: EffectiveTool,
-        *,
-        restrictive: bool,
-        phase: ToolPolicyPhase,
-    ) -> tuple[str, ToolPolicyDecision] | None:
-        _ = execution, snapshot, call, definition, effective, restrictive, phase
-        return None
-
-    def has_approval_policy(
-        self,
-        session_id: str,
-        tool_name: str,
-        arguments: Mapping[str, object],
-        *,
-        definition_digest: str = "",
-        target_id: str = "",
-    ) -> bool:
-        _ = session_id, tool_name, arguments, definition_digest, target_id
-        raise AssertionError("needs_approval is False, so an approval policy must not be consulted")
-
     def prepare_activation_target(self) -> tuple[str, Admission]:
         raise AssertionError("activation must not be prepared by the synthetic host")
 
@@ -307,44 +232,11 @@ class _TurnHost:
         _ = session_id, source, request_id, target_revision_id
         raise AssertionError("pending_activation_request is None, so activate must not be called")
 
-    def session_budgets(self, session_id: str) -> Sequence[PluginBudget]:
-        _ = session_id
-        return ()
-
-    def get_session_usage(
-        self,
-        session_id: str,
-        *,
-        since_sequence: int | None = None,
-        session: SessionRecord | None = None,
-    ) -> SessionUsageReport:
-        _ = session_id, since_sequence, session
-        raise AssertionError("no budgets are registered, so usage must not be consulted")
-
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
         _ = session_id, reason
         raise AssertionError("stop must not be called on the synthetic host paths")
 
-    def merge_child_messages(self, execution: _Execution) -> None:
-        _ = execution
-
-    def unresolved_parent_awaits(self, parent_session_id: str) -> tuple[tuple[str, str, str], ...]:
-        _ = parent_session_id
-        return ()
-
-    def lifecycle_events(
-        self,
-        execution: _Execution,
-        snapshot: TurnExecutionSnapshot,
-        kind: Literal["session_start", "session_end"],
-        *,
-        status: Literal["completed", "failed", "interrupted", ""] = "",
-        error: str | None = None,
-    ) -> tuple[EventDraft, ...]:
-        _ = execution, snapshot, kind, status, error
-        return ()
-
-    def project_messages(
+    def _messages(
         self,
         execution: _Execution,
         *,
@@ -373,84 +265,6 @@ class _TurnHost:
     ) -> None:
         _ = session_id, run_id, dispatch_id, dispatch_sequence, channel, text_delta
         raise AssertionError("streaming is unsupported, so provider progress must not be reported")
-
-    def invoke(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        effective: EffectiveTool,
-        *,
-        original_call: ToolCall | None = None,
-        rewrites: tuple[object, ...] = (),
-    ) -> CoreResult | None:
-        _ = original_call, rewrites
-        if self.invoke_impl is None:
-            raise AssertionError("invoke must not be called before the loop-guard phase")
-        return self.invoke_impl(execution, call, effective)
-
-    def invoke_readonly_batch(
-        self,
-        execution: _Execution,
-        calls: tuple[ToolCall, ...],
-        bindings: tuple[EffectiveTool, ...],
-    ) -> CoreResult | None:
-        _ = execution, calls, bindings
-        raise AssertionError("the loop-guard tool writes, so readonly batches must not run")
-
-    def report(
-        self,
-        execution: _Execution,
-        call: ToolCall,
-        result: ToolResult,
-        *,
-        interrupted: bool = False,
-        staged_state: tuple[StagedStateUpdate, ...] = (),
-        staged_events: tuple[EventDraft, ...] = (),
-        staged_conts: tuple[StagedContinuationDraft, ...] = (),
-        staged_cancels: tuple[StagedCancellation, ...] = (),
-        staged_budget: PluginBudget | None | Literal["clear"] = None,
-        staged_receipts: tuple[ObserverReceiptRecord, ...] = (),
-        staged_wakeups: tuple[StagedWakeup, ...] = (),
-        staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
-        budget_exhaustion: BudgetExhaustion | None = None,
-        staged_observations: tuple[Change, ...] = (),
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-        prefix_events: tuple[EventDraft, ...] = (),
-        ask_answer_guard: str | None = None,
-    ) -> None:
-        _ = (
-            execution,
-            call,
-            result,
-            interrupted,
-            staged_state,
-            staged_events,
-            staged_conts,
-            staged_cancels,
-            staged_budget,
-            staged_receipts,
-            staged_wakeups,
-            staged_wakeup_cancels,
-            budget_exhaustion,
-            staged_observations,
-            pinned_run_id,
-            enforce_pin,
-            prefix_events,
-            ask_answer_guard,
-        )
-        raise AssertionError("report must not be called on the synthetic host paths")
-
-    def interrupt_batch(
-        self,
-        execution: _Execution,
-        *,
-        budget_exhaustion: BudgetExhaustion | None = None,
-        pinned_run_id: str | None = None,
-        enforce_pin: bool = False,
-    ) -> None:
-        _ = execution, budget_exhaustion, pinned_run_id, enforce_pin
-        raise AssertionError("interrupt_batch must not be called on the synthetic host paths")
 
     @property
     def commit_pipeline(self):
@@ -501,32 +315,43 @@ class _TurnHost:
         return {}
 
 
-def test_tool_call_loop_guard_detects_repeated_failures_preserves_pagination_and_resets_on_success() -> None:
-    guard = ToolCallLoopGuard(threshold=3, hard_stop=5)
+@pytest.mark.parametrize("message", ["missing", "tool is not in the active capability revision"])
+def test_loop_guard_preserves_distinct_inputs_and_ignores_error_prose(message: str) -> None:
+    for key in ("offset", "id", "query"):
+        guard = ToolCallLoopGuard()
+        for index in range(6):
+            call = ToolCall("lookup", {key: f"entry {index}" if key == "query" else index}, f"call-{index}")
+            failure = ToolFailure("lookup", message)
+            assert guard.record_batch((call,), (failure,)) is None
 
-    # Distinct offsets must NOT trip normalized matching
-    for offset in (0, 100, 200, 300):
-        c = ToolCall("read", {"path": "src/a.py", "offset": offset}, f"id-{offset}")
-        assert guard.record_batch((c,), (ToolFailure("read", "missing offset"),)) is None
 
-    # Repeated normalized failing invocation (attempt number tweaked) trips steering at 3, hard stop at 5
-    for attempt in (1, 2):
-        c = ToolCall("edit", {"path": "src/a.py", "note": f"try {attempt}"}, f"e-{attempt}")
-        assert guard.record_batch((c,), (ToolFailure("edit", "stale_edit"),)) is None
+def test_loop_guard_uses_diagnostics_across_different_unavailable_tools() -> None:
+    guard = ToolCallLoopGuard()
+    for index in range(5):
+        name = f"missing_{index}"
+        failure = ToolFailure(name, "当前不可用", diagnostics=ToolDiagnostics(kind="tool_unavailable"))
+        action = guard.record_batch((ToolCall(name, {}),), (failure,))
+        if index < 2:
+            assert action is None
+        else:
+            assert action is not None and action.count == index + 1
+            assert action.kind == ("abort" if index == 4 else "steer")
 
-    c3 = ToolCall("edit", {"path": "src/a.py", "note": "try 3"}, "e-3")
-    steer = guard.record_batch((c3,), (ToolFailure("edit", "stale_edit"),))
+
+def test_loop_guard_counts_identical_batches_and_resets_on_progress_or_interruption() -> None:
+    guard = ToolCallLoopGuard()
+    failures = (ToolFailure("edit", "retry"), ToolFailure("lookup", "missing"))
+    calls = (ToolCall("edit", {"input": {"a": 1, "b": 2}}, "1"), ToolCall("lookup", {}, "2"))
+    reordered = (ToolCall("lookup", {}, "3"), ToolCall("edit", {"input": {"b": 2, "a": 1}}, "4"))
+    assert guard.record_batch(calls, failures) is None
+    assert guard.record_batch(reordered, failures[::-1]) is None
+    steer = guard.record_batch(calls, failures)
     assert steer is not None and steer.kind == "steer" and steer.count == 3 and "edit" in steer.message
-
-    # Productive success resets streak cleanly
-    assert guard.record_batch((c3,), (ToolSuccess("edit", TextOutput("ok")),)) is None
-
-    # Repeat 5 identical failing calls -> hard abort
-    actions = [guard.record_batch((c3,), (ToolFailure("edit", "stale_edit"),)) for _ in range(5)]
-    assert actions[0] is None and actions[1] is None
-    assert actions[2] is not None and actions[2].kind == "steer"
-    assert actions[3] is not None and actions[3].kind == "steer"
-    assert actions[4] is not None and actions[4].kind == "abort"
+    assert guard.record_batch(calls, (failures[0], ToolSuccess("lookup", TextOutput("ok")))) is None
+    assert guard.record_batch(calls, failures) is None
+    assert guard.record_batch(calls, failures, interrupted_count=1) is None
+    actions = [guard.record_batch(calls, failures) for _ in range(5)]
+    assert [action.kind if action else None for action in actions] == [None, None, "steer", "steer", "abort"]
 
 
 def test_fit_output_tokens_to_context_window_and_wire_adapters() -> None:
@@ -677,13 +502,13 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
 
             # Execute real run through open_core with concurrent prefix timing observation
             timeline: list[tuple[str, float]] = []
-            orig_batch = core.invoke_readonly_batch
+            orig_batch = core.tool_execution.invoke_readonly_batch
 
             def _traced_batch(exec_obj: _Execution, batch_calls: tuple[ToolCall, ...], bindings: tuple[EffectiveTool, ...]) -> CoreResult | None:
                 timeline.append((f"batch:{','.join(c.tool_call_id or '' for c in batch_calls)}", time.monotonic()))
                 return orig_batch(exec_obj, batch_calls, bindings)
 
-            orig_invoke = core.invoke
+            orig_invoke = core.tool_execution.invoke
 
             def _traced_single(
                 exec_obj: _Execution,
@@ -696,8 +521,8 @@ def test_mixed_batch_runs_leading_readonly_prefix_concurrently_before_write_barr
                 timeline.append((f"single:{call.tool_call_id}", time.monotonic()))
                 return orig_invoke(exec_obj, call, effective, original_call=original_call, rewrites=rewrites)  # ty: ignore[invalid-argument-type]
 
-            core.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
-            core.invoke = _traced_single  # ty: ignore[invalid-assignment]
+            core.tool_execution.invoke_readonly_batch = _traced_batch  # ty: ignore[invalid-assignment]
+            core.tool_execution.invoke = _traced_single  # ty: ignore[invalid-assignment]
             result = core.run("run mixed", session_id=sess.session_id)
             assert result.status == SessionStatus.COMPLETED
             assert result.output == "mixed done"
@@ -726,16 +551,12 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     exec_obj = _Execution(session=sess, cursor=_Cursor(logical_turn="lt"), events=events, run_id="r1")
 
     runtime = _TurnRuntime(responses)
-    snapshot = _Snapshot(
+    snapshot = ToolSnapshotStub(
         revision_id="rev",
         config=ExecutionConfig(model="endpoint/m", reasoning_effort=None),
         admission=None,
         plugin_runtime=runtime,
-        native_tools={},
-        native_validators={},
-        native_commands={},
-        tools=(),
-        commands=(),
+        catalog=tool_catalog(),
     )
     host = _TurnHost(snapshot)
     driver = TurnDriver(host)
@@ -764,7 +585,7 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     loop_turns = iter([ProviderTurnResult(tool_calls=(loop_call,), done_reason="tool_calls") for _ in range(6)])
     runtime.turns = loop_turns
 
-    def _invoke_fail(ex: _Execution, call: ToolCall, _eff: EffectiveTool) -> CoreResult | None:
+    def _invoke_fail(ex: _Execution, call: ToolCall, _eff: EffectiveTool, **kwargs: object) -> CoreResult | None:
         ex.cursor.batch_sequence = None
         ex.cursor.next_call = 0
         seq = len(ex.events) + 1
@@ -788,8 +609,16 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
 
     host.steering_seen = steering_seen
     host.project_text = "loop"
-    host.catalog_enabled = True
-    host.invoke_impl = _invoke_fail
+    host.tool_execution.invoke.assert_not_called()
+    definition = ToolDefinition(name="bad_tool", description="bad", effects=frozenset({ToolEffect.WRITE}))
+    host.governance.model_tools.return_value = (definition,)
+    host.governance.catalog.return_value = tool_catalog(EffectiveTool(definition=definition, tool=None, owner="o", target_id="t"))
+    host.governance.gate_decision.side_effect = lambda execution, snapshot, call, **kwargs: GateOutcome(denial=None, call=call)
+    host.governance.denial.return_value = None
+    host.governance.needs_approval.return_value = False
+    host.governance.has_approval_policy.side_effect = AssertionError("unexpected approval policy check")
+    host.governance.tool_policy_decision.return_value = None
+    host.tool_execution.invoke.side_effect = _invoke_fail
 
     exec_loop = _Execution(
         session=SessionRecord("s3", "/tmp/ws", SessionStatus.RUNNING, "rev", "r3", 1, 1),

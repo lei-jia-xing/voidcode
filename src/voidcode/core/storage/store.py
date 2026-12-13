@@ -68,7 +68,6 @@ from ._values import (
     StagedWakeup,
     StagedWakeupCancel,
     StaleRevision,
-    StateVersionConflict,
     StoreConflict,
     StoredEvent,
     StoredValueError,
@@ -94,6 +93,7 @@ from .session_queries import _SessionQueriesMixin
 from .sessions import _SessionsMixin
 from .state import _StateMixin
 from .wakeups import _WakeupsMixin
+from .writes import StateVersionConflict
 
 __all__ = [
     "APPLICATION_ID",
