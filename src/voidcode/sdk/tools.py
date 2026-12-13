@@ -213,6 +213,10 @@ class ToolDefinition:
     #: ``tool://<name>`` documentation resource. Discoverability is unchanged;
     #: context cost is not paid until the tool is actually needed.
     deferred: bool = False
+    #: Whether this tool exposes ``PluginServices.read_resource`` for arbitrary
+    #: resource URIs (such as ``tool://<name>``). Lets Core decide whether a caller's
+    #: visible tool set can load deferred tool documentation without hardcoding tool names.
+    reads_resources: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_schema", own_json_object(self.input_schema))
@@ -228,6 +232,8 @@ class ToolDefinition:
             raise ValueError("mutating tools cannot declare safe replay")
         if type(self.deferred) is not bool:
             raise ValueError("tool definition deferred must be a boolean")
+        if type(self.reads_resources) is not bool:
+            raise ValueError("tool definition reads_resources must be a boolean")
 
     @property
     def effective_replay_policy(self) -> ToolReplayPolicy:

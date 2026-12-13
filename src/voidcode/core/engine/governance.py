@@ -323,18 +323,20 @@ class ToolGovernance:
     @staticmethod
     def model_tools(execution: _Execution, snapshot: ToolSnapshot, catalog: CatalogSnapshot) -> tuple[ToolDefinition, ...]:
         """Only model requests need stubs for deferred definitions."""
-        tools = catalog.visible.values()
+        tools = tuple(catalog.visible.values())
         if not any(tool.definition.deferred for tool in tools):
             return tuple(tool.definition for tool in tools)
-        # Without an admitted tool:// reader the model could never load the
-        # definition; advertise it in full instead of a dead-end stub.
-        if "tool" not in snapshot.plugin_runtime.resource_schemes:
+        # Without an admitted tool:// reader and a visible resource-reading tool,
+        # the model could never load the definition; advertise it in full instead of a dead-end stub.
+        if "tool" not in snapshot.plugin_runtime.resource_schemes or not any(tool.definition.reads_resources for tool in tools):
             return tuple(tool.definition for tool in tools)
         documented = {
             digest
             for event in execution.events
             if event.event_type == EventType.TOOL_COMPLETED and isinstance(digest := event.payload.get("documented_tool_digest"), str)
         }
+        if not any(tool.definition.reads_resources and (not tool.definition.deferred or tool.digest in documented) for tool in tools):
+            return tuple(tool.definition for tool in tools)
         return tuple(
             _deferred_stub(tool.definition) if tool.definition.deferred and tool.digest not in documented else tool.definition for tool in tools
         )

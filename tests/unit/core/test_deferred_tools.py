@@ -26,18 +26,37 @@ _DEFERRED = ToolDefinition(
     effects=frozenset({ToolEffect.READ}),
     deferred=True,
 )
+_RESOURCE_READER = ToolDefinition(
+    name="inspect_resource",
+    description="Read any admitted resource URI.",
+    input_schema={"type": "object", "properties": {"uri": {"type": "string"}}, "required": ["uri"]},
+    effects=frozenset({ToolEffect.READ}),
+    reads_resources=True,
+)
 
 
 def test_deferred_codec_round_trip_and_default_absent() -> None:
     plain = ToolDefinition(name="plain", description="Plain.")
     assert "deferred" not in encode_tool_definition(plain)
-    assert decode_tool_definition(encode_tool_definition(plain)).deferred is False
+    assert "reads_resources" not in encode_tool_definition(plain)
+    decoded_plain = decode_tool_definition(encode_tool_definition(plain))
+    assert decoded_plain.deferred is False
+    assert decoded_plain.reads_resources is False
 
     encoded = encode_tool_definition(_DEFERRED)
     assert encoded["deferred"] is True
+    assert "reads_resources" not in encoded
     decoded = decode_tool_definition(encoded)
     assert decoded.deferred is True
+    assert decoded.reads_resources is False
     assert decoded.input_schema == _DEFERRED.input_schema
+
+    encoded_reader = encode_tool_definition(_RESOURCE_READER)
+    assert encoded_reader["reads_resources"] is True
+    assert "deferred" not in encoded_reader
+    decoded_reader = decode_tool_definition(encoded_reader)
+    assert decoded_reader.reads_resources is True
+    assert decoded_reader.deferred is False
 
 
 def test_deferred_stub_preserves_governance_facts() -> None:
@@ -72,12 +91,18 @@ def _execution(tmp_path: Path, events: list) -> _Execution:
 
 def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     governance = ToolGovernance(governance_host())
-    snapshot = tool_snapshot(_Runtime(), EffectiveTool(_DEFERRED, None, "fixture", "probe_tool"))
+    snapshot = tool_snapshot(
+        _Runtime(),
+        EffectiveTool(_DEFERRED, None, "fixture", "probe_tool"),
+        EffectiveTool(_RESOURCE_READER, None, "fixture", "inspect_resource"),
+    )
 
     before = governance.model_tools(_execution(tmp_path, []), snapshot, snapshot.catalog)
-    assert len(before) == 1
-    assert before[0].input_schema == {"type": "object"}
-    assert "tool://probe_tool" in before[0].description
+    before_by_name = {tool.name: tool for tool in before}
+    assert set(before_by_name) == {"probe_tool", "inspect_resource"}
+    assert before_by_name["probe_tool"].input_schema == {"type": "object"}
+    assert "tool://probe_tool" in before_by_name["probe_tool"].description
+    assert before_by_name["inspect_resource"] == _RESOURCE_READER
 
     digest = snapshot.catalog.bindings[_DEFERRED.name].digest
     stale = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": "old-binding"})
@@ -85,6 +110,33 @@ def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     assert governance.model_tools(_execution(tmp_path, [stale, unrelated]), snapshot, snapshot.catalog) == before
 
     loaded = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": digest})
-    after = governance.model_tools(_execution(tmp_path, [loaded]), snapshot, snapshot.catalog)
-    assert after[0].input_schema == _DEFERRED.input_schema
-    assert after[0].description == _DEFERRED.description
+    after = {tool.name: tool for tool in governance.model_tools(_execution(tmp_path, [loaded]), snapshot, snapshot.catalog)}
+    assert after["probe_tool"].input_schema == _DEFERRED.input_schema
+    assert after["probe_tool"].description == _DEFERRED.description
+
+
+def test_deferred_tools_advertise_full_contract_without_visible_resource_reader(tmp_path: Path) -> None:
+    governance = ToolGovernance(governance_host())
+    # tool:// reader is admitted in the runtime, but no visible tool declares reads_resources=True.
+    snapshot = tool_snapshot(_Runtime(), EffectiveTool(_DEFERRED, None, "fixture", "probe_tool"))
+    advertised = governance.model_tools(_execution(tmp_path, []), snapshot, snapshot.catalog)
+    assert advertised == (_DEFERRED,)
+
+    # A resource reader that is itself deferred and undocumented cannot bootstrap tool:// loading either.
+    deferred_reader = ToolDefinition(
+        name="deferred_reader",
+        description="Deferred resource reader.",
+        input_schema={"type": "object", "properties": {"uri": {"type": "string"}}},
+        effects=frozenset({ToolEffect.READ}),
+        deferred=True,
+        reads_resources=True,
+    )
+    deadlock_snapshot = tool_snapshot(
+        _Runtime(),
+        EffectiveTool(_DEFERRED, None, "fixture", "probe_tool"),
+        EffectiveTool(deferred_reader, None, "fixture", "deferred_reader"),
+    )
+    assert governance.model_tools(_execution(tmp_path, []), deadlock_snapshot, deadlock_snapshot.catalog) == (
+        _DEFERRED,
+        deferred_reader,
+    )

@@ -88,10 +88,12 @@ def encode_tool_definition(definition: ToolDefinition | Mapping[str, object]) ->
     payload = _encode(definition)
     if payload.get("approval_preview") is None:
         payload.pop("approval_preview", None)
-    # Non-deferred is the default every definition already carries; only opt-in
-    # deferred tools change the wire (absence decodes to the False default).
+    # Non-deferred and non-resource-reader are the defaults every definition already
+    # carries; only opt-in tools change the wire (absence decodes to the False default).
     if not payload.get("deferred"):
         payload.pop("deferred", None)
+    if not payload.get("reads_resources"):
+        payload.pop("reads_resources", None)
     return payload
 
 

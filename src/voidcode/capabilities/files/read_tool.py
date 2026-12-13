@@ -125,6 +125,7 @@ class ReadTool(PydanticTool[ReadArgs]):
         input_schema=ReadArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
+        reads_resources=True,
     )
 
     @expected_failures
