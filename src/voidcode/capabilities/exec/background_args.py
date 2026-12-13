@@ -5,12 +5,23 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, field_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from voidcode.sdk.arguments import Arguments
 
 from .args import NonEmptyCommand, NonEmptyProcessId, OptionalDescription
 from .background_limits import MAX_SEND_BYTES
+
+type BackgroundOp = Literal["start", "ps", "wait", "logs", "send", "stop"]
+
+_OP_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
+    "start": frozenset({"command", "description", "ready_pattern", "ready_timeout", "notify_pattern"}),
+    "ps": frozenset(),
+    "wait": frozenset({"process_id", "timeout_seconds"}),
+    "logs": frozenset({"process_id", "stream", "offset", "limit"}),
+    "send": frozenset({"process_id", "input", "newline"}),
+    "stop": frozenset({"process_id"}),
+}
 
 
 class _StrictArgs(Arguments):
@@ -75,3 +86,52 @@ class _StopArgs(_ProcessIdArgs):
 
 _ProcessArgs = Annotated[_StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs, Field(discriminator="op")]
 _ARGS_ADAPTER = TypeAdapter(_ProcessArgs)
+
+
+class BackgroundProcessArgs(Arguments):
+    """Flat strict-mode wire arguments validated per-operation into narrowed dataclasses/models."""
+
+    op: BackgroundOp = Field(description="Operation: start, ps, wait, logs, send, or stop.")
+    command: str | None = Field(default=None, description="Shell command for op=start (null for other ops).")
+    description: str | None = Field(default=None, description="Optional label for op=start.")
+    ready_pattern: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="Optional startup output match text for op=start.",
+    )
+    ready_timeout: int | None = Field(default=None, ge=1, le=30, description="Seconds to wait for ready_pattern in op=start (1-30, default 10).")
+    notify_pattern: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=512,
+        description="Optional continuous line regex pattern for op=start.",
+    )
+    process_id: str | None = Field(default=None, description="Process id for wait/logs/send/stop (null for start/ps).")
+    timeout_seconds: int | None = Field(default=None, ge=1, le=30, description="Required seconds to wait for op=wait (1-30).")
+    stream: Literal["stdout", "stderr", "both"] | None = Field(
+        default=None, description="Stream for op=logs: stdout, stderr, or both (default both)."
+    )
+    offset: int | None = Field(default=None, ge=0, description="0-based leading lines to skip for op=logs (default 0).")
+    limit: int | None = Field(default=None, ge=1, le=500, description="Maximum lines for op=logs (1-500, default 500).")
+    input: str | None = Field(default=None, min_length=1, max_length=MAX_SEND_BYTES, description="Stdin text required for op=send.")
+    newline: bool | None = Field(default=None, description="Append newline in op=send (default true).")
+
+    @model_validator(mode="after")
+    def _validate_operation(self) -> BackgroundProcessArgs:
+        self.to_operation_args()
+        return self
+
+    def to_operation_args(self) -> _StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs:
+        allowed = _OP_ALLOWED_FIELDS[self.op]
+        payload: dict[str, object] = {"op": self.op}
+        for name in type(self).model_fields:
+            if name == "op":
+                continue
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if name not in allowed:
+                raise ValueError(f"background_process field '{name}' is not allowed for op={self.op!r}")
+            payload[name] = value
+        return _ARGS_ADAPTER.validate_python(payload)

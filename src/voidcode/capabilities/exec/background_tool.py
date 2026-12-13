@@ -28,7 +28,7 @@ from voidcode.sdk.tools import (
 )
 
 from . import background_limits as _limits
-from .background_args import _ARGS_ADAPTER, _LogsArgs, _PsArgs, _SendArgs, _StartArgs, _StopArgs, _WaitArgs
+from .background_args import BackgroundProcessArgs, _LogsArgs, _SendArgs, _StartArgs, _StopArgs, _WaitArgs
 from .background_models import (
     BackgroundProcessListBody,
     BackgroundProcessLogsBody,
@@ -67,25 +67,31 @@ from .shell_exec import shell_argv
 
 
 @final
-class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs]):
-    args_adapter = _ARGS_ADAPTER
+class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
+    args_model = BackgroundProcessArgs
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="background_process",
         icon=Icon(glyph="◷"),
-        description=(
-            "Manage a long-running background process. Use op=start to launch, wait to await exit without stopping, "
-            "ps to list this session's processes, logs to read bounded output, send to write stdin, or stop to terminate. "
-            "Process rows are scoped to the current owner, workspace, and session. Wait requires timeout_seconds 1-30."
+        description="Manage a workspace background process (start, ps, wait, logs, send, stop).",
+        manual=(
+            "Operations (pass null for parameters belonging to other ops):\n"
+            "- start: command (required), description?, ready_pattern?, ready_timeout? (1-30), notify_pattern?.\n"
+            "- ps: no extra arguments.\n"
+            "- wait: process_id (required), timeout_seconds (1-30, required).\n"
+            "- logs: process_id (required), stream? (stdout|stderr|both), offset?, limit? (1-500).\n"
+            "- send: process_id (required), input (required), newline?.\n"
+            "- stop: process_id (required).\n"
+            "Process rows are scoped to the current owner, workspace, and session; inspect proc://<process_id> via read."
         ),
-        input_schema={"type": "object", **_ARGS_ADAPTER.json_schema()},
+        input_schema=BackgroundProcessArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE}),
     )
 
     @expected_failures
     def invoke_args(
         self,
-        args: _StartArgs | _PsArgs | _WaitArgs | _LogsArgs | _SendArgs | _StopArgs,
+        args: BackgroundProcessArgs,
         *,
         context: ToolContext,
         services: PluginServices,
@@ -107,21 +113,22 @@ class BackgroundProcessTool(PydanticTool[_StartArgs | _PsArgs | _WaitArgs | _Log
                 output=TextOutput(message),
                 execution=CONFIRMED_CANCELLED_STOP,
             )
-        if isinstance(args, _StartArgs):
+        op_args = args.to_operation_args()
+        if isinstance(op_args, _StartArgs):
             return self._start(
-                args,
+                op_args,
                 workspace=workspace,
                 services=services,
                 context=context,
             )
-        if isinstance(args, _WaitArgs):
-            return self._wait(args, services=services, context=context)
-        if isinstance(args, _LogsArgs):
-            return self._logs(args, services=services, context=context)
-        if isinstance(args, _SendArgs):
-            return self._send(args, services=services, context=context)
-        if isinstance(args, _StopArgs):
-            return self._stop(args, services=services, context=context)
+        if isinstance(op_args, _WaitArgs):
+            return self._wait(op_args, services=services, context=context)
+        if isinstance(op_args, _LogsArgs):
+            return self._logs(op_args, services=services, context=context)
+        if isinstance(op_args, _SendArgs):
+            return self._send(op_args, services=services, context=context)
+        if isinstance(op_args, _StopArgs):
+            return self._stop(op_args, services=services, context=context)
         return self._ps(services=services, context=context)
 
     def _start(self, args: _StartArgs, *, workspace: Path, services: PluginServices, context: ToolContext) -> ToolResult:

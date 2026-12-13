@@ -399,10 +399,20 @@ def test_the_plugin_registers_both_tools() -> None:
     ],
 )
 def test_the_declared_schema_validates_operations(arguments: Mapping[str, object], accepted: bool) -> None:
+    from pydantic import ValidationError
+
+    from voidcode.capabilities.exec.background_tool import BackgroundProcessTool
+
     tool = next(tool for tool in create_plugin({}).tools if tool.definition.name == "background_process")
     schema = json_wire_object(tool.definition.input_schema)
+    jsonschema.Draft202012Validator.check_schema(schema)
 
-    assert (not list(jsonschema.Draft202012Validator(schema).iter_errors(dict(arguments)))) is accepted
+    try:
+        BackgroundProcessTool.args_model.model_validate(dict(arguments))
+        valid = True
+    except ValidationError:
+        valid = False
+    assert valid is accepted
 
 
 def test_start_launches_the_workspace_shell_and_persists_the_identity(tmp_path: Path) -> None:

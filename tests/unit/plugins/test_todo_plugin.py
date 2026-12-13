@@ -56,6 +56,7 @@ from voidcode.plugins.todo.tool import TodoTool
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import StateConflict
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
 
@@ -314,12 +315,10 @@ def test_targeted_ops_require_an_explicit_target(tmp_path: Path) -> None:
     assert [task["status"] for phase in _stored(services).phases for task in phase["tasks"]] == ["in_progress"]
 
     schema = TodoTool.definition.input_schema
-    validator = Draft202012Validator(schema)
-    for op in ("done", "drop", "rm"):
-        assert list(validator.iter_errors({"op": op})), f"{op} must require a target"
-    assert not list(validator.iter_errors({"op": "done", "task": "one"}))
-    assert not list(validator.iter_errors({"op": "done", "phase": "Tasks"}))
-    assert list(validator.iter_errors({"op": "start", "phase": "Tasks"}))
+    Draft202012Validator.check_schema(json_wire_object(schema))
+    start_phase = _invoke(services, tmp_path, {"op": "start", "phase": "Tasks"})
+    assert isinstance(start_phase, ToolFailure)
+    assert "requires a task" in start_phase.error
 
 
 def test_start_blocked_and_terminal_rules(tmp_path: Path) -> None:

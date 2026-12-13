@@ -18,7 +18,7 @@ from voidcode.sdk.tools import PydanticTool, TextOutput, ToolDefinition, ToolEff
 from . import limits
 from .models import TodoPhase, TodoSummary, todo_summary
 from .mutations import TodoMutationConflict, apply_and_store
-from .operations import TARGET_OPS, TodoOp, parse_args
+from .operations import TodoOp, parse_args
 from .rendering import render_phases
 from .state import phases_payload
 
@@ -79,56 +79,63 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
             "properties": {
                 "op": {"type": "string", "enum": [op.value for op in TodoOp]},
                 "list": {
-                    "type": "array",
-                    "maxItems": limits.MAX_TODO_PHASES,
-                    "description": "init phases, each with phase and non-empty items",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "phase": {"type": "string", "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES},
+                    "anyOf": [
+                        {
+                            "type": "array",
+                            "maxItems": limits.MAX_TODO_PHASES,
                             "items": {
-                                "type": "array",
-                                "maxItems": limits.MAX_TODO_TASKS_PER_PHASE,
-                                "items": {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
+                                "type": "object",
+                                "properties": {
+                                    "phase": {"type": "string", "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES},
+                                    "items": {
+                                        "type": "array",
+                                        "maxItems": limits.MAX_TODO_TASKS_PER_PHASE,
+                                        "items": {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
+                                    },
+                                },
+                                "required": ["phase", "items"],
+                                "additionalProperties": False,
                             },
                         },
-                        "required": ["phase", "items"],
-                        "additionalProperties": False,
-                    },
+                        {"type": "null"},
+                    ],
+                    "description": "init phases ([{phase, items}]); null for other ops.",
                 },
                 "task": {
-                    "type": "string",
-                    "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES,
-                    "description": "Exact task content target",
+                    "anyOf": [
+                        {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
+                        {"type": "null"},
+                    ],
+                    "description": "Exact task content target (required for op='start'; valid target for done/drop/block/unblock/rm).",
                 },
                 "phase": {
-                    "type": "string",
-                    "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES,
-                    "description": "Exact phase name target or append destination",
+                    "anyOf": [
+                        {"type": "string", "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES},
+                        {"type": "null"},
+                    ],
+                    "description": "Exact phase name for init/append or whole-phase done/drop/block/unblock/rm (not valid for start).",
                 },
                 "items": {
-                    "type": "array",
-                    "maxItems": limits.MAX_TODO_TASKS_PER_PHASE,
-                    "items": {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
-                    "description": "Task strings for init or append",
+                    "anyOf": [
+                        {
+                            "type": "array",
+                            "maxItems": limits.MAX_TODO_TASKS_PER_PHASE,
+                            "items": {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
+                        },
+                        {"type": "null"},
+                    ],
+                    "description": "Task strings for init or append; null for other ops.",
                 },
-                "reason": {"type": "string", "maxLength": limits.MAX_TODO_BLOCKER_BYTES, "description": "Optional reason for block"},
+                "reason": {
+                    "anyOf": [
+                        {"type": "string", "maxLength": limits.MAX_TODO_BLOCKER_BYTES},
+                        {"type": "null"},
+                    ],
+                    "description": "Optional reason for op='block'; null otherwise.",
+                },
             },
             "required": ["op"],
             "additionalProperties": False,
-            "allOf": [
-                {
-                    "if": {"properties": {"op": {"const": TodoOp.START.value}}, "required": ["op"]},
-                    "then": {"required": ["task"]},
-                },
-                {
-                    "if": {
-                        "properties": {"op": {"enum": sorted(op.value for op in TARGET_OPS if op is not TodoOp.START)}},
-                        "required": ["op"],
-                    },
-                    "then": {"anyOf": [{"required": ["task"]}, {"required": ["phase"]}]},
-                },
-            ],
         },
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
