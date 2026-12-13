@@ -136,10 +136,11 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
         monkeypatch.delenv(env_key, raising=False)
     initial_plan = "# Plan\n\n- Wire role model overlay\n- Draft step\n"
     initial_hash = hashlib.sha256(initial_plan.encode("utf-8")).hexdigest()
+    plan_uri_1 = "local://plans/01-clean-plan-ux.md"
     replies: list[dict[str, object]] = [
         # Turn 1: baseline default model
         openai_response(message={"role": "assistant", "content": "baseline"}, finish="stop"),
-        # Turn 2a: inside /plan (uses plan role model) -> writes local://plan.md (no approval needed!)
+        # Turn 2a: inside /plan (uses plan role model) -> writes local://plans/01-clean-plan-ux.md (no approval needed!)
         openai_response(
             message={
                 "role": "assistant",
@@ -150,14 +151,14 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
                         "type": "function",
                         "function": {
                             "name": "write",
-                            "arguments": json.dumps({"path": "local://plan.md", "content": initial_plan}),
+                            "arguments": json.dumps({"path": plan_uri_1, "content": initial_plan}),
                         },
                     }
                 ],
             },
             finish="tool_calls",
         ),
-        # Turn 2b: edits local://plan.md and tries writing a workspace file (must be denied!)
+        # Turn 2b: edits local://plans/01-clean-plan-ux.md and tries writing a workspace file (must be denied!)
         openai_response(
             message={
                 "role": "assistant",
@@ -170,7 +171,7 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
                             "name": "edit",
                             "arguments": json.dumps(
                                 {
-                                    "path": "local://plan.md",
+                                    "path": plan_uri_1,
                                     "expectedHash": initial_hash,
                                     "oldString": "- Draft step",
                                     "newString": "- Hand off approved steps",
@@ -190,8 +191,8 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
             },
             finish="tool_calls",
         ),
-        # Turn 2c: assistant summarizes local://plan.md after edits succeed and workspace write was denied
-        openai_response(message={"role": "assistant", "content": "Drafted local://plan.md for your approval."}, finish="stop"),
+        # Turn 2c: assistant summarizes plan after edits succeed and workspace write was denied
+        openai_response(message={"role": "assistant", "content": "Drafted plan for your approval."}, finish="stop"),
         # Turn 3: after /plan approve -> restored to default implementation model, sees notes_write -> completes
         openai_response(message={"role": "assistant", "content": "Implemented plan cleanly."}, finish="stop"),
         # Turn 4: after execution run completed -> approved handoff consumed cleanly!
@@ -264,16 +265,16 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
         assert any("call-deny-ws" in str(ev.payload) and "local://" in str(ev.payload) for ev in events)
         assert "read-only overlay allows local:// targets only" in _text(server.requests[3])
 
-        # Fork/rewind isolation: fork copies local://plan.md and edits in fork leave original intact.
+        # Fork/rewind isolation: fork copies local://plans/01-clean-plan-ux.md and edits in fork leave original intact.
         tip_seq = events[-1].sequence
         forked_id = core.rewind_session(session_id, through_sequence=tip_seq).session.session_id
         local_root = tmp_path / "state" / "local"
-        forked_plan = local_root / forked_id / "plan.md"
+        forked_plan = local_root / forked_id / "plans" / "01-clean-plan-ux.md"
         assert "Hand off approved steps" in forked_plan.read_text(encoding="utf-8")
         forked_plan.write_text("# Forked Only\n", encoding="utf-8")
-        assert "Hand off approved steps" in (local_root / session_id / "plan.md").read_text(encoding="utf-8")
+        assert "Hand off approved steps" in (local_root / session_id / "plans" / "01-clean-plan-ux.md").read_text(encoding="utf-8")
 
-        # Restart Core cleanly: overlay + local://plan.md draft survive restart!
+        # Restart Core cleanly: overlay + local://plans/01-clean-plan-ux.md draft survive restart!
         core.close()
         discard_core(core)
         reopened = _core(
@@ -298,7 +299,7 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
         assert req_exec["model"] == "gpt-4o"
         assert "notes_write" in _tool_names(req_exec)
         assert [m for m in req_exec["messages"] if isinstance(m, dict) and m.get("role") == "system"][: len(static_system_msgs)] == static_system_msgs  # type: ignore[union-attr]
-        assert "[Approved Implementation Plan (local://plan.md)" in _text(req_exec)
+        assert f"[Approved Implementation Plan ({plan_uri_1})" in _text(req_exec)
         assert "Wire role model overlay" in _text(req_exec)
         assert "Ship it" in _text(req_exec)
 
@@ -306,6 +307,18 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
         assert reopened.run("next task", session_id=session_id).status == "completed"
         req_next = server.requests[-1]
         assert "[Approved Implementation Plan" not in _text(req_next)
+
+        # Starting a second /plan in the same session allocates 02-*.md while preserving 01-clean-plan-ux.md!
+        entered_2 = _invoke(reopened, session_id, "plan", {"focus": "Second task"})
+        assert entered_2.status == "ok" and entered_2.data is not None
+        assert entered_2.data["plan_uri"] == "local://plans/02-second-task.md"
+        assert (local_root / session_id / "plans" / "01-clean-plan-ux.md").is_file()
+        listed = _invoke(reopened, session_id, "plan.list", {})
+        assert listed.status == "ok" and listed.data is not None
+        assert [item["uri"] for item in listed.data["plans"]] == [plan_uri_1]
+        switched = _invoke(reopened, session_id, "plan.use", {"target": "01"})
+        assert switched.status == "ok" and switched.data is not None
+        assert switched.data["plan_uri"] == plan_uri_1
 
 
 def test_plan_off_never_lifts_frozen_read_only_and_clears_handoff(tmp_path: Path) -> None:

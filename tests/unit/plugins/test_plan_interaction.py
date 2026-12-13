@@ -1,4 +1,4 @@
-"""Unit tests for the /plan workflow: role model routing, local://plan.md, views, and handoff."""
+"""Unit tests for the /plan workflow: role model routing, multi-plan local://plans/, views, and handoff."""
 
 from pathlib import Path
 
@@ -8,15 +8,16 @@ from voidcode.plugins.plan.plan_plugin import (
     APPROVED_OUTPUT,
     DISABLED_OUTPUT,
     ENABLED_OUTPUT,
-    PLAN_FILE_URI,
     PLAN_MODE_INSTRUCTION,
     READ_ONLY_AFTER_PLAN,
     PlanApproveCommand,
     PlanCommand,
     PlanDraftView,
+    PlanListCommand,
     PlanOffCommand,
     PlanState,
     PlanStatusView,
+    PlanUseCommand,
     plan_context,
     plan_fact_observer,
     prepare_plan_deactivation,
@@ -31,7 +32,7 @@ def _context(tmp_path: Path) -> ToolContext:
     return ToolContext(tmp_path, "s", "r", "i", "v", "user")
 
 
-def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_path: Path) -> None:
+def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_path: Path) -> None:
     services = FakeServices(owner="plan", local_root=tmp_path / "local", model_roles={"plan": "openai/gpt-5.4", "slow": "openai/gpt-5"})
     context = _context(tmp_path)
 
@@ -40,7 +41,8 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
     assert inactive_status.live is False and inactive_status.placement == "overlay"
     assert plan_context(context, services) is None
 
-    # Enter /plan with a focus string -> routes to [model.roles].plan, sets read-only overlay.
+    # Enter /plan with a focus string -> allocates local://plans/01-refactor-scheduler.md.
+    expected_uri_1 = "local://plans/01-refactor-scheduler.md"
     entered = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "Refactor scheduler"}), services)
     assert entered.status == "ok"
     assert entered.data == {
@@ -48,27 +50,33 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
         "changed": True,
         "model": "openai/gpt-5.4",
         "focus": "Refactor scheduler",
-        "plan_uri": PLAN_FILE_URI,
+        "plan_uri": expected_uri_1,
     }
     assert services.overlay == "read-only"
     overlay_state = services.overlay_state()
     assert overlay_state is not None and overlay_state.model == "openai/gpt-5.4"
-    assert services.staged_events[-1] == ("plan_mode_enabled", {"plan_uri": PLAN_FILE_URI, "model": "openai/gpt-5.4", "focus": "Refactor scheduler"})
+    assert services.staged_events[-1] == (
+        "plan_mode_enabled",
+        {"plan_uri": expected_uri_1, "model": "openai/gpt-5.4", "focus": "Refactor scheduler"},
+    )
     assert ENABLED_OUTPUT in str(entered.output)
 
-    # Statusline view now shows active PLAN badge + model; draft view shows focus and local://plan.md.
+    # Statusline view now shows active PLAN badge + model; draft view shows focus and URI.
     active_status = PlanStatusView().render("s", services)
     assert active_status.live is True and active_status.placement == "statusline"
     assert parse_view_data(active_status.view_type, active_status.data) == StatusViewData(label="PLAN", value="openai/gpt-5.4")
 
-    # Author local://plan.md in the session scratch directory.
-    plan_file = services.session_local_dir(create=True) / "plan.md"
-    plan_file.write_text("# Scheduler Plan\n\n1. Split queue interface\n2. Add stress tests\n", encoding="utf-8")
+    # Author local://plans/01-refactor-scheduler.md in the session scratch directory.
+    plans_dir = services.session_local_dir(create=True) / "plans"
+    plans_dir.mkdir(parents=True, exist_ok=True)
+    plan_file_1 = plans_dir / "01-refactor-scheduler.md"
+    plan_file_1.write_text("# Scheduler Plan\n\n1. Split queue interface\n2. Add stress tests\n", encoding="utf-8")
 
-    # Dynamic context contribution preserves static prefix (cache_scope='dynamic') and carries local://plan.md.
+    # Dynamic context contribution preserves static prefix (cache_scope='dynamic') and carries plan content.
     contrib = plan_context(context, services)
     assert contrib is not None and contrib.cache_scope == "dynamic"
     assert PLAN_MODE_INSTRUCTION in contrib.content
+    assert expected_uri_1 in contrib.content
     assert "Refactor scheduler" in contrib.content
     assert "Split queue interface" in contrib.content
 
@@ -79,7 +87,7 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
     assert [action.action for action in md.actions] == ["plan.approve", "plan.off"]
     assert "Split queue interface" in md.content
 
-    # Draft live view summarizes the drafted local://plan.md cleanly.
+    # Draft live view summarizes the drafted plan cleanly.
     live_draft = PlanDraftView().render("s", services)
     assert live_draft.live is True and live_draft.live_action is not None
 
@@ -91,7 +99,7 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
         "approved": True,
         "changed": True,
         "read_only": False,
-        "plan_uri": PLAN_FILE_URI,
+        "plan_uri": expected_uri_1,
         "has_plan_file": True,
     }
     assert services.overlay is None and services.overlay_state() is None
@@ -99,7 +107,7 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
 
     handoff_contrib = plan_context(context, services)
     assert handoff_contrib is not None and handoff_contrib.cache_scope == "dynamic"
-    assert f"[Approved Implementation Plan ({PLAN_FILE_URI})" in handoff_contrib.content
+    assert f"[Approved Implementation Plan ({expected_uri_1})" in handoff_contrib.content
     assert "Split queue interface" in handoff_contrib.content
     assert "Proceed now" in handoff_contrib.content
 
@@ -118,6 +126,29 @@ def test_plan_enter_role_routing_local_file_approve_and_completion_handoff(tmp_p
     )
     assert plan_context(context, services) is None
 
+    # Starting a second /plan in the same session allocates 02-*.md without overwriting 01-*.md!
+    expected_uri_2 = "local://plans/02-add-retry-policy.md"
+    second = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "Add retry policy"}), services)
+    assert second.status == "ok" and second.data is not None
+    assert second.data["plan_uri"] == expected_uri_2
+    assert plan_file_1.is_file()
+    (plans_dir / "02-add-retry-policy.md").write_text("# Retry Plan\n\nAdd exponential backoff.\n", encoding="utf-8")
+
+    # /plan list shows both plans with action button to switch to the inactive one; /plan use switches cleanly.
+    listed = PlanListCommand().invoke(CommandInvocation(context, "plan.list"), services)
+    assert listed.status == "ok" and listed.data is not None
+    assert listed.data["active_uri"] == expected_uri_2
+    assert len(listed.data["plans"]) == 2
+    assert listed.presentation is not None
+    assert listed.presentation.data["actions"][0]["arguments"] == {"target": expected_uri_1}
+
+    switched = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "1"}), services)
+    assert switched.status == "ok" and switched.data is not None
+    assert switched.data["plan_uri"] == expected_uri_1
+
+    missing = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "99"}), services)
+    assert missing.status == "error"
+
 
 def test_plan_role_falls_back_to_slow_and_plan_off_discards_handoff(tmp_path: Path) -> None:
     services = FakeServices(owner="plan", local_root=tmp_path / "local", model_roles={"slow": "anthropic/claude-opus-4"})
@@ -129,6 +160,7 @@ def test_plan_role_falls_back_to_slow_and_plan_off_discards_handoff(tmp_path: Pa
 
     entered = PlanCommand().invoke(CommandInvocation(context, "plan", {}), services)
     assert entered.data is not None and entered.data["model"] == "anthropic/claude-opus-4"
+    assert entered.data["plan_uri"] == "local://plans/01-plan.md"
 
     services.read_only = True
     off = PlanOffCommand().invoke(CommandInvocation(context, "plan.off"), services)
@@ -144,7 +176,7 @@ def test_plan_factory_declares_schema_deactivation_and_uri_validation() -> None:
     import pytest
 
     plugin = create_plugin({"providers": {}})
-    assert [cmd.definition.name for cmd in plugin.commands] == ["plan", "plan.approve", "plan.off"]
+    assert [cmd.definition.name for cmd in plugin.commands] == ["plan", "plan.list", "plan.use", "plan.approve", "plan.off"]
     assert plugin.tools == ()
     assert [view.name for view in plugin.views] == ["status", "draft"]
     assert plugin.prepare_deactivate is not None

@@ -122,7 +122,7 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
 | `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/providers` and `/providers models` panels |
 | `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
-| `plan` | `/plan [focus]`, `/plan approve [note]`, `/plan off`; role-routed overlay, `local://plan.md` & handoff |
+| `plan` | `/plan [focus]`, `/plan list`, `/plan use`, `/plan approve [note]`, `/plan off`; role-routed overlay, `local://plans/` & handoff |
 | `skills` | `skill://` reader (loaded through the `read` tool), `/skills`, `/skills show`, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
 | `snapshots` | pre-change CAS file snapshot ledger, `/snapshots` overview, and conflict-checked `snapshots.preview` / `snapshots.restore` undo paired with `/rewind` |
 | `review` | `/review` |

@@ -65,7 +65,7 @@
 
 - [x] **重新设计并实现主对话 `/plan`（不考虑旧版兼容，打造完整只读规划与确认闭环）。**
   - **角色模型切换**：进入 `/plan [focus]` 时通过 `resolve_role_model(services, "plan", "slow")` 解析 `[model.roles].plan`，调用 `services.set_overlay(tier="read-only", model=..., reasoning_effort=...)` 切换至只读探索及规划专用模型；`/plan off` 原子退出并恢复默认实现模型；移除旧 `plan.status` 冗余命令。
-  - **基于 `local://plan.md` 的计划工作流与缓存友好注入**：用 Core 管理的会话隔离目录 `local://` 替代专用 `plan_draft` 工具——在 `/plan` 覆盖层下仅放行 `supports_local_uris=True` 工具（`write`/`edit`/`range_edit`）对 `local://plan.md` 免审批读写（工作区写入与非本地写工具仍被拦截/隐藏）；经 `PLAN` statusline 与 `draft` Live 视图展示规划模型与摘要；`plan_context` 以 `cache_scope="dynamic"` 动态尾部提示注入上下文；补齐 `/plan approve`（与 Markdown 审核按钮）一键退出只读 overlay、切回默认模型并将定稿计划交接到下一轮执行上下文（完成后由 `RUN_FINISHED` 自动消费）。`web_fetch` 同步收敛到 `local://web/`，退役旧 `web://` 只读 reader。
+  - **基于 `local://plans/` 的多计划工作流与缓存友好注入**：用 Core 管理的会话隔离目录 `local://` 替代专用 `plan_draft` 工具——每次 `/plan [focus]` 自动分配独立 `local://plans/<NN>-<slug>.md`（配合 `/plan list` 与 `/plan use` 浏览与切换，多份备选或历史计划互不覆盖），在 `/plan` 覆盖层下仅放行 `supports_local_uris=True` 工具（`write`/`edit`/`range_edit`）对 `local://` 免审批读写（工作区写入与非本地写工具仍被拦截/隐藏）；经 `PLAN` statusline 与 `draft` Live 视图展示规划模型与摘要；`plan_context` 以 `cache_scope="dynamic"` 动态尾部提示注入上下文；补齐 `/plan approve`（与 Markdown 审核按钮）一键退出只读 overlay、切回默认模型并将定稿计划交接到下一轮执行上下文（完成后由 `RUN_FINISHED` 自动消费）。`web_fetch` 同步收敛到 `local://web/`，退役旧 `web://` 只读 reader。
 - [x] **接通 `subagents` 按配置角色路由模型并扩展工具进度上报。**
   - 放开 `profiles/registry.py` 仅允许 `model == "inherit"` 的限制，在 `child.py` 调用 `spawn_child(..., model=...)`（并在 `workflows/nodes.py` 复用）支持各子代理角色路由至 `[model.roles]`（侦察 `smol`、规划 `plan`/`slow`、评审 `judge`/`slow`）或显式 `<provider>/<model>`。
   - 将 `emit_tool_progress` 从 `shell_exec` 扩展到 `eval`、`workflows`、`subagents`（`Core` 后台/前台执行同步透传 `progress_callback`）。
