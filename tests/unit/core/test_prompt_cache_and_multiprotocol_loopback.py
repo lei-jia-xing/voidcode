@@ -259,13 +259,16 @@ def test_multiprotocol_prefix_stability_across_dynamic_plugin_and_steering_turns
                 m2 = r2["messages"]
                 m3 = r3["messages"]
                 assert isinstance(m1, list) and isinstance(m2, list) and isinstance(m3, list)
-                assert m1[0]["role"] == "system" and "IMMUTABLE_STATIC_SYSTEM_PREFIX" in str(m1[0]["content"])
-                assert m1[0] == m2[0] == m3[0]
-                assert m1[1] == m2[1] == m3[1]  # user: "start"
+                user_idx = next(i for i, msg in enumerate(m1) if isinstance(msg, Mapping) and msg.get("role") == "user")
+                assert user_idx >= 1
+                assert all(isinstance(m, Mapping) and m.get("role") == "system" for m in m1[:user_idx])
+                assert "IMMUTABLE_STATIC_SYSTEM_PREFIX" in json.dumps(m1[:user_idx])
+                assert m1[: user_idx + 1] == m2[: user_idx + 1] == m3[: user_idx + 1]
                 # Turn 2 committed assistant+tool matches exact prefix in Turn 3.
-                assert m2[:4] == m3[:4]
+                prefix_end = user_idx + 3
+                assert m2[:prefix_end] == m3[:prefix_end]
                 # Volatile items stay ONLY in the dynamic tail.
-                assert "VOLATILE_PLUGIN_STEP" not in json.dumps(m3[:4])
+                assert "VOLATILE_PLUGIN_STEP" not in json.dumps(m3[:prefix_end])
             elif protocol == "openai_responses":
                 assert r1["prompt_cache_key"] == "cache-sess"
                 assert r2["prompt_cache_key"] == "cache-sess"

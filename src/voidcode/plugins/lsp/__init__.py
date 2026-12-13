@@ -1,11 +1,11 @@
 """LSP plugin: language-server tool and document state query."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from voidcode.capabilities.files.paths import to_display_path
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest
-from voidcode.sdk.hooks import ToolOutcome
+from voidcode.sdk.hooks import ContextContribution, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin, PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import PluginServices
@@ -75,6 +75,31 @@ def _lsp_post_tool_hook(manager: LspManager, ledger: DiagnosticsLedger):
     return post_tool
 
 
+def _lsp_context(
+    manager: LspManager,
+) -> Callable[[ToolContext, PluginServices], ContextContribution | None]:
+    def _contribute(context: ToolContext, services: PluginServices) -> ContextContribution | None:
+        _ = services
+        if context.workspace is None or manager.current_state().mode == "disabled":
+            return None
+        configuration = manager.configuration_for(context.workspace)
+        if not configuration.servers:
+            return None
+        entries: list[str] = []
+        for name, server in sorted(configuration.servers.items()):
+            exts = ", ".join(server.extensions[:8])
+            if len(server.extensions) > 8:
+                exts += ", ..."
+            entries.append(f"{name} ({exts})" if exts else name)
+        return ContextContribution(
+            content=f"Configured LSP servers for workspace: {'; '.join(entries)}. Inspect runtime status via /lsp.",
+            role="system",
+            cache_scope="static",
+        )
+
+    return _contribute
+
+
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     manager = build_lsp_manager(lsp_config_from_mapping(config))
     ledger = DiagnosticsLedger()
@@ -83,6 +108,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         tools=(LspTool(manager), LspApplyTool(manager, ledger)),
         commands=(LspInventoryCommand(manager),),
         queries=(_document_version_query(manager),),
+        context=_lsp_context(manager),
         post_tool=_lsp_post_tool_hook(manager, ledger),
         post_tool_match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply"),
         post_tool_mutating=False,

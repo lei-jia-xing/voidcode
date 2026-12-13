@@ -138,8 +138,9 @@ def _text(result: ToolResult) -> str:
     return output.text
 
 
-def test_files_tools_declare_their_effect_tiers() -> None:
-    definitions = {tool.definition.name: tool.definition for tool in create_plugin({}).tools}
+def test_files_tools_declare_their_effect_tiers(tmp_path: Path) -> None:
+    plugin = create_plugin({})
+    definitions = {tool.definition.name: tool.definition for tool in plugin.tools}
 
     assert set(definitions) == {"read", "write", "edit", "range_edit", "glob", "grep"}
     assert {effect.value for effect in definitions["read"].effects} == {"read"}
@@ -151,6 +152,11 @@ def test_files_tools_declare_their_effect_tiers() -> None:
     assert definitions["range_edit"].path_argument_keys == ("edits[].path",)
     assert {effect.value for effect in definitions["glob"].effects} == {"read"}
     assert {effect.value for effect in definitions["grep"].effects} == {"read"}
+
+    assert plugin.context is not None
+    contribution = plugin.context(_context(tmp_path), _SERVICES)
+    assert contribution is not None and contribution.cache_scope == "static"
+    assert "info://" in contribution.content and "tool://" in contribution.content
 
 
 def test_read_tool_reads_utf8_single_pass_with_offset_and_limit(tmp_path: Path) -> None:

@@ -386,3 +386,15 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
         services=_Services(),
     )
     assert isinstance(sym_fail, ToolFailure)
+
+
+def test_lsp_static_context_lists_configured_servers_when_enabled(tmp_path: Path) -> None:
+    disabled_plugin = create_plugin({"enabled": False, "servers": {}})
+    assert disabled_plugin.context is not None
+    assert disabled_plugin.context(_ctx(tmp_path), _Services()) is None
+
+    enabled_plugin = create_plugin({"enabled": True, "servers": {"pyright": {"command": ["pyright-langserver", "--stdio"], "extensions": [".py"]}}})
+    assert enabled_plugin.context is not None
+    contribution = enabled_plugin.context(_ctx(tmp_path), _Services())
+    assert contribution is not None and contribution.cache_scope == "static"
+    assert "pyright (" in contribution.content and ".py" in contribution.content

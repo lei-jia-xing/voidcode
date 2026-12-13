@@ -7,6 +7,8 @@ from collections.abc import Callable
 from typing import get_protocol_members
 
 from voidcode.sdk.command_help import command_usage
+from voidcode.sdk.hooks import ContextContribution
+from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReaderServices
 from voidcode.sdk.services import PluginServices
 
@@ -138,3 +140,23 @@ PAGES: dict[str, tuple[str, Callable[[ResourceReaderServices], str]]] = {
     "commands": ("Available commands and usage", _commands),
     "config": ("Effective settings and admitted plugins", _config),
 }
+
+_FILES_STATIC_ORIENTATION = (
+    "Workspace & Resource Orientation:\n"
+    "- Read info:// for the runtime manual (info://plugin, info://services, info://resources, info://commands, info://config).\n"
+    "- Read tool:// for visible tools and tool://<name> for detailed manuals/schemas; grep path='tool://' searches all manuals.\n"
+    "- edit, write (overwrites), and range_edit require expectedHash from read or read(hash_only=true).\n"
+    "- glob/grep skip standard dirs (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs); "
+    "pass an explicit path or leading directory prefix to search inside one.\n"
+    "- Call reload after modifying plugin source or voidcode.toml to admit a new generation."
+)
+
+
+def files_context(context: ToolContext, services: PluginServices) -> ContextContribution:
+    """Contribute immutable workspace/resource orientation at the cached static system prefix."""
+    _ = context, services
+    return ContextContribution(
+        content=_FILES_STATIC_ORIENTATION,
+        role="system",
+        cache_scope="static",
+    )

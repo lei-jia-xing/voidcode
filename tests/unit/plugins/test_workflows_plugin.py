@@ -380,3 +380,20 @@ def test_workflow_action_payload_and_task_json_guard() -> None:
         _WorkflowRunArgs.model_validate({"workflow": "review", "task": float("nan")})
     with pytest.raises(ValueError, match="must be a JSON value"):
         _WorkflowRunToolArgs.model_validate({"workflow": "review", "task": object()})
+
+
+def test_workflows_static_context_lists_configured_workflows(tmp_path: Path) -> None:
+    from voidcode.plugins.workflows import create_plugin
+    from voidcode.sdk.invocation import ToolContext
+
+    ctx = ToolContext(workspace=tmp_path, session_id="s-1", run_id="r-1", invocation_id="i-1", revision_id="rev-1", actor="model")
+    empty_plugin = create_plugin({})
+    assert empty_plugin.context is not None
+    assert empty_plugin.context(ctx, FakeServices()) is None
+
+    configured = create_plugin({"workflows": {"review": "workflows/review.py", "deploy": "workflows/deploy.py"}})
+    assert configured.context is not None
+    contribution = configured.context(ctx, FakeServices())
+    assert contribution is not None and contribution.cache_scope == "static"
+    assert "deploy (workflows/deploy.py)" in contribution.content
+    assert "review (workflows/review.py)" in contribution.content
