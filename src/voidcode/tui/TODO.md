@@ -165,8 +165,10 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 - [x] **彻底拆除 [`CoreTuiApp`](./terminal_app.py) 7-Mixin 多重继承遗产。**
   - 已去掉 `ArtifactActions`/`CommandActions`/`InputActions`/`OverlayActions`/`RuntimeActions`/`SessionActions`/`StreamActions` 七重继承，改为显式组合 [`ArtifactCoordinator`](./artifact_actions.py)、[`CommandCoordinator`](./command_actions.py)、[`InputRouter`](./input_actions.py)、[`OverlayCoordinator`](./overlay_actions.py)、[`RuntimeDriver`](./runtime.py)、[`SessionCoordinator`](./session_actions.py) 与 [`StreamCoordinator`](./stream_actions.py)，并统一 [`terminal_app.py`](./terminal_app.py) 主题解析路径；基于 `local://`/`artifact://`/`skill://` 的惰性异步预览留待实际多列表场景触发时再接。
 
-## vNext：TUI Slash Command 精简（仅保留高频实用入口）
+## vNext：TUI Slash Command 精简与跨会话交接
 
-- [ ] **移除 `/state-gc` 与插件冗余平铺子命令**：
-  - 彻底删除 TUI 中的 `/state-gc`（归还 CLI `voidcode state gc`）。
-  - 将 `todo.{add,clear,edit}`、`goal.{set,edit}`、`skills.show`、`loop.{list,delete}`、`providers` / `providers.models`、`snapshots`、`workflow.{run,status}`（合并为统一 `/workflow` 或按需收敛）以及低频检查命令从 `/` 补全主菜单移至 `entry=None` / `Alt+P` 命令面板与面板内交互按钮，保持 `/` 一级菜单聚焦日常工作流。
+- [x] **移除 `/state-gc` 与插件冗余平铺子命令**：
+  - 已删除 TUI 中的 `/state-gc`（收归 CLI `voidcode state gc`）及对应死代码。
+  - 已将 `todo.{add,clear,edit}`（浮层补齐 `Clear todos` 按钮）、`goal.{set,edit}`、`skills.show`、`loop.{list,delete}`（合并入 `/loop`）、`providers` / `providers.models`、`snapshots`、`workflow.{run,status}`（收口至统一 `/workflow`）收敛为 `entry=None`；`TuiControl.slash_visible=False` 将 `hotkeys` / `permissions` / `views` 保留在 `Alt+P` 命令面板与直接执行，不再占用 `/` 一级补全。
+- [x] **通用 `ViewActionKind` 客户端动作（支持 `/handoff` 一键建新会话）**：
+  - TUI 零耦合支持 SDK `ViewAction(kind="new_session" | "seed_draft")`，任意插件浮层均可一键创建新会话并载入草稿 / 立即首轮发送或回填当前 composer。

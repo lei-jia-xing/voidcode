@@ -292,6 +292,10 @@ def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[s
                 option.pop("detail", None)
             if option.get("preview") is None:
                 option.pop("preview", None)
+    elif isinstance(parsed, (MarkdownViewData, UiViewData)):
+        for action in canonical["actions"]:
+            if action.get("kind") == "command":
+                action.pop("kind", None)
     # The limit applies to the canonical (stored) form: defaults materialized by
     # validation (e.g. a choice option's recommended flag) are part of the payload
     # every consumer receives, so a raw-only check could store oversize data.

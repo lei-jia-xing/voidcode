@@ -168,8 +168,13 @@ def _drain_stream(stream: IO[bytes] | None, limit: int, out: bytearray, truncate
 
 
 def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        if callable(killpg) and isinstance(sigkill, int):
+            killpg(proc.pid, sigkill)
+        else:
+            proc.kill()
     except OSError:
         try:
             proc.kill()
@@ -205,7 +210,7 @@ def run_ssh_command(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
         )
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"OpenSSH binary {plugin_cfg.ssh_binary!r} was not found on PATH") from exc

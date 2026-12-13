@@ -65,10 +65,11 @@ scope. See `docs/contracts/optional-queries.md`.
 
 One CLI serves every operation: `voidcode [OPTIONS] [COMMAND]` (or `python -m voidcode`). The bare command opens the terminal client against an in-process local server.
 
-- **Agent runs**: `run "<prompt>" [--session-id] [--max-steps]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps]`.
-- **Session truth**: `create-session`, `sessions [--limit]`, `show <session_id> [--events]` (a rescue read directly from SQLite without starting a core), `adopt [--session-id]`.
-- **Capability surface**: `catalog`, `invoke <session_id> <name> --arguments JSON --expected-revision <id>`, `confirm <session_id> <request_id> --decision allow|deny --expected-revision <id>`, `views <session_id>`, `drain <session_id> [--limit]`, `usage <session_id> [--since-sequence] [--until-sequence]`, `auth login|logout|check <provider> [--api-key] [--no-browser]` (machine-global stored provider credentials; offline, never opens a core).
-- **Clients**: bare `[--server URL --token TOKEN --session-id ID --no-border --footer full|compact|off --show-session]`, `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
+- **Agent runs**: `run "<prompt>" [--session ID] [--max-steps N]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps N]`.
+- **Session management**: `session list [--limit]`, `session new [--session ID]`, `session show <session_id> [--events]` (rescue read directly from SQLite without starting a core), `session archive|unarchive|prune-plan|prune|usage|trace|rewind`.
+- **State maintenance**: `state usage`, `state compact`, `state gc [--spool-age-days] [--confirm]`, `state adopt [--session]`.
+- **RPC & Auth**: `rpc catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies`, `auth login|logout|check <provider> [--api-key] [--no-browser]` (machine-global stored provider credentials; offline, never opens a core).
+- **Clients**: bare `[--server URL --token TOKEN --session ID | --new-session]` (visual appearance lives in `voidcode.toml [tui]` and `/theme`), `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
 - **Root options**: `--workspace PATH` (default: current directory), `--state-dir PATH`.
 
 In-session commands come from the core command catalog: reserved core commands plus every plugin-declared command. The TUI projects namespace dots into spaces (`/reload`, `/goal set`); CLI/RPC invocation retains canonical IDs (`reload`, `goal.set`). There is no client-side command table or dotted slash alias.
