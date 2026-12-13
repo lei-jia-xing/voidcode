@@ -614,7 +614,7 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
     catalog.invalidate(app, to_revision_id)
     if not app.catalog_revision:
         catalog.load(app, rows=rows)
-    app._refresh_health_async()
+    app._streams.refresh_health_async()
     app._present_queued_confirmation()
     if dropped:
         rows.append(app.styles.fg("warning", "Warning: pending action discarded after configuration changed"))

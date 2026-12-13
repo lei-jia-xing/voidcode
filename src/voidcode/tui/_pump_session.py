@@ -290,7 +290,7 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
     if frame.ok:
         catalog.invalidate(app, frame.revision)
         rows.append(app.styles.fg("success", f"[Model switched: revision {safe(frame.revision)} admitted]"))
-        app._refresh_health_async()
+        app._streams.refresh_health_async()
         return
     if app.state.upgrade is None or not app.state.upgrade.fenced:
         app.status_line = ""

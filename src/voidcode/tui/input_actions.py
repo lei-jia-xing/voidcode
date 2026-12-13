@@ -1,8 +1,4 @@
-"""Extracted CoreTuiApp behavior: input actions.
-
-Methods are applied to the app through RuntimeActions mixins; the facade stays in
-terminal_app.py and owns composition, not these responsibilities.
-"""
+"""Key routing, composer actions, and image-attachment collaborator for ``CoreTuiApp``."""
 
 from __future__ import annotations
 
@@ -12,10 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from voidcode.sdk._client_run_models import (
-    MAX_PROMPT_BYTES,
-    MAX_PROMPT_CHARS,
-)
+from voidcode.sdk._client_run_models import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS
 from voidcode.sdk.provider import ImageAttachment
 
 from . import catalog, events
@@ -51,232 +44,242 @@ _ESCAPE_FLUSH_SECONDS = 0.05
 _MAX_ATTACHMENT_PATH_CHARS = 4096
 
 
-class InputActions:
-    def _handle_input_bytes(self: CoreTuiApp, chunk: bytes, *, arrived_at: float | None = None) -> bool:
+class InputRouter:
+    """Route decoded terminal bytes, shortcuts, composer submissions, and image attachments."""
+
+    def __init__(self, app: CoreTuiApp) -> None:
+        self._app = app
+
+    def handle_input_bytes(self, chunk: bytes, *, arrived_at: float | None = None) -> bool:
         """Decode bytes and dispatch keys; empty input only flushes a due escape. Returns True if any key dispatched."""
+        app = self._app
         now = time.monotonic()
         stamp = arrived_at if arrived_at is not None else now
         handled = False
-        if chunk and self._escape_flush_at and stamp >= self._escape_flush_at:
+        if chunk and app._escape_flush_at and stamp >= app._escape_flush_at:
             # Backlogged chunk past the window: resolve the pending escape first
             # so it can never merge into unrelated later bytes.
-            self._escape_flush_at = 0.0
-            flushed = self.key_decoder.flush()
+            app._escape_flush_at = 0.0
+            flushed = app.key_decoder.flush()
             handled = bool(flushed)
-            if self._dispatch_keys(flushed):
+            if self.dispatch_keys(flushed):
                 return True
             now = time.monotonic()
         if chunk:
             # A lone ESC is ambiguous until no further bytes follow: the standard
             # disambiguation window resolves it as Esc.
-            self._escape_flush_at = stamp + _ESCAPE_FLUSH_SECONDS
-            keys = list(self.key_decoder.feed(chunk))
-        elif self._escape_flush_at and now >= self._escape_flush_at:
-            self._escape_flush_at = 0.0
-            keys = self.key_decoder.flush()
+            app._escape_flush_at = stamp + _ESCAPE_FLUSH_SECONDS
+            keys = list(app.key_decoder.feed(chunk))
+        elif app._escape_flush_at and now >= app._escape_flush_at:
+            app._escape_flush_at = 0.0
+            keys = app.key_decoder.flush()
         else:
             keys = []
-        if self._dispatch_keys(keys):
+        if self.dispatch_keys(keys):
             return True
         return handled or bool(keys)
 
-    def _dispatch_keys(self: CoreTuiApp, keys: list[Key]) -> bool:
+    def dispatch_keys(self, keys: list[Key]) -> bool:
         """Dispatch decoded keys; returns True when quitting (caller must stop)."""
+        app = self._app
         for key in keys:
-            if key.name == "escape" and (self.state.overlays.approval is not None or self.state.overlays.active is not None):
+            if key.name == "escape" and (app.state.overlays.approval is not None or app.state.overlays.active is not None):
                 # The decoder names the raw byte "escape"; the overlays speak
                 # "esc". The composer keeps the decoder's own name.
                 key = Key("esc")
             if key.name == "ctrl+c":
-                if self.state.attachment_path is not None:
-                    self.state.attachment_path = None
-                    self.status_line = "Image attach cancelled"
+                if app.state.attachment_path is not None:
+                    app.state.attachment_path = None
+                    app.status_line = "Image attach cancelled"
                     continue
                 now = time.monotonic()
-                if now - self.state.quit_armed_at < QUIT_ARM_SECONDS:
-                    self.running = False
+                if now - app.state.quit_armed_at < QUIT_ARM_SECONDS:
+                    app.running = False
                     return True
-                self.state.quit_armed_at = now
-                self.composer.clear()
+                app.state.quit_armed_at = now
+                app.composer.clear()
                 continue
-            self.state.quit_armed_at = float("-inf")
+            app.state.quit_armed_at = float("-inf")
             if (
                 key.name == "ctrl+d"
-                and not self.composer.value
-                and self.state.attachment_path is None
-                and not len(self.state.pending_images)
-                and self.state.overlays.approval is None
-                and self.state.overlays.active is None
+                and not app.composer.value
+                and app.state.attachment_path is None
+                and not len(app.state.pending_images)
+                and app.state.overlays.approval is None
+                and app.state.overlays.active is None
             ):
-                self.running = False
+                app.running = False
                 return True
-            if self.state.overlays.approval is not None:
-                self._handle_approval_key(key)
-            elif self.state.overlays.active is not None:
-                self._handle_overlay_key(key)
+            if app.state.overlays.approval is not None:
+                app._overlay_actions.handle_approval_key(key)
+            elif app.state.overlays.active is not None:
+                app._handle_overlay_key(key)
             else:
-                self._handle_composer_key(key)
+                app._handle_composer_key(key)
         return False
 
-    def _handle_composer_key(self: CoreTuiApp, key: Key) -> None:
-        self.clear_loading_status()
-        self._follower.abort_interaction()
+    def handle_composer_key(self, key: Key) -> None:
+        app = self._app
+        app.clear_loading_status()
+        app._follower.abort_interaction()
         name = key.name
-        if self.state.attachment_path is not None:
+        if app.state.attachment_path is not None:
             self._handle_attachment_path_key(key)
             return
         chord = _normalize_chord(name)
-        if chord in self._shortcut_bindings:
+        if chord in app._shortcut_bindings:
             # A catalog chord: never through the composer, never as slash text.
-            self._dispatch_shortcut(self._shortcut_bindings[chord])
+            app._commands.dispatch_shortcut(app._shortcut_bindings[chord])
             return
-        if chord in self._shortcut_conflicts:
-            claimants = ", ".join(f"/{_slash_display(entry)}" for entry in self._shortcut_conflicts[chord])
-            self.terminal.commit_rows([self.styles.fg("warning", f"Shortcut {name} is claimed by {claimants}; no action bound")])
+        if chord in app._shortcut_conflicts:
+            claimants = ", ".join(f"/{_slash_display(entry)}" for entry in app._shortcut_conflicts[chord])
+            app.terminal.commit_rows([app.styles.fg("warning", f"Shortcut {name} is claimed by {claimants}; no action bound")])
             return
-        client_action = self._client_key_bindings.get(chord)
+        client_action = app._client_key_bindings.get(chord)
         if client_action == "image.attach_path":
-            self._begin_attachment_path()
+            self.begin_attachment_path()
             return
         if client_action == "image.attach_clipboard":
-            self._attach_clipboard_image()
+            self.attach_clipboard_image()
             return
         if client_action == "image.remove_last":
             self._remove_last_image()
             return
         if client_action == "theme.picker":
-            self._tui_theme("")
+            app._commands.tui_theme("")
             return
         if client_action == "copy.picker":
-            self._show_copy_picker()
+            app._sessions.show_copy_picker()
             return
         if client_action == "live_view.open":
             self._open_active_live_view()
             return
         if client_action == "palette.open":
-            self._open_palette()
+            app._sessions.open_palette()
             return
         if client_action == "composer.edit":
-            self._edit_in_external_editor()
+            app._sessions.edit_in_external_editor()
             return
-        if not self.catalog_revision and "+" in chord and client_action is None and not self.composer.owns_key(chord):
+        if not app.catalog_revision and "+" in chord and client_action is None and not app.composer.owns_key(chord):
             # A modified chord the composer does not own can only be a catalog
             # shortcut; with no catalog it must say so instead of doing nothing.
-            catalog.get(self, retry=True)
+            catalog.get(app, retry=True)
             return
         if client_action == "artifacts.open":
-            self._show_truncated_output()
+            app._artifacts.show_truncated_output()
             return
         if client_action == "followup.withdraw":
-            self._withdraw_last_followup()
+            app._commands.withdraw_last_followup()
             return
-        if name == "enter" and not self.composer.completion:
-            draft = self.composer.value
-            prefix_match = self._input_catalog.resolve_prefix(draft)
+        if name == "enter" and not app.composer.completion:
+            draft = app.composer.value
+            prefix_match = app._input_catalog.resolve_prefix(draft)
             if (draft.startswith(SHELL_ESCAPE_PREFIX) and not draft[1:].strip()) or (prefix_match is not None and not prefix_match.arguments.strip()):
                 return
             line = draft.strip()
-            if len(self.state.pending_images) and not line:
-                self.status_line = "Attached images are not sent alone — write a prompt; images kept"
+            if len(app.state.pending_images) and not line:
+                app.status_line = "Attached images are not sent alone — write a prompt; images kept"
                 return
             if line and not line.startswith("/"):
                 nchars = len(line)
                 nbytes = len(line.encode("utf-8"))
                 if nchars > MAX_PROMPT_CHARS or nbytes > MAX_PROMPT_BYTES:
-                    self.status_line = (
+                    app.status_line = (
                         f"Prompt too large ({nchars} chars, {nbytes} bytes; "
                         f"max {MAX_PROMPT_CHARS} chars, {MAX_PROMPT_BYTES} bytes) — draft kept, nothing sent"
                     )
                     return
-        prefix_draft = self.composer.value
-        if name == "tab" and (prefix_draft.startswith(SHELL_ESCAPE_PREFIX) or self._input_catalog.is_prefix(prefix_draft)):
-            if self.composer.completion:
-                selected = self.composer.completion[self.composer.completion_index]
-                if self._completion.path_replacement(selected) is None:
-                    self.composer.set_completion(())
-                    self._sync_input_completion()
-            if not self.composer.completion:
-                if not self.catalog_revision:
-                    catalog.get(self, retry=True)
-                if not self.catalog_revision:
-                    catalog.unavailable(self)
+        prefix_draft = app.composer.value
+        if name == "tab" and (prefix_draft.startswith(SHELL_ESCAPE_PREFIX) or app._input_catalog.is_prefix(prefix_draft)):
+            if app.composer.completion:
+                selected = app.composer.completion[app.composer.completion_index]
+                if app._completion.path_replacement(selected) is None:
+                    app.composer.set_completion(())
+                    app._sync_input_completion()
+            if not app.composer.completion:
+                if not app.catalog_revision:
+                    catalog.get(app, retry=True)
+                if not app.catalog_revision:
+                    catalog.unavailable(app)
                     return
-                match = self._input_catalog.resolve_prefix(prefix_draft)
+                match = app._input_catalog.resolve_prefix(prefix_draft)
                 if match is None or match.target is None or match.entry is None:
                     message = (
                         "Shell path completion unavailable: no admitted command uses `!`"
                         if prefix_draft.startswith(SHELL_ESCAPE_PREFIX)
                         else "Prefix path completion unavailable: no admitted command"
                     )
-                    self.status_line = message
+                    app.status_line = message
                     return
-                message = self._completion.request_shell_path_completion(
-                    catalog=self._input_catalog,
+                message = app._completion.request_shell_path_completion(
+                    catalog=app._input_catalog,
                     entry=match.entry,
-                    session_id=self.state.session_id,
-                    generation=self._generation,
+                    session_id=app.state.session_id,
+                    generation=app._generation,
                 )
-                self.status_line = message or ""
+                app.status_line = message or ""
                 return
-        if name in ("enter", "tab") and self.composer.completion:
-            selected = self.composer.completion[self.composer.completion_index]
-            replacement = self._completion.path_replacement(selected)
+        if name in ("enter", "tab") and app.composer.completion:
+            selected = app.composer.completion[app.composer.completion_index]
+            replacement = app._completion.path_replacement(selected)
             if replacement is None:
-                replacement = self._input_catalog.expand(selected, tab=name == "tab")
+                replacement = app._input_catalog.expand(selected, tab=name == "tab")
             if replacement is not None:
-                self.composer.accept_completion_with(replacement)
-                self._sync_input_completion()
+                app.composer.accept_completion_with(replacement)
+                app._sync_input_completion()
                 return
         selected_match = False
-        if name == "enter" and self.composer.completion:
-            selected = self.composer.completion[self.composer.completion_index]
-            crange = self.composer.completion_range
+        if name == "enter" and app.composer.completion:
+            selected = app.composer.completion[app.composer.completion_index]
+            crange = app.composer.completion_range
             if crange is not None:
-                selected_match = self.composer.value[crange[0] : crange[1]] == selected
+                selected_match = app.composer.value[crange[0] : crange[1]] == selected
             else:
-                selected_match = self.composer.value == selected
+                selected_match = app.composer.value == selected
         if selected_match:
-            self.composer.set_completion(())
-        elif name in ("enter", "tab", "up", "down", "escape") and (self.composer.completion or name in ("tab", "up", "down", "escape")):
-            was_open = bool(self.composer.completion)
-            outcome = self.composer.handle_key(key)
-            if name not in ("up", "down") or not self.composer.completion:
-                self._sync_input_completion(dismissed=(was_open and name in ("enter", "tab")) or name == "escape")
-            return self._outcome(outcome)
-        outcome = self.composer.handle_key(key)
-        self._sync_input_completion()
-        return self._outcome(outcome)
+            app.composer.set_completion(())
+        elif name in ("enter", "tab", "up", "down", "escape") and (app.composer.completion or name in ("tab", "up", "down", "escape")):
+            was_open = bool(app.composer.completion)
+            outcome = app.composer.handle_key(key)
+            if name not in ("up", "down") or not app.composer.completion:
+                app._sync_input_completion(dismissed=(was_open and name in ("enter", "tab")) or name == "escape")
+            self.outcome(outcome)
+            return
+        outcome = app.composer.handle_key(key)
+        app._sync_input_completion()
+        self.outcome(outcome)
 
-    def _outcome(self: CoreTuiApp, outcome: ComposerOutcome) -> None:
+    def outcome(self, outcome: ComposerOutcome) -> None:
+        app = self._app
         if outcome.action == ComposerAction.CANCEL_TURN:
-            self._cancel_active_run()
+            app._cancel_active_run()
         elif outcome.action == ComposerAction.INTERRUPT:
-            self.running = False
+            app.running = False
         elif outcome.action == ComposerAction.COPY and outcome.text is not None:
             try:
                 copy_to_clipboard(outcome.text)
             except ValueError as exc:
-                self.status_line = f"Copy failed: {exc} — draft kept"
+                app.status_line = f"Copy failed: {exc} — draft kept"
             except OSError as exc:
-                self.status_line = f"Copy failed: {exc}"
+                app.status_line = f"Copy failed: {exc}"
             else:
                 nbytes = len(outcome.text.encode("utf-8"))
-                self.status_line = f"Copied {nbytes} bytes to clipboard"
+                app.status_line = f"Copied {nbytes} bytes to clipboard"
         elif outcome.action == ComposerAction.SUBMIT and outcome.text is not None:
             raw_line = outcome.text
             line = raw_line.strip()
             if not line:
                 return
             if line.startswith("/"):
-                if self._dispatch_slash_command(line) is False:
-                    self.composer.set_text(outcome.text)
+                if app._dispatch_slash_command(line) is False:
+                    app.composer.set_text(outcome.text)
                 return
-            catalog.get(self, retry=True)
-            if not self.catalog_revision:
-                catalog.unavailable(self)
-                self.composer.set_text(outcome.text)
+            catalog.get(app, retry=True)
+            if not app.catalog_revision:
+                catalog.unavailable(app)
+                app.composer.set_text(outcome.text)
                 return
-            prefix_match = self._input_catalog.resolve_prefix(raw_line)
+            prefix_match = app._input_catalog.resolve_prefix(raw_line)
             if raw_line.startswith(SHELL_ESCAPE_PREFIX) or prefix_match is not None:
                 if prefix_match is None or prefix_match.target is None or prefix_match.entry is None:
                     message = (
@@ -284,54 +287,56 @@ class InputActions:
                         if raw_line.startswith(SHELL_ESCAPE_PREFIX)
                         else "Prefix entry unavailable: no command is admitted"
                     )
-                    self.terminal.commit_rows([self.styles.fg("warning", f"{message} — draft kept")])
-                    self.composer.set_text(outcome.text)
+                    app.terminal.commit_rows([app.styles.fg("warning", f"{message} — draft kept")])
+                    app.composer.set_text(outcome.text)
                     return
                 if not prefix_match.arguments.strip():
-                    self.composer.set_text(outcome.text)
+                    app.composer.set_text(outcome.text)
                     return
-                self._dispatch_prefix_command(prefix_match)
+                app._commands.dispatch_prefix_command(prefix_match)
                 return
-            images = self.state.pending_images.take()
+            images = app.state.pending_images.take()
             if images:
-                self._dispatch_user_prompt(line, images=images)
+                app._dispatch_user_prompt(line, images=images)
             else:
-                self._dispatch_user_prompt(line)
+                app._dispatch_user_prompt(line)
 
-    def _begin_attachment_path(self: CoreTuiApp) -> None:
+    def begin_attachment_path(self) -> None:
         """Open the one-line path prompt without touching the composer draft or caret."""
-        if len(self.state.pending_images) >= MAX_PENDING_IMAGES:
+        app = self._app
+        if len(app.state.pending_images) >= MAX_PENDING_IMAGES:
             self._commit_attachment_failure(f"At most {MAX_PENDING_IMAGES} images can be attached to one prompt; remove one first")
             return
-        self.composer.set_completion(())
-        self.composer.completion_descriptions = {}
-        self._completion.cancel()
-        self.state.attachment_path = ""
-        self.status_line = "Image path: type a path, Enter to attach, Esc to cancel — draft kept"
+        app.composer.set_completion(())
+        app.composer.completion_descriptions = {}
+        app._completion.cancel()
+        app.state.attachment_path = ""
+        app.status_line = "Image path: type a path, Enter to attach, Esc to cancel — draft kept"
 
-    def _handle_attachment_path_key(self: CoreTuiApp, key: Key) -> None:
+    def _handle_attachment_path_key(self, key: Key) -> None:
         """Consume keys for the path prompt; the normal composer never sees them."""
-        assert self.state.attachment_path is not None
+        app = self._app
+        assert app.state.attachment_path is not None
         name = key.name
         if name in ("esc", "escape"):
-            self.state.attachment_path = None
-            self.status_line = "Image attach cancelled"
+            app.state.attachment_path = None
+            app.status_line = "Image attach cancelled"
             return
         if name == "enter":
-            path_text = self.state.attachment_path.strip()
-            self.state.attachment_path = None
+            path_text = app.state.attachment_path.strip()
+            app.state.attachment_path = None
             if not path_text:
-                self.status_line = "Image attach cancelled: no path entered"
+                app.status_line = "Image attach cancelled: no path entered"
                 return
-            self._attach_image_paths(self._attachment_paths(path_text))
+            self.attach_image_paths(self._attachment_paths(path_text))
             return
         if name == "backspace":
-            self.state.attachment_path = self.state.attachment_path[:-1]
+            app.state.attachment_path = app.state.attachment_path[:-1]
             return
         if name == "delete":
             return
         if name == "ctrl+u":
-            self.state.attachment_path = ""
+            app.state.attachment_path = ""
             return
         if name == "paste":
             self._append_attachment_path(key.text)
@@ -339,17 +344,18 @@ class InputActions:
         if key.text and not name.startswith(("alt+", "ctrl+")):
             self._append_attachment_path(key.text)
 
-    def _append_attachment_path(self: CoreTuiApp, text: str) -> None:
-        assert self.state.attachment_path is not None
+    def _append_attachment_path(self, text: str) -> None:
+        app = self._app
+        assert app.state.attachment_path is not None
         clean = text.replace("\x00", "").replace("\r", " ").replace("\n", " ")
         if not clean:
             return
-        if len(self.state.attachment_path) + len(clean) > _MAX_ATTACHMENT_PATH_CHARS:
-            self.status_line = f"Image path is too long (max {_MAX_ATTACHMENT_PATH_CHARS} characters)"
+        if len(app.state.attachment_path) + len(clean) > _MAX_ATTACHMENT_PATH_CHARS:
+            app.status_line = f"Image path is too long (max {_MAX_ATTACHMENT_PATH_CHARS} characters)"
             return
-        self.state.attachment_path += clean
+        app.state.attachment_path += clean
 
-    def _attachment_paths(self: CoreTuiApp, raw: str) -> tuple[str, ...]:
+    def _attachment_paths(self, raw: str) -> tuple[str, ...]:
         """One existing path with spaces wins; otherwise honour shell-style quoting."""
         text = raw.strip()
         if not text:
@@ -365,7 +371,7 @@ class InputActions:
             return (text,)
         return paths or (text,)
 
-    def _attach_image_paths(self: CoreTuiApp, paths: Sequence[str]) -> None:
+    def attach_image_paths(self, paths: Sequence[str]) -> None:
         """Validate and attach explicitly named paths; every refusal is visible."""
         attached = 0
         for path_text in paths:
@@ -374,91 +380,96 @@ class InputActions:
             except AttachmentError as exc:
                 self._commit_attachment_failure(f"Image attach failed: {exc}")
                 continue
-            if self._accept_pending_image(image):
+            if self.accept_pending_image(image):
                 attached += 1
         if attached:
             label = f"Attached {image.label}" if attached == 1 else f"Attached {attached} images"
-            self._announce_pending_images(label)
+            self.announce_pending_images(label)
 
-    def _attach_clipboard_image(self: CoreTuiApp) -> None:
+    def attach_clipboard_image(self) -> None:
         """Read one image off the desktop clipboard without blocking the UI thread."""
-        if len(self.state.pending_images) >= MAX_PENDING_IMAGES:
+        app = self._app
+        if len(app.state.pending_images) >= MAX_PENDING_IMAGES:
             self._commit_attachment_failure(f"At most {MAX_PENDING_IMAGES} images can be attached to one prompt; remove one first")
             return
-        self.status_line = "Reading image from clipboard…"
-        session_id = self.state.session_id
-        generation = self._generation
+        app.status_line = "Reading image from clipboard…"
+        session_id = app.state.session_id
+        generation = app._generation
 
         def worker() -> None:
             try:
                 image = read_clipboard_image()
             except ClipboardImageUnavailable as exc:
-                self.event_queue.put(
+                app.event_queue.put(
                     events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}", session_id=session_id, generation=generation)
                 )
             except AttachmentError as exc:
-                self.event_queue.put(
+                app.event_queue.put(
                     events.ClipboardImageEvent(error=f"Clipboard image rejected: {exc}", session_id=session_id, generation=generation)
                 )
             except Exception as exc:  # noqa: BLE001 - the UI must surface every clipboard failure
-                self.event_queue.put(
+                app.event_queue.put(
                     events.ClipboardImageEvent(error=f"Clipboard image unavailable: {exc}", session_id=session_id, generation=generation)
                 )
             else:
-                self.event_queue.put(events.ClipboardImageEvent(image=image, session_id=session_id, generation=generation))
+                app.event_queue.put(events.ClipboardImageEvent(image=image, session_id=session_id, generation=generation))
 
-        self._work.submit("ClipboardImage", worker)
+        app._work.submit("ClipboardImage", worker)
 
-    def _accept_pending_image(self: CoreTuiApp, image: PendingImage) -> bool:
+    def accept_pending_image(self, image: PendingImage) -> bool:
         try:
-            self.state.pending_images.add(image)
+            self._app.state.pending_images.add(image)
         except AttachmentError as exc:
             self._commit_attachment_failure(f"Image attachment rejected: {exc}")
             return False
         return True
 
-    def _announce_pending_images(self: CoreTuiApp, prefix: str) -> None:
-        total = format_bytes(self.state.pending_images.total_bytes)
-        self.status_line = f"{prefix} · {len(self.state.pending_images)}/{MAX_PENDING_IMAGES} images · {total} · Alt+R removes the last"
+    def announce_pending_images(self, prefix: str) -> None:
+        app = self._app
+        total = format_bytes(app.state.pending_images.total_bytes)
+        app.status_line = f"{prefix} · {len(app.state.pending_images)}/{MAX_PENDING_IMAGES} images · {total} · Alt+R removes the last"
 
-    def _restore_attachments(self: CoreTuiApp, attachments: Sequence[ImageAttachment]) -> None:
+    def restore_attachments(self, attachments: Sequence[ImageAttachment]) -> None:
         """Put rejected/failed prompt images back once, without overwriting newer ones."""
         for attachment in attachments:
             try:
-                self.state.pending_images.add(PendingImage.from_attachment(attachment))
+                self._app.state.pending_images.add(PendingImage.from_attachment(attachment))
             except AttachmentError as exc:
                 self._commit_attachment_failure(f"Image attachment not restored: {exc}")
 
-    def _remove_last_image(self: CoreTuiApp) -> None:
+    def _remove_last_image(self) -> None:
+        app = self._app
         try:
-            removed = self.state.pending_images.remove_last()
+            removed = app.state.pending_images.remove_last()
         except AttachmentError as exc:
             self._commit_attachment_failure(str(exc))
             return
-        remaining = len(self.state.pending_images)
-        self.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
+        remaining = len(app.state.pending_images)
+        app.status_line = f"Removed {removed.label} · {remaining}/{MAX_PENDING_IMAGES} images attached"
 
-    def _commit_attachment_failure(self: CoreTuiApp, message: str, *, tone: str = "error") -> None:
+    def _commit_attachment_failure(self, message: str, *, tone: str = "error") -> None:
+        app = self._app
         safe_message = _safe(message)
-        self.terminal.commit_rows([self.styles.fg(tone, safe_message)])
-        self.status_line = safe_message
+        app.terminal.commit_rows([app.styles.fg(tone, safe_message)])
+        app.status_line = safe_message
 
-    def _open_active_live_view(self: CoreTuiApp) -> None:
+    def _open_active_live_view(self) -> None:
         """Trigger the first active live strip's declared ``live_action``."""
-        target = next((view for view in self.state.live_views if view.is_live_strip and view.live_action is not None), None)
+        app = self._app
+        target = next((view for view in app.state.live_views if view.is_live_strip and view.live_action is not None), None)
         if target is None or target.live_action is None:
-            self.status_line = "No interactive live view is active"
+            app.status_line = "No interactive live view is active"
             return
         action = target.live_action
-        commands = catalog.get(self, retry=True)
-        if not self.catalog_revision:
-            catalog.unavailable(self)
+        commands = catalog.get(app, retry=True)
+        if not app.catalog_revision:
+            catalog.unavailable(app)
             return
         descriptor = next((item for item in commands if item.name == action.action), None)
         if descriptor is None:
-            self.status_line = f"Live view action unavailable: {_safe(action.action)}"
+            app.status_line = f"Live view action unavailable: {_safe(action.action)}"
             return
         if action.prepare_input:
-            self._prepare_command_input_async(descriptor, arguments=dict(action.arguments))
+            app._prepare_command_input_async(descriptor, arguments=dict(action.arguments))
         else:
-            self._invoke_async(descriptor.name, dict(action.arguments), self.catalog_revision)
+            app._invoke_async(descriptor.name, dict(action.arguments), app.catalog_revision)

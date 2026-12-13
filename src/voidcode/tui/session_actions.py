@@ -1,8 +1,4 @@
-"""Extracted CoreTuiApp behavior: session actions.
-
-Methods are applied to the app through RuntimeActions mixins; the facade stays in
-terminal_app.py and owns composition, not these responsibilities.
-"""
+"""Session switching, inspectors, rewind, and live-input collaborator for ``CoreTuiApp``."""
 
 from __future__ import annotations
 
@@ -34,9 +30,7 @@ from voidcode.sdk.views import (
 )
 
 from . import catalog, events, operations, palette_editor
-from .artifact_viewer import (
-    InteractiveArtifactViewer,
-)
+from .artifact_viewer import InteractiveArtifactViewer
 from .controllers import build_hotkeys_view
 from .formatting import (
     model_segment as _model_segment,
@@ -105,170 +99,183 @@ def _session_option_label(row: SessionRow, depth: int, *, current_session_id: st
     return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{archived}{current}"
 
 
-class SessionActions:
-    def _switch_session(self: CoreTuiApp, session_id: str) -> None:
+class SessionCoordinator:
+    """Coordinate session management, rewind flows, inspections, and interactive view mounting."""
+
+    def __init__(self, app: CoreTuiApp) -> None:
+        self._app = app
+
+    def switch_session(self, session_id: str) -> None:
         """Rebind the follower to another session.
 
         Each session keeps its own committed cursor, so A -> B -> A replays
         nothing that was already settled in A; in-flight results from the
         previous session are dropped by the generation/session guard.
         """
-        if isinstance(self.state.overlays.active, InteractiveArtifactViewer):
-            self.terminal.commit_rows(
-                [self.styles.fg("warning", f"Artifact viewer closed on session switch: {self.state.overlays.active.source.uri}")]
-            )
-        self._artifact_ack_deadline = None
-        self._follower.new_epoch()
-        self._completion.reset_session()
+        app = self._app
+        if isinstance(app.state.overlays.active, InteractiveArtifactViewer):
+            app.terminal.commit_rows([app.styles.fg("warning", f"Artifact viewer closed on session switch: {app.state.overlays.active.source.uri}")])
+        app._artifact_ack_deadline = None
+        app._follower.new_epoch()
+        app._completion.reset_session()
         while True:
             try:
-                self.event_queue.get_nowait()
+                app.event_queue.get_nowait()
             except queue.Empty:
                 break
-        self._close_live_input()
-        restored_history = self._session_controller.reset_for_switch(session_id, current_history=self.composer.history)
-        self.composer.load_history(restored_history)
-        self._maybe_welcome()
-        self._start_event_stream()
+        app._streams.close_live_input()
+        restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
+        app.composer.load_history(restored_history)
+        app._maybe_welcome()
+        app._start_event_stream()
 
-    def _show_sessions(self: CoreTuiApp, *, include_archived: bool = False) -> None:
+    def show_sessions(self, *, include_archived: bool = False) -> None:
         """List sessions off the UI thread; stale results never replace a newer binding."""
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading sessions...")
-        client = self.client
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading sessions...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreSessions",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.list_sessions(client, session_id=session_id, generation=generation, include_archived=include_archived)
             ),
         )
 
-    def _change_session_archive(self: CoreTuiApp, target: str, *, archived: bool) -> None:
-        session_id, generation, client = self.state.session_id, self._generation, self.client
-        self._work.submit(
+    def change_session_archive(self, target: str, *, archived: bool) -> None:
+        app = self._app
+        session_id, generation, client = app.state.session_id, app._generation, app.client
+        app._work.submit(
             "CoreSessionArchive",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.change_session_archive(client, target, archived=archived, session_id=session_id, generation=generation)
             ),
         )
 
-    def _show_prune_plan(self: CoreTuiApp, target: str) -> None:
-        session_id, generation, client = self.state.session_id, self._generation, self.client
+    def show_prune_plan(self, target: str) -> None:
+        app = self._app
+        session_id, generation, client = app.state.session_id, app._generation, app.client
 
         def load() -> None:
             for notice in operations.inspect_session_prune(client, target, session_id=session_id, generation=generation):
-                self.event_queue.put(notice)
+                app.event_queue.put(notice)
 
-        self._work.submit("CoreSessionPrunePlan", load)
+        app._work.submit("CoreSessionPrunePlan", load)
 
-    def _show_state_gc_plan(self: CoreTuiApp, raw_days: str) -> None:
+    def show_state_gc_plan(self, raw_days: str) -> None:
+        app = self._app
         try:
             days = int(raw_days) if raw_days else None
             if days is not None and days < 0:
                 raise ValueError
         except ValueError:
-            self.terminal.commit_rows([self.styles.fg("error", "Spool age must be a nonnegative number of days.")])
+            app.terminal.commit_rows([app.styles.fg("error", "Spool age must be a nonnegative number of days.")])
             return
-        session_id, generation, client = self.state.session_id, self._generation, self.client
-        self._work.submit(
+        session_id, generation, client = app.state.session_id, app._generation, app.client
+        app._work.submit(
             "CoreStateGcPlan",
-            lambda: self.event_queue.put(operations.inspect_state_gc(client, spool_age_days=days, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.inspect_state_gc(client, spool_age_days=days, session_id=session_id, generation=generation)),
         )
 
-    def _show_permissions(self: CoreTuiApp) -> None:
+    def show_permissions(self) -> None:
         """Load current session approval rules off the UI thread and show status panel."""
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading permissions...")
-        client = self.client
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading permissions...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CorePermissions",
-            lambda: self.event_queue.put(operations.load_permissions(client, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.load_permissions(client, session_id=session_id, generation=generation)),
         )
 
-    def _show_views(self: CoreTuiApp, target: str = "") -> None:
-        palette_editor.show_views(self, target)
+    def show_views(self, target: str = "") -> None:
+        palette_editor.show_views(self._app, target)
 
-    def _present_views(self: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, target: str = "") -> None:
-        palette_editor.present_views(self, views, target=target)
+    def present_views(self, views: Sequence[PluginViewDescriptor], *, target: str = "") -> None:
+        palette_editor.present_views(self._app, views, target=target)
 
-    def _open_palette(self: CoreTuiApp) -> None:
-        palette_editor.open_palette(self)
+    def open_palette(self) -> None:
+        palette_editor.open_palette(self._app)
 
-    def _edit_in_external_editor(self: CoreTuiApp, target: str = "") -> None:
-        palette_editor.edit_in_external_editor(self, target)
+    def edit_in_external_editor(self, target: str = "") -> None:
+        palette_editor.edit_in_external_editor(self._app, target)
 
-    def _show_hotkeys(self: CoreTuiApp) -> None:
+    def show_hotkeys(self) -> None:
         """Open the interactive keyboard shortcut palette overlay."""
-        commands = catalog.get(self)
+        app = self._app
+        commands = catalog.get(app)
         view_data = build_hotkeys_view(
-            client_bindings=self._client_key_bindings,
-            shortcut_bindings=self._shortcut_bindings,
-            shortcut_conflicts=self._shortcut_conflicts,
-            unknown_overrides=_unknown_key_overrides(self._tui_keys, commands),
+            client_bindings=app._client_key_bindings,
+            shortcut_bindings=app._shortcut_bindings,
+            shortcut_conflicts=app._shortcut_conflicts,
+            unknown_overrides=_unknown_key_overrides(app._tui_keys, commands),
         )
-        self.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=catalog.displayed_revision(self), title="Keyboard Shortcuts (/hotkeys)"))
+        app.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=catalog.displayed_revision(app), title="Keyboard Shortcuts (/hotkeys)"))
 
-    def _show_trace(self: CoreTuiApp) -> None:
+    def show_trace(self) -> None:
         """Load session span trace off the UI thread and present read-only /trace overlay."""
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading trace...")
-        client = self.client
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading trace...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreTrace",
-            lambda: self.event_queue.put(operations.load_trace(client, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.load_trace(client, session_id=session_id, generation=generation)),
         )
 
-    def _present_trace(self: CoreTuiApp, report: SessionTraceReport) -> None:
-        catalog.get(self)
+    def present_trace(self, report: SessionTraceReport) -> None:
+        app = self._app
+        catalog.get(app)
         view_data = build_trace_view(report)
         short_sid = _safe(report.session_id[:8]) if report.session_id else "session"
-        self.state.overlays.show(
+        app.state.overlays.show(
             InteractiveUiOverlay(
                 view_data,
-                revision_id=catalog.displayed_revision(self),
+                revision_id=catalog.displayed_revision(app),
                 title=f"Session Trace (/trace · {short_sid})",
             )
         )
 
-    def _show_copy_picker(self: CoreTuiApp) -> None:
+    def show_copy_picker(self) -> None:
         """Load session copyable snippets off the UI thread and open the copy picker."""
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading copyable outputs...")
-        client = self.client
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading copyable outputs...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreCopy",
-            lambda: self.event_queue.put(operations.load_copy_snippets(client, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.load_copy_snippets(client, session_id=session_id, generation=generation)),
         )
 
-    def _present_copy_picker(self: CoreTuiApp, snippets: Sequence[CopyableSnippet]) -> None:
+    def present_copy_picker(self, snippets: Sequence[CopyableSnippet]) -> None:
+        app = self._app
         if not snippets:
-            self.terminal.commit_rows([self.styles.fg("dim", "No copyable code blocks, diffs, or replies in this session yet.")])
+            app.terminal.commit_rows([app.styles.fg("dim", "No copyable code blocks, diffs, or replies in this session yet.")])
             return
-        self.state.overlays.show(InteractiveCopyPicker(snippets))
+        app.state.overlays.show(InteractiveCopyPicker(snippets))
 
-    def _export_transcript(self: CoreTuiApp, arg: str) -> None:
+    def export_transcript(self, arg: str) -> None:
         """Parse /export args and export committed transcript off the UI thread."""
+        app = self._app
         try:
             fmt, target_path = parse_export_args(arg)
         except ValueError as exc:
-            self.terminal.commit_rows([self.styles.fg("error", f"Export error: {_safe(exc)}")])
+            app.terminal.commit_rows([app.styles.fg("error", f"Export error: {_safe(exc)}")])
             return
         base_dir = (
-            Path(self._workspace_dir)
-            if self._workspace_dir is not None and self.client.capabilities.supports(ClientCapability.EMBEDDED)
-            else Path.cwd()
+            Path(app._workspace_dir) if app._workspace_dir is not None and app.client.capabilities.supports(ClientCapability.EMBEDDED) else Path.cwd()
         )
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status(f"Exporting {fmt} transcript...")
-        client = self.client
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status(f"Exporting {fmt} transcript...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreExport",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.export_transcript(
                     client,
                     session_id=session_id,
@@ -280,24 +287,26 @@ class SessionActions:
             ),
         )
 
-    def _revoke_permission(self: CoreTuiApp, rule_id: str) -> None:
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Revoking approval rule...")
-        client = self.client
+    def revoke_permission(self, rule_id: str) -> None:
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Revoking approval rule...")
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreRevokePermission",
-            lambda: self.event_queue.put(operations.revoke_permission(client, rule_id=rule_id, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.revoke_permission(client, rule_id=rule_id, session_id=session_id, generation=generation)),
         )
 
-    def _present_permissions(self: CoreTuiApp, rules: Sequence[ApprovalPolicyRule]) -> None:
-        commands = catalog.get(self)
-        revision = catalog.displayed_revision(self) or (self.state.upgrade.revision_id if self.state.upgrade is not None else "")
-        model_label = _model_segment(self.state.upgrade.model if self.state.upgrade is not None else None)
-        caps = ", ".join(sorted(cap.value for cap in self.client.capabilities.supported)) or "standard"
+    def present_permissions(self, rules: Sequence[ApprovalPolicyRule]) -> None:
+        app = self._app
+        commands = catalog.get(app)
+        revision = catalog.displayed_revision(app) or (app.state.upgrade.revision_id if app.state.upgrade is not None else "")
+        model_label = _model_segment(app.state.upgrade.model if app.state.upgrade is not None else None)
+        caps = ", ".join(sorted(cap.value for cap in app.client.capabilities.supported)) or "standard"
         owner_effects: dict[str, set[str]] = {}
         owner_counts: dict[str, int] = {}
-        for plugin in self.state.catalog_plugins:
+        for plugin in app.state.catalog_plugins:
             owner_counts.setdefault(plugin.id, 0)
             owner_effects.setdefault(plugin.id, set())
         for descriptor in commands:
@@ -319,7 +328,7 @@ class SessionActions:
                 justify="between",
             ),
             ui.kv(
-                ("Session", self.state.session_id[:12] or "unknown"),
+                ("Session", app.state.session_id[:12] or "unknown"),
                 ("Revision", revision[:12] if revision else "unknown"),
                 ("Model", model_label),
             ),
@@ -343,72 +352,76 @@ class SessionActions:
             for rule in rules
         )
         view_data = UiViewData(root=ui.col(*nodes), actions=actions)
-        self.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=revision, title="Permissions & Capabilities"))
+        app.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=revision, title="Permissions & Capabilities"))
 
-    def _present_sessions(self: CoreTuiApp, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
+    def present_sessions(self, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
+        app = self._app
         if not sessions:
-            self.terminal.commit_rows([self.styles.fg("warning", "No sessions." if include_archived else "No active sessions.")])
+            app.terminal.commit_rows([app.styles.fg("warning", "No sessions." if include_archived else "No active sessions.")])
             return
         ordered = _order_session_tree(sessions)
         options = tuple(
             ChoiceOption(
                 id=row.session_id,
-                label=_session_option_label(row, depth, current_session_id=self.state.session_id),
+                label=_session_option_label(row, depth, current_session_id=app.state.session_id),
             )
             for row, depth in ordered
         )
         data = ChoicesViewData(options=options, action=TuiOverlayAction.SWITCH_SESSION, argument_name="session_id")
-        overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Sessions" if include_archived else "Active Sessions")
+        overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(app), title="Sessions" if include_archived else "Active Sessions")
         for idx, (row, _depth) in enumerate(ordered):
-            if row.session_id == self.state.session_id:
+            if row.session_id == app.state.session_id:
                 overlay.selected_index = idx
                 break
-        self.state.overlays.show(overlay)
+        app.state.overlays.show(overlay)
 
-    def _create_session(self: CoreTuiApp) -> None:
+    def create_session(self) -> None:
         """Create a session off the UI thread, then switch only if still on the same binding."""
-        session_id, generation = self.state.session_id, self._generation
-        self.status_line = "Creating session..."
-        client = self.client
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.status_line = "Creating session..."
+        client = app.client
 
-        self._work.submit(
+        app._work.submit(
             "CoreCreateSession",
-            lambda: self.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
         )
 
-    def _show_rewind(self: CoreTuiApp, arg: str = "") -> None:
+    def show_rewind(self, arg: str = "") -> None:
         """Load rewind points or fork back directly for ``/rewind [turn|last]``."""
-        if self.state.working.run_active:
-            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+        app = self._app
+        if app.state.working.run_active:
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
             return
         trimmed = arg.strip()
         if trimmed.lower() == "last":
-            self._execute_rewind(before_sequence=None)
+            self.execute_rewind(before_sequence=None)
             return
         turn_index: int | None = None
         if trimmed:
             if not trimmed.isdigit() or int(trimmed) < 1:
-                self.terminal.commit_rows([self.styles.fg("warning", "Usage: /rewind [turn_index|last]")])
+                app.terminal.commit_rows([app.styles.fg("warning", "Usage: /rewind [turn_index|last]")])
                 return
             turn_index = int(trimmed)
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading rewind points...")
-        client = self.client
-        self._work.submit(
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading rewind points...")
+        client = app.client
+        app._work.submit(
             "CoreRewindPoints",
-            lambda: self.event_queue.put(operations.load_rewind_points(client, session_id=session_id, generation=generation, turn_index=turn_index)),
+            lambda: app.event_queue.put(operations.load_rewind_points(client, session_id=session_id, generation=generation, turn_index=turn_index)),
         )
 
-    def _present_rewind_picker(self: CoreTuiApp, points: Sequence[RewindPoint], *, turn_index: int | None = None) -> None:
+    def present_rewind_picker(self, points: Sequence[RewindPoint], *, turn_index: int | None = None) -> None:
+        app = self._app
         if not points:
-            self.terminal.commit_rows([self.styles.fg("dim", "No user messages to rewind in this session yet.")])
+            app.terminal.commit_rows([app.styles.fg("dim", "No user messages to rewind in this session yet.")])
             return
         if turn_index is not None:
             matched = next((point for point in points if point.turn_index == turn_index), None)
             if matched is None:
-                self.terminal.commit_rows([self.styles.fg("warning", f"Turn {turn_index} not found; session has {len(points)} user prompt(s).")])
+                app.terminal.commit_rows([app.styles.fg("warning", f"Turn {turn_index} not found; session has {len(points)} user prompt(s).")])
                 return
-            self._execute_rewind(before_sequence=matched.sequence)
+            self.execute_rewind(before_sequence=matched.sequence)
             return
         options: list[ChoiceOption] = []
         for point in reversed(points):
@@ -423,21 +436,22 @@ class SessionActions:
                 )
             )
         data = ChoicesViewData(options=tuple(options), action=TuiOverlayAction.REWIND_SESSION, argument_name="sequence")
-        self.state.overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Rewind Session — Fork Before Prompt"))
+        app.state.overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(app), title="Rewind Session — Fork Before Prompt"))
 
-    def _execute_rewind(self: CoreTuiApp, *, before_sequence: int | None) -> None:
-        if self.state.working.run_active:
-            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+    def execute_rewind(self, *, before_sequence: int | None) -> None:
+        app = self._app
+        if app.state.working.run_active:
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
             return
-        session_id, generation = self.state.session_id, self._generation
-        descriptors = catalog.get(self)
+        session_id, generation = app.state.session_id, app._generation
+        descriptors = catalog.get(app)
         has_snapshots = any(item.name == "snapshots.preview" for item in descriptors)
-        revision = catalog.displayed_revision(self)
-        self.set_loading_status("Rewinding session...")
-        client = self.client
-        self._work.submit(
+        revision = catalog.displayed_revision(app)
+        app.set_loading_status("Rewinding session...")
+        client = app.client
+        app._work.submit(
             "CoreRewind",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.prepare_rewind(
                     client,
                     session_id=session_id,
@@ -449,7 +463,8 @@ class SessionActions:
             ),
         )
 
-    def _present_rewind_file_preview(self: CoreTuiApp, event: events.RewindFilePreviewEvent) -> None:
+    def present_rewind_file_preview(self, event: events.RewindFilePreviewEvent) -> None:
+        app = self._app
         effect_nodes: list[ui.UiNode] = []
         if event.plan is not None:
             eff = event.plan.effects
@@ -537,24 +552,25 @@ class SessionActions:
             if effect_nodes
             else f"Rewind Turn (seq {event.before_sequence}) — Workspace Files"
         )
-        self.state.overlays.show(
+        app.state.overlays.show(
             InteractiveUiOverlay(
                 UiViewData(root=base_root, actions=tuple(actions)),
-                revision_id=catalog.displayed_revision(self),
+                revision_id=catalog.displayed_revision(app),
                 title=overlay_title,
             )
         )
 
-    def _execute_rewind_confirmed(self: CoreTuiApp, *, before_sequence: int | None, restore_mode: Literal["none", "safe", "force"]) -> None:
-        if self.state.working.run_active:
-            self.terminal.commit_rows([self.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+    def execute_rewind_confirmed(self, *, before_sequence: int | None, restore_mode: Literal["none", "safe", "force"]) -> None:
+        app = self._app
+        if app.state.working.run_active:
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
             return
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Rewinding session & workspace..." if restore_mode != "none" else "Rewinding session...")
-        client = self.client
-        self._work.submit(
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Rewinding session & workspace..." if restore_mode != "none" else "Rewinding session...")
+        client = app.client
+        app._work.submit(
             "CoreRewindConfirmed",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.rewind_with_file_restore(
                     client,
                     session_id=session_id,
@@ -565,53 +581,55 @@ class SessionActions:
             ),
         )
 
-    def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
+    def mount_interactive_view(self, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
         """Mount an interactive or overlay-placed view returned by a command or /views."""
+        app = self._app
         data = view.parsed_data
         allow_readonly = from_input or view.placement == "overlay"
         if isinstance(data, MarkdownViewData):
             if not data.actions and not allow_readonly:
                 return False
-            self.state.overlays.show(InteractiveMarkdown(data, revision_id=revision, title=view.title))
+            app.state.overlays.show(InteractiveMarkdown(data, revision_id=revision, title=view.title))
         elif isinstance(data, UiViewData):
             if not data.actions and not allow_readonly:
                 return False
-            self.state.overlays.show(InteractiveUiOverlay(data, revision_id=revision, title=view.title))
+            app.state.overlays.show(InteractiveUiOverlay(data, revision_id=revision, title=view.title))
         elif isinstance(data, ChoicesViewData):
-            self.state.overlays.show(InteractiveChoices(data, revision_id=revision, title=view.title))
+            app.state.overlays.show(InteractiveChoices(data, revision_id=revision, title=view.title))
         elif isinstance(data, FormViewData):
-            form = InteractiveForm(data, action_schema=self._action_schema(data.action), revision_id=revision, title=view.title)
-            self._maybe_load_form_data(form)
-            self.state.overlays.show(form)
+            form = InteractiveForm(data, action_schema=app._commands.action_schema(data.action), revision_id=revision, title=view.title)
+            self.maybe_load_form_data(form)
+            app.state.overlays.show(form)
         elif isinstance(data, ConfirmationViewData):
-            self.state.overlays.show(InteractiveConfirmation(data, revision_id=revision))
+            app.state.overlays.show(InteractiveConfirmation(data, revision_id=revision))
         else:
             return False
         return True
 
-    def _maybe_load_form_data(self: CoreTuiApp, form: InteractiveForm) -> None:
+    def maybe_load_form_data(self, form: InteractiveForm) -> None:
         """Run the declared load_action off the UI thread, exactly when it is read-only."""
+        app = self._app
         if not form.load_action:
             return
         load_action = str(form.load_action)
-        commands = catalog.get(self, retry=True)
-        if not self.catalog_revision:
-            catalog.unavailable(self)
-            form.load_error = f"Catalog unavailable: {_safe(self.state.catalog_error or 'unknown error')} (retry)"
+        commands = catalog.get(app, retry=True)
+        if not app.catalog_revision:
+            catalog.unavailable(app)
+            form.load_error = f"Catalog unavailable: {_safe(app.state.catalog_error or 'unknown error')} (retry)"
             return
-        catalog_snapshot = CommandCatalog(revision_id=self.catalog_revision, commands=commands)
+        catalog_snapshot = CommandCatalog(revision_id=app.catalog_revision, commands=commands)
         if not is_read_only_load(form.view, catalog_snapshot):
             form.load_error = f"load_action '{load_action}' must declare exactly the read effect"
             return
 
-        session_id, generation = self.state.session_id, self._generation
+        session_id, generation = app.state.session_id, app._generation
         target = form
 
         def worker() -> None:
             data: Mapping[str, object] | None = None
             error: str | None = None
             try:
-                res = self.client.invoke_command(
+                res = app.client.invoke_command(
                     session_id,
                     load_action,
                     expected_revision=target.revision_id,
@@ -622,25 +640,26 @@ class SessionActions:
                     error = str(res.error)
             except Exception as exc:
                 error = str(exc)
-            self.event_queue.put(events.FormLoadEvent(form=target, data=data, error=error, session_id=session_id, generation=generation))
+            app.event_queue.put(events.FormLoadEvent(form=target, data=data, error=error, session_id=session_id, generation=generation))
 
-        self._work.submit("CoreFormLoad", worker)
+        app._work.submit("CoreFormLoad", worker)
 
-    def _prepare_command_input_async(self: CoreTuiApp, descriptor: CommandDescriptor, *, arguments: Mapping[str, object] | None = None) -> None:
+    def prepare_command_input_async(self, descriptor: CommandDescriptor, *, arguments: Mapping[str, object] | None = None) -> None:
         """Read optional plugin input off the UI thread without invoking its action."""
-        token = self._follower.begin_interaction()
-        session_id, generation, revision = self.state.session_id, self._generation, self.catalog_revision
+        app = self._app
+        token = app._follower.begin_interaction()
+        session_id, generation, revision = app.state.session_id, app._generation, app.catalog_revision
         owned_arguments = dict(arguments or {})
         # Hidden actions (Alt+A monitor) show their human description, never a
         # raw /dotted id a user could mistake for a slash command.
         shown = command_label(descriptor)
-        self.set_loading_status(f"Loading {shown}...")
+        app.set_loading_status(f"Loading {shown}...")
 
-        self._work.submit(
+        app._work.submit(
             "CoreCommandInput",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.command_input(
-                    self.client,
+                    app.client,
                     owner=descriptor.owner,
                     name=descriptor.name,
                     revision=revision,
@@ -652,19 +671,20 @@ class SessionActions:
             ),
         )
 
-    def _refresh_live_input_async(self: CoreTuiApp) -> None:
+    def refresh_live_input_async(self) -> None:
         """Re-read the open live view's source once; stale replies never render."""
-        live = self.state.live_input
+        app = self._app
+        live = app.state.live_input
         if live is None:
             return
-        token = self._follower.begin_live()
-        session_id, generation = self.state.session_id, self._generation
+        token = app._follower.begin_live()
+        session_id, generation = app.state.session_id, app._generation
 
-        self._work.submit(
+        app._work.submit(
             "CoreLiveInput",
-            lambda: self.event_queue.put(
+            lambda: app.event_queue.put(
                 operations.live_input(
-                    self.client,
+                    app.client,
                     action=live.name,
                     revision=live.revision,
                     arguments=dict(live.arguments),
@@ -675,8 +695,8 @@ class SessionActions:
             ),
         )
 
-    def _arm_live_input(
-        self: CoreTuiApp,
+    def arm_live_input(
+        self,
         *,
         name: str,
         arguments: Mapping[str, object],
@@ -685,19 +705,21 @@ class SessionActions:
         source: events.InteractiveOverlay | None,
     ) -> None:
         """Enable polling only from explicit refresh metadata on the open view."""
+        app = self._app
         if refresh_after_ms is None:
-            self.state.live_input = None
-            self.state.live_refresh_at = 0.0
+            app.state.live_input = None
+            app.state.live_refresh_at = 0.0
             return
-        self.state.live_input = events.LiveInput(name=name, arguments=arguments, revision=revision, source=source, refresh_after_ms=refresh_after_ms)
-        self.state.live_refresh_at = time.monotonic() + refresh_after_ms / 1000.0
+        app.state.live_input = events.LiveInput(name=name, arguments=arguments, revision=revision, source=source, refresh_after_ms=refresh_after_ms)
+        app.state.live_refresh_at = time.monotonic() + refresh_after_ms / 1000.0
 
-    def _mount_live_view(
-        self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, name: str, arguments: Mapping[str, object], refresh_after_ms: int | None
+    def mount_live_view(
+        self, view: PluginViewDescriptor, revision: str, *, name: str, arguments: Mapping[str, object], refresh_after_ms: int | None
     ) -> bool:
         """Mount one live view and arm its refresh; empty choices stay open."""
-        if not self._mount_interactive_view(view, revision):
+        app = self._app
+        if not self.mount_interactive_view(view, revision):
             return False
-        self.state.overlays.clear_suspended()
-        self._arm_live_input(name=name, arguments=arguments, revision=revision, refresh_after_ms=refresh_after_ms, source=self.state.overlays.active)
+        app.state.overlays.clear_suspended()
+        self.arm_live_input(name=name, arguments=arguments, revision=revision, refresh_after_ms=refresh_after_ms, source=app.state.overlays.active)
         return True

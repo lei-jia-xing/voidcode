@@ -6,29 +6,39 @@ import queue
 import tempfile
 import threading
 import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
 from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
+from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk._client_frames import HeadHydration
 from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_rewind_models import RewindPoint
+from voidcode.sdk._client_run_models import ApprovalPolicyRule
 from voidcode.sdk._client_stream import StreamCancellation
-from voidcode.sdk.commands import PrefixEntry
+from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
+from voidcode.sdk.tools import ToolResult
+from voidcode.sdk.trace import SessionTraceReport
+from voidcode.sdk.transcript import TranscriptTool
+from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.tui.gates import GateChange
 
 from . import catalog, events
-from .artifact_actions import ArtifactActions
-from .artifact_viewer import (
-    InteractiveArtifactViewer,
-)
+from .artifact_actions import ArtifactCoordinator
+from .artifact_viewer import InteractiveArtifactViewer
+from .attachments import PendingImage
 from .chrome import ChromeConfig, resolve_chrome
-from .command_actions import CommandActions
+from .command_actions import CommandCoordinator
 from .completion import CompletionController
-from .composer import SHELL_ESCAPE_PREFIX, Composer
+from .composer import SHELL_ESCAPE_PREFIX, Composer, ComposerOutcome
 from .controllers import SessionController, StreamController
 from .formatting import StatusLineKind, resolve_keymaps, safe
-from .input_actions import InputActions
+from .input_actions import InputRouter
 from .input_catalog import InputCatalog
-from .keys import KeyDecoder
-from .overlay_actions import OverlayActions
+from .keys import Key, KeyDecoder
+from .output_reuse import CopyableSnippet
+from .overlay_actions import OverlayCoordinator
 from .rendering import (
     QUIT_ARM_SECONDS,
     BorderStatusSnapshot,
@@ -37,18 +47,23 @@ from .rendering import (
     LiveToolSnapshot,
     render_frame,
 )
-from .runtime import RuntimeActions
-from .session_actions import SessionActions
+from .runtime import RuntimeDriver
+from .session_actions import SessionCoordinator
 from .session_follower import SessionFollower
 from .statusline import StatuslineSnapshot
-from .stream_actions import StreamActions
+from .stream_actions import StreamCoordinator
 from .styles import SPINNER_FRAMES, Styles
-from .term import Terminal
+from .term import Terminal, TerminalKittyReply
 from .themes import resolve_theme
 from .tui_state import TuiState
 from .views import (
     InteractiveApproval,
+    InteractiveChoices,
     InteractiveConfirmation,
+    InteractiveForm,
+    InteractiveMarkdown,
+    InteractiveUiOverlay,
+    OverlayActionSelected,
 )
 from .work import WorkGroup
 
@@ -56,16 +71,30 @@ from .work import WorkGroup
 _DEFAULT_BANNER = BannerConfig()
 
 
-class CoreTuiApp(
-    ArtifactActions,
-    CommandActions,
-    InputActions,
-    OverlayActions,
-    RuntimeActions,
-    SessionActions,
-    StreamActions,
-):
-    """RPC-backed inline TUI using Terminal and TuiFrame."""
+def _resolve_configured_styles(
+    terminal: Terminal,
+    *,
+    theme_name: str,
+    tui_config: TuiConfig | None,
+    themes_dir: Path | None,
+    chrome: ChromeConfig,
+) -> Styles:
+    surfaces = tui_config.surfaces if tui_config is not None else "transparent"
+    resolved_theme = (
+        None
+        if (
+            theme_name == "native"
+            and surfaces == "transparent"
+            and themes_dir is None
+            and (tui_config is None or (not tui_config.palette and not tui_config.highlights and "native" not in tui_config.themes))
+        )
+        else resolve_theme(theme_name, tui_config=tui_config, themes_dir=themes_dir, surfaces=surfaces)
+    )
+    return Styles(terminal.color_system, theme=resolved_theme, glyphs=chrome.glyphs, surfaces=surfaces)
+
+
+class CoreTuiApp:
+    """RPC-backed inline TUI composing explicit domain collaborators over ``TuiState``."""
 
     def __init__(
         self,
@@ -117,18 +146,13 @@ class CoreTuiApp(
         self._stream_controller = StreamController(self.state)
         self._session_controller = SessionController(self.state, self._stream_controller)
         theme_name = theme if theme is not None else (tui_config.theme if tui_config is not None else "native")
-        surfaces = tui_config.surfaces if tui_config is not None else "transparent"
-        resolved_theme = (
-            None
-            if (
-                theme_name == "native"
-                and surfaces == "transparent"
-                and themes_dir is None
-                and (tui_config is None or (not tui_config.palette and not tui_config.highlights and "native" not in tui_config.themes))
-            )
-            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=themes_dir, surfaces=surfaces)
+        self.styles = _resolve_configured_styles(
+            self.terminal,
+            theme_name=theme_name,
+            tui_config=tui_config,
+            themes_dir=themes_dir,
+            chrome=self.chrome,
         )
-        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs, surfaces=surfaces)
         self.composer = Composer(
             styles=self.styles,
             width=self.terminal.width,
@@ -174,6 +198,15 @@ class CoreTuiApp(
         )
         self._artifact_exports = tempfile.TemporaryDirectory(prefix="voidcode-artifact-")
         self._artifact_ack_deadline: tuple[str, str, float] | None = None
+
+        #: Explicit domain collaborators (composed, zero multiple inheritance).
+        self._streams = StreamCoordinator(self)
+        self._artifacts = ArtifactCoordinator(self)
+        self._sessions = SessionCoordinator(self)
+        self._commands = CommandCoordinator(self)
+        self._overlay_actions = OverlayCoordinator(self)
+        self._input_router = InputRouter(self)
+        self._runtime = RuntimeDriver(self)
 
     # ------------------------------------------------------------------
     # Explicit TuiState / WorkingState state access
@@ -286,7 +319,7 @@ class CoreTuiApp(
             ensure_catalog=self._ensure_input_catalog,
             session_id=self.state.session_id,
             generation=self._generation,
-            local_choices=self._local_argument_choices,
+            local_choices=self._commands.local_argument_choices,
         )
 
     def _ensure_input_catalog(self) -> InputCatalog:
@@ -353,7 +386,7 @@ class CoreTuiApp(
             self._update_input_feedback()
             tools = tuple(LiveToolSnapshot.from_progress(tool, now=stamp) for tool in self.state.working.active_tools.values())
             spinner = SPINNER_FRAMES[self.state.working.spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
-            stream_rows = tuple(self._live_stream_rows(width)) if not tools else ()
+            stream_rows = tuple(self._runtime.live_stream_rows(width)) if not tools else ()
             composer_snap = ComposerSnapshot(
                 queued_followups=self.state.working.queued_followups,
                 pending_images=self.state.pending_images.items,
@@ -401,20 +434,13 @@ class CoreTuiApp(
         self._has_custom_statusline = bool(tui_config.statusline.segments is not None or tui_config.statusline.separator is not None)
         self.show_session = bool(self._cli_show_session or tui_config.show_session)
         theme_name = self._cli_theme if self._cli_theme is not None else tui_config.theme
-        surfaces = tui_config.surfaces
-        resolved_theme = (
-            None
-            if (
-                theme_name == "native"
-                and surfaces == "transparent"
-                and self._themes_dir is None
-                and not tui_config.palette
-                and not tui_config.highlights
-                and "native" not in tui_config.themes
-            )
-            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=self._themes_dir, surfaces=surfaces)
+        self.styles = _resolve_configured_styles(
+            self.terminal,
+            theme_name=theme_name,
+            tui_config=tui_config,
+            themes_dir=self._themes_dir,
+            chrome=self.chrome,
         )
-        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs, surfaces=surfaces)
         self.composer.set_styles(self.styles)
         self.composer.set_chrome(style=self.chrome.composer_style, gutter=self.chrome.gutter, padding=self.chrome.padding)
         self._completion.set_styles(self.styles)
@@ -437,3 +463,270 @@ class CoreTuiApp(
         self.composer.set_styles(self.styles)
         self._completion.set_styles(self.styles)
         return resolved.name
+
+    # ------------------------------------------------------------------
+    # Thin collaborator facades (event pumps, stream handlers, and callers)
+    # ------------------------------------------------------------------
+
+    def run(self) -> int:
+        return self._runtime.run()
+
+    def _init_session(self) -> None:
+        self._runtime.init_session()
+
+    def _maybe_welcome(self) -> None:
+        self._runtime.maybe_welcome()
+
+    def _start_event_stream(self) -> None:
+        self._runtime.start_event_stream()
+
+    def _note_stream_reconnect(self) -> None:
+        self._runtime.note_stream_reconnect()
+
+    def _main_loop(self) -> int:
+        return self._runtime.main_loop()
+
+    def _start_input_thread(self) -> None:
+        self._runtime.start_input_thread()
+
+    def _live_views_armed(self) -> bool:
+        return self._runtime.live_views_armed()
+
+    def _poll_live_input(self) -> None:
+        self._runtime.poll_live_input()
+
+    def _refresh_live_views(self) -> None:
+        self._runtime.refresh_live_views()
+
+    def _drain_events(self, timeout: float | None = None) -> int:
+        return self._runtime.drain_events(timeout)
+
+    def _handle_input_bytes(self, chunk: bytes, *, arrived_at: float | None = None) -> bool:
+        return self._input_router.handle_input_bytes(chunk, arrived_at=arrived_at)
+
+    def _dispatch_keys(self, keys: list[Key]) -> bool:
+        return self._input_router.dispatch_keys(keys)
+
+    def _handle_composer_key(self, key: Key) -> None:
+        self._input_router.handle_composer_key(key)
+
+    def _outcome(self, outcome: ComposerOutcome) -> None:
+        self._input_router.outcome(outcome)
+
+    def _begin_attachment_path(self) -> None:
+        self._input_router.begin_attachment_path()
+
+    def _attach_image_paths(self, paths: Sequence[str]) -> None:
+        self._input_router.attach_image_paths(paths)
+
+    def _attach_clipboard_image(self) -> None:
+        self._input_router.attach_clipboard_image()
+
+    def _accept_pending_image(self, image: PendingImage) -> bool:
+        return self._input_router.accept_pending_image(image)
+
+    def _announce_pending_images(self, prefix: str) -> None:
+        self._input_router.announce_pending_images(prefix)
+
+    def _restore_attachments(self, attachments: Sequence[events.ImageAttachment]) -> None:
+        self._input_router.restore_attachments(attachments)
+
+    def _apply_gate_change(self, change: GateChange) -> None:
+        self._overlay_actions.apply_gate_change(change)
+
+    def _present_queued_confirmation(self) -> None:
+        self._overlay_actions.present_queued_confirmation()
+
+    def _resolve_approval(
+        self,
+        decision: Literal["allow", "deny"],
+        *,
+        reason: str | None = None,
+        grant_session_policy: bool = False,
+    ) -> None:
+        self._overlay_actions.resolve_approval(decision, reason=reason, grant_session_policy=grant_session_policy)
+
+    def _handle_overlay_key(self, key: Key) -> None:
+        self._overlay_actions.handle_overlay_key(key)
+
+    def _handle_overlay_action(
+        self,
+        overlay: InteractiveChoices | InteractiveForm | InteractiveMarkdown | InteractiveUiOverlay,
+        outcome: OverlayActionSelected,
+    ) -> None:
+        self._overlay_actions.handle_overlay_action(overlay, outcome)
+
+    def _resolve_confirmation(self, decision: Literal["allow", "deny"]) -> None:
+        self._overlay_actions.resolve_confirmation(decision)
+
+    def _invoke_async(
+        self,
+        name: str,
+        arguments: Mapping[str, object],
+        revision: str,
+        *,
+        submit_key: str | None = None,
+        surface_result: bool = False,
+        display_name: str | None = None,
+    ) -> None:
+        self._overlay_actions.invoke_async(
+            name,
+            arguments,
+            revision,
+            submit_key=submit_key,
+            surface_result=surface_result,
+            display_name=display_name,
+        )
+
+    def _cancel_active_run(self) -> None:
+        self._overlay_actions.cancel_active_run()
+
+    def _dispatch_user_prompt(self, prompt: str, *, images: Sequence[PendingImage] = ()) -> None:
+        self._commands.dispatch_user_prompt(prompt, images=images)
+
+    def _dispatch_slash_command(self, line: str) -> bool:
+        return self._commands.dispatch_slash_command(line)
+
+    def _action_schema(self, name: str) -> Mapping[str, object] | None:
+        return self._commands.action_schema(name)
+
+    def _refresh_followups(self) -> None:
+        self._commands.refresh_followups()
+
+    def _tui_model(self, arg: str) -> None:
+        self._commands.tui_model(arg)
+
+    def _tui_effort(self, arg: str) -> None:
+        self._commands.tui_effort(arg)
+
+    def _tui_switch_model(self, field: Literal["model", "reasoning_effort"], value: str, *, expected_revision: str | None = None) -> None:
+        self._commands.tui_switch_model(field, value, expected_revision=expected_revision)
+
+    def _dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> None:
+        self._commands.dispatch_catalog_command(cmd_desc, arg_str)
+
+    def _switch_session(self, session_id: str) -> None:
+        self._sessions.switch_session(session_id)
+
+    def _show_sessions(self, *, include_archived: bool = False) -> None:
+        self._sessions.show_sessions(include_archived=include_archived)
+
+    def _show_views(self, target: str = "") -> None:
+        self._sessions.show_views(target)
+
+    def _present_views(self, views: Sequence[PluginViewDescriptor], *, target: str = "") -> None:
+        self._sessions.present_views(views, target=target)
+
+    def _present_trace(self, report: SessionTraceReport) -> None:
+        self._sessions.present_trace(report)
+
+    def _present_copy_picker(self, snippets: Sequence[CopyableSnippet]) -> None:
+        self._sessions.present_copy_picker(snippets)
+
+    def _revoke_permission(self, rule_id: str) -> None:
+        self._sessions.revoke_permission(rule_id)
+
+    def _present_permissions(self, rules: Sequence[ApprovalPolicyRule]) -> None:
+        self._sessions.present_permissions(rules)
+
+    def _present_sessions(self, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
+        self._sessions.present_sessions(sessions, include_archived=include_archived)
+
+    def _create_session(self) -> None:
+        self._sessions.create_session()
+
+    def _present_rewind_picker(self, points: Sequence[RewindPoint], *, turn_index: int | None = None) -> None:
+        self._sessions.present_rewind_picker(points, turn_index=turn_index)
+
+    def _execute_rewind(self, *, before_sequence: int | None) -> None:
+        self._sessions.execute_rewind(before_sequence=before_sequence)
+
+    def _present_rewind_file_preview(self, event: events.RewindFilePreviewEvent) -> None:
+        self._sessions.present_rewind_file_preview(event)
+
+    def _mount_interactive_view(self, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
+        return self._sessions.mount_interactive_view(view, revision, from_input=from_input)
+
+    def _maybe_load_form_data(self, form: InteractiveForm) -> None:
+        self._sessions.maybe_load_form_data(form)
+
+    def _prepare_command_input_async(self, descriptor: CommandDescriptor, *, arguments: Mapping[str, object] | None = None) -> None:
+        self._sessions.prepare_command_input_async(descriptor, arguments=arguments)
+
+    def _arm_live_input(
+        self,
+        *,
+        name: str,
+        arguments: Mapping[str, object],
+        revision: str,
+        refresh_after_ms: int | None,
+        source: events.InteractiveOverlay | None,
+    ) -> None:
+        self._sessions.arm_live_input(name=name, arguments=arguments, revision=revision, refresh_after_ms=refresh_after_ms, source=source)
+
+    def _mount_live_view(
+        self, view: PluginViewDescriptor, revision: str, *, name: str, arguments: Mapping[str, object], refresh_after_ms: int | None
+    ) -> bool:
+        return self._sessions.mount_live_view(view, revision, name=name, arguments=arguments, refresh_after_ms=refresh_after_ms)
+
+    def _show_truncated_output(self) -> None:
+        self._artifacts.show_truncated_output()
+
+    def _load_artifact_image(self, viewer: InteractiveArtifactViewer) -> None:
+        self._artifacts.load_image(viewer)
+
+    def _record_user_prompt_history(self, prompt: str) -> None:
+        self._streams.record_user_prompt_history(prompt)
+
+    def _apply_head_hydration(self, hydration: HeadHydration, *, visible_count: int, rows: list[str]) -> None:
+        self._streams.apply_head_hydration(hydration, visible_count=visible_count, rows=rows)
+
+    def _record_model_turn(
+        self,
+        input_tokens: int | None,
+        output_tokens: int | None,
+        *,
+        cost_usd: float | None = None,
+        elapsed_ms: int | None = None,
+        ttft_ms: int | None = None,
+    ) -> None:
+        self._streams.record_model_turn(input_tokens, output_tokens, cost_usd=cost_usd, elapsed_ms=elapsed_ms, ttft_ms=ttft_ms)
+
+    def _record_model_query(self, input_tokens: int | None, output_tokens: int | None, *, cost_usd: float | None = None) -> None:
+        self._streams.record_model_query(input_tokens, output_tokens, cost_usd=cost_usd)
+
+    def _record_tool_artifact(self, target: TranscriptTool | ToolResult) -> None:
+        self._streams.record_tool_artifact(target)
+
+    def _mark_run_active(self) -> None:
+        self._streams.mark_run_active()
+
+    def _mark_run_inactive(self) -> None:
+        self._streams.mark_run_inactive()
+
+    def _mark_command_active(self) -> None:
+        self._streams.mark_command_active()
+
+    def _mark_command_finished(self) -> None:
+        self._streams.mark_command_finished()
+
+    def _render_run_notice(self, status: str, detail: object, rows: list[str], *, stop_cause: object = None) -> None:
+        self._streams.render_run_notice(status, detail, rows, stop_cause=stop_cause)
+
+    def _settle_stream(self, dispatch_id: str | None = None) -> None:
+        self._streams.settle_stream(dispatch_id)
+
+    def _clear_run_tools(self, session_id: str, run_id: str | None = None) -> None:
+        self._streams.clear_run_tools(session_id, run_id)
+
+    def _clear_stream(self) -> None:
+        self._streams.clear_stream()
+
+    def _close_live_input(self) -> None:
+        self._streams.close_live_input()
+
+    def _apply_kitty_reply(self, reply: TerminalKittyReply) -> None:
+        self._streams.apply_kitty_reply(reply)
+
+    def _reconcile_connection_async(self) -> None:
+        self._streams.reconcile_connection_async()
