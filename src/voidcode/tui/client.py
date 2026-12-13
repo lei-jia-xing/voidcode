@@ -9,7 +9,7 @@ import queue
 import threading
 import urllib.parse
 from collections.abc import AsyncGenerator, Mapping
-from typing import Any, Literal
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -72,7 +72,13 @@ from voidcode.sdk.transcript import ContextHistory, TranscriptPage, decode_conte
 from voidcode.sdk.views import ViewsSnapshot
 from voidcode.transport.models import RPC_MAX_MESSAGE_BYTES, RPC_QUEUE_MESSAGES, RPC_SUBPROTOCOL, RpcFailure, RpcNotification, RpcSuccess
 
-_END = object()
+
+class _StreamEnd:
+    """Sentinel closing one live RPC session stream."""
+
+
+_END = _StreamEnd()
+type _StreamQueueItem = SessionFrame | Exception | _StreamEnd
 
 
 class CoreRpcClient(SessionClient):
@@ -95,8 +101,8 @@ class CoreRpcClient(SessionClient):
         self._lock = threading.RLock()
         self._socket: ClientConnection | None = None
         self._reader_thread: threading.Thread | None = None
-        self._pending: dict[str, concurrent.futures.Future[Any]] = {}
-        self._streams: dict[str, queue.Queue[Any]] = {}
+        self._pending: dict[str, concurrent.futures.Future[object]] = {}
+        self._streams: dict[str, queue.Queue[_StreamQueueItem]] = {}
         self._closed = False
 
     def __enter__(self) -> CoreRpcClient:
@@ -212,9 +218,9 @@ class CoreRpcClient(SessionClient):
                                 break
                         sink.put_nowait(error)
 
-    def _call(self, method: str, params: Mapping[str, Any] | None = None, *, timeout: float = 300) -> dict[str, Any]:
+    def _call(self, method: str, params: Mapping[str, object] | None = None, *, timeout: float = 300) -> dict[str, object]:
         identity = uuid4().hex
-        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        future: concurrent.futures.Future[object] = concurrent.futures.Future()
         with self._lock:
             socket = self._connect()
             self._pending[identity] = future
@@ -231,7 +237,9 @@ class CoreRpcClient(SessionClient):
             raise CoreClientError("RPC response timed out; operation outcome may be unknown", code="outcome_unknown") from exc
         if not isinstance(result, dict):
             raise CoreClientError("RPC result must be an object")
-        return result
+        if not all(isinstance(key, str) for key in result):
+            raise CoreClientError("RPC result keys must be strings")
+        return dict(result)
 
     def health(self) -> HealthStatus:
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
@@ -248,7 +256,10 @@ class CoreRpcClient(SessionClient):
 
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         payload = self._call("session.list", {"limit": limit, "include_archived": include_archived})
-        return [SessionRow.from_payload(row) for row in payload["sessions"]]
+        rows = payload.get("sessions")
+        if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+            raise CoreClientError("malformed session.list response", status_code=502, code="protocol_error")
+        return [SessionRow.from_payload(row) for row in rows]
 
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
         return SessionRow.from_payload(self._call("session.set_archived", {"session_id": session_id, "archived": archived}))
@@ -312,7 +323,7 @@ class CoreRpcClient(SessionClient):
     def get_session(self, session_id: str) -> SessionRow:
         return SessionRow.from_payload(self._call("session.get", {"session_id": session_id}))
 
-    def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]:
+    def show(self, session_id: str, events: bool = False) -> Mapping[str, object]:
         return self._call("session.show", {"session_id": session_id, "events": events})
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
@@ -428,7 +439,7 @@ class CoreRpcClient(SessionClient):
     def views(self, session_id: str) -> ViewsSnapshot:
         return ViewsSnapshot.from_payload(self._call("session.views", {"session_id": session_id}))
 
-    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, object] | None:
         """Ask the server's files query; typed absence/contract failures survive RPC."""
         try:
             payload = self._call("workspace.complete_paths", {"session_id": session_id, **dict(request)})
@@ -448,9 +459,11 @@ class CoreRpcClient(SessionClient):
         return answer
 
     def drain(self, session_id: str, *, limit: int = 10) -> list[ContinuationResult]:
-        return [
-            ContinuationResult.from_payload(row) for row in self._call("session.drain", {"session_id": session_id, "limit": limit})["continuations"]
-        ]
+        payload = self._call("session.drain", {"session_id": session_id, "limit": limit})
+        rows = payload.get("continuations")
+        if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+            raise CoreClientError("malformed session.drain response", status_code=502, code="protocol_error")
+        return [ContinuationResult.from_payload(row) for row in rows]
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
         return SessionUsageReport.from_payload(
@@ -518,7 +531,7 @@ class CoreRpcClient(SessionClient):
         tail_limit: int | None = None,
     ) -> AsyncGenerator[SessionFrame]:
         identity = uuid4().hex
-        sink: queue.Queue[Any] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
+        sink: queue.Queue[_StreamQueueItem] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
         if cancel is not None:
             task = asyncio.current_task()
             if task is not None:
@@ -544,7 +557,7 @@ class CoreRpcClient(SessionClient):
                     frame = await asyncio.to_thread(sink.get, True, 0.2)
                 except queue.Empty:
                     continue
-                if frame is _END:
+                if isinstance(frame, _StreamEnd):
                     return
                 if isinstance(frame, Exception):
                     raise frame

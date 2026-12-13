@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from ._client_common import HealthStatus, SessionRow
 from ._client_frames import SessionFrame
@@ -102,7 +102,7 @@ class SessionClient(Protocol):
         cancel_active: bool = True,
     ) -> RewindReceipt: ...
 
-    def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]: ...
+    def show(self, session_id: str, events: bool = False) -> Mapping[str, object]: ...
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
 
@@ -153,7 +153,7 @@ class SessionClient(Protocol):
 
     def views(self, session_id: str) -> ViewsSnapshot: ...
 
-    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None: ...
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, object] | None: ...
 
     def transcript(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage: ...
 

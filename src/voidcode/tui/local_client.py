@@ -13,7 +13,7 @@ import asyncio
 import os
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from voidcode import __version__
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
@@ -112,7 +112,7 @@ class CoreLocalClient(SessionClient):
     def __enter__(self) -> CoreLocalClient:
         return self
 
-    def __exit__(self, *args: Any) -> None:
+    def __exit__(self, *args: object) -> None:
         self.close()
 
     def _call[T](self, fn: Callable[[], T]) -> T:
@@ -256,7 +256,7 @@ class CoreLocalClient(SessionClient):
         self._validated(session_id)
         return self._call(lambda: self._core.session_row(session_id))
 
-    def show(self, session_id: str, events: bool = False) -> Mapping[str, Any]:
+    def show(self, session_id: str, events: bool = False) -> Mapping[str, object]:
         self._validated(session_id)
         return self._call(lambda: show_session(self._core, session_id, events=events))
 
@@ -373,7 +373,7 @@ class CoreLocalClient(SessionClient):
         self._validated(session_id)
         return self._call(lambda: self._core.plugin_views(session_id))
 
-    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, object] | None:
         """Ask this runtime's files query; query failures stay typed."""
         self._validated(session_id)
         try:

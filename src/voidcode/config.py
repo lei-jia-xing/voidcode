@@ -7,7 +7,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -104,7 +104,7 @@ class BannerConfig(BaseModel):
 
     @field_validator("colors", mode="before")
     @classmethod
-    def _freeze_colors(cls, value: Any) -> Any:
+    def _freeze_colors(cls, value: object) -> object:
         return tuple(value) if isinstance(value, list) else value
 
 
@@ -202,7 +202,7 @@ class StatuslineConfig(BaseModel):
 
     @field_validator("segments", mode="before")
     @classmethod
-    def _freeze_segments(cls, value: Any) -> Any:
+    def _freeze_segments(cls, value: object) -> object:
         return tuple(value) if isinstance(value, list) else value
 
 
@@ -226,7 +226,7 @@ class TuiConfig(BaseModel):
 
     @field_validator("banner", mode="before")
     @classmethod
-    def _validate_banner(cls, value: Any) -> Any:
+    def _validate_banner(cls, value: object) -> object:
         if value is False:
             return None
         if value is True:
@@ -281,7 +281,7 @@ class SandboxConfig(BaseModel):
 
     @field_validator("writable_roots", mode="before")
     @classmethod
-    def _validate_roots(cls, v: Any) -> tuple[str, ...]:
+    def _validate_roots(cls, v: object) -> tuple[str, ...]:
         if not isinstance(v, (list, tuple)):
             raise ValueError("sandbox writable_roots must be a list of absolute paths")
         for root in v:
@@ -311,10 +311,11 @@ class ProviderEntry(BaseModel):
 
     api_key: str | None = Field(default=None, min_length=1, repr=False)
     base_url: str | None = Field(default=None, min_length=1)
-    extra: Mapping[str, Any] = Field(default_factory=dict, repr=False)
+    extra: Mapping[str, object] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="before")
-    def _extract_vendor_fields(cls, data: Any) -> Any:
+    @classmethod
+    def _extract_vendor_fields(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
         raw = dict(data)
@@ -327,7 +328,7 @@ class ProviderEntry(BaseModel):
         for k in raw:
             if not isinstance(k, str) or not k:
                 raise ValueError("provider field names must be non-empty strings")
-        result: dict[str, Any] = {"extra": raw}
+        result: dict[str, object] = {"extra": raw}
         if has_key:
             result["api_key"] = None if api_key is False else api_key
         if has_url:
@@ -336,7 +337,7 @@ class ProviderEntry(BaseModel):
 
     @field_validator("extra", mode="after")
     @classmethod
-    def _freeze_extra(cls, v: Any) -> Mapping[str, Any]:
+    def _freeze_extra(cls, v: object) -> Mapping[str, object]:
         if not isinstance(v, Mapping):
             raise ValueError("provider extra fields must be an object")
         return own_json_object(v)
@@ -346,7 +347,7 @@ class PluginEntry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True, arbitrary_types_allowed=True, hide_input_in_errors=True)
 
     enabled: bool = True
-    config: Mapping[str, Any] = Field(default_factory=dict)
+    config: Mapping[str, object] = Field(default_factory=dict)
     path: str | None = None
 
     @field_validator("path")
@@ -358,7 +359,7 @@ class PluginEntry(BaseModel):
 
     @field_validator("config", mode="after")
     @classmethod
-    def _freeze_config(cls, v: Any) -> Mapping[str, Any]:
+    def _freeze_config(cls, v: object) -> Mapping[str, object]:
         if not isinstance(v, Mapping):
             raise ValueError("plugin entry config must be an object")
         return own_json_object(v)
@@ -387,7 +388,7 @@ class Config(BaseModel):
 
     @field_validator("schema_version", mode="before")
     @classmethod
-    def _validate_schema_version(cls, v: Any) -> int:
+    def _validate_schema_version(cls, v: object) -> int:
         if type(v) is not int or v != CONFIG_SCHEMA_VERSION:
             raise ValueError(f"config schema_version must be {CONFIG_SCHEMA_VERSION}")
         return v
