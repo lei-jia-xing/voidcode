@@ -228,7 +228,6 @@ class _WakeupsMixin(_ConnectionStore):
                         "stop_cause": None,
                         "initial_root_budget": initial_root_budget,
                         "root_id": wakeup.root_id,
-                        "resume_intent": "",
                     }
                     write_checkpoint_locked(
                         self._connection,

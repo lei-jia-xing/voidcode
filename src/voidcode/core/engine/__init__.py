@@ -30,11 +30,10 @@ from ...sdk.services import (
     ParentSendReceipt,
     StructuredModelResult,
 )
-from ...sdk.tools import ToolCall, ToolResult
+from ...sdk.tools import ToolResult
 from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewsSnapshot
-from ..activation import Admission, ExecutionConfig, PrivateSnapshotStore
-from ..activation_coordinator import ActivationCoordinator, ActivationSnapshot, PreparedActivation
+from ..activation import Admission, ExecutionConfig
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
 from ..background_execution import BackgroundExecution
@@ -48,7 +47,7 @@ from ..events import EventType
 from ..execution import _Cursor, _Execution
 from ..fact_delivery import BirthAuthorization, FactDelivery
 from ..output_projection import ResultProjector
-from ..plugins import PluginRuntime, PluginSource
+from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
 from ..state_gc import collect_state_garbage
@@ -68,7 +67,6 @@ from ..storage.store import (
 )
 from ..workspace_lock import acquire_workspace_lock
 from ._lifecycle import CoreLifecycle
-from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
@@ -78,6 +76,7 @@ from .generation import CapabilityGeneration
 from .governance import ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
+from .reload import ReloadManager, RevisionLoader
 from .run_coordinator import RunCoordinator
 from .session_reports import SessionReports, TraceProjectorPort, UsageProjectorPort
 from .session_rewind import SessionRewindManager
@@ -112,20 +111,15 @@ class Core(
         revision_payload: Mapping[str, object],
         auto_drain: bool = True,
         admission: Admission | None = None,
-        admits: Callable[..., Admission] | None = None,
+        load_revision: RevisionLoader | None = None,
         sandbox_backend: SandboxBackend | None = None,
-        private_snapshot_store: PrivateSnapshotStore,
         usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort],
         trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort],
         process_host: ProcessHost | None = None,
-        # Product-owned config filename (e.g. voidcode.toml): the product layer
-        # passes its own name in; the core never spells it, only guards it.
-        config_filename: str = "voidcode.toml",
         clock: Clock | None = None,
     ) -> None:
         self.auto_drain = auto_drain
         self._clock = clock if clock is not None else SYSTEM_CLOCK
-        self._config_filename = config_filename
         self.workspace = workspace.resolve(strict=True)
         self._abort = Cancellation()
         self._closed = False
@@ -158,8 +152,6 @@ class Core(
         self._activation_requested = threading.Event()
         state_dir = state_dir.resolve()
         self._state_dir = state_dir
-        self._admits = admits
-        self.private_snapshot_store = private_snapshot_store
         self._delegation = DelegationManager(self)
         self._artifacts = ArtifactStore(state_dir / "artifacts")
         with ExitStack() as resources:
@@ -174,7 +166,6 @@ class Core(
             self.store = SqliteStore(state_dir / DATABASE_FILENAME, clock=self._clock)
             resources.callback(self.store.close)
             self._delegation.attach_store(self.store)
-            self._activation = ActivationCoordinator(self)
             self._projection = ResultProjector(self._artifacts)
             self._context_projection = ContextProjector(self)
             self._command_runtime = CommandRuntime(self)
@@ -193,34 +184,22 @@ class Core(
                 usage_projector=usage_projector_factory(self.store),
                 trace_projector=trace_projector_factory(self.store),
             )
-            self._activation_manager = ActivationManager(self)
+            self.reload_manager = ReloadManager(self, load_revision) if load_revision is not None else None
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
             self._foreground_composition = ForegroundCompositionManager(self)
             self._wakeups = WakeupManager(self)
-            runtime = self._build_runtime(plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
-            # A runtime whose registry cannot be published is closed here: nothing may outlive a
-            # failed construction, and the late-bound cleanup callback is registered only after
-            # the generation that owns this runtime is complete.
-            try:
-                if admission is not None and admission.validate is not None:
-                    admission.validate(runtime.providers)
-                self.store.put_revision(revision_payload, revision_id=revision_id)
-                if admission is not None and admission.revision_id != revision_id:
-                    raise ValueError("admission does not describe the generation it was opened with")
-                self._snapshot = CapabilityGeneration.build(
-                    revision_id=revision_id,
-                    config=config,
-                    admission=admission,
-                    plugin_runtime=runtime,
-                    with_reload=admits is not None,
-                )
-                self._assert_state_schema_compatible()
-            except BaseException:
-                runtime.close()
-                raise
-            # Late-bound so the callback closes whatever generation is current at shutdown.
+            self._snapshot = CapabilityGeneration.build(
+                self,
+                revision_id=revision_id,
+                config=config,
+                admission=admission,
+                plugins=plugins,
+                sandbox_backend=sandbox_backend,
+            )
             resources.callback(self._close_runtime)
+            self._assert_state_schema_compatible()
+            self.store.put_revision(revision_payload, revision_id=revision_id)
             # Initialization work still owns the resources: a failure here unwinds the stack
             # (runtime, store, workspace lease) instead of leaking an already-detached core.
             self._background_started = False
@@ -372,9 +351,6 @@ class Core(
     def session_read_only(self, session_id: str) -> bool:
         """Effective read-only for one session: the frozen core policy OR owner overlays."""
         return self._governance.session_read_only(session_id)
-
-    def bound_target(self, execution: _Execution, call: ToolCall) -> str | None:
-        return self._activation_manager.bound_target(execution, call)
 
     def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
         self._settle_parked_cancel(session_id, reason, stop_cause)
@@ -963,49 +939,3 @@ class Core(
             checkpoint_payload=checkpoint_payload,
             run_id=run_id,
         )
-
-    # Activation facade: candidate assembly/publication live in
-    # ActivationManager; the fence primitives are lifecycle methods above.
-
-    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]:
-        """Run one capability activation for an already-safe boundary; refusals stay durable outcomes."""
-        return self._activation_manager.activate(session_id=session_id, source=source, request_id=request_id, target_revision_id=target_revision_id)
-
-    def _build_runtime(self, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None) -> PluginRuntime:
-        """Assemble one runtime generation with every host callback bound to this core."""
-        return self._activation_manager.build_runtime(sources, revision_id=revision_id, sandbox_backend=sandbox_backend)
-
-    def build_candidate_runtime(self, admission: Admission, target_revision_id: str) -> PluginRuntime:
-        """Assemble one candidate generation with every host callback bound to this core."""
-        return self._activation_manager.build_candidate_runtime(admission, target_revision_id)
-
-    def publish_activation(self, snapshot: ActivationSnapshot, prepared: PreparedActivation) -> None:
-        """Swap the generation pointer, release the fence, and retire the old runtime."""
-        self._activation_manager.publish_activation(snapshot, prepared)
-
-    def activation_checkpoint(self, payload: Mapping[str, object] | None, /, *, source: str, request_id: str) -> Mapping[str, object]:
-        """Carry the session's own cursor across the switch, plus a real resume intent where owed."""
-        return self._activation_manager.activation_checkpoint(payload, source=source, request_id=request_id)
-
-    def record_activation_refusal(
-        self,
-        session_id: str,
-        request_id: str,
-        source: str,
-        error: str,
-        blockers: Sequence[str],
-    ) -> None:
-        """Record why an activation did not happen, on the acting session, without consuming the request."""
-        self._activation_manager.record_activation_refusal(session_id, request_id, source, error, blockers)
-
-    def prepare_activation_target(self) -> tuple[str, Admission]:
-        return self._activation_manager.prepare_activation_target()
-
-    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
-        return self._activation_manager.pending_activation_request(execution)
-
-    def flush_old_generation_facts(self, deferred_to_candidate: frozenset[str]) -> None:
-        self._activation_manager.flush_old_generation_facts(deferred_to_candidate)
-
-    def stage_queued_activation_requests(self, execution: _Execution) -> None:
-        self._activation_manager.stage_queued_activation_requests(execution)

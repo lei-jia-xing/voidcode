@@ -153,12 +153,7 @@ def _spawn_reloading_holder(workspace: Path, state: Path, session_id: str, trigg
 
 
 def _spawn_model_reloading_holder(workspace: Path, state: Path, session_id: str, trigger: Path, ready: Path) -> subprocess.Popen[str]:
-    """A long-lived v1 core that runs one model turn after the source edit.
-
-    The model turn asks for `reload`, so the committed switch owes the same run a
-    continuation. Only a core opened BEFORE the edit can do this: a fresh process boots the
-    edited source and the state-schema guard refuses.
-    """
+    """Keep v1 live during an edit and let the model ask for reload."""
     code = (
         "import sys, time\n"
         "from pathlib import Path\n"
@@ -187,12 +182,7 @@ def _spawn_model_reloading_holder(workspace: Path, state: Path, session_id: str,
 
 
 def _add_activation_barrier(source: Path, marker: Path) -> None:
-    """Make the written generation block once between its activation and the next dispatch.
-
-    `Plugin.context` runs in `_messages`, after `core.activation_committed` committed the
-    switch and before the continuation's `core.provider_intent`: killing at the marker leaves
-    the owed resume intent durable. The marker also lets the restart's own context call pass.
-    """
+    """Block after the switch and before the next model dispatch, exactly once."""
     path = source / "__init__.py"
     text = path.read_text(encoding="utf-8")
     barrier = (
@@ -210,38 +200,6 @@ def _add_activation_barrier(source: Path, marker: Path) -> None:
     text = text.replace("\ndef create_plugin(", barrier + "\ndef create_plugin(", 1)
     text = text.replace("    return Plugin(\n", "    return Plugin(\n        context=_activation_barrier,\n", 1)
     path.write_text(text, encoding="utf-8")
-
-
-def _spawn_core_holder(workspace: Path, state: Path) -> subprocess.Popen[str]:
-    """Open a fresh core against the existing state and keep it alive so its driver can run.
-
-    Callers judge real progress from the durable state (session status, events); spawning is not
-    a readiness proof, so nothing here guesses at process health.
-    """
-    code = (
-        "import sys, time\n"
-        "from pathlib import Path\n"
-        "from voidcode.bootstrap import open_core\n"
-        "core = open_core(Path(sys.argv[1]), state_dir=Path(sys.argv[2]))\n"
-        "time.sleep(60)\n"
-    )
-    return subprocess.Popen(
-        [sys.executable, "-c", code, str(workspace), str(state)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
-def _await_durable(predicate, process: subprocess.Popen[str], *, timeout: float = _CRASH_STARTUP_DEADLINE_SECONDS) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() >= deadline:
-            if process.poll() is None:
-                process.kill()
-            stdout, stderr = process.communicate(timeout=15)
-            pytest.fail(f"durable condition never became true: {stdout} {stderr}")
-        time.sleep(0.05)
 
 
 def _session_status(state: Path, session_id: str) -> str:
@@ -314,7 +272,7 @@ def _event_sequences(state: Path, session_id: str, event_type: str) -> list[int]
         connection.close()
 
 
-def test_crash_after_the_commit_keeps_exactly_one_committed_target(tmp_path: Path) -> None:
+def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     state = tmp_path / "state"
     source = tmp_path / "plugin"
@@ -323,7 +281,7 @@ def test_crash_after_the_commit_keeps_exactly_one_committed_target(tmp_path: Pat
         _turn(_call("probe-1", PROBE_TOOL)),
         _turn(output="v1 done"),
         # The upgrade batch switches the generation; every later turn asks for the probe, so the
-        # automatic continuation always executes it in the new generation.
+        # explicit resume executes it in the new generation.
         _turn(_call("reload-1", "reload", reason="upgrade now")),
         _turn(_call("probe-2", PROBE_TOOL)),
         _turn(output="post switch one"),
@@ -334,10 +292,7 @@ def test_crash_after_the_commit_keeps_exactly_one_committed_target(tmp_path: Pat
         assert first["status"] == "completed"
         before = first["revision_id"]
 
-        # The v1 core stays alive across the source edit: only a generation opened
-        # BEFORE the edit can run a live activation against it. The barrier blocks the
-        # committed run's continuation in `_messages`, after the switch and before the
-        # continuation's provider dispatch, so the owed resume intent is still durable.
+        # The barrier leaves a committed switch with no subsequent model call.
         trigger = tmp_path / "reload.trigger"
         ready = tmp_path / "reload.ready"
         barrier = tmp_path / "continuation.started"
@@ -364,16 +319,14 @@ def test_crash_after_the_commit_keeps_exactly_one_committed_target(tmp_path: Pat
         _version, payload = _state_row(state, "crash-session")
         assert json.loads(payload) == {"note": "v1"}
 
-        # A fresh core over the same state must finish the owed continuation BY ITSELF:
-        # no resume, no prompt, no drain -- it drives the session to completion on the committed
-        # generation and executes the new tool.
-        driver = _spawn_core_holder(workspace, state)
-        try:
-            _await_durable(lambda: _session_status(state, "crash-session") == "completed", driver)
-            _await_durable(lambda: any("probe=v2" in payload for payload in _tool_texts(state, "crash-session")), driver)
-        finally:
-            driver.terminate()
-            driver.wait(timeout=10)
+        # Restart restores the committed generation without spending another provider turn.
+        requests = len(server.requests)
+        _cli(workspace, state, "catalog")
+        assert len(server.requests) == requests
+        assert _session_status(state, "crash-session") == "running"
+        resumed = _cli(workspace, state, "resume", "crash-session")
+        assert resumed["status"] == "completed", resumed
+        assert any("probe=v2" in payload for payload in _tool_texts(state, "crash-session"))
         assert _activation_commits(state, "crash-session") == 1
         _version, payload = _state_row(state, "crash-session")
         assert json.loads(payload) == {"note": "v2"}

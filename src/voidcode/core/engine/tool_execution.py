@@ -14,7 +14,7 @@ from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion, PluginBudget
 from ...sdk.tools import Change, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
-from ..activation_coordinator import ActivationFenced
+from ..activation import ActivationFenced
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
@@ -83,6 +83,7 @@ class ToolExecutionManager:
         invocation_id: str,
         *,
         original_call: ToolCall | None = None,
+        target_revision_id: str | None = None,
         rewrites: tuple[RewriteStep, ...] = (),
     ) -> None:
         """Persist the tool-intent record. Durable ``call`` is the original request;
@@ -103,6 +104,8 @@ class ToolExecutionManager:
             "logical_turn": execution.cursor.logical_turn,
             "depth": cursor.deferred_depth,
         }
+        if target_revision_id is not None:
+            payload["target_revision_id"] = target_revision_id
         if reported != call or rewrites:
             payload["effective_call"] = encode_tool_call(call)
         if rewrites:
@@ -127,6 +130,7 @@ class ToolExecutionManager:
         effective: EffectiveTool,
         *,
         original_call: ToolCall | None = None,
+        target_revision_id: str | None = None,
         rewrites: tuple[RewriteStep, ...] = (),
     ) -> CoreResult | None:
         """Invoke one pinned tool binding. ``call`` is effective; original/rewrites audit."""
@@ -139,15 +143,16 @@ class ToolExecutionManager:
                 return self._host.turn_driver.stop(execution, reason, stop_cause=effective_abort.stop_cause or "user_stop")
             if cursor.intent_sequence is None:
                 invocation_id = uuid4().hex
-                self._commit_tool_intent(execution, call, effective, invocation_id, original_call=original_call, rewrites=rewrites)
-            else:
-                intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
-                invocation_id = str(intent.payload["invocation_id"])
-
+                self._commit_tool_intent(
+                    execution, call, effective, invocation_id, original_call=original_call, rewrites=rewrites, target_revision_id=target_revision_id
+                )
+            if cursor.intent_sequence is None:
+                raise ValueError("tool invocation requires a committed intent")
+            intent = committed_event(execution, cursor.intent_sequence, EventType.TOOL_INTENT)
+            invocation_id = str(intent.payload["invocation_id"])
             if effective.tool is None:
                 args = ReloadToolArgs.model_validate(wire_object(call.arguments, "tool arguments"))
                 request_id = uuid4().hex
-                target = str(self._host.bound_target(execution, call) or "")
                 result: ToolResult = ToolSuccess(
                     call.tool_name,
                     TextOutput("activation request recorded; it is applied after this tool batch finishes"),
@@ -167,7 +172,7 @@ class ToolExecutionManager:
                                 "run_id": execution.run_id,
                                 "logical_turn": execution.cursor.logical_turn,
                                 "reason": args.reason or "",
-                                "target_revision_id": target,
+                                "target_revision_id": intent.payload.get("target_revision_id"),
                             },
                         ),
                     ),

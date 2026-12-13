@@ -800,8 +800,8 @@ def test_exec_proc_resources_are_scoped_and_preserve_process_bytes(tmp_path: Pat
         config = tomllib.loads(config_path.read_text(encoding="utf-8"))
         config["plugins"]["exec"] = {"enabled": False}
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        activation = core.activate(session_id=session_id, source="client")
-        assert activation["activated"] is True
+        activation = core.invoke_command(session_id, "reload", {}, expected_revision=core.revision_id)
+        assert activation.status == "ok", activation.error
         disabled_read = run_tool(core, session_id, "read", path=resource_uri)
         assert isinstance(disabled_read, ToolFailure)
         assert "unsupported resource uri" in disabled_read.error.lower()

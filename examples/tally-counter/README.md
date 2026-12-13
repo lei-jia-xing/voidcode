@@ -68,8 +68,6 @@ re-admits the live configuration as a new generation in-session.
   approval mode, never refused by `read_only`.
 - Definitions live in `__init__.py` next to the handlers: that module is the
   single source of truth for what this plugin registers.
-- The full author contract (registration, scope/approval, revisions, errors,
-  state validation/deactivation, activation, diagnostics) lives in
-  [plugin authoring](../../docs/contracts/plugin.md). A stored state a
-  schema increase does not match is refused visibly unless the plugin declares a
-  `migrate_state` hook to convert it during activation.
+- Each state write must satisfy the declared schema. Stored versions must match
+  the declaration exactly. A mismatch refuses startup or reload and leaves the
+  saved state intact. See the [plugin contract](../../docs/contracts/plugin.md).

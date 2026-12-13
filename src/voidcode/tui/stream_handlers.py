@@ -501,7 +501,9 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         app._close_live_input()
         app.state.overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
-    catalog.load(app, rows=rows)
+    catalog.invalidate(app, to_revision_id)
+    if not app.catalog_revision:
+        catalog.load(app, rows=rows)
     app._refresh_health_async()
     app._present_queued_confirmation()
     if dropped:

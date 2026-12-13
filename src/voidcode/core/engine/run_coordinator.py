@@ -25,13 +25,10 @@ from ..storage.store import (
     StoreConflict,
 )
 from ._resume_flow import (
-    consume_resume_intent as _consume_resume_intent,
-)
-from ._resume_flow import (
-    drive_pending_activations as _drive_pending_activations,
-)
-from ._resume_flow import (
     execute_resume,
+)
+from ._resume_flow import (
+    recover_pending_work as _recover_pending_work,
 )
 from ._run_contracts import (  # noqa: F401
     ResumedApprovalDecision,
@@ -51,7 +48,7 @@ from .turn_execution import CoreResult
 
 
 class RunCoordinator:
-    """Manages top-level run, resume, follow-up draining, and startup activation cycles."""
+    """Manages top-level run, resume, follow-up draining, and startup work recovery."""
 
     def __init__(self, host: RunCoordinatorHost) -> None:
         self._host = host
@@ -269,9 +266,5 @@ class RunCoordinator:
             if results[-1].run_status not in ("completed", "idle"):
                 return
 
-    def drive_pending_activations(self) -> None:
-        _drive_pending_activations(self._host, self.consume_resume_intent)
-
-    def consume_resume_intent(self, session_id: str) -> None:
-        """Claim and drive one owed continuation, exactly once, on its own captured generation."""
-        _consume_resume_intent(self._host, session_id)
+    def recover_pending_work(self) -> None:
+        _recover_pending_work(self._host)

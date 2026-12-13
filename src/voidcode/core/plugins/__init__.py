@@ -105,7 +105,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None = None,
         catalog_callback: Callable[[LeaseContext], CatalogSnapshot] | None = None,
         config_summary_callback: Callable[[], ConfigSummary] | None = None,
-        activation_request_callback: Callable[[LeaseIdentity, str], None] | None = None,
         trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None = None,
         session_read_only_callback: Callable[[str], bool] | None = None,
         validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
@@ -140,7 +139,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.progress_callback = progress_callback
         self.catalog_callback = catalog_callback
         self.config_summary_callback = config_summary_callback
-        self.activation_request_callback = activation_request_callback
         self.trace_callback = trace_callback
         self.session_read_only_callback = session_read_only_callback
         self.validate_model_callback = validate_model_callback

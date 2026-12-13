@@ -1,9 +1,8 @@
-"""Resume lifecycle, approval gate settlement, and startup activation recovery."""
+"""Resume lifecycle, approval gate settlement, and startup work recovery."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from typing import Literal
 from uuid import uuid4
@@ -21,6 +20,7 @@ from ..execution import (
     _Cursor,
     _Execution,
     committed_event,
+    find_pending_deferred_request,
     is_parked_intervening,
     pending_tool_call,
 )
@@ -144,7 +144,16 @@ def _apply_resumed_approval(
         host.tool_execution.report(execution, call, ToolFailure(call.tool_name, outcome_decision.failure_message or "denied"))
         return None
     assert effective is not None
-    return host.tool_execution.invoke(execution, approved_call, effective, original_call=call, rewrites=approval_payload.rewrites)
+    if effective.tool is None and approval_payload.target_revision_id is None:
+        raise ValueError("reload approval requires a pinned revision")
+    return host.tool_execution.invoke(
+        execution,
+        approved_call,
+        effective,
+        original_call=call,
+        rewrites=approval_payload.rewrites,
+        target_revision_id=approval_payload.target_revision_id,
+    )
 
 
 def execute_resume(
@@ -297,12 +306,8 @@ def execute_resume(
     return result
 
 
-def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Callable[[str], None]) -> None:
-    """Finish resume intents, child drivers, and child messages left across restart.
-
-    Pending model continuations (for example a goal pursuit) are deliberately not
-    claimed here: they stay durable until a user run or explicit drain.
-    """
+def recover_pending_work(host: RunCoordinatorHost) -> None:
+    """Reconcile background work and deliver durable child messages at startup."""
     try:
         for session in host.store.iter_sessions(str(host.workspace)):
             if session.archived_at is not None:
@@ -310,22 +315,18 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
             if host.closed:
                 return
             host.background_reconcile_lost(session.session_id)
-            if host.admits_fresh_work(session):
+            if not host.admits_fresh_work(session) or host.store.latest_event(session.session_id, EventType.TOOL_DEFERRED) is None:
+                continue
+            # Check before taking a session lock. The driver rechecks under the lock before dispatching.
+            events = host.store.events_by_types(
+                session.session_id,
+                (EventType.TOOL_DEFERRED, EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED, EventType.TOOL_DEFERRED_CANCELLED),
+            )
+            if find_pending_deferred_request(events) is not None:
                 host.drain_deferred_requests(session.session_id)
-            checkpoint = host.store.checkpoint(session.session_id)
-            if checkpoint is None or not isinstance(checkpoint.payload, Mapping):
-                continue
-            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-            if not cursor.resume_intent:
-                continue
-            try:
-                on_consume_intent(session.session_id)
-            except Exception:
-                # The intent stays durable, so the next process retries it; never crash the core.
-                logger.warning("startup resume intent failed for session %s", session.session_id, exc_info=True)
-                continue
     except Exception:
-        logger.warning("startup pending activation scan failed", exc_info=True)
+        if not host.closed:
+            logger.warning("startup background recovery failed", exc_info=True)
         return
     if not host.auto_drain or host.closed:
         return
@@ -368,44 +369,3 @@ def drive_pending_activations(host: RunCoordinatorHost, on_consume_intent: Calla
             except Exception:
                 logger.warning("startup child message drain failed for session %s", session.session_id, exc_info=True)
                 break
-
-
-def consume_resume_intent(host: RunCoordinatorHost, session_id: str) -> None:
-    """Claim and drive one owed continuation, exactly once, on its own captured generation."""
-    with host.session_lock(session_id):
-        host.ensure_open()
-        if host.has_abort(session_id):
-            return
-        checkpoint = host.store.checkpoint(session_id)
-        if checkpoint is None or not isinstance(checkpoint.payload, Mapping):
-            return
-        cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        intent = cursor.resume_intent
-        if not intent:
-            return
-        session = host.store.session(session_id)
-        if checkpoint.revision_id != host.revision_id or session.active_revision_id != host.revision_id:
-            return
-        host.default_abort.set_cancelled(False)
-        cursor.resume_intent = ""
-        events = list(host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
-        execution = _Execution(session, cursor, events, session.run_id or intent)
-        try:
-            host.commit_pipeline.commit(
-                execution,
-                SessionStatus.RUNNING,
-                CheckpointKind.READY,
-            )
-        except StoreConflict:
-            return
-        abort = Cancellation()
-        host.register_run(session_id, execution.run_id, abort)
-        try:
-            with bind_log_context(
-                session_id=session_id,
-                run_id=execution.session.run_id,
-                revision_id=execution.session.active_revision_id,
-            ):
-                host.turn_driver.drive(execution)
-        finally:
-            host.unregister_run(session_id)

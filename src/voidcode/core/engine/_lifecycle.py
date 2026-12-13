@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
-import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,8 +24,7 @@ if TYPE_CHECKING:
 from ...sdk._client_common import validated_session_id
 from ...sdk.hooks import ObservedFactKind, StopCause
 from ...sdk.provider import ProviderReasoningEffort
-from ..activation import Admission, ExecutionConfig
-from ..activation_coordinator import ActivationCoordinator, ActivationFenced
+from ..activation import ActivationFenced, Admission, ExecutionConfig
 from ..artifacts import ArtifactStore
 from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
@@ -51,7 +49,6 @@ from ..storage.store import (
 )
 from ..workspace_lock import WorkspaceLease
 from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
-from .activation_manager import ActivationManager
 from .command_runtime import CommandRuntime
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
@@ -61,6 +58,7 @@ from .generation import CapabilityGeneration
 from .governance import ToolGovernance
 from .interactive_ask import InteractiveAskManager
 from .model_query import ModelQueryRuntime
+from .reload import ReloadManager
 from .run_coordinator import RunCoordinator
 from .session_reports import SessionReports
 from .session_rewind import SessionRewindManager
@@ -98,13 +96,10 @@ class CoreLifecycle:
     _activating_thread: int | None
     _activation_requested: threading.Event
     _state_dir: Path
-    _admits: Callable[..., Admission] | None
-    _config_filename: str
     _process_host: ProcessHost
     _delegation: DelegationManager
     _artifacts: ArtifactStore
     _workspace_lease: WorkspaceLease
-    _activation: ActivationCoordinator
     _projection: ResultProjector
     _context_projection: ContextProjector
     _command_runtime: CommandRuntime
@@ -119,7 +114,7 @@ class CoreLifecycle:
     _turn_driver: TurnDriver
     _run_coordinator: RunCoordinator
     reports: SessionReports
-    _activation_manager: ActivationManager
+    reload_manager: ReloadManager | None
     _session_rewind: SessionRewindManager
     _deferred_cancellation: DeferredCancellationManager
     _foreground_composition: ForegroundCompositionManager
@@ -154,17 +149,13 @@ class CoreLifecycle:
             self._background_started = True
             self._background.wire(self._snapshot.plugin_runtime)
             for target, name in (
-                (self._drive_pending_activations, "CoreActivationDriver"),
+                (self._recover_pending_work, "CoreStartupRecovery"),
                 (self._wakeups.loop, "CoreWakeupTicker"),
             ):
                 worker = threading.Thread(target=target, name=name, daemon=True)
                 worker.start()
                 self._background_workers.append(worker)
             self._background_workers.append(self._background.start())
-
-    def wire_background_runtime(self, runtime: PluginRuntime) -> None:
-        """Bind one runtime's background projections to this core's live driver registry."""
-        self._background.wire(runtime)
 
     def _stop_background_work(self) -> None:
         """Join coordination workers before runtime/store callbacks close their resources."""
@@ -446,12 +437,8 @@ class CoreLifecycle:
     def check_expected_revision(self, expected_revision: str) -> None:
         self._check_expected_revision(expected_revision)
 
-    def session_lock(self, session_id: str) -> AbstractContextManager[None]:
-        return self._session_lock(session_id)
-
-    @property
-    def admits(self) -> Callable[..., Admission] | None:
-        return self._admits
+    def session_lock(self, session_id: str, *, blocking: bool = True) -> AbstractContextManager[None]:
+        return self._session_lock(session_id, blocking=blocking)
 
     @property
     def session_locks_guard(self) -> Lock:
@@ -490,10 +477,6 @@ class CoreLifecycle:
         return self._fact_delivery
 
     @property
-    def activation(self) -> ActivationCoordinator:
-        return self._activation
-
-    @property
     def delegation(self) -> DelegationManager:
         return self._delegation
 
@@ -516,10 +499,6 @@ class CoreLifecycle:
     @property
     def state_dir(self) -> Path:
         return self._state_dir
-
-    @property
-    def config_filename(self) -> str:
-        return self._config_filename
 
     @property
     def snapshot(self) -> CapabilityGeneration:
@@ -596,43 +575,29 @@ class CoreLifecycle:
     def reset_abort(self) -> None:
         self._abort.set_cancelled(False)
 
-    def begin_activation(self) -> None:
-        """Enter the dispatch fence after bounded cooperation from long-lived drivers.
-
-        Short dispatches (model turns, tools, commands) are waited out for the drain
-        window so a switch is not refused by a momentarily busy callback; cooperative
-        background drivers observe `activation_requested` and stop starting dispatches.
-        A driver that never yields still refuses the activation after the window.
-        """
-        thread_id = threading.get_ident()
-        deadline = time.monotonic() + 2.0
-        while True:
-            with self._calls_lock:
-                if self._activating_thread is not None:
-                    raise ActivationFenced("another capability activation is already in progress")
-                if not self._active_calls:
-                    self._activating_thread = thread_id
-                    return
-                busy = ", ".join(sorted(call.description for call in self._active_calls.values()))
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ActivationFenced(f"capability activation is blocked by in-flight work: {busy}")
-                self._calls_lock.wait(timeout=min(remaining, 0.05))
-
-    def end_activation(self) -> None:
-        self._clear_fence()
-
-    def _clear_fence(self) -> None:
+    @contextmanager
+    def activation_fence(self) -> Generator[None]:
+        """Ask drivers to yield, drain in-flight dispatches and fence the swap."""
         with self._calls_lock:
-            self._activating_thread = None
-            self._calls_lock.notify_all()
+            if self._activation_requested.is_set():
+                raise ActivationFenced("another capability activation is already in progress")
+            self._activation_requested.set()
+        try:
+            with self._calls_lock:
+                if not self._calls_lock.wait_for(lambda: not self._active_calls, timeout=2.0):
+                    busy = ", ".join(sorted(call.description for call in self._active_calls.values()))
+                    raise ActivationFenced(f"capability activation is blocked by in-flight work: {busy}")
+                self._activating_thread = threading.get_ident()
+            yield
+        finally:
+            with self._calls_lock:
+                self._activating_thread = None
+                self._activation_requested.clear()
+                self._calls_lock.notify_all()
 
     def install_snapshot(self, snapshot: CapabilityGeneration) -> None:
-        """Swap the generation pointer and release the fence in one critical section."""
         with self._calls_lock:
             self._snapshot = snapshot
-            self._activating_thread = None
-            self._calls_lock.notify_all()
 
-    def _drive_pending_activations(self) -> None:
-        self._run_coordinator.drive_pending_activations()
+    def _recover_pending_work(self) -> None:
+        self._run_coordinator.recover_pending_work()

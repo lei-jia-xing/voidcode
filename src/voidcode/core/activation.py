@@ -1,11 +1,10 @@
-"""Execution policy, plugin admission and the private snapshot contract."""
+"""Execution policy and plugin admission."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 from ..sdk.json_values import own_json_object
 from ..sdk.provider import ProviderReasoningEffort
@@ -15,12 +14,13 @@ __all__ = [
     "Admission",
     "ExecutionConfig",
     "ExecutionPolicy",
-    "PRIVATE_DIR_NAME",
-    "PrivateSnapshotStore",
+    "ActivationFenced",
     "SandboxPolicy",
 ]
 
-PRIVATE_DIR_NAME = "private"
+
+class ActivationFenced(RuntimeError):
+    """A dispatch raced a plugin reload."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,15 +83,3 @@ class Admission:
     @property
     def plugin_ids(self) -> frozenset[str]:
         return frozenset(plugin.plugin_id for plugin in self.plugins)
-
-
-class PrivateSnapshotStore(Protocol):
-    """Credential-bearing configuration snapshots, owned by the product layer.
-
-    The core names the layout (`PRIVATE_DIR_NAME`) and consumes snapshots through
-    this protocol; file IO, permissions, and write-once semantics live outside.
-    """
-
-    def write(self, revision_id: str, snapshot: Mapping[str, object]) -> Path: ...
-
-    def load(self, revision_id: str) -> Mapping[str, object]: ...

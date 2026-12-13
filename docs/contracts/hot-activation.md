@@ -1,208 +1,111 @@
-# Capability Activation
+# Plugin reload and recovery
 
-Same-session hot update for the core: one workspace runs exactly one active
-generation, and a switch is a single SQLite transaction that either commits once or
-leaves the previous generation untouched. This document is the authoritative contract for
-admission, activation, and continuation behavior.
+A workspace runs one admitted generation. A reload creates a fresh runtime
+from trusted Python packages and publishes it at a safe boundary. Changing the
+SDK or the installed build requires offline `adopt`.
 
-## Scope and limits
+## Entry points
 
-- Trusted Python, not an OS sandbox. Plugins are trusted code equal to the
-  application: the enabled bundled defaults plus configured external packages.
-- One active generation per workspace. There is no long-lived mixed-version routing and no
-  in-place module reloading; a candidate is a new runtime over the current source.
-- A changed SDK or build is a generation adoption (stop the old process, start
-  the new installation against the same workspace and state directory; see
-  `bootstrap.adopt_generation`), never a hot reload: activation only switches
-  configuration/composition over the current source.
+| Caller | When the change applies | What happens next |
+| --- | --- | --- |
+| User command `reload` | In a non-running, non-waiting session under its session lock | The command returns the new revision or a refusal. It starts no model turn. |
+| Model tool `reload` | After every call in the current native tool batch has been reported | The same run continues with the result of the switch and its existing action budget. |
+| Offline `adopt` | While the process owns the workspace and state directory leases | The new build uses the recorded configuration. Abandoned runs settle at their last committed boundary. |
 
-## Admission loads packages; it never copies code
+The command and tool use the same [reload implementation](../../src/voidcode/core/engine/reload.py).
+Both honor read-only restrictions. The native tool has the `EXECUTE` effect.
+Plugins can expose their own tools and dynamic contributions through the SDK.
+A change to plugin code or configuration goes through one of the two reload
+entry points.
 
-`bootstrap.admit_live` (outer product layer, not core) resolves each enabled
-configured plugin id to its source directory, validates the configuration,
-injects the resolved providers map, and hands the runtime `{id, root, config}`
-specs. `core/activation.py` holds neutral execution and admission values and
-the private snapshot contract. The runtime imports the current source and uses
-each factory's `Plugin` registration to build the catalog.
+## Admission and approval
 
-The public revision payload never carries credentials or raw plugin configuration: an opaque
-UUID names the recorded config/composition, and a single `private_config_sha256` digest of the
-credential-bearing snapshot remains for config integrity. Rotating a credential changes the
-revision identity without publishing a secret.
+[Bootstrap](../../src/voidcode/bootstrap.py) resolves each plugin's directory
+and factory configuration, validates the selected provider and assembles the
+process sandbox. Startup and reload use the same runtime and catalog builder.
+An opaque UUID identifies each revision. SQLite stores its public composition
+and configuration digest. The private configuration, including credentials,
+lives in `<state>/private/<revision_id>.json` with mode 0600.
 
-## One immutable snapshot per generation
+When approval is required, the model tool records the proposed configuration
+before parking. The approval event carries `target_revision_id`. An allowed
+call carries that identity through its tool intent and reload request. Reusing
+the same tool name, arguments or call ID later grants no access to that approval.
+**Approval fixes configuration and composition only.** Plugin source is read
+from disk when the runtime loads. Without a pending approval, reload reads the
+live configuration at the batch boundary.
 
-`Core` publishes one immutable `CapabilityGeneration` in a single assignment.
-It holds the revision ID, `ExecutionConfig`, admission, plugin runtime, static
-catalog and redacted configuration summary. Each model request binds dynamic
-contributions and applies session visibility to this catalog. The resulting
-snapshot stays fixed through the native tool batch. A resumed batch verifies
-the recorded digest before dispatching its remaining calls.
+## Switching generations
 
-### Dispatch units
+1. The model tool records `core.activation_requested`. Its receipt acknowledges
+   the request. The provider request and every tool in that batch keep the same
+   catalog. Only the last staged reload in a batch takes effect.
+2. Other running or waiting sessions, outstanding confirmations in other
+   sessions and their pending or claimed work block live reload. A competing
+   reload cannot take the first caller's lock or clear its signal.
+3. Cooperative background drivers observe `BackgroundContext.activation_requested`
+   and yield. The fence waits up to two seconds for dispatches to finish.
+   During the swap, competing dispatches fail visibly. Plugin callbacks run
+   outside the dispatch lock and the SQLite transaction.
+4. The candidate runtime builds its catalog and validates registered providers.
+   The old runtime flushes pending facts, deferring eligible owners that remain
+   admitted. Each event retains its original eligible owners. Receipts prevent
+   duplicate delivery across restarts.
+5. [The revision transaction](../../src/voidcode/core/storage/revisions.py)
+   checks the workspace revision, acting session, blockers and state versions.
+   It publishes the revision, updates all sessions in the workspace, applies
+   deactivation changes and rebinds retained work and resumable checkpoints.
+   A switch preserves cursor payloads and creates no missing checkpoint.
+6. Core installs the prepared generation, reconnects background drivers,
+   delivers deferred facts and closes the old runtime. A failure after
+   publication is logged and cannot roll back the committed generation.
 
-Each provider turn, tool call, command, view, observer or context contribution
-runs inside `Core.dispatch(...)`. A short lock protects the fence check, snapshot
-capture and active call registration. The registration lasts through the result
-commit. Plugin callbacks run outside the fence lock and SQLite transactions.
-
-### Activation fence
-
-`Core.activate` refuses when another activation is already running. Before taking the fence it
-sets `BackgroundContext.activation_requested`, so cooperative long-lived drivers release their
-dispatch slots, and waits a short bounded drain window; a dispatch that never yields still refuses
-with the in-flight identities. New dispatches during a final switch are rejected with a visible
-"activation is in progress" error instead of blocking a run. Non-gated mid-run commands and
-confirmations keep working because the fence is only set during an actual activation attempt.
-
-## Safe boundary
-
-`core/engine/turn_execution.py` (`TurnDriver`) consumes a staged activation only at the loop top when
-`cursor.batch_sequence is None`, i.e. after the whole native batch was reported and committed.
-The model's request is therefore durable while the old code finishes every member of the batch it
-started, and the next provider dispatch observes the new generation. Nothing about the acting
-run's own tool stack waits for or triggers the switch.
-
-## The two control surfaces
-
-- Reserved tool `reload` (core-owned, `EXECUTE` effect, so `ask` mode parks it for user
-  approval): it only records `core.activation_requested` with the prepared target and returns. It
-  never waits, never imports, and never switches anything inside the tool call.
-- Reserved command `reload` (client-initiated, same activation service): refused in
-  `read_only` mode and for busy sessions, and it owes no automatic continuation.
-
-When an approval is required, the target revision is prepared *before* the user is asked
-(`Core._prepare_target`): the approval payload carries `target_revision_id`, and after `allow`
-the activation adopts that exact recorded config/composition and its private configuration from
-the durable records. The approval covers config/composition only: source on disk can change
-before the runtime loads it.
+A failed candidate leaves the previous runtime available. The acting session
+records `core.activation_failed` with the refusal reason. Success records
+`core.activation_committed` with the previous and new revisions, request
+identity, source and deactivated owners. The model sees the outcome before
+its next dispatch. Clients refetch catalog and views after a successful switch
+and send their captured `expected_revision` on mutations and confirmations.
+The TUI drops obsolete command routes as soon as it sees a new revision,
+whether the model switch receipt or the event stream arrives first.
 
 ## State validation and deactivation
 
-- The runtime validates every state write against the owner's `StateSchema`.
-  Startup, reload and offline adoption check current rows across the workspace,
-  including archived sessions. An admitted owner's schema version must match
-  exactly and the stored payload must satisfy its declaration. A mismatch
-  refuses the operation without rewriting any state. Inactive owners retain
-  their historical rows for validation on re-admission.
-- `Plugin.prepare_deactivate(payload, scope, scope_key, tip_sequence) -> Mapping`, arity 4, run in
-  the *current* runtime for owners the candidate drops (disabled or removed from config). This
-  is what turns "an owner was disabled" into an explicit lifecycle state instead of leaving opaque
-  durable state claiming to be active. A dropped owner that declares no transform has no state
-  contract: its historic rows are preserved verbatim and ignored (a state-free owner's overlay
-  cleanup still happens in the same switch). An enabled owner whose source is missing refuses
-  instead — it never runs a deactivation transform. Session-scope rows receive that row's own
-  session event tip; workspace-scope rows receive `None`; any other combination is refused. To
-  remove a state-owning plugin, disable it via `reload` on the old running core first so its
-  real transform runs.
-- Every `(scope, scope_key, owner)` row is transformed at most once per activation, with its own
-  optimistic-concurrency version; an owner admitted unchanged with the same schema version is only
-  validated, never rewritten.
-- Disabling an owner cancels its pending and claimed continuations, cancels its pending wakeups,
-  deletes its session overlays and window projections, and clears its session budgets in the same
-  transaction — all narrowed to the switching workspace, so a shared database never loses another
-  workspace's rows. Claimed wakeups already own their run and settle through that run's terminal
-  path, never through the switch. Its durable state is kept, parked by its own
-  `prepare_deactivate`: cron schedules park disabled with no armed wakeup, todo keeps its list
-  with reminder counters zeroed, eval validates/keeps serializable namespaces, plan and mcp clear
-  transient draft/handoff or cached server surface rows, and compaction/skills/snapshots/delegation/exec
-  keep their history untouched (delegation child mappings and exec process identities resume
-  control on re-enable). Disabling plan also deletes its session-keyed `session_overlays` row in
-  the same transaction. Re-enabling restores state and constraints but never
-  resumes cancelled work, so re-arming is an explicit owner action. A cancelled continuation or
-  wakeup is terminal.
-  Delegated children are core-owned sessions, not owner resources: the switch never cancels them,
-  and a `running`/`waiting` child refuses the switch through the ordinary session blockers,
-  naming its session, before any transform runs.
+- `StateSchema` validates each replacement before staging. Startup, reload
+  and adoption check current rows including archived sessions. A version
+  mismatch or malformed payload refuses the operation. Unchanged owners
+  retain their existing state and version.
+- A departing owner can supply `prepare_deactivate(payload, scope, scope_key, tip)`.
+  This pure transform runs once per row in the old runtime. Session state
+  receives its own event tip and workspace state receives `None`. The result
+  must satisfy the current schema. A missing transform preserves the original
+  row. Inactive rows are checked again when the owner returns.
+- Disabling an owner removes its overlays, window projections and budgets,
+  cancels its queued continuations and background actions, and cancels pending
+  wakeups. Claimed wakeups settle with their runs. Delegated sessions survive.
+  Re-enabling a plugin never restarts cancelled work.
+- Disable a state-owning plugin through `reload` on the old build before
+  removing its source. Offline adoption refuses to drop a still-active owner
+  with stored state. Previously disabled owners can keep their historical rows.
+- Rewind validates the historical state at the cut and applies the owner's
+  optional `prepare_fork(payload, fork_context)`. The derived tree receives
+  the prepared snapshots atomically. See the [plugin contract](plugin.md).
 
-## Causal fork state transforms (`prepare_fork`)
+## Restart and crash recovery
 
-- Derived-session rewind (`Core.rewind_plan` / `Core.rewind_session`) follows a symmetric pure
-  pattern via optional `Plugin.prepare_fork(payload_at_cut, SessionForkContext) -> Mapping | None`:
-  Core reconstructs each session owner's point-in-time state from append-only `session_state_history`,
-  executes `prepare_fork` in memory with surviving `forked_children` lineage, and atomically installs
-  the prepared states on the newly forked root and surviving child sessions inside `fork_session_tree`.
+Restart loads the recorded configuration and current plugin source. The
+private snapshot must exist and match the revision's digest. Editing the live
+configuration takes effect through explicit reload.
 
-## The activation transaction
+A crash follows the ordinary [resume path](../../src/voidcode/core/engine/_resume_flow.py).
+Opening the workspace after a reload does not make another model request for
+that run. Use `resume <session_id>` to continue.
 
-`SqliteStore.commit_revision` handles live reload and offline adoption in a
-single `BEGIN IMMEDIATE` transaction. It verifies the workspace revision and
-acting session, then checks the blockers for that operation. Only adoption
-can recover abandoned runs under the workspace lease.
+- **Before the switch commits**, a durable unanswered request is still pending.
+  Explicit resume can apply it at the next safe boundary. If the current
+  source rejects the stored state, restore compatible source first.
+- **After the switch commits**, restart sees the new revision. Explicit resume
+  continues from the existing checkpoint without applying the switch again.
 
-The transaction records the revision and updates the workspace pointer and
-all its sessions. It commits deactivation transforms with their expected
-versions and clears the departing owners' queued work and constraints.
-Remaining work and resumable checkpoints in that workspace move to the new
-revision. Run identities, shared root budgets and cursor payloads are preserved.
-A live switch can add a resume intent to the acting checkpoint. It keeps
-the checkpoint kind and never creates a missing checkpoint.
-
-The acting session gets one `core.activation_committed` event. An abandoned
-run instead records its interruption at the last committed boundary. A run
-that already recorded its finish keeps that single fact.
-
-A blocker found here raises a conflict: the refusal is recorded as `core.activation_failed` (with
-the error plus the blocker list), the candidate runtime is closed, and the previous
-generation stays active. Nothing is cancelled implicitly.
-
-After the commit: pending facts of the old generation were already flushed through the old runtime;
-then the snapshot pointer is swapped under a short lock and the old runtime is closed, which revokes
-every handle and lease of the old generation and can never respawn.
-
-## Durable automatic continuation
-
-A model-requested switch records `resume_intent = <activation request id>` in the acting session's
-checkpoint. The in-process run that requested the switch *is* the automatic continuation: it clears
-the intent before its next dispatch, and the next commit persists that. A crash between the commit
-and that dispatch leaves the intent durable, and `Core._drive_pending_activations` (the core's
-startup driver, gated by `auto_drain`) claims it exactly once — one CAS commit clears the intent
-before any provider call — and drives the session on the committed generation with the root action
-budget the chain already owns. No client resume, prompt, or drain is involved, and a user-issued
-`reload` records no intent, so an idle reload never bills a turn.
-
-## Restart restore
-
-`open_core` inspects the state read-only first. If no revision was ever adopted, the live
-configuration is admitted (validated before anything is written, and only after the workspace is
-verified to be free) and its private snapshot is written before the pointer. Otherwise the core
-restores the *persisted* revision: the revision payload from the database plus the current source
-at the recorded locations, with the credential-bearing snapshot from
-`<state>/private/<revision_id>.json` immutable, mode 0600. Changed configuration is never admitted
-implicitly — that is what an explicit reload is for — and a missing snapshot is a hard error with
-recovery guidance instead of a silent fallback.
-
-## Observer eligibility across generations
-
-Fact-eligible owners are stamped onto the producing durable event itself, so eligibility is
-immutable per event across source changes and restarts: a newly subscribing owner never receives
-old facts, an unchanged owner's counters are never double-accounted, and receipts remain one per
-`(event, owner)`. An eligible owner that is not loaded aborts an activation (undelivered facts must
-never be papered over); during ordinary replay it surfaces visibly and stays pending.
-
-## Client contract
-
-- `command.catalog` and `session.views` return `revision_id` captured together with their data.
-- Mutating invokes and confirmations send that `expected_revision`; a mismatch is a visible stale
-  error with no side effect. An omitted expected revision is an error, never "current".
-- `core.activation_committed` (`from_revision_id`, `to_revision_id`,
-  `deactivated_owners`, `source`) on the session stream tells clients to refetch catalog and views;
-  `core.activation_requested` and `core.activation_failed` are the
-  request lifecycle around it.
-- The model sees the outcome of a staged request as a bounded system note before its next dispatch
-  (committed revision, or the refusal reason), so a refused switch never looks applied.
-
-## Crash semantics
-
-- Before the commit, including a crash inside the activation transaction itself: the switch never
-  happened, so nothing is owed and no continuation is recorded. Revision, workspace pointer,
-  session refs, owner state and queued work are unchanged, and the durable activation request
-  stays pending. This is an ordinary run crash under the existing contract: the session requires
-  an explicit resume, and that resume re-activates the prepared target, consumes the request
-  exactly once and executes the new tool only after that resume. The core never spends provider
-  tokens on a switch that did not commit, and it never auto-retries the request on cold boot.
-- After the commit, before publication: the database is the single truth. A restart restores the
-  committed target, performs no second deactivation, and the startup driver claims the durable resume
-  intent once and finishes the continuation in the same session with no client resume, prompt or
-  drain; the new tool executes in the fresh process.
-  The core never restores an old state snapshot over newer facts.
+[Process-level tests](../../tests/integration/test_core_activation.py) cover
+both crash boundaries and recovery of other abandoned sessions.

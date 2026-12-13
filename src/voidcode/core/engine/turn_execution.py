@@ -55,6 +55,7 @@ from ..storage.store import (
 from ._loop_guard import ToolCallLoopGuard
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
 from .governance import request_window, tool_schema_characters
+from .reload import pending_reload
 
 """Terminal turn outcomes: cancellation stop, failure, and result construction."""
 
@@ -704,27 +705,16 @@ class TurnDriver:
         return None
 
     def _apply_staged_activation(self, execution: _Execution, *, snapshot: TurnExecutionSnapshot) -> tuple[CoreResult | None, TurnExecutionSnapshot]:
-        self._host.stage_queued_activation_requests(execution)
-        cursor = execution.cursor
-        # A staged activation applies only here: the whole previous native batch has been
-        # reported and committed, so no result can mix generations, and the request is
-        # consumed durably in the same transaction as the switch.
-        pending_request = self._host.pending_activation_request(execution)
-        if pending_request is not None:
-            outcome = self._host.activate(
-                session_id=execution.session.session_id,
-                source=str(pending_request.get("source") or "model"),
-                request_id=str(pending_request.get("request_id", "")),
-                target_revision_id=str(pending_request.get("target_revision_id", "")),
-            )
-            if outcome["activated"]:
-                # This run is the automatic continuation the activation implied; the
-                # next commit persists the consumed intent.
-                execution.cursor.resume_intent = ""
-            execution.session = self._host.store.session(execution.session.session_id)
-            execution.events = list(self._host.store.events(execution.session.session_id))
-            cursor = execution.cursor
+        request = pending_reload(execution)
+        if request is not None:
+            manager = self._host.reload_manager
+            if manager is None:
+                raise ValueError("capability activation is unavailable")
+            manager.apply(execution.session, request)
+            current = self._host.store.session(execution.session.session_id)
+            self._host.commit_pipeline.reconcile_execution_events(execution, upto=current.last_event_sequence, session=current)
             snapshot = self._host.snapshot
+        cursor = execution.cursor
         if cursor.deferred_only:
             if cursor.foreground_resume_payload is not None:
                 parent_run_id = cursor.foreground_resume_run_id
@@ -1204,12 +1194,10 @@ class TurnDriver:
                 if preview is not None:
                     payload["approval_preview"] = preview.as_payload()
             if effective.tool is None:
-                # Pin the exact candidate this approval is about, before the user is asked:
-                # admission imports nothing, and after approval the already-pinned artifact
-                # is activated, so editing the workspace source in between cannot change it.
-                target_revision_id, _admission = self._host.prepare_activation_target()
-                payload["target_revision_id"] = target_revision_id
-                payload["activation_pending"] = True
+                manager = self._host.reload_manager
+                if manager is None:
+                    raise ValueError("capability activation is unavailable")
+                payload["target_revision_id"] = manager.pin()
             self._host.commit_pipeline.commit(
                 execution,
                 SessionStatus.WAITING,

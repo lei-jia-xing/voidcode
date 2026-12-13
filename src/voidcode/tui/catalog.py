@@ -58,6 +58,12 @@ def load(app: CoreTuiApp, *, rows: list[str] | None = None) -> bool:
     return True
 
 
+def invalidate(app: CoreTuiApp, revision: str) -> None:
+    """Drop obsolete routes immediately, whichever of the receipt or stream event arrives first."""
+    if app.catalog_revision and app.catalog_revision != revision:
+        cache(app, (), "")
+
+
 def get(app: CoreTuiApp, *, retry: bool = False) -> tuple[CommandDescriptor, ...]:
     """Cached catalog, or one visible failure when none can be acquired.
 

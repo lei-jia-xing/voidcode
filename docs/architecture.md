@@ -38,7 +38,7 @@ graph TD
 
     subgraph Core["Core (src/voidcode/core/)"]
         Engine["engine/ — Core facade over governed turns, approvals, budgets, continuations"]
-        Activation["activation.py — admission types, private snapshots"]
+        Activation["activation.py — admission and execution policy"]
         Runtime["plugins/ — in-process plugin runtime"]
         Services["services/ — invocation lease services"]
         Processes["processes/ — child and supervised processes"]
@@ -64,7 +64,8 @@ graph TD
     Transport --> Engine
     Engine --> Runtime
     Engine --> Storage
-    Activation --> Storage
+    Bootstrap --> Activation
+    Engine --> Activation
     Coverage --> Storage
     Runtime --> Services
     Runtime --> Processes
@@ -84,7 +85,8 @@ graph TD
 - **`engine/` (`Core`)** assembles the managers that govern turns, approvals, budgets, cancellation and recovery. `CoreLifecycle` holds the generation pointer, dispatch fence and session locks. The commit pipeline writes events, staged state and checkpoints together. After publishing a child outcome under the session lock, Core delivers the notice and drains queued work outside the lock.
 - **`engine/generation.py`** binds the admitted runtime to static tools, commands and redacted metadata. Reserved commands (`resume`, `help`, `reload`) and the `reload` tool use SDK descriptors. A plugin policy may allow, deny or ask about a matching plugin call. Schema checks, session restrictions and authorization of a native reload remain in Core.
 - **`engine/session_reports.py`** connects the injected usage and trace projectors to sessions. Both the main loop and plugin model queries check the same owner budgets before dispatch. Each check reuses a report for budgets with the same starting event.
-- **`activation.py`** defines the neutral admission and execution types, the private snapshot protocol, and state validation and deactivation plans. Product bootstrap supplies the private snapshot implementation.
+- **`activation.py`** defines the neutral admission and execution types. Product bootstrap owns private snapshots and sandbox construction.
+- **`engine/reload.py`** handles client and model reloads. `storage/revisions.py` publishes workspace changes atomically for live reload and offline adoption. Interrupted reloads use the ordinary [resume path](contracts/hot-activation.md).
 - **`plugins/` (`PluginRuntime`)** loads each configured package under a unique namespace per generation. It dispatches synchronous calls and binds invocation leases. Plugin cancellation is cooperative.
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
 - **`processes/` (`ProcessRegistry`, `ProcessHost`)** — core-owned child processes. `ProcessHost` is the Core-lifetime supervisor for detached background jobs and their stable `state_dir/process-spool` logs: every runtime generation shares it, so reloads keep jobs listable/readable/writable/stoppable and only `Core.close()` stops them; exited entries are retained up to a small per-owner/session cap. `ProcessRegistry` owns one-shot runs (killed by process group on timeout or cancellation) and generation-owned service processes (stopped on reload), delegating background operations to the shared host. Private modules own capture/streams, procfs signaling, supervised entries, one-shot exec, and cleanup. When a `SandboxBackend` is present, every spawn runs under OS-enforced confinement; the backend is transparent — plugins make zero sandbox changes.

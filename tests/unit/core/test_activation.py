@@ -448,32 +448,30 @@ def test_provider_selection_must_be_a_registered_name(tmp_path: Path) -> None:
             _open(tmp_path)
 
 
-def test_prepared_approval_target_ignores_later_source_edits(tmp_path: Path) -> None:
-    source = tmp_path / "plugin"
+def test_reload_approval_only_binds_the_approved_call_even_if_its_id_repeats(tmp_path: Path) -> None:
+    workspace, source = tmp_path / "workspace", tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
-    replies = [
-        _turn(_call("reload-1", "reload", reason="approved upgrade")),
-        _turn(output="activated"),
-    ]
+    call = _call("same-id", "reload", reason="upgrade")
+    replies = [_turn(call), _turn(output="activated"), _turn(call), _turn(output="reloaded again")]
     with loopback_server(replies) as server:
-        _configure(tmp_path / "workspace", server, source, approval_mode="ask")
+        _configure(workspace, server, source, approval_mode="ask")
         core = _open(tmp_path)
         session = core.create_session("sess-approval-target")
-        # v2 is pinned when the tool call parks for approval...
-        write_reload_plugin(source, tool_output="v2")
+        _configure(workspace, server, source, approval_mode="yolo")
         parked = core.run("upgrade", session_id=session.session_id)
-        assert parked.status == "waiting"
-        approval = parked.pending_approval
-        assert approval is not None
-        approval_payload = json_wire_object(approval)
-        pinned = str(approval_payload["target_revision_id"])
-        # ...so a later workspace edit cannot change what the user approved.
-        write_reload_plugin(source, tool_output="v3")
-        assert (
-            core.resume(session.session_id, ResumeSpec(approval_request_id=str(approval_payload["request_id"]), decision="allow")).status
-            == "completed"
-        )
+        assert parked.status == "waiting" and parked.pending_approval is not None
+        approval = json_wire_object(parked.pending_approval)
+        pinned = str(approval["target_revision_id"])
+        # Editing the live file cannot substitute a different composition for this approval.
+        _configure(workspace, server, source, enabled=False)
+        allowed = ResumeSpec(approval_request_id=str(approval["request_id"]), decision="allow")
+        assert core.resume(session.session_id, allowed).status == "completed"
         assert core.revision_id == pinned
+        assert PLUGIN_ID in core.plugin_runtime.plugin_ids
+        # The next call has identical wire data but no approval. It reads the live file.
+        assert core.run("upgrade again", session_id=session.session_id).status == "completed"
+        assert core.revision_id != pinned
+        assert PLUGIN_ID not in core.plugin_runtime.plugin_ids
 
 
 def test_environment_provider_discovery_requires_reload_not_restart(tmp_path, monkeypatch) -> None:
@@ -558,9 +556,9 @@ def test_activation_publication_survives_post_commit_replay_failure(tmp_path: Pa
             original(require_complete=require_complete, defer_to_candidate=defer_to_candidate)
 
         monkeypatch.setattr(core.fact_delivery, "replay_pending", fail_post_commit)
-        outcome = core.activate(session_id=session.session_id, source="client")
+        outcome = core.invoke_command(session.session_id, "reload", {}, expected_revision=old_revision)
 
-        assert outcome["activated"] is True
+        assert outcome.status == "ok", outcome.error
         assert core.revision_id != old_revision
         assert old_runtime.closed is True
         assert core.plugin_runtime.closed is False
@@ -583,9 +581,47 @@ def test_begin_activation_waits_for_a_short_dispatch_to_drain(tmp_path: Path) ->
     try:
         assert entered.wait(5.0)
         threading.Timer(0.1, release.set).start()
-        core.begin_activation()
-        core.end_activation()
+        with core.activation_fence():
+            assert release.is_set()
     finally:
         release.set()
         worker.join(5.0)
         core.close()
+
+
+def test_concurrent_reload_keeps_the_first_switch_exclusive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1}), encoding="utf-8")
+    core = _open(tmp_path)
+    core.create_session("acting")
+    core.create_session("other")
+    revision = core.revision_id
+    entered, release = threading.Event(), threading.Event()
+    park = core.background.park
+
+    def pause() -> None:
+        entered.set()
+        assert release.wait(10)
+        park()
+
+    monkeypatch.setattr(core.background, "park", pause)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        winner = executor.submit(core.invoke_command, "acting", "reload", {}, expected_revision=revision)
+        try:
+            assert entered.wait(5)
+            for sid in ("acting", "other"):
+                result = core.invoke_command(sid, "reload", {}, expected_revision=revision)
+                assert result.status == "error"
+                assert core.activation_requested.is_set()
+            assert core.session("acting").last_event_sequence == 0
+        finally:
+            release.set()
+        result = winner.result(timeout=10)
+        assert result.status == "ok", result.error
+    assert not core.activation_requested.is_set()
+    assert core.revision_id != revision
+    assert [event.event_type for event in core.events_after("acting")] == ["core.activation_committed"]

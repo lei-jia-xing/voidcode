@@ -19,7 +19,6 @@ from voidcode.core.events import EventType
 from voidcode.core.storage import open_read_only
 from voidcode.core.storage.event_stream import read_session_snapshot
 from voidcode.core.storage.store import APPLICATION_ID, ForeignDatabaseError, SessionArchived, SessionStatus, SqliteStore, StoreConflict
-from voidcode.private_snapshots import FilePrivateSnapshotStore
 from voidcode.projections.session import show_session
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
@@ -32,7 +31,6 @@ def core(tmp_path: Path) -> Iterator[Core]:
     with Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
-        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),

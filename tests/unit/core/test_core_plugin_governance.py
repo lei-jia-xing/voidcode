@@ -16,7 +16,6 @@ from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
 from voidcode.core.engine import Core
 from voidcode.core.plugins import PluginSource
 from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus
-from voidcode.private_snapshots import FilePrivateSnapshotStore
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk._client_run_models import ResumeSpec
@@ -332,7 +331,6 @@ def make_configured_core(
     core = Core(
         workspace=workspace,
         state_dir=state_dir,
-        private_snapshot_store=FilePrivateSnapshotStore(state_dir),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=config,
@@ -599,7 +597,6 @@ def test_reserved_command_name_rejection(tmp_path: Path) -> None:
         with Core(
             workspace=workspace,
             state_dir=state_dir,
-            private_snapshot_store=FilePrivateSnapshotStore(state_dir),
             usage_projector_factory=UsageProjector,
             trace_projector_factory=TraceProjector,
             config=ExecutionConfig(),
@@ -615,7 +612,6 @@ def test_reserved_command_name_rejection(tmp_path: Path) -> None:
         with Core(
             workspace=workspace,
             state_dir=state_dir,
-            private_snapshot_store=FilePrivateSnapshotStore(state_dir),
             usage_projector_factory=UsageProjector,
             trace_projector_factory=TraceProjector,
             config=ExecutionConfig(),

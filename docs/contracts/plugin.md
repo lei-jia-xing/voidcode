@@ -9,7 +9,7 @@ execution and diagnostics.
   `src/voidcode/sdk/commands.py`, `src/voidcode/sdk/services/`,
   `src/voidcode/sdk/views.py`, `src/voidcode/sdk/invocation.py`
 - Admission/activation: `src/voidcode/core/activation.py`,
-  `src/voidcode/bootstrap.py`, `docs/contracts/hot-activation.md`
+  `src/voidcode/core/engine/reload.py`, `src/voidcode/bootstrap.py`, `docs/contracts/hot-activation.md`
 - Runnable reference: `examples/tally-counter/` (one model tool + one user
   command + one view over shared session state)
 
@@ -334,7 +334,7 @@ Conventions that keep state debuggable:
 - Observers declare `observed_facts` (`usage`, `invocation_finished`,
   `run_finished`); the registration must provide an observer callback
   exactly when that tuple is non-empty.
-- Hook leases observe only (`state_get`, event reads, usage, budget,
+- Hook leases observe only (`get_state`, event reads, usage, budget,
   `tool_definition`, artifact reads): staging anything is refused loudly.
 
 ## 6. Configuration, revisions, activation
@@ -350,14 +350,10 @@ Conventions that keep state debuggable:
   config/composition, with the private snapshot digest remaining for config
   integrity. A restart imports the *current* source with the *recorded*
   configuration.
-- Activation re-admits the live configuration and commits one new revision
-  transactionally; clients refetch catalog + views on
-  `core.activation_committed`. Two paths (`docs/contracts/hot-activation.md`):
-  the user command `reload` (idle sessions only, refused under `read_only`
-  and while busy, no automatic continuation) and the native model tool
-  `reload` (stages the request mid-run; the switch commits at the
-  native-batch boundary and the same session continues automatically with no
-  prompt resend).
+- The user command `reload` switches an idle session without starting a model
+  turn. The native tool `reload` stages a request and the same run continues
+  after the current batch. A crash requires explicit `resume`. See
+  [reload and recovery](hot-activation.md) for approval and transaction details.
 - To remove a plugin, disable it via `reload` on the old running
   core first so its real `prepare_deactivate` runs, then adopt the new
   generation; a disabled owner's historic state rows may remain.
@@ -387,6 +383,7 @@ never reconstruct a cursor from trimmed display text.
 - `services.query(name, arguments)` asks another plugin a read-only question.
   A handler may return `None` for a missing resource. An absent handler raises
   `QueryUnavailable`. Catch only that exception when provider absence is expected.
+  Query handlers must be read-only.
 - `services.list_tools()` returns full definitions of visible tools, including
   dynamic and deferred tools. `tool_definition(name)` and `tool_owner(name)`
   return the same binding's definition and owner. The owner is the plugin id
@@ -398,16 +395,8 @@ never reconstruct a cursor from trimmed display text.
   `list_hooks()` report fact subscriptions and hook declarations by owner.
   `config_summary()` returns the revision's effective execution configuration
   with secrets excluded. `services.trace()` returns the calling session's spans.
-- Self-bootstrap staging: `services.request_activation(reason)` queues a
-  capability activation for this session at the next safe turn boundary (the
-  same staged path as the reserved `reload` tool, one atomic generation swap,
-  refusals recorded durably). Hook leases and read-only leases are refused;
-  the calling tool's own governance still applies. Write new plugin sources
-  first (e.g. under the workspace discovery directory), then request — the
-  switch imports current source at apply time.
-  Queries follow the scoped read-only convention — no
-  state mutation, writes, process starts, or other external effects
-  (code-review contract, not an OS sandbox).
+- To install a new plugin, write its package and use the native `reload`
+  tool or client command. Check the resulting catalog through `tool://`.
 - **Resource readers** each register one scheme through `Plugin.resource_readers`.
   For example, `ResourceReader("memo", read_memo, detail="Read a session note.", enumerate=list_memos)`
   registers read and enumeration. `resource_capabilities()` includes every

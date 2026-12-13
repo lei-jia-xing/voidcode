@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from ..processes import ProcessHost, ProcessRegistry
     from ..sandbox import SandboxBackend
     from ..storage.store import ContinuationRecord, SqliteStore
-    from ._contracts import CatalogSnapshot, EffectiveTool, LeaseContext, LeaseIdentity
+    from ._contracts import CatalogSnapshot, EffectiveTool, LeaseContext
 
 RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
     {"run", "resume", "show", "reload", "cancel", "close", "init", "help", "status", "sessions", "catalog"}
@@ -93,7 +93,6 @@ class PluginRuntimeState:
     )
     progress_callback: Callable[[LeaseContext, Mapping[str, object]], None] | None
     catalog_callback: Callable[[LeaseContext], CatalogSnapshot] | None
-    activation_request_callback: Callable[[LeaseIdentity, str], None] | None
     trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None
     session_read_only_callback: Callable[[str], bool] | None
     validate_model_callback: Callable[[str], tuple[str, str]] | None

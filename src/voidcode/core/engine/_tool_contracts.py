@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
 from ...sdk.services import PluginBudget
-from ...sdk.tools import Change, ToolCall, ToolFailure, ToolResult
+from ...sdk.tools import Change, ToolFailure, ToolResult
 from .._snapshot_contracts import ToolSnapshot
 from ..cancellation import Cancellation
 from ..commit_pipeline import CommitPipeline
@@ -107,8 +107,6 @@ class ToolExecutionHost(Protocol):
     def active_abort(self, session_id: str) -> Cancellation | None: ...
 
     def session_read_only(self, session_id: str) -> bool: ...
-
-    def bound_target(self, execution: _Execution, call: ToolCall) -> str | None: ...
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]: ...
 

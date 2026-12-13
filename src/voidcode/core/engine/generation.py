@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import get_args
+from typing import TYPE_CHECKING, get_args
 
 from ...sdk.commands import CommandDescriptor
 from ...sdk.hooks import ObservedFactKind
@@ -14,8 +14,72 @@ from ...sdk.services._read_protocols import ConfigPluginEntry, ConfigSummary, Ho
 from ...sdk.tools import ToolDefinition, ToolEffect
 from ...sdk.views import ViewCatalogEntry
 from ..activation import Admission, ExecutionConfig
-from ..plugins import CatalogSnapshot, EffectiveTool, PluginRuntime
+from ..plugins import CatalogSnapshot, EffectiveTool, LeaseContext, PluginRuntime, PluginSource
+from ..sandbox import SandboxBackend
 from ._arguments import HelpCommandArgs, NoArguments, ReloadToolArgs, ResumeCommandArgs
+
+if TYPE_CHECKING:
+    from ._lifecycle import CoreLifecycle
+
+
+def _build_runtime(
+    host: CoreLifecycle, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None
+) -> PluginRuntime:
+    """Assemble one runtime generation with every host callback bound to this core."""
+
+    def catalog(lease: LeaseContext) -> CatalogSnapshot:
+        snapshot = host.snapshot
+        if snapshot.revision_id != lease.identity.revision_id:
+            raise ValueError("the lease's revision is no longer the active capability revision")
+        return host.governance.session_catalog(lease.identity.session_id, snapshot, lease=lease)
+
+    return PluginRuntime(
+        sources,
+        workspace=host.workspace,
+        revision_id=revision_id,
+        store=host.store,
+        usage_callback=host.reports.usage,
+        budget_callback=host.store.owner_budget,
+        spawn_child_callback=host.delegation.spawn_child,
+        find_child_callback=host.delegation.find_keyed_child,
+        join_child_callback=lambda parent, child, timeout: host.delegation.join_child(parent, child, timeout_seconds=timeout),
+        wait_children_callback=lambda _owner, parent, children, guard: host.delegation.wait_children(parent, children, admission_guard=guard),
+        acknowledge_child_completion_callback=lambda _owner, parent, child, run: host.delegation.acknowledge_child_completion(parent, child, run),
+        send_child_callback=lambda parent, child, prompt, label, notify, guard: host.delegation.send_child(
+            parent,
+            child,
+            prompt,
+            label=label,
+            notify_on_completion=notify,
+            admission_guard=guard,
+        ),
+        send_parent_callback=lambda child, prompt, progress, await_reply, guard: host.delegation.send_parent(
+            child,
+            prompt,
+            progress=progress,
+            await_reply=await_reply,
+            admission_guard=guard,
+        ),
+        cancel_child_callback=host.delegation.cancel_child,
+        list_descendants_callback=host.delegation.list_descendants,
+        read_child_snapshot_callback=host.delegation.read_child_snapshot,
+        cancel_subtree_callback=lambda bound, target, run, reason: host.delegation.cancel_descendant_subtree(
+            bound, target, expected_run_id=run, reason=reason
+        ),
+        cancel_background_action_callback=host.background.cancel_action,
+        model_query_callback=host.model_query.query,
+        model_query_structured_callback=host.model_query.query_structured,
+        progress_callback=host.commit_pipeline.report_progress,
+        catalog_callback=catalog,
+        config_summary_callback=lambda: host.snapshot.config_summary,
+        trace_callback=host.reports.trace,
+        session_read_only_callback=host.governance.session_read_only,
+        validate_model_callback=host.validate_model_target,
+        artifacts_dir=host.state_dir / "artifacts",
+        sandbox_backend=sandbox_backend,
+        process_host=host.process_host,
+    )
+
 
 _CORE_COMMANDS = (
     CommandDescriptor(
@@ -119,43 +183,52 @@ class CapabilityGeneration:
 
     @staticmethod
     def build(
+        host: CoreLifecycle,
         *,
         revision_id: str,
         config: ExecutionConfig,
         admission: Admission | None,
-        plugin_runtime: PluginRuntime,
-        with_reload: bool,
+        plugins: tuple[PluginSource, ...],
+        sandbox_backend: SandboxBackend | None,
     ) -> CapabilityGeneration:
-        runtime = plugin_runtime
-        bindings = runtime.tool_bindings
-        commands = _CORE_COMMANDS
-        if with_reload:
-            bindings = MappingProxyType({**bindings, RELOAD_COMMAND.name: _RELOAD_TOOL})
-            commands = (*commands, RELOAD_COMMAND)
-        catalog = CatalogSnapshot(
-            bindings=bindings,
-            visible=bindings,
-            commands=(*commands, *runtime.commands),
-            providers=runtime.providers,
-            views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
-            queries=runtime.query_names(),
-            observers=_observer_entries(runtime),
-            hooks=_hook_entries(runtime),
-        )
-        summary = ConfigSummary(
-            model=config.model,
-            reasoning_effort=None if config.reasoning_effort is None else str(config.reasoning_effort),
-            approval_mode=config.policy.approval_mode,
-            read_only=config.policy.read_only,
-            max_root_children=config.max_root_children,
-            plugins=tuple(ConfigPluginEntry(id=source.plugin_id, root=str(source.root)) for source in admission.plugins) if admission else (),
-        )
-        return CapabilityGeneration(
-            revision_id=revision_id,
-            config=config,
-            admission=admission,
-            plugin_runtime=runtime,
-            catalog=catalog,
-            config_summary=summary,
-            native_commands=MappingProxyType({command.name: command for command in commands}),
-        )
+        if admission is not None and admission.revision_id != revision_id:
+            raise ValueError("admission does not describe this generation")
+        runtime = _build_runtime(host, plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
+        try:
+            if admission is not None and admission.validate is not None:
+                admission.validate(runtime.providers)
+            bindings = runtime.tool_bindings
+            commands = _CORE_COMMANDS
+            if host.reload_manager is not None:
+                bindings = MappingProxyType({**bindings, RELOAD_COMMAND.name: _RELOAD_TOOL})
+                commands = (*commands, RELOAD_COMMAND)
+            catalog = CatalogSnapshot(
+                bindings=bindings,
+                visible=bindings,
+                commands=(*commands, *runtime.commands),
+                providers=runtime.providers,
+                views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
+                queries=runtime.query_names(),
+                observers=_observer_entries(runtime),
+                hooks=_hook_entries(runtime),
+            )
+            summary = ConfigSummary(
+                model=config.model,
+                reasoning_effort=None if config.reasoning_effort is None else str(config.reasoning_effort),
+                approval_mode=config.policy.approval_mode,
+                read_only=config.policy.read_only,
+                max_root_children=config.max_root_children,
+                plugins=tuple(ConfigPluginEntry(id=source.plugin_id, root=str(source.root)) for source in admission.plugins) if admission else (),
+            )
+            return CapabilityGeneration(
+                revision_id=revision_id,
+                config=config,
+                admission=admission,
+                plugin_runtime=runtime,
+                catalog=catalog,
+                config_summary=summary,
+                native_commands=MappingProxyType({command.name: command for command in commands}),
+            )
+        except BaseException:
+            runtime.close()
+            raise

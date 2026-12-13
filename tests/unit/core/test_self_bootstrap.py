@@ -10,15 +10,12 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, open_core_for_test
-from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import adopt_generation
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import SqliteStore
-
-PLUGIN_ID = "reload-fixture"
 
 _DOGFOOD_PLUGIN = """
 import json
@@ -134,11 +131,9 @@ def test_manual_example_runs_from_the_model_visible_text(tmp_path: Path) -> None
 
 
 def test_agent_writes_and_activates_its_own_plugin(tmp_path: Path) -> None:
-    source = tmp_path / "plugin"
-    write_reload_plugin(source, tool_output="v1", services_probe=True)
     replies = [
         _turn(_call("write-1", "write", path=".voidcode/plugins/dogfood/__init__.py", content=_DOGFOOD_PLUGIN)),
-        _turn(_call("activate-1", SERVICES_TOOL, action="activate", text="add the dogfood plugin")),
+        _turn(_call("reload-1", "reload", reason="add the dogfood plugin")),
         _turn(_call("echo-1", "dogfood_echo")),
         _turn(output="done"),
     ]
@@ -146,14 +141,14 @@ def test_agent_writes_and_activates_its_own_plugin(tmp_path: Path) -> None:
         _write_config(
             tmp_path / "workspace",
             server,
-            {**bundled_plugin_config("providers", "files"), PLUGIN_ID: {"path": str(source), "enabled": True}},
+            bundled_plugin_config("providers", "files"),
         )
         core = open_core_for_test(tmp_path)
         initial_revision = core.revision_id
         core.create_session("s")
         assert core.run("bootstrap a helper plugin", session_id="s").status == "completed"
 
-    assert _tool_result(core, "s", SERVICES_TOOL) == {"activation_requested": True}
+    assert [event.actor for event in core.events_after("s") if event.event_type == EventType.ACTIVATION_REQUESTED] == ["model"]
     echo = _tool_result(core, "s", "dogfood_echo")
     assert echo["dogfood"] is True
     assert echo["revision"] == core.revision_id

@@ -9,7 +9,6 @@ from ...sdk.hooks import ObservedFactKind
 from ..events import EventType
 from ._database import _ConnectionStore
 from ._values import (
-    Checkpoint,
     EventDraft,
     SequenceConflict,
     SessionRecord,
@@ -18,10 +17,9 @@ from ._values import (
     StoreConflict,
     canonical_json,
 )
-from .event_stream import read_checkpoint
 from .recovery import recover_run_locked
 from .session_queries import read_session
-from .writes import apply_state_updates_locked, insert_session_event_locked, write_checkpoint_locked
+from .writes import apply_state_updates_locked, insert_session_event_locked
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +27,6 @@ class Reload:
     session: SessionRecord
     request_id: str
     source: str
-    checkpoint: Checkpoint | None
     state_updates: tuple[StagedStateUpdate, ...]
 
 
@@ -110,18 +107,11 @@ class _RevisionsMixin(_ConnectionStore):
                     "UPDATE sessions SET run_id = ?, last_event_sequence = ? WHERE session_id = ?",
                     (run_id, sequence, session.session_id),
                 )
-                checkpoint = change.checkpoint if isinstance(change, Reload) else read_checkpoint(self._connection, session.session_id)
-                if checkpoint is not None:
-                    write_checkpoint_locked(
-                        self._connection,
-                        session.session_id,
-                        kind=checkpoint.kind,
-                        revision_id=target_revision_id,
-                        run_id=run_id,
-                        sequence=sequence,
-                        payload=checkpoint.payload,
-                        now=now,
-                    )
+                # A revision switch advances the cursor's event boundary without changing the run's payload or kind.
+                self._connection.execute(
+                    "UPDATE checkpoints SET revision_id = ?, run_id = ?, last_event_sequence = ?, updated_at = ? WHERE session_id = ?",
+                    (target_revision_id, run_id, sequence, now, session.session_id),
+                )
 
     def _check_session_locked(self, workspace: str, expected: SessionRecord | None, revision_id: str) -> None:
         if expected is None:

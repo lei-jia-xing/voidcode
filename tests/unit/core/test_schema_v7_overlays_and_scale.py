@@ -16,7 +16,6 @@ from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
-from voidcode.private_snapshots import FilePrivateSnapshotStore
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk import OverlayState, validate_reasoning_effort
@@ -353,7 +352,6 @@ def test_child_birth_model_beats_overlay_and_overlay_beats_config(tmp_path: Path
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
-        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=admission.config,
@@ -444,7 +442,6 @@ def test_session_rows_share_indexed_list_and_single_projection(tmp_path: Path) -
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
-        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),
@@ -727,7 +724,6 @@ def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> No
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "core_state",
-        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "core_state"),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),

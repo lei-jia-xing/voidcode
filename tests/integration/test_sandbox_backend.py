@@ -175,3 +175,22 @@ def test_absent_section_preserves_host_behavior(tmp_path: Path) -> None:
     handle = services.spawn_process(["/bin/sh", "-c", "echo hi"], stdout_path=tmp_path / "custom.log")
     assert handle.stdout_path == str(tmp_path / "custom.log")
     assert services.cancel_process(handle.process_id) is True
+
+
+@needs_helper
+def test_reload_uses_the_same_sandbox_policy_and_protected_paths_as_restart(tmp_path: Path) -> None:
+    core = _core(tmp_path, sandbox=None)
+    core.create_session("s")
+    config = {"schema_version": 1, "sandbox": {"mode": "read-only"}}
+    (core.workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
+    result = core.invoke_command("s", "reload", {}, expected_revision=core.revision_id)
+    assert result.status == "ok", result.error
+    backend = core.plugin_runtime.sandbox_backend
+    assert backend is not None and backend.policy.mode == "read-only"
+    assert str(tmp_path / "state" / ".state-lock") in backend.protected_paths
+    core.close()
+    with open_core(core.workspace, state_dir=tmp_path / "state") as restarted:
+        restored = restarted.plugin_runtime.sandbox_backend
+        assert restored is not None
+        assert restored.policy == backend.policy
+        assert set(restored.protected_paths) == set(backend.protected_paths)

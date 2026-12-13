@@ -104,7 +104,6 @@ class FakeServices(PluginServices):
     failure: Exception | None = None
     refuse: bool = False
     prompts: list[str] = field(default_factory=list)
-    activation_requests: list[str] = field(default_factory=list)
 
     projections: list[dict[str, object]] = field(default_factory=list)
     row: dict[str, object] | None = None
@@ -683,9 +682,6 @@ class FakeServices(PluginServices):
 
     def list_queries(self) -> tuple[str, ...]:
         return ()
-
-    def request_activation(self, reason: str = "") -> None:
-        self.activation_requests.append(reason)
 
     def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> object:
         _ = since_sequence, until_sequence, include_children

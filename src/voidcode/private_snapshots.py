@@ -1,9 +1,4 @@
-"""Private configuration snapshot files: the product layer's credential-bearing store.
-
-The core names the layout (`PRIVATE_DIR_NAME`) and consumes snapshots through
-the `PrivateSnapshotStore` protocol; writing them with 0600 files and failing
-visibly on a missing or divergent snapshot is the product layer's IO concern.
-"""
+"""Private configuration files, stored once per revision."""
 
 from __future__ import annotations
 
@@ -12,9 +7,10 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from voidcode.core.activation import PRIVATE_DIR_NAME
 from voidcode.core.storage.store import canonical_json
 from voidcode.sdk.json_values import json_wire_object
+
+PRIVATE_DIR_NAME = "private"
 
 
 class FilePrivateSnapshotStore:

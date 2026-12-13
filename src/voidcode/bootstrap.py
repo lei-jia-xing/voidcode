@@ -25,7 +25,7 @@ from .config import (
     parse_config,
     resolve_providers,
 )
-from .core.activation import PRIVATE_DIR_NAME, Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy
+from .core.activation import Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy
 from .core.clock import Clock
 from .core.engine import Core
 from .core.plugins import PluginRuntime, PluginSource
@@ -40,7 +40,7 @@ from .core.storage.store import (
     inspect_existing_workspace,
 )
 from .core.workspace_lock import workspace_lease as _workspace_lease
-from .private_snapshots import FilePrivateSnapshotStore
+from .private_snapshots import PRIVATE_DIR_NAME, FilePrivateSnapshotStore
 from .projections.trace import TraceProjector
 from .projections.usage import UsageProjector
 from .sdk.json_values import json_wire_object
@@ -546,30 +546,10 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
     current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace))
     fresh_first_adoption = current_revision is None and current_payload is None and recorded_schema is None and not database.exists()
 
-    def admit_callback(
-        *,
-        config: Config | None = None,
-        snapshot: Mapping[str, object] | None = None,
-        revision_id: str | None = None,
-    ) -> Admission:
-        if snapshot is not None:
-            cfg = config_from_snapshot(snapshot)
-        elif config is not None:
-            cfg = config
-        else:
-            cfg = load_config(workspace)
-        return admit_live(
-            cfg,
-            workspace=workspace,
-            bundled_sources=bundled_sources(),
-            revision_id=revision_id,
-            use_environment=snapshot is None,
-        )
-
     snapshots = FilePrivateSnapshotStore(state_dir)
     if current_revision is None:
         config = load_config(workspace, allow_missing=fresh_first_adoption)
-        admission = admit_callback(config=config)
+        admission = admit_live(config, workspace=workspace, bundled_sources=bundled_sources())
         snapshots.write(admission.revision_id, admission.private_snapshot)
     else:
         if current_payload is None or recorded_schema is None:
@@ -584,11 +564,17 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             bundled_sources=bundled_sources(),
             config=config,
         )
-    # One core-lifetime host keeps detached jobs and their stable spool across reloads; a
-    # candidate/standalone runtime must create its own local host instead of sharing this one.
+
+    def load_revision(target: str | None) -> tuple[Admission, SandboxBackend | None]:
+        """Use the approved configuration when one is pinned, reading current plugin source."""
+        cfg = load_config(workspace) if target is None else config_from_snapshot(snapshots.load(target))
+        candidate = admit_live(cfg, workspace=workspace, bundled_sources=bundled_sources(), revision_id=target, use_environment=target is None)
+        backend = sandbox_backend_for(config=cfg, workspace=workspace, state_dir=state_dir, admission=candidate)
+        if target is None:
+            snapshots.write(candidate.revision_id, candidate.private_snapshot)
+        return candidate, backend
+
     process_host = ProcessHost(spool_dir=state_dir / "process-spool")
-    # The recorded configuration — not the live file — decides the backend: a restart
-    # rebuilds the generation it recorded, and only an explicit reload changes it.
     return Core(
         workspace=workspace,
         state_dir=state_dir,
@@ -597,13 +583,11 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         revision_id=admission.revision_id,
         revision_payload=admission.revision_payload,
         admission=admission,
-        admits=admit_callback,
+        load_revision=load_revision,
         sandbox_backend=sandbox_backend_for(config=config, workspace=workspace, state_dir=state_dir, admission=admission),
-        private_snapshot_store=snapshots,
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         process_host=process_host,
-        config_filename=CONFIG_FILE_NAME,
         clock=clock,
         auto_drain=auto_drain,
     )

@@ -824,6 +824,37 @@ def test_real_503_handlers_keep_both_gates_then_decided_facts_close_each_once() 
     assert app.state.overlays.queued_confirmation_ids == ()
 
 
+@pytest.mark.parametrize("receipt_first", [True, False])
+def test_model_reload_never_dispatches_with_the_previous_catalog(receipt_first: bool) -> None:
+    from voidcode.tui import catalog
+    from voidcode.tui.events import ModelSwitchDoneEvent
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    class Client(_CommandClient):
+        fetches = 0
+
+        def command_catalog(self) -> CommandCatalog:
+            self.fetches += 1
+            return CommandCatalog(revision_id="rev-2", commands=())
+
+    client = Client()
+    app = CoreTuiApp(client, session_id="s1", terminal=_StubTerminal())
+    catalog.cache(app, (), "rev-1")
+    activation = _event(1, "core.activation_committed", to_revision_id="rev-2", revision_id="rev-2")
+    receipt = ModelSwitchDoneEvent(ok=True, revision="rev-2", generation=0, session_id="s1")
+    for is_receipt in (receipt_first, not receipt_first):
+        if is_receipt:
+            app.event_queue.put(receipt)
+            app._drain_events()
+            if receipt_first:
+                assert not app.catalog_revision
+                assert client.fetches == 0
+        else:
+            handle_stream_event(app, activation, [])
+        assert catalog.displayed_revision(app) == "rev-2"
+    assert client.fetches == 1
+
+
 def test_activation_refresh_is_silent_for_optional_views() -> None:
     """Activation refreshes the catalog only: no passive row, no form, no revision id."""
     from voidcode.tui.terminal_app import CoreTuiApp

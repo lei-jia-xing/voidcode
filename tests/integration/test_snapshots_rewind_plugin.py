@@ -414,7 +414,8 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
         # 4) Verify `--restore-files` fails visibly after disabling snapshots via `reload`.
         _write_config(workspace, server.server_port, enabled_plugins={"providers", "files"})
         with open_core(workspace, state_dir=state_dir) as reopen:
-            reopen.invoke_command(forked_sid, "reload", {}, expected_revision=reopen.command_catalog().revision_id)
+            disabled = reopen.invoke_command(forked_sid, "reload", {}, expected_revision=reopen.command_catalog().revision_id)
+            assert disabled.status == "ok", disabled.error
         capsys.readouterr()
         disabled_rc = cli_main(
             [

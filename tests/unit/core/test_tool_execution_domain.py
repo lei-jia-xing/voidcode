@@ -208,7 +208,6 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     host.workspace = Path("/tmp/ws")
     host.default_abort = Cancellation()
     host.active_abort.return_value = None
-    host.bound_target.return_value = "rev-target"
     host.prepare_report.return_value = (ToolSuccess("reload", TextOutput("ok")), 10, False)
 
     snapshot = MagicMock(spec=ToolSnapshot)
@@ -229,9 +228,7 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
     def fake_commit(exec_arg, status, kind, *events, checkpoint_bindings=(), **kwargs):
         if checkpoint_bindings:
             exec_arg.cursor.intent_sequence = 2
-            exec_arg.events.append(
-                StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", {"invocation_id": "inv-1"})
-            )
+            exec_arg.events.append(StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", events[0].payload))
         return ()
 
     host.commit_pipeline.commit.side_effect = fake_commit
@@ -240,10 +237,13 @@ def test_tool_execution_manager_invoke_native_tool() -> None:
         execution,
         call,
         snapshot.catalog.bindings["reload"],
+        target_revision_id="rev-target",
     )
     assert result is None
-    # Verify commit called with intent and report called
-    assert host.commit_pipeline.commit.call_count >= 1
+    assert execution.events[1].payload["target_revision_id"] == "rev-target"
+    drafts = [draft for invocation in host.commit_pipeline.commit.call_args_list for draft in invocation.args[3:]]
+    request = next(draft for draft in drafts if draft.event_type == EventType.ACTIVATION_REQUESTED)
+    assert request.payload["target_revision_id"] == "rev-target"
 
 
 def test_tool_execution_manager_invoke_regular_tool_success() -> None:

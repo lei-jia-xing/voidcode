@@ -157,8 +157,6 @@ class _Cursor(BaseModel):
     stop_cause: StopCause | None = None
     initial_root_budget: int | None = None
     root_id: str = ""
-    #: Staged continuation this session owes itself: an activation request id or an upgrade pause id.
-    resume_intent: str = ""
     #: Optional per-child model override captured at spawn birth (never from workspace files).
     model_override: str | None = None
 
@@ -241,6 +239,7 @@ class ApprovalRequestPayload:
     policy_owner: str | None = None
     policy_question: str | None = None
     policy_preview: str | None = None
+    target_revision_id: str | None = None
 
     def matches_call(self, batch_sequence: int, call: ToolCall) -> bool:
         expected = self.original_call if self.original_call is not None else self.encoded_call
@@ -274,7 +273,11 @@ class ApprovalRequestPayload:
             raise ValueError("pending approval policy question must be a non-empty string")
         if raw_policy_preview is not None and not isinstance(raw_policy_preview, str):
             raise ValueError("pending approval policy preview must be a string")
+        revision = payload.get("target_revision_id")
+        if revision is not None and (not isinstance(revision, str) or not revision):
+            raise ValueError("invalid approval revision")
         return ApprovalRequestPayload(
+            target_revision_id=revision,
             request_id=raw_request_id,
             batch_sequence=raw_batch_sequence,
             encoded_call=encoded_call,

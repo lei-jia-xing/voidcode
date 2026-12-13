@@ -17,7 +17,7 @@ from ..sdk.services import PluginBudget, PluginServices
 from ..sdk.tools import ToolFailure
 from ._background_contexts import BackgroundContext, _ForegroundCompositionContext
 from ._background_contracts import BackgroundExecutionHost
-from .activation_coordinator import ActivationFenced
+from .activation import ActivationFenced
 from .background_actions import BackgroundActionRegistry
 from .cancellation import _EventAbortSignal
 from .events import EventType

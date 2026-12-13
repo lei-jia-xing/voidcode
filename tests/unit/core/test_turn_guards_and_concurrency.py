@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
@@ -23,7 +23,7 @@ from voidcode.capabilities.providers.native.anthropic_native import AnthropicMes
 from voidcode.capabilities.providers.native.openai_payload import build_payload as build_openai_payload
 from voidcode.capabilities.providers.native.openai_responses import build_responses_payload
 from voidcode.config import dumps_toml
-from voidcode.core.activation import Admission, ExecutionConfig
+from voidcode.core.activation import ExecutionConfig
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.context_projection import ContextProjector, ProjectionSnapshot, scrub_replayed_assistant_turn
 from voidcode.core.coverage import (
@@ -189,9 +189,6 @@ class _TurnHost:
     def now_ms(self) -> int:
         return int(time.time() * 1000)
 
-    def stage_queued_activation_requests(self, execution: object) -> None:
-        _ = execution
-
     def active_abort(self, session_id: str) -> Cancellation | None:
         _ = session_id
         return None
@@ -221,16 +218,9 @@ class _TurnHost:
         _ = session_id
         return False
 
-    def prepare_activation_target(self) -> tuple[str, Admission]:
-        raise AssertionError("activation must not be prepared by the synthetic host")
-
-    def pending_activation_request(self, execution: _Execution) -> Mapping[str, object] | None:
-        _ = execution
+    @property
+    def reload_manager(self) -> None:
         return None
-
-    def activate(self, *, session_id: str, source: str, request_id: str, target_revision_id: str) -> Mapping[str, object]:
-        _ = session_id, source, request_id, target_revision_id
-        raise AssertionError("pending_activation_request is None, so activate must not be called")
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
         _ = session_id, reason

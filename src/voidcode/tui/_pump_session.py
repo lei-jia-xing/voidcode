@@ -6,6 +6,7 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from . import catalog
 from .artifact_viewer import InteractiveArtifactViewer
 from .events import (
     ArtifactErrorEvent,
@@ -287,6 +288,7 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
 
 def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows: list[str]) -> None:
     if frame.ok:
+        catalog.invalidate(app, frame.revision)
         rows.append(app.styles.fg("success", f"[Model switched: revision {safe(frame.revision)} admitted]"))
         app._refresh_health_async()
         return

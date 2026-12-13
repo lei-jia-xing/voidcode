@@ -40,7 +40,6 @@ from voidcode.plugins.todo import SCHEMA_VERSION as TODO_SCHEMA_VERSION
 from voidcode.plugins.todo.context import prepare_todo_fork
 from voidcode.plugins.workflows.lifecycle import prepare_workflows_fork
 from voidcode.plugins.workflows.state import WorkflowNode, WorkflowRun, WorkflowState
-from voidcode.private_snapshots import FilePrivateSnapshotStore
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk.codec import encode_provider_result
@@ -614,7 +613,6 @@ def create_plugin(_config=None):
     core = Core(
         workspace=workspace,
         state_dir=state_dir,
-        private_snapshot_store=FilePrivateSnapshotStore(state_dir),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),
@@ -691,7 +689,6 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
     core = Core(
         workspace=workspace,
         state_dir=tmp_path / "state",
-        private_snapshot_store=FilePrivateSnapshotStore(tmp_path / "state"),
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         config=ExecutionConfig(policy=ExecutionPolicy()),

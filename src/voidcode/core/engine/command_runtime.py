@@ -9,7 +9,7 @@ public commit with its completion fact.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -62,6 +62,7 @@ from .generation import RELOAD_COMMAND
 
 if TYPE_CHECKING:
     from .governance import ToolGovernance
+    from .reload import ReloadManager
     from .turn_execution import CoreResult
 
 #: Session states in which a busy-gated command may run.
@@ -145,7 +146,7 @@ class CommandHost(Protocol):
     def config(self) -> ExecutionConfig: ...
 
     @property
-    def admits(self) -> Callable[..., Admission] | None: ...
+    def reload_manager(self) -> ReloadManager | None: ...
 
     @property
     def cancellations(self) -> CancellationCoordinator: ...
@@ -154,9 +155,9 @@ class CommandHost(Protocol):
 
     def session(self, session_id: str) -> SessionRecord: ...
 
-    def check_expected_revision(self, expected_revision: str) -> None: ...
+    def session_lock(self, session_id: str, *, blocking: bool = True) -> AbstractContextManager[None]: ...
 
-    def activate(self, *, session_id: str, source: str, request_id: str = "", target_revision_id: str = "") -> dict[str, object]: ...
+    def check_expected_revision(self, expected_revision: str) -> None: ...
 
     def resume(self, session_id: str, spec: ResumeSpec) -> CoreResult: ...
 
@@ -658,7 +659,12 @@ class CommandRuntime:
         with bind_log_context(session_id=session_id, revision_id=expected_revision, run_id=session.run_id):
             # Core reserved commands dispatch through the advertised typed contract.
             if name == RELOAD_COMMAND.name:
-                return self._invoke_reload_command(session_id, arguments)
+                try:
+                    with self._host.session_lock(session_id, blocking=False):
+                        self._host.check_expected_revision(expected_revision)
+                        return self._invoke_reload_command(session_id, arguments)
+                except StoreConflict as exc:
+                    return CommandResult(status="error", error=str(exc))
 
             snapshot = self._host.snapshot
             descriptor = snapshot.command_of(name) if snapshot is not None else None
@@ -704,7 +710,8 @@ class CommandRuntime:
         except ValidationError as exc:
             detail = exc.errors(include_url=False)[0].get("msg", "invalid value")
             return CommandResult(status="error", error=f"Command arguments failed schema: {detail}")
-        if self._host.admits is None:
+        reload_manager = self._host.reload_manager
+        if reload_manager is None:
             return CommandResult(status="error", error="capability activation is unavailable")
         if self._host.config.policy.read_only:
             return CommandResult(status="error", error="read-only policy denies capability activation")
@@ -719,10 +726,7 @@ class CommandRuntime:
                 status="error",
                 error=f"session {session_id} is busy ({session.status.value}); activation requires an idle session",
             )
-        outcome = self._host.activate(session_id=session_id, source="client")
-        if not outcome["activated"]:
-            return CommandResult(status="error", error=str(outcome["error"]))
-        return CommandResult(status="ok", data={key: value for key, value in outcome.items() if key != "error"})
+        return reload_manager.apply(session)
 
     def plugin_views(
         self,
