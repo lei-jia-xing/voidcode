@@ -215,9 +215,6 @@ class _DelegationPublication(_DelegationDelivery):
             accepted_yield = terminal[0] == "completed" and (has_yield_event or terminal[1].payload.get("accepted_yield") is True)
             if accepted_yield:
                 payload["accepted_yield"] = True
-                self._clear_parent_await(child_id)
-            elif status in ("failed", "cancelled"):
-                self._clear_parent_await(child_id)
             items = self.core.store.events(child_id, limit=terminal[1].sequence)
             header = (
                 f"# Child session {reported_id}\n\n"

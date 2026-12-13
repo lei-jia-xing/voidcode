@@ -12,8 +12,9 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.reload_plugin import DEACTIVATE_TOOL, DELEGATE_TOOL, PROBE_TOOL, write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.core.engine import Core
-from voidcode.core.events import CHILD_MESSAGE_OWNER
+from voidcode.core.events import CHILD_MESSAGE_OWNER, EventType
 from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.services import ChildWaitCycleError
 
 PLUGIN_ID = "reload-fixture"
 
@@ -188,3 +189,154 @@ def test_child_cannot_call_a_tool_outside_its_scope(tmp_path: Path) -> None:
             if event.event_type == "core.tool_completed" and "profile scope" in json.dumps(json_wire_object(event.payload))
         ]
         assert denied, "the out-of-scope call must be denied inside the child"
+
+
+def test_child_question_and_reply_survive_restart(tmp_path: Path) -> None:
+    import threading
+
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="v1")
+    block_cancel_child = threading.Event()
+    child_in_provider = threading.Event()
+
+    def _reply(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        if "block-for-cancel" in json.dumps(payload):
+            child_in_provider.set()
+            block_cancel_child.wait(timeout=5.0)
+        return _turn(output="child waiting")
+
+    with loopback_server() as server:
+        server.before_reply = _reply
+        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path, auto_drain=False)
+        core.create_session("parent")
+        child = core.spawn_child("parent", "initial work")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+
+        # 1. Two questions arrive while parent has not claimed them yet; one reply answers both.
+        q1 = core.send_parent(child, "Question 1?", await_reply=True)
+        q2 = core.send_parent(child, "Question 2?", await_reply=True)
+        assert core.delegation.unresolved_parent_awaits("parent") == {child: q2.message_id}
+        with pytest.raises(ChildWaitCycleError):
+            core.delegation.wait_children("parent", (child,))
+
+        core.send_child("parent", child, "Proceed with both")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+        assert core.delegation.unresolved_parent_awaits("parent") == {}
+
+        # Restart before parent claims the old pending questions: neither may reappear.
+        core.close()
+        restarted = open_core_for_test(tmp_path, auto_drain=False)
+        assert restarted.delegation.unresolved_parent_awaits("parent") == {}
+        assert q1.message_id != q2.message_id
+
+        # 2. A question claimed into parent history (no longer pending) still survives restart until answered.
+        q3 = restarted.send_parent(child, "Question 3?", await_reply=True)
+        restarted.store.claim_and_start_continuation(
+            "parent",
+            "parent-run-1",
+            "turn-1",
+            revision_id=restarted.revision_id,
+            continuation_id=q3.message_id,
+            caller_chain=frozenset({"parent"}),
+        )
+        assert restarted.delegation.unresolved_parent_awaits("parent") == {child: q3.message_id}
+
+        restarted.close()
+        restarted2 = open_core_for_test(tmp_path, auto_drain=False)
+        assert restarted2.delegation.unresolved_parent_awaits("parent") == {child: q3.message_id}
+        with pytest.raises(ChildWaitCycleError):
+            restarted2.delegation.wait_children("parent", (child,))
+
+        # 3. Cancelling a running child clears its unanswered question durably across restart.
+        running_child = restarted2.spawn_child("parent", "block-for-cancel")
+        assert child_in_provider.wait(timeout=5.0)
+        q4 = restarted2.send_parent(running_child, "Question 4?", await_reply=True)
+        assert restarted2.delegation.unresolved_parent_awaits("parent")[running_child] == q4.message_id
+        assert restarted2.cancel_child("parent", running_child, reason="abort child") is True
+        block_cancel_child.set()
+        assert restarted2.join_child("parent", running_child, timeout_seconds=10.0).status == "cancelled"
+        assert running_child not in restarted2.delegation.unresolved_parent_awaits("parent")
+        restarted2.close()
+        restarted3 = open_core_for_test(tmp_path, auto_drain=False)
+        assert running_child not in restarted3.delegation.unresolved_parent_awaits("parent")
+
+
+def test_child_question_and_reply_survive_rewind(tmp_path: Path) -> None:
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="v1")
+    with loopback_server() as server:
+        server.before_reply = lambda _payload, _idx: _turn(output="ok")
+        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path, auto_drain=False)
+        core.create_session("parent")
+
+        # Turn 1: parent runs, spawns child, child asks q1, and q1 is committed onto parent history.
+        assert core.run("turn 1", session_id="parent").status == "completed"
+        child = core.spawn_child("parent", "child work")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+        q1 = core.send_parent(child, "Need parent choice", await_reply=True)
+        core.drain_continuations("parent", limit=1, continuation_id=q1.message_id)
+        assert core.delegation.unresolved_parent_awaits("parent") == {child: q1.message_id}
+
+        # Turn 2: parent runs turn 2 and replies to child (origin_parent_sequence is inside turn 2).
+        assert core.run("turn 2", session_id="parent").status == "completed"
+        turn2_user_seq = [
+            ev.sequence for ev in core.events_after("parent") if ev.event_type == EventType.USER_MESSAGE and ev.payload.get("content") == "turn 2"
+        ][0]
+        core.send_child("parent", child, "Use option A")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+        assert core.delegation.unresolved_parent_awaits("parent") == {}
+
+        # Turn 3: unrelated follow-up turn.
+        assert core.run("turn 3", session_id="parent").status == "completed"
+        turn3_user_seq = [
+            ev.sequence for ev in core.events_after("parent") if ev.event_type == EventType.USER_MESSAGE and ev.payload.get("content") == "turn 3"
+        ][0]
+
+        # Rewind before Turn 3 (keeps reply): q1 stays answered and does not reappear.
+        after_reply_fork = core.rewind_session("parent", before_sequence=turn3_user_seq)
+        assert core.delegation.unresolved_parent_awaits(after_reply_fork.session.session_id) == {}
+
+        # Rewind before Turn 2 (keeps q1 on parent, causally trims reply from forked child): q1 is unanswered again.
+        before_reply_fork = core.rewind_session("parent", before_sequence=turn2_user_seq)
+        forked_child = core.store.resolve_child_binding(before_reply_fork.session.session_id, child)
+        assert forked_child != child
+        assert core.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {forked_child: q1.message_id}
+        with pytest.raises(ChildWaitCycleError):
+            core.delegation.wait_children(before_reply_fork.session.session_id, (child,))
+
+        # Replying on the rewound branch resolves q1 durably across restart.
+        core.send_child(before_reply_fork.session.session_id, child, "Use option B")
+        assert core.join_child(before_reply_fork.session.session_id, child, timeout_seconds=10.0).status == "completed"
+        assert core.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {}
+        core.close()
+        restarted = open_core_for_test(tmp_path, auto_drain=False)
+        assert restarted.delegation.unresolved_parent_awaits(after_reply_fork.session.session_id) == {}
+        assert restarted.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {}
+
+
+def test_child_question_resolution_has_no_in_process_cap(tmp_path: Path) -> None:
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="v1")
+    with loopback_server() as server:
+        server.before_reply = lambda _payload, _idx: _turn(output="ack")
+        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path, auto_drain=False)
+        core.create_session("parent")
+        child = core.spawn_child("parent", "high volume child")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+
+        # Exceed the former 512 in-process cleared-message cap with unanswered pending continuations.
+        for index in range(530):
+            core.send_parent(child, f"question {index}", await_reply=True)
+            if index % 50 == 49:
+                core.send_child("parent", child, f"reply batch {index}")
+                assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+        core.send_child("parent", child, "final reply")
+        assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
+
+        assert core.delegation.unresolved_parent_awaits("parent") == {}
+        core.close()
+        restarted = open_core_for_test(tmp_path, auto_drain=False)
+        assert restarted.delegation.unresolved_parent_awaits("parent") == {}

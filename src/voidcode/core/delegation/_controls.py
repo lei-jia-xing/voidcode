@@ -153,20 +153,28 @@ class _DelegationControls(_DelegationWait):
         attributed = "[Follow-up from your parent agent; delegated agent input, not a direct user message]\n\n" + prompt
         root_id = self._root_action_id_for_send(child)
         chain = self._chain_of(parent_session_id)
+        answered_question_ids = tuple(
+            question_id
+            for waiting_child, question_id in self.core.store.unanswered_child_questions(parent_session_id)
+            if waiting_child == physical_child_id
+        )
+        payload: dict[str, object] = {
+            "kind": "child_followup",
+            "text": attributed,
+            "prompt": prompt,
+            "label": label,
+            "notify_on_completion": notify_on_completion,
+            "origin_parent_sequence": parent.last_event_sequence,
+        }
+        if answered_question_ids:
+            payload["answered_question_ids"] = list(answered_question_ids)
         self._enqueue_attributed_message(
             target_session_id=physical_child_id,
             fence_target_id=physical_child_id,
             fence_error=lambda fenced: f"session {logical_child_id!r} is inside subtree {fenced!r} under cancellation",
             message_id=message_id,
             run_id=parent.run_id or uuid4().hex,
-            payload={
-                "kind": "child_followup",
-                "text": attributed,
-                "prompt": prompt,
-                "label": label,
-                "notify_on_completion": notify_on_completion,
-                "origin_parent_sequence": parent.last_event_sequence,
-            },
+            payload=payload,
             root_id=root_id,
             chain=chain,
             admission_guard=admission_guard,
@@ -178,7 +186,6 @@ class _DelegationControls(_DelegationWait):
             delivery, started_run = self._claim_message_run(physical_child_id, message_id, chain, noun="follow-up")
         self._driver_executor.submit(self.deliver_child_messages, physical_child_id, message_id)
         status = "running" if delivery == "started" else self.core.store.session(physical_child_id).status
-        self._clear_parent_await(physical_child_id)
         self.notify_child_state_changed()
         return ChildSendReceipt(
             child_session_id=logical_child_id,
@@ -249,6 +256,7 @@ class _DelegationControls(_DelegationWait):
                 "message_kind": kind,
                 "progress": progress,
                 "await_reply": await_reply,
+                "child_sequence": child.last_event_sequence,
                 "text": attributed,
                 "prompt": prompt,
             },
@@ -256,9 +264,6 @@ class _DelegationControls(_DelegationWait):
             chain=chain,
             admission_guard=admission_guard,
         )
-        if await_reply:
-            with self._child_finished_lock:
-                self._awaiting_parent[child_session_id] = (parent_id, message_id)
         outstanding = parent.status in (SessionStatus.RUNNING, SessionStatus.WAITING)
         delivery: _Delivery = "queued"
         started_run: str | None = None
@@ -298,7 +303,6 @@ class _DelegationControls(_DelegationWait):
         cancelled = self.core.cancel_session(physical_id, reason, cause="owner_cancel")
         pending = self.core.store.cancel_pending_continuations(physical_id, CHILD_MESSAGE_OWNER)
         if cancelled or pending > 0:
-            self._clear_parent_await(physical_id)
             # The sweep above commits after cancel_session's notify; wake joiners past it.
             self.notify_child_state_changed()
         child = self.core.store.session(physical_id)

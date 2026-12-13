@@ -538,7 +538,7 @@ class _SessionsMixin(_ConnectionStore):
                     (new_session_id, core_overlay[0], core_overlay[1], core_overlay[2], now, now),
                 )
             if run_id and status in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.INTERRUPTED):
-                cp_payload: dict[str, object] = {"run_id": run_id}
+                cp_payload: dict[str, object] = {}
                 if birth_root_id is not None:
                     cp_payload["root_id"] = birth_root_id
                 self._connection.execute(

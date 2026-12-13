@@ -8,12 +8,14 @@ in `followups`, wakeups live in `wakeups`, and driver-run background actions liv
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
-from ..events import CHILD_MESSAGE_OWNER
+from ..events import CHILD_MESSAGE_OWNER, EventType
 from ._database import _ConnectionStore
 from ._rows import (
     _continuation_kind,
@@ -37,6 +39,180 @@ from ._values import (
 )
 from .session_queries import read_session
 from .writes import insert_session_event_locked
+
+_CHILD_EVENT_SOURCES: tuple[str, str] = ("core", f"plugin.{CHILD_MESSAGE_OWNER}")
+
+
+@dataclass(frozen=True, slots=True)
+class _ChildQuestion:
+    logical_child_id: str
+    message_id: str
+    parent_seq: int | None
+    child_seq: int | None
+    run_id: str | None
+
+
+def _decode_string_list(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, str):
+        return ()
+    decoded = json.loads(raw)
+    if not isinstance(decoded, list):
+        return ()
+    return tuple(item for item in decoded if isinstance(item, str) and item)
+
+
+def _read_child_questions_locked(connection: sqlite3.Connection, session_id: str) -> list[_ChildQuestion]:
+    """Read committed and still-queued await_reply child questions on ``session_id``."""
+    questions: list[_ChildQuestion] = []
+    seen_ids: set[str] = set()
+    event_rows = connection.execute(
+        """
+        SELECT
+            sequence,
+            json_extract(payload_json, '$.continuation_id'),
+            json_extract(payload_json, '$.payload.child_session_id'),
+            json_extract(payload_json, '$.payload.child_sequence')
+        FROM session_events
+        WHERE session_id = ?
+          AND event_type = ?
+          AND source IN (?, ?)
+          AND json_extract(payload_json, '$.payload.kind') = 'child_parent_message'
+          AND json_type(payload_json, '$.payload.await_reply') = 'true'
+        ORDER BY sequence ASC
+        """,
+        (session_id, EventType.CONTINUATION_STARTED.value, *_CHILD_EVENT_SOURCES),
+    ).fetchall()
+    for parent_seq, message_id, logical_child_id, child_seq in event_rows:
+        if not isinstance(message_id, str) or not message_id:
+            raise StoreConflict(f"committed child question at sequence {parent_seq} has no message identity")
+        if not isinstance(logical_child_id, str) or not logical_child_id:
+            raise StoreConflict(f"child question {message_id!r} has no child identity")
+        if message_id in seen_ids:
+            continue
+        seen_ids.add(message_id)
+        questions.append(
+            _ChildQuestion(
+                logical_child_id=logical_child_id,
+                message_id=message_id,
+                parent_seq=int(parent_seq),
+                child_seq=int(child_seq) if type(child_seq) is int and child_seq >= 0 else None,
+                run_id=None,
+            )
+        )
+
+    pending_rows = connection.execute(
+        """
+        SELECT
+            continuation_id,
+            run_id,
+            json_extract(payload_json, '$.child_session_id'),
+            json_extract(payload_json, '$.child_sequence')
+        FROM continuations
+        WHERE session_id = ? AND owner = ? AND status IN ('pending', 'claimed')
+          AND json_extract(payload_json, '$.kind') = 'child_parent_message'
+          AND json_type(payload_json, '$.await_reply') = 'true'
+        ORDER BY insertion_order ASC
+        """,
+        (session_id, CHILD_MESSAGE_OWNER),
+    ).fetchall()
+    for message_id, q_run_id, logical_child_id, child_seq in pending_rows:
+        if message_id in seen_ids:
+            continue
+        if not isinstance(logical_child_id, str) or not logical_child_id:
+            raise StoreConflict(f"child question {message_id!r} has no child identity")
+        seen_ids.add(message_id)
+        questions.append(
+            _ChildQuestion(
+                logical_child_id=logical_child_id,
+                message_id=str(message_id),
+                parent_seq=None,
+                child_seq=int(child_seq) if type(child_seq) is int and child_seq >= 0 else None,
+                run_id=str(q_run_id) if isinstance(q_run_id, str) and q_run_id else None,
+            )
+        )
+    return questions
+
+
+def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_child_id: str) -> tuple[set[str], int, set[str]]:
+    """Return ``(answered_message_ids, max_terminal_seq, terminal_run_ids)`` for one physical child."""
+    answered: set[str] = set()
+    for (raw_ids,) in connection.execute(
+        """
+        SELECT json_extract(payload_json, '$.payload.answered_question_ids')
+        FROM session_events
+        WHERE session_id = ?
+          AND event_type = ?
+          AND source IN (?, ?)
+          AND json_extract(payload_json, '$.payload.kind') = 'child_followup'
+          AND json_type(payload_json, '$.payload.answered_question_ids') = 'array'
+        """,
+        (physical_child_id, EventType.CONTINUATION_STARTED.value, *_CHILD_EVENT_SOURCES),
+    ).fetchall():
+        answered.update(_decode_string_list(raw_ids))
+    for (raw_ids,) in connection.execute(
+        """
+        SELECT json_extract(payload_json, '$.answered_question_ids')
+        FROM continuations
+        WHERE session_id = ? AND owner = ? AND status IN ('pending', 'claimed')
+          AND json_extract(payload_json, '$.kind') = 'child_followup'
+          AND json_type(payload_json, '$.answered_question_ids') = 'array'
+        """,
+        (physical_child_id, CHILD_MESSAGE_OWNER),
+    ).fetchall():
+        answered.update(_decode_string_list(raw_ids))
+
+    max_terminal_seq = 0
+    terminal_runs: set[str] = set()
+    for seq, run_id, ev_type, stop_cause in connection.execute(
+        """
+        SELECT sequence, run_id, event_type, json_extract(payload_json, '$.stop_cause')
+        FROM session_events
+        WHERE session_id = ? AND event_type IN (?, ?, ?)
+        """,
+        (
+            physical_child_id,
+            EventType.CHILD_YIELDED.value,
+            EventType.RUN_FAILED.value,
+            EventType.RUN_INTERRUPTED.value,
+        ),
+    ).fetchall():
+        if ev_type == EventType.RUN_INTERRUPTED.value and stop_cause not in ("owner_cancel", "user_stop"):
+            continue
+        seq_int = int(seq)
+        if seq_int > max_terminal_seq:
+            max_terminal_seq = seq_int
+        if isinstance(run_id, str) and run_id:
+            terminal_runs.add(run_id)
+    return answered, max_terminal_seq, terminal_runs
+
+
+def _read_parent_closed_child_seqs_locked(
+    connection: sqlite3.Connection,
+    session_id: str,
+    bindings: Mapping[str, str],
+) -> dict[str, int]:
+    """Latest parent sequence where each child finished with yield/failure/cancel (legacy fallback)."""
+    closed_seq: dict[str, int] = {}
+    for seq, logical_child_id, status, accepted_yield in connection.execute(
+        """
+        SELECT
+            sequence,
+            json_extract(payload_json, '$.child_session_id'),
+            json_extract(payload_json, '$.status'),
+            json_type(payload_json, '$.accepted_yield')
+        FROM session_events
+        WHERE session_id = ? AND event_type = ?
+        """,
+        (session_id, EventType.CHILD_FINISHED.value),
+    ).fetchall():
+        if not isinstance(logical_child_id, str) or not logical_child_id:
+            continue
+        if accepted_yield == "true" or status in ("failed", "cancelled"):
+            physical_id = bindings.get(logical_child_id, logical_child_id)
+            seq_int = int(seq)
+            if seq_int > closed_seq.get(physical_id, 0):
+                closed_seq[physical_id] = seq_int
+    return closed_seq
 
 
 class _ContinuationsMixin(_ConnectionStore):
@@ -71,27 +247,46 @@ class _ContinuationsMixin(_ConnectionStore):
             ).fetchall()
             return tuple(continuation_id for (continuation_id,) in rows)
 
-    def pending_child_questions(self, session_id: str) -> tuple[tuple[str, str], ...]:
-        """Read logical child and message IDs without loading unrelated continuations."""
+    def unanswered_child_questions(self, session_id: str) -> tuple[tuple[str, str], ...]:
+        """Compute unanswered ``(physical_child_id, message_id)`` pairs from committed messages."""
         with self._lock:
             self._check_open()
-            rows = self._connection.execute(
-                """
-                SELECT json_extract(payload_json, '$.child_session_id'), continuation_id
-                FROM continuations
-                WHERE session_id = ? AND owner = ? AND status = 'pending'
-                  AND json_extract(payload_json, '$.kind') = 'child_parent_message'
-                  AND json_type(payload_json, '$.await_reply') = 'true'
-                ORDER BY insertion_order
-                """,
-                (session_id, CHILD_MESSAGE_OWNER),
-            )
-            questions: list[tuple[str, str]] = []
-            for child_id, message_id in rows:
-                if not isinstance(child_id, str) or not child_id:
-                    raise StoreConflict(f"child question {message_id!r} has no child identity")
-                questions.append((child_id, message_id))
-            return tuple(questions)
+            with self._atomic(immediate=False):
+                questions = _read_child_questions_locked(self._connection, session_id)
+                if not questions:
+                    return ()
+                bindings = {
+                    str(logical): str(physical)
+                    for logical, physical in self._connection.execute(
+                        "SELECT logical_child_id, physical_child_id FROM session_child_bindings WHERE parent_session_id = ?",
+                        (session_id,),
+                    ).fetchall()
+                }
+                resolutions = {
+                    physical_id: _read_child_resolutions_locked(self._connection, physical_id)
+                    for physical_id in {bindings.get(q.logical_child_id, q.logical_child_id) for q in questions}
+                }
+                parent_closed = (
+                    _read_parent_closed_child_seqs_locked(self._connection, session_id, bindings)
+                    if any(q.child_seq is None and q.parent_seq is not None for q in questions)
+                    else {}
+                )
+                unresolved: list[tuple[str, str]] = []
+                for question in questions:
+                    physical_id = bindings.get(question.logical_child_id, question.logical_child_id)
+                    answered_ids, max_terminal_seq, terminal_runs = resolutions[physical_id]
+                    if question.message_id in answered_ids:
+                        continue
+                    if question.child_seq is not None:
+                        if max_terminal_seq > question.child_seq:
+                            continue
+                    else:
+                        if question.run_id is not None and question.run_id in terminal_runs:
+                            continue
+                        if question.parent_seq is not None and parent_closed.get(physical_id, 0) > question.parent_seq:
+                            continue
+                    unresolved.append((physical_id, question.message_id))
+                return tuple(unresolved)
 
     def child_wait_registrations(self, child_session_ids: Sequence[str]) -> tuple[tuple[SessionRecord, tuple[str, ...]], ...]:
         """Snapshot current child runs and their registered child messages atomically."""
@@ -358,6 +553,20 @@ class _ContinuationsMixin(_ConnectionStore):
                 (session_id, event_sequence, owner),
             )
             return cursor.fetchone() is not None
+
+    def observer_receipts_for_session(self, session_id: str) -> set[tuple[int, str]]:
+        """All committed ``(event_sequence, owner)`` observer receipts for one session."""
+        with self._lock:
+            self._check_open()
+            rows = self._connection.execute(
+                """
+                SELECT event_sequence, owner
+                FROM observer_receipts
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchall()
+            return {(int(sequence), str(owner)) for sequence, owner in rows}
 
     def continuation_started(self, session_id: str, continuation_id: str) -> bool:
         """Whether the exact continuation input was committed into this session's event transcript."""

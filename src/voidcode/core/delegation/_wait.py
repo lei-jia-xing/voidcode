@@ -36,14 +36,8 @@ class _DelegationWait(_DelegationCancellation):
             raise InterruptedError("child wait was interrupted by queued user input")
 
     def unresolved_parent_awaits(self, parent_id: str) -> dict[str, str]:
-        """Map each waiting physical child to its unanswered message."""
-        with self._child_finished_lock:
-            waiting = {child: message for child, (parent, message) in self._awaiting_parent.items() if parent == parent_id}
-            cleared = set(self._cleared_await_messages)
-        for child_id, message_id in self.core.store.pending_child_questions(parent_id):
-            if message_id not in cleared:
-                waiting.setdefault(self.core.store.resolve_child_binding(parent_id, child_id), message_id)
-        return waiting
+        """Map each waiting physical child to its latest unanswered message."""
+        return dict(self.core.store.unanswered_child_questions(parent_id))
 
     def remind_parent(self, execution: _Execution) -> bool:
         """Nudge at most once per unanswered message. The question travels as child input."""
