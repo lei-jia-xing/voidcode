@@ -283,11 +283,7 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
         "schema_version": PLAN_SCHEMA_VERSION,
         "phase": "drafting",
         "focus": None,
-        "goal": "Draft",
-        "steps": ["step 1"],
-        "files": ["a.py"],
-        "checks": ["pytest"],
-        "open_questions": [],
+        "plan_uri": "local://plan.md",
         "approval_note": None,
     }
     assert prepare_plan_fork(plan_state, ctx) == plan_state

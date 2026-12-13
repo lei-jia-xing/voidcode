@@ -249,7 +249,7 @@ def test_capability_discovery_enumeration_and_search_are_caller_scoped(harness) 
     runtime, _store, context = harness
     capabilities = runtime.resource_capabilities()
     capabilities_by_scheme = {caps.scheme: caps for caps in capabilities}
-    assert [caps.scheme for caps in capabilities] == ["artifact", "info", "memo", "plain", "tool", "transcript"]
+    assert [caps.scheme for caps in capabilities] == ["artifact", "info", "local", "memo", "plain", "tool", "transcript"]
     assert not capabilities_by_scheme["plain"].searchable
     assert not capabilities_by_scheme["plain"].enumerable
     assert capabilities_by_scheme["plain"].detail == "Plain reads only."
