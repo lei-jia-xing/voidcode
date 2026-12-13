@@ -60,7 +60,6 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
         name="lsp_apply",
         icon=Icon(glyph="λ"),
         description="Atomically apply an LSP WorkspaceEdit with optional SHA-256 verification, LSP sync, and fresh diagnostics.",
-        input_schema=_LspApplyArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
     )
 

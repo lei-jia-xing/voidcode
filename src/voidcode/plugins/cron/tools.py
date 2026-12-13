@@ -57,7 +57,6 @@ class CronCreateTool(PydanticTool[_CronCreateArgs]):
         name="cron_create",
         icon=Icon(glyph="◷"),
         description=CRON_CREATE_DESCRIPTION,
-        input_schema=_CronCreateArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
@@ -117,7 +116,6 @@ class CronDeleteTool(PydanticTool[_CronDeleteArgs]):
         name="cron_delete",
         icon=Icon(glyph="◷"),
         description=CRON_DELETE_DESCRIPTION,
-        input_schema=_CronDeleteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
@@ -147,7 +145,6 @@ class CronListTool(PydanticTool[NoArguments]):
         name="cron_list",
         icon=Icon(glyph="◷"),
         description=CRON_LIST_DESCRIPTION,
-        input_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
     )

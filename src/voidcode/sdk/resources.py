@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import CancelledError
 from dataclasses import KW_ONLY, dataclass, field
+from fnmatch import fnmatchcase
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, runtime_checkable
 
 from .json_values import own_json_object
-from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOutput
+from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, OutputBounds, TextOutput, clip_utf8_bytes
 
 if TYPE_CHECKING:
     from .commands import CommandDescriptor
@@ -188,13 +190,16 @@ class ResourceSchemeCaps:
     byte_paging: bool
     detail: str
     inventory_uri: str | None = None
+    pattern_filter: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.scheme, str) or _READER_SCHEME_PATTERN.fullmatch(self.scheme) is None:
             raise ValueError(f"invalid resource scheme: {self.scheme!r}")
-        for name in ("enumerable", "searchable", "line_paging", "byte_paging"):
+        for name in ("enumerable", "searchable", "line_paging", "byte_paging", "pattern_filter"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"resource scheme capabilities {name} must be a boolean")
+        if self.pattern_filter and not self.enumerable:
+            raise ValueError("resource scheme capabilities pattern_filter requires enumerable=True")
         if self.inventory_uri is not None and (not isinstance(self.inventory_uri, str) or not self.inventory_uri.startswith(f"{self.scheme}://")):
             raise ValueError("resource capabilities inventory_uri must be None or a URI in this scheme")
         if not isinstance(self.detail, str) or not self.detail.strip():
@@ -203,11 +208,12 @@ class ResourceSchemeCaps:
 
 @dataclass(frozen=True, slots=True)
 class ResourceEnumRequest:
-    """One bounded enumeration of a scope URI plus a 1-based match cursor."""
+    """One bounded enumeration of a scope URI plus optional glob pattern and 1-based cursor."""
 
     uri: str
     offset: int = 1
     limit: int | None = None
+    pattern: str | None = None
 
     def __post_init__(self) -> None:
         _validate_resource_uri(self.uri)
@@ -215,7 +221,10 @@ class ResourceEnumRequest:
             raise ValueError("resource enumerate offset must be a positive integer")
         if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= MAX_RESOURCE_PAGE_ITEMS):
             raise ValueError(f"resource enumerate limit must be between 1 and {MAX_RESOURCE_PAGE_ITEMS} or None")
-        _validate_resource_text_payload((self.uri,), name="resource enum request")
+        if self.pattern is not None and (not isinstance(self.pattern, str) or not self.pattern):
+            raise ValueError("resource enumerate pattern must be a non-empty string or None")
+        values = (self.uri,) if self.pattern is None else (self.uri, self.pattern)
+        _validate_resource_text_payload(values, name="resource enum request")
 
     @property
     def scheme(self) -> str:
@@ -487,6 +496,7 @@ class ResourceReader:
     inventory_uri: str | None = None
     enumerate: Callable[[ResourceEnumRequest, ResourceReadCaller, ResourceReaderServices], ResourceEnumPage | None] | None = None
     search: Callable[[ResourceSearchRequest, ResourceReadCaller, ResourceReaderServices], ResourceSearchPage | None] | None = None
+    pattern_filter: bool = False
 
     capabilities: ResourceSchemeCaps = field(init=False, repr=False)
 
@@ -504,5 +514,232 @@ class ResourceReader:
             inventory_uri=self.inventory_uri,
             enumerable=self.enumerate is not None,
             searchable=self.search is not None,
+            pattern_filter=self.pattern_filter,
         )
         object.__setattr__(self, "capabilities", caps)
+
+
+class _UnsetType:
+    pass
+
+
+_UNSET = _UnsetType()
+
+
+def raise_if_cancelled(caller: ResourceReadCaller) -> None:
+    """Shared cancellation guard for resource readers and page renderers."""
+    if caller.abort_signal is not None and caller.abort_signal.cancelled:
+        raise CancelledError("read cancelled")
+
+
+def _page_items[Item: (ResourceEnumEntry, ResourceSearchMatch)](
+    request: ResourceEnumRequest | ResourceSearchRequest,
+    items: Iterable[Item],
+) -> tuple[tuple[Item, ...], int | None]:
+    remaining = MAX_RESOURCE_PAGE_BYTES
+    limit = request.limit or MAX_RESOURCE_PAGE_ITEMS
+    page: list[Item] = []
+    for index, item in enumerate(items, 1):
+        if index < request.offset:
+            continue
+        text = (item.label or "") if isinstance(item, ResourceEnumEntry) else item.text
+        remaining -= len(item.uri.encode("utf-8")) + len(text.encode("utf-8"))
+        if len(page) == limit or remaining < 0:
+            return tuple(page), index
+        page.append(item)
+    return tuple(page), None
+
+
+def enumeration_page(
+    request: ResourceEnumRequest,
+    entries: Sequence[ResourceEnumEntry],
+    *,
+    total_count: int | None | _UnsetType = _UNSET,
+    apply_pattern: bool = False,
+) -> ResourceEnumPage:
+    """Slice ``entries`` into one bounded ``ResourceEnumPage`` honoring cursor and byte cap.
+
+    When ``apply_pattern=True`` and ``request.pattern`` is provided, entries are filtered
+    against ``fnmatchcase(uri_suffix, request.pattern)`` before paging.
+    """
+    filtered: Sequence[ResourceEnumEntry] = entries
+    if apply_pattern and request.pattern is not None:
+        pattern = request.pattern
+        filtered = tuple(entry for entry in entries if fnmatchcase(entry.uri.partition("://")[2], pattern))
+    page, cursor = _page_items(request, filtered)
+    resolved_total = len(filtered) if isinstance(total_count, _UnsetType) else total_count
+    return ResourceEnumPage(page, cursor, total_count=resolved_total)
+
+
+def search_page(
+    request: ResourceSearchRequest,
+    matches: Iterable[ResourceSearchMatch],
+    *,
+    force_truncated: bool = False,
+) -> ResourceSearchPage:
+    """Slice ``matches`` into one bounded ``ResourceSearchPage`` honoring cursor and byte cap."""
+    page, cursor = _page_items(request, matches)
+    return ResourceSearchPage(page, cursor, truncated=force_truncated or cursor is not None)
+
+
+def format_resource_text(
+    content: str,
+    *,
+    raw_content: str | None = None,
+    content_hash: str | None = None,
+    next_offset: int | None = None,
+    next_byte_offset: int | None = None,
+    truncated: bool = False,
+    partial: bool = False,
+    bounds: OutputBounds | None = None,
+) -> TextOutput:
+    """Format one canonical resource summary plus optional hash, cursor, and content payload."""
+    text = content
+    if content_hash is not None:
+        text = f"{text}\nSHA-256 content hash: {content_hash}"
+    if next_offset is not None:
+        text = f"{text}\nNext offset: {next_offset}"
+    if next_byte_offset is not None:
+        text = f"{text}\nNext byte offset: {next_byte_offset} (zero-based UTF-8 byte offset; continue with byte_offset={next_byte_offset})"
+    if raw_content:
+        text = f"{text}\n\n{raw_content}"
+    if bounds is not None:
+        return TextOutput(text, bounds=bounds)
+    return TextOutput(text, bounds=OutputBounds(truncated=truncated, partial=partial))
+
+
+def render_text_window_page(
+    *,
+    uri: str,
+    text: str,
+    resource_type: str,
+    offset: int = 1,
+    limit: int | None = None,
+    has_more_remote: bool = False,
+    total_lines: int | None = None,
+    summary_prefix: str | None = None,
+    extra_body: Mapping[str, object] | None = None,
+) -> ResourcePage:
+    """Render one bounded line page from a pre-sliced UTF-8 window starting at 1-based ``offset``."""
+    if type(offset) is not int or offset < 1:
+        raise ValueError("resource read offset must be a positive integer")
+    page_limit = min(limit if limit is not None else 2000, 2000)
+    if type(page_limit) is not int or page_limit < 1:
+        raise ValueError("resource read limit must be a positive integer")
+
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        if offset > 1:
+            detail = f" ({total_lines} lines)" if total_lines is not None else ""
+            raise ValueError(f"Offset {offset} is out of range for {uri}{detail}")
+        body: dict[str, object] = {
+            "path": uri,
+            "type": resource_type,
+            "offset": 1,
+            "limit": page_limit,
+            "next_offset": None,
+            "truncated": False,
+            "partial": False,
+            "byte_count": 0,
+            "line_count": 0,
+            "raw_content": "",
+            **(dict(extra_body) if extra_body else {}),
+        }
+        summary = summary_prefix or f"Read 0 lines from {uri}."
+        return ResourcePage(output=format_resource_text(summary, bounds=OutputBounds(source=uri)), body=body)
+
+    window_has_more = has_more_remote or len(lines) > page_limit
+    candidate_lines = lines[:page_limit]
+    shown: list[str] = []
+    bytes_used = 0
+    clipped = False
+    for line in candidate_lines:
+        encoded = line.encode("utf-8")
+        if bytes_used + len(encoded) > MAX_RESOURCE_PAGE_BYTES:
+            if not shown:
+                clipped = True
+                prefix, _ = clip_utf8_bytes(line, MAX_RESOURCE_PAGE_BYTES)
+                shown.append(prefix)
+                bytes_used = len(prefix.encode("utf-8"))
+            break
+        shown.append(line)
+        bytes_used += len(encoded)
+
+    more_lines_remain = window_has_more or len(shown) < len(candidate_lines)
+    has_more = more_lines_remain or clipped
+    next_offset = offset + len(shown) if more_lines_remain else None
+    partial = offset > 1 or has_more
+    raw_content = "".join(shown)
+    label = summary_prefix or f"Read {len(shown)} line(s) from {uri}"
+    if summary_prefix is None:
+        label += f"; continue with offset={next_offset}." if next_offset is not None else (" (truncated)." if clipped else ".")
+    body = {
+        "path": uri,
+        "type": resource_type,
+        "offset": offset,
+        "limit": page_limit,
+        "next_offset": next_offset,
+        "truncated": has_more,
+        "partial": partial,
+        "byte_count": bytes_used,
+        "line_count": total_lines if total_lines is not None else len(shown),
+        "raw_content": raw_content,
+        **(dict(extra_body) if extra_body else {}),
+    }
+    return ResourcePage(
+        output=format_resource_text(
+            label,
+            raw_content=raw_content,
+            next_offset=next_offset,
+            truncated=has_more,
+            partial=partial,
+            bounds=OutputBounds(truncated=has_more, partial=partial, source=uri),
+        ),
+        body=body,
+    )
+
+
+def render_text_resource_page(
+    *,
+    uri: str,
+    text: str,
+    resource_type: str,
+    offset: int = 1,
+    limit: int | None = None,
+    summary_prefix: str | None = None,
+    extra_body: Mapping[str, object] | None = None,
+) -> ResourcePage:
+    """Render one bounded line page of an already-decoded full UTF-8 resource string."""
+    if type(offset) is not int or offset < 1:
+        raise ValueError("resource read offset must be a positive integer")
+    page_limit = min(limit if limit is not None else 2000, 2000)
+    if type(page_limit) is not int or page_limit < 1:
+        raise ValueError("resource read limit must be a positive integer")
+
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        return render_text_window_page(
+            uri=uri,
+            text="",
+            resource_type=resource_type,
+            offset=offset,
+            limit=page_limit,
+            total_lines=0,
+            summary_prefix=summary_prefix,
+            extra_body=extra_body,
+        )
+    if offset > len(lines):
+        raise ValueError(f"Offset {offset} is out of range for {uri} ({len(lines)} lines)")
+    slice_end = offset - 1 + page_limit
+    window_text = "".join(lines[offset - 1 : slice_end])
+    return render_text_window_page(
+        uri=uri,
+        text=window_text,
+        resource_type=resource_type,
+        offset=offset,
+        limit=page_limit,
+        has_more_remote=slice_end < len(lines),
+        total_lines=len(lines),
+        summary_prefix=summary_prefix,
+        extra_body=extra_body,
+    )

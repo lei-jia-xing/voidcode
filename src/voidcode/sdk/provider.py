@@ -7,7 +7,11 @@ plain mapping, never as a catalog type.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import logging
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
@@ -224,6 +228,114 @@ class ProviderAbortSignal(Protocol):
     def reason(self) -> str | None: ...
 
     def set_cancelled(self, value: bool, *, reason: str | None = None) -> None: ...
+
+
+@runtime_checkable
+class _WaitableAbortSignal(Protocol):
+    def wait(self, timeout: float | None = None) -> bool: ...
+
+
+@runtime_checkable
+class _SubscribableAbortSignal(Protocol):
+    def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]: ...
+
+
+_logger = logging.getLogger(__name__)
+
+
+class AbortSignal:
+    """Thread-safe concrete ``ProviderAbortSignal`` with event wait and one-shot callbacks."""
+
+    __slots__ = ("_event", "_lock", "_reason", "_callbacks")
+
+    def __init__(self, *, cancelled: bool = False, reason: str | None = None) -> None:
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._reason: str | None = reason if cancelled else None
+        self._callbacks: list[Callable[[], None]] = []
+        if cancelled:
+            self._event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    @property
+    def reason(self) -> str | None:
+        with self._lock:
+            return self._reason if self._event.is_set() else None
+
+    def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+        with self._lock:
+            self._reason = reason if value else None
+            firing: tuple[Callable[[], None], ...] = ()
+            if value:
+                self._event.set()
+                firing = tuple(self._callbacks)
+                self._callbacks.clear()
+            else:
+                self._event.clear()
+        for callback in firing:
+            self._fire_callback(callback)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Block until cancelled or ``timeout`` seconds elapse; return True when cancelled."""
+        return self._event.wait(timeout)
+
+    def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Register a one-shot cancellation callback and return an idempotent unregister handle."""
+        with self._lock:
+            already = self._event.is_set()
+            if not already:
+                self._callbacks.append(callback)
+
+        def _unregister() -> None:
+            with self._lock:
+                with suppress(ValueError):
+                    self._callbacks.remove(callback)
+
+        if already:
+            self._fire_callback(callback)
+        return _unregister
+
+    @staticmethod
+    def _fire_callback(callback: Callable[[], None]) -> None:
+        try:
+            callback()
+        except Exception:
+            _logger.exception("abort signal callback failed")
+
+
+def wait_for_abort(signal: ProviderAbortSignal | None, timeout: float) -> bool:
+    """Wait up to ``timeout`` seconds for ``signal`` to become cancelled."""
+    if signal is None:
+        if timeout > 0:
+            time.sleep(timeout)
+        return False
+    if signal.cancelled:
+        return True
+    if isinstance(signal, _WaitableAbortSignal):
+        return signal.wait(max(0.0, timeout))
+    if timeout <= 0:
+        return signal.cancelled
+    deadline = time.monotonic() + timeout
+    while not signal.cancelled:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return signal.cancelled
+        time.sleep(min(0.05, remaining))
+    return True
+
+
+def subscribe_abort(signal: ProviderAbortSignal | None, callback: Callable[[], None]) -> Callable[[], None]:
+    """Attach a one-shot callback to ``signal`` when supported; return an unregister handle."""
+    if signal is None:
+        return lambda: None
+    if isinstance(signal, _SubscribableAbortSignal):
+        return signal.on_cancel(callback)
+    if signal.cancelled:
+        callback()
+    return lambda: None
 
 
 @dataclass(frozen=True, slots=True)

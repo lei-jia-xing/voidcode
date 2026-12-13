@@ -109,7 +109,6 @@ class LspTool(PydanticTool[_LspArgs]):
         name="lsp",
         icon=Icon(glyph="λ"),
         description="LSP client for basic code intelligence lookups.",
-        input_schema=_LspArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )

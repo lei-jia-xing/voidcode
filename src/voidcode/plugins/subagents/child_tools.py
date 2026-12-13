@@ -60,7 +60,6 @@ class SubmitResultTool(PydanticTool[SubmitResultArgs]):
             "Submit this delegated task's final accepted deliverable and complete the run cleanly. "
             "When a result_schema is active, result must be a JSON object satisfying that schema."
         ),
-        input_schema=SubmitResultArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",
     )
@@ -169,7 +168,6 @@ class SendParentTool(PydanticTool[SendParentArgs]):
             "Use progress=true for non-blocking status updates; use await_reply=true when asking "
             "the parent for clarification so wait deadlock checks engage immediately."
         ),
-        input_schema=SendParentArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",
     )

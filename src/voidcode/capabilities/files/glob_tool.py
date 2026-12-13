@@ -120,7 +120,6 @@ class GlobTool(PydanticTool[GlobArgs]):
             "- Hidden files are included by default; set respect_gitignore=true to honor .gitignore.\n"
             "- For URI scopes, follow next_offset even when matches is empty, and pass returned URIs to read."
         ),
-        input_schema=GlobArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )
@@ -234,7 +233,12 @@ class GlobTool(PydanticTool[GlobArgs]):
             target_path,
             context,
             lambda: services.enumerate_resource(
-                ResourceEnumRequest(uri=target_path, offset=args.offset, limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS))
+                ResourceEnumRequest(
+                    uri=target_path,
+                    pattern=args.pattern,
+                    offset=args.offset,
+                    limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
+                )
             ),
         )
         if isinstance(page, ToolFailure):

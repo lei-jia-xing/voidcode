@@ -158,7 +158,6 @@ class GrepTool(PydanticTool[GrepArgs]):
             "- Standard ignored directories (.git, node_modules, tmp, logs, ...) are skipped unless named explicitly in path.\n"
             "- Pass a hit's URI and line offset or byte_offset directly to read; use offset=next_offset to page results."
         ),
-        input_schema=GrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )

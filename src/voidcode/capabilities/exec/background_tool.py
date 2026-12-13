@@ -84,7 +84,6 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             "- stop: process_id (required).\n"
             "Process rows are scoped to the current owner, workspace, and session; inspect proc://<process_id> via read."
         ),
-        input_schema=BackgroundProcessArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE}),
     )
 

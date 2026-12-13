@@ -6,15 +6,8 @@ import codecs
 import re
 from collections.abc import Iterator
 
-from voidcode.capabilities.resource_pages import (
-    MAX_RESOURCE_PAGE_BYTES,
-    enumeration_page,
-    format_resource_text,
-    raise_if_cancelled,
-    render_text_resource_page,
-    search_page,
-)
 from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
     ResourceEnumEntry,
     ResourceEnumPage,
     ResourceEnumRequest,
@@ -25,6 +18,11 @@ from voidcode.sdk.resources import (
     ResourceSearchMatch,
     ResourceSearchPage,
     ResourceSearchRequest,
+    enumeration_page,
+    format_resource_text,
+    raise_if_cancelled,
+    render_text_resource_page,
+    search_page,
 )
 from voidcode.sdk.tools import OutputBounds
 
@@ -283,9 +281,9 @@ class SkillReader:
             skill = registry.skills.get(suffix)
             if skill is None or not skill.enabled:
                 return None
-            return enumeration_page(request, (_skill_enum_entry(skill),))
+            return enumeration_page(request, (_skill_enum_entry(skill),), apply_pattern=True)
         entries = tuple(_skill_enum_entry(skill) for skill in sorted(registry.skills.values(), key=lambda item: item.name) if skill.enabled)
-        return enumeration_page(request, entries)
+        return enumeration_page(request, entries, apply_pattern=True)
 
     def search(self, request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
         _ = services

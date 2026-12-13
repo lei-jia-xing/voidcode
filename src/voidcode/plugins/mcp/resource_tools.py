@@ -37,7 +37,6 @@ class McpListResourcesTool(McpProductTool[_ServerArgs]):
         name="mcp_list_resources",
         icon=Icon(glyph="⎔"),
         description="List the complete paginated concrete resource surface exposed by one configured MCP server.",
-        input_schema=_ServerArgs.model_json_schema(),
         effects=MCP_EFFECTS,
         replay_policy="never",
     )
@@ -89,7 +88,6 @@ class McpReadResourceTool(McpProductTool[_ReadResourceArgs]):
             "Read one exact opaque URI from a configured MCP server. The URI is sent only to that server and is never opened locally. "
             "Resource reads may execute server code, so approval may be required and uncertain outcomes are never replayed."
         ),
-        input_schema=_ReadResourceArgs.model_json_schema(),
         effects=MCP_EFFECTS,
         replay_policy="never",
     )
@@ -199,7 +197,6 @@ class McpListResourceTemplatesTool(McpProductTool[_ServerArgs]):
         description=(
             "List the complete paginated URI-template surface exposed by one configured MCP server. Templates are descriptors, not readable URIs."
         ),
-        input_schema=_ServerArgs.model_json_schema(),
         effects=MCP_EFFECTS,
         replay_policy="never",
     )

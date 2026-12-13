@@ -95,6 +95,8 @@ def _resources(services: ResourceReaderServices) -> str:
         operations = ["read"]
         if caps.enumerable:
             operations.append("glob")
+        if caps.pattern_filter:
+            operations.append("pattern")
         if caps.searchable:
             operations.append("grep")
         if caps.line_paging:

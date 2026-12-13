@@ -230,6 +230,16 @@ def content_part_text(part: ContentPart) -> str:
     return f"{part.preview}\n[full JSON: {part.reference.uri}]"
 
 
+def clip_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
+    """Slice ``text`` on a clean UTF-8 codepoint boundary within ``max_bytes``."""
+    if type(max_bytes) is not int or max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text, False
+    return raw[:max_bytes].decode("utf-8", errors="ignore"), True
+
+
 def composite_ordered_text(output: CompositeOutput) -> str:
     """All parts in order, joined for model projection, history, and compaction."""
     rendered = [content_part_text(part) for part in output.parts]

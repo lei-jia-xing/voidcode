@@ -192,7 +192,6 @@ class WaitTool(PydanticTool[WaitArgsModel]):
             "With no arguments, waits for child subagents; supply process_ids and optional timeout_seconds to await "
             "background processes in the same convergence step. Approval-parked children remain pending."
         ),
-        input_schema=WaitArgsModel.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",
     )

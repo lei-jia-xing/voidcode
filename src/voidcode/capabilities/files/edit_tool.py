@@ -140,7 +140,6 @@ class EditTool(PydanticTool[_EditArgs]):
         icon=Icon(glyph="✎"),
         description="Replace exact text in a workspace or local:// file.",
         manual=_EDIT_MANUAL,
-        input_schema=_EditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path",),
         supports_local_uris=True,

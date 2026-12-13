@@ -7,8 +7,8 @@ from concurrent.futures import CancelledError
 from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
-from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
     ResourcePage,
     ResourceProcessStatus,
     ResourceReadCaller,

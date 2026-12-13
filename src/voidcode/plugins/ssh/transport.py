@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import IO
 from uuid import uuid4
 
-from voidcode.sdk.provider import ProviderAbortSignal
+from voidcode.sdk.provider import ProviderAbortSignal, subscribe_abort
 
 from .config import SshHostConfig, SshPluginConfig
 
@@ -222,16 +222,24 @@ def run_ssh_command(
     t_out.start()
     t_err.start()
 
+    unsub = subscribe_abort(abort_signal, lambda: _terminate_process(proc))
     try:
         while proc.poll() is None:
             if abort_signal is not None and abort_signal.cancelled:
                 _terminate_process(proc)
                 raise CancelledError("SSH command cancelled")
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 _terminate_process(proc)
                 raise TimeoutError(f"SSH command timed out after {timeout}s")
-            time.sleep(0.05)
+            try:
+                proc.wait(timeout=min(0.05, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+        if abort_signal is not None and abort_signal.cancelled:
+            raise CancelledError("SSH command cancelled")
     finally:
+        unsub()
         if proc.poll() is None:
             _terminate_process(proc)
         t_out.join(timeout=1.0)

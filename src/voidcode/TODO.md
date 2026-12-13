@@ -85,16 +85,16 @@
 
 ### 插件作者视角的 SDK 改进项（保持零实现依赖，来自 `ssh` 插件实战沉淀）
 
-- [ ] **`ResourceEnumRequest` 过滤下推（`pattern: str | None = None`）**：当前 [`ResourceEnumRequest`](sdk/resources.py) 仅有 `(uri, offset, limit)`，`glob` 只能先拉 200 条再客户端 `fnmatchcase`，对 `ssh://`/`git://`/`archive://` 等大命名空间体验极差；补齐可选 `pattern` 与能力声明，让 `glob_tool` 下推过滤。
-- [ ] **具体化 `AbortSignal` 与阻塞/回调取消原语**：当前 [`ProviderAbortSignal`](sdk/provider.py) 只是纯 `Protocol`（无具体类、无 `wait(timeout)` / `on_cancel`），导致阻塞 I/O 与子进程插件只能 `time.sleep(0.05)` 忙轮询，单测也无法直接实例化；在 SDK 提供基于 `threading.Event` 的具体 `AbortSignal` 类与事件等待接口。
-- [ ] **UTF-8 字节边界裁剪与 `TextOutput` 自动落盘辅助**：在 [`_tool_outputs.py`](sdk/_tool_outputs.py) 提供 `clip_utf8_bytes(text, max_bytes)` 及基于 `ArtifactServices` 协议的 `bounded_text_output(...)`（自动按 UTF-8 字节限幅 + 超限 `spill_artifact` + 填充 `OutputBounds`），避免各执行插件（`shell_exec`/`ssh_exec`/`eval`）重复造轮子或误用字符切片撑破 `TOOL_OUTPUT_BYTES`（尤其是 CJK 多字节输出）。
-- [ ] **SDK 原生 `ResourcePage` 文本分页构造器（含远端预切片窗口模式）**：将纯文本分页构造（目前位于 `capabilities/resource_pages.py` 且仅支持全量全文入内存）上提或补充预切片窗口构造器到 [`sdk/resources.py`](sdk/resources.py)（支持 `offset` + `has_more` 提示），让外部只依赖 `voidcode.sdk` 的插件与流式/远端 reader 不必手抄 70 行 `ResourcePage.body` 字段协议。
-- [ ] **减少插件配置与工具声明样板**：
-  - 在 [`sdk/plugin.py`](sdk/plugin.py) 增加 `parse_plugin_config(raw, plugin_id, model_cls)`，一步完成 `strict_plugin_config` 注入键剥离、未知键拒绝与 Pydantic 严格校验。
-  - 让 [`PydanticTool`](sdk/tools.py) 支持从 `args_model` 自动派生 `ToolDefinition.input_schema`（与 `PydanticCommand` 对齐，消除手写 `input_schema=Args.model_json_schema()` 的重复声明）。
-- [ ] **插件测试替身与受控 runtime 目录评估**：
-  - 评估在 SDK 提供轻量级 `sdk.testing`（如最小内存版 `ResourceReaderServices` 替身、`ToolContext` 测试构造器与具体 `AbortSignal`），消除外部插件写单测必须启动完整 `Core` + SQLite 的门槛。
-  - 评估为连接复用/缓存型插件（`ssh` ControlMaster、`lsp`、`mcp`）提供 Core 分配的 `0700` 插件级 runtime 目录约定（类比 `session_local_dir()`），以及审慎评估只读 CLI 型 `ResourceReader`（`git://`/`ssh://`）的受管只读子进程 helper（注意严格区分「宿主网络/密钥通道」与「workspace 断网沙箱」边界）。
+- [x] **`ResourceEnumRequest` 过滤下推（`pattern: str | None = None`）**：[`ResourceEnumRequest`](sdk/resources.py) 新增 `pattern: str | None = None`，[`ResourceReader`](sdk/resources.py)/[`ResourceSchemeCaps`](sdk/resources.py) 新增 `pattern_filter: bool = False` 能力声明，[`glob_tool.py`](capabilities/files/glob_tool.py) 下推 `pattern`，`enumeration_page(..., apply_pattern=True)` 统一匹配语义（`ssh://`/`git://`/`skill://` 已接入，其中 `ssh://` 对纯后缀模式如 `*.log` 进一步下推至远端 `find -name`）。
+- [x] **具体化 `AbortSignal` 与阻塞/回调取消原语**：[`sdk/provider.py`](sdk/provider.py) 新增基于 `threading.Event` 的具体线程安全 [`AbortSignal`](sdk/provider.py) 类（含 `wait(timeout)` / `on_cancel(cb)`）以及通用 `wait_for_abort` / `subscribe_abort`；Core [`Cancellation`](core/cancellation.py) 与 `_EventAbortSignal` 补齐 `wait()`；`ssh` 传输层已改用 `subscribe_abort` + `proc.wait`，消除忙轮询并实现毫秒级中断。
+- [x] **UTF-8 字节边界裁剪与 `TextOutput` 自动落盘辅助**：[`_tool_outputs.py`](sdk/_tool_outputs.py) 新增 `clip_utf8_bytes(text, max_bytes)`，[`sdk/tools.py`](sdk/tools.py) 新增 `bounded_text_output(...)`（按 UTF-8 字节安全裁剪 + 超限自动 `spill_artifact` + 填充 `OutputBounds`）；`ssh_exec` 已直接复用。
+- [x] **SDK 原生 `ResourcePage` 文本分页构造器（含远端预切片窗口模式）**：已将 `raise_if_cancelled`、`enumeration_page`（支持 `total_count=None` 与 `apply_pattern=True`）、`search_page`（支持 `force_truncated`）、`format_resource_text`、`render_text_resource_page` 与预切片窗口版 `render_text_window_page` 上提至 [`sdk/resources.py`](sdk/resources.py)，`capabilities/resource_pages.py` 保留兼容性重导出；`ssh`/`archive`/`sqlite`/`review`/`skills`/`subagents`/`files`/`exec` 已直接消费 SDK 原语。
+- [x] **减少插件配置与工具声明样板**：
+  - [`sdk/plugin.py`](sdk/plugin.py) 新增 `parse_plugin_config(raw, plugin_id, model_cls)`（`ssh`/`snapshots`/`compaction` 已接入）。
+  - [`PydanticTool`](sdk/tools.py) 在 `__init_subclass__` 中自动从 `args_model`/`args_adapter` 派生 `ToolDefinition.input_schema`，已清理 29 个内置工具的重复手写 `input_schema=...model_json_schema()`。
+- [x] **插件测试替身与受控 runtime 目录评估**：
+  - 已在 [`sdk/testing.py`](sdk/testing.py) 提供零实现依赖的内存测试替身（`MemoryArtifactStore`、`MemoryResourceReaderServices`、`make_tool_context`、`make_resource_caller`），`test_ssh_plugin.py` 已采用且不再需要为纯 reader 单测启动 `Core` + SQLite。
+  - 评估结论：插件级 `0700` runtime 目录与宿主只读子进程 helper 暂不提前平台化（目前仅 `ssh` 用 ControlMaster 临时目录，`lsp`/`mcp` 各自管理进程生命周期且宿主网络/密钥通道与断网 workspace 沙箱边界必须明确隔离；待出现第二个跨重启共享 socket 的插件时再引入）。
 
 ### 代码品味与后续收敛
 

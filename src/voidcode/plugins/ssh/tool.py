@@ -17,7 +17,6 @@ from voidcode.sdk.services import ArtifactReference, PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     TOOL_OUTPUT_BYTES,
-    OutputBounds,
     PydanticTool,
     TextOutput,
     ToolDefinition,
@@ -26,6 +25,7 @@ from voidcode.sdk.tools import (
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    bounded_text_output,
 )
 from voidcode.sdk.ui import HighlightGroup, UiViewData
 
@@ -33,8 +33,6 @@ from .config import SshPluginConfig
 from .transport import SshSessionPool, run_ssh_command, wrap_remote_cwd
 
 _MAX_CAPTURE_BYTES = 1024 * 1024
-_STDOUT_PREVIEW_BYTES = 24 * 1024
-_STDERR_PREVIEW_BYTES = 12 * 1024
 
 
 class _SshExecArgs(Arguments):
@@ -72,43 +70,12 @@ class _SshExecBody:
         return payload
 
 
-def _clip_utf8(text: str, max_bytes: int) -> tuple[str, bool]:
-    """Slice ``text`` cleanly on a UTF-8 codepoint boundary within ``max_bytes``."""
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text, False
-    return raw[:max_bytes].decode("utf-8", errors="ignore"), True
-
-
-def _format_output(
-    stdout_text: str,
-    stderr_text: str,
-    *,
-    stream_truncated: bool,
-    services: PluginServices,
-) -> tuple[str, bool, ArtifactReference | None]:
-    clipped_out, out_clipped = _clip_utf8(stdout_text, _STDOUT_PREVIEW_BYTES)
-    clipped_err, err_clipped = _clip_utf8(stderr_text, _STDERR_PREVIEW_BYTES)
-    truncated = stream_truncated or out_clipped or err_clipped
-
-    artifact_ref: ArtifactReference | None = None
-    if truncated:
-        combined = stdout_text if not stderr_text else (f"{stdout_text}\n[stderr]\n{stderr_text}" if stdout_text else f"[stderr]\n{stderr_text}")
-        artifact_ref = services.spill_artifact(combined, media_type="text/plain; charset=utf-8")
-
-    parts: list[str] = []
-    if clipped_out:
-        parts.append(clipped_out)
-    if clipped_err:
-        prefix = "[stderr]\n" if parts else ""
-        parts.append(f"{prefix}{clipped_err}")
-    text = "\n".join(parts) or "(no output)"
-    if truncated:
-        note = f"\n... (output truncated; full captured output: {artifact_ref.uri})" if artifact_ref is not None else "\n... (output truncated)"
-        text += note
-    # Defensive UTF-8 byte ceiling guard below TOOL_OUTPUT_BYTES.
-    text, _ = _clip_utf8(text, TOOL_OUTPUT_BYTES - 512)
-    return text, truncated, artifact_ref
+def _combine_streams(stdout_text: str, stderr_text: str) -> str:
+    if stdout_text and stderr_text:
+        return f"{stdout_text}\n[stderr]\n{stderr_text}"
+    if stderr_text:
+        return f"[stderr]\n{stderr_text}"
+    return stdout_text or "(no output)"
 
 
 class SshExecTool(PydanticTool[_SshExecArgs]):
@@ -120,7 +87,6 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
         name="ssh_exec",
         icon=Icon(glyph="⇄"),
         description="Execute a shell command on an explicitly configured SSH host alias.",
-        input_schema=_SshExecArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.NETWORK}),
         replay_policy="never",
         deferred=True,
@@ -193,13 +159,16 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
         stdout_text = res.stdout.decode("utf-8", errors="replace")
         stderr_text = res.stderr.decode("utf-8", errors="replace")
         stream_truncated = res.stdout_truncated or res.stderr_truncated
-        rendered, truncated, artifact_ref = _format_output(
-            stdout_text,
-            stderr_text,
-            stream_truncated=stream_truncated,
+        combined = _combine_streams(stdout_text, stderr_text)
+        err = f"SSH command on '{args.alias}' exited with code {res.exit_code}." if res.exit_code != 0 else None
+        max_bytes = TOOL_OUTPUT_BYTES - (len(err.encode("utf-8")) + 16 if err is not None else 512)
+        output, artifact_ref = bounded_text_output(
+            combined,
             services=services,
+            max_bytes=max_bytes,
+            force_truncated=stream_truncated,
         )
-        bounds = OutputBounds(truncated=truncated, partial=truncated, reference=artifact_ref)
+        truncated = output.bounds.truncated
         body = _SshExecBody(
             alias=args.alias,
             destination=host_cfg.destination,
@@ -219,19 +188,18 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
                 ui.span(f" · {host_cfg.destination} · {res.duration_ms}ms", highlight="dim"),
             )
         )
-        if res.exit_code != 0:
-            err = f"SSH command on '{args.alias}' exited with code {res.exit_code}."
+        if err is not None:
             return ToolFailure(
                 tool_name=self.definition.name,
                 error=err,
-                output=TextOutput(text=f"{err}\n\n{rendered}", bounds=bounds),
+                output=TextOutput(text=f"{err}\n\n{output.text}", bounds=output.bounds),
                 body=body,
                 result_reference=artifact_ref,
                 display=display,
             )
         return ToolSuccess(
             tool_name=self.definition.name,
-            output=TextOutput(text=rendered, bounds=bounds),
+            output=output,
             body=body,
             result_reference=artifact_ref,
             display=display,

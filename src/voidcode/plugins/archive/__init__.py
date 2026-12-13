@@ -9,7 +9,6 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
 from voidcode.capabilities.files.paths import resolve_workspace_path
-from voidcode.capabilities.resource_pages import raise_if_cancelled, render_text_resource_page
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 from voidcode.sdk.resources import (
     ResourcePage,
@@ -17,6 +16,8 @@ from voidcode.sdk.resources import (
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
+    raise_if_cancelled,
+    render_text_resource_page,
 )
 
 _MAX_ARCHIVE_LIST_ENTRIES = 2000

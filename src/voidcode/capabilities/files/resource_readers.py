@@ -8,14 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from voidcode.capabilities.resource_pages import (
-    enumeration_page,
-    format_resource_text,
-    raise_if_cancelled,
-    render_stored_artifact_page,
-    render_text_resource_page,
-    search_page,
-)
+from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import (
     MAX_RESOURCE_PAGE_BYTES,
@@ -33,6 +26,11 @@ from voidcode.sdk.resources import (
     ResourceSearchRequest,
     ResourceUnavailable,
     ResourceUnsupported,
+    enumeration_page,
+    format_resource_text,
+    raise_if_cancelled,
+    render_text_resource_page,
+    search_page,
 )
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.services.common import SHA256_PATTERN

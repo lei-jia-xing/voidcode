@@ -82,7 +82,6 @@ class FindTool(PydanticTool[FindArgs]):
             "searches exact text without any model call. Symbol and semantic navigation are out of scope here. "
             "Respects the search root's .gitignore by default; set respect_gitignore=false to include ignored files."
         ),
-        input_schema=FindArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
         path_argument_keys=("path",),
     )

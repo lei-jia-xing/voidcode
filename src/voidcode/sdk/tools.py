@@ -9,7 +9,7 @@ import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
@@ -47,6 +47,7 @@ from ._tool_outputs import (
     TextOutput,
     TextPart,
     ToolOutput,
+    clip_utf8_bytes,
     composite_ordered_text,
     content_part_text,
     sniff_raster_image_mime,
@@ -55,7 +56,7 @@ from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
 from .json_values import decode_payload, json_wire_object, own_json_object
-from .services import ArtifactReference, PluginServices, ToolSourceServices
+from .services import ArtifactReference, ArtifactServices, PluginServices, ToolSourceServices
 from .services.common import SHA256_PATTERN
 from .ui import UiViewData
 
@@ -487,11 +488,45 @@ def tool_input_validation_failure(tool_name: str, error: ValidationError) -> Too
     )
 
 
+def bounded_text_output(
+    text: str,
+    *,
+    services: ArtifactServices | None = None,
+    max_bytes: int = TOOL_OUTPUT_BYTES,
+    media_type: str = "text/plain; charset=utf-8",
+    force_truncated: bool = False,
+    source: str | None = None,
+) -> tuple[TextOutput, ArtifactReference | None]:
+    """Return a UTF-8 byte-bounded ``TextOutput``, spilling full text to ``artifact://`` on truncation."""
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("max_bytes must be a positive integer")
+    raw_len = len(text.encode("utf-8"))
+    if not force_truncated and raw_len <= max_bytes:
+        return TextOutput(text=text, bounds=OutputBounds(source=source)), None
+
+    ref = services.spill_artifact(text, media_type=media_type) if services is not None else None
+    note = f"\n... (output truncated; full captured output: {ref.uri})" if ref is not None else "\n... (output truncated)"
+    note_bytes = len(note.encode("utf-8"))
+    body_budget = max(0, max_bytes - note_bytes)
+    clipped, _ = clip_utf8_bytes(text, body_budget)
+    rendered = f"{clipped}{note}" if body_budget > 0 else clip_utf8_bytes(note.lstrip("\n"), max_bytes)[0]
+    bounds = OutputBounds(truncated=True, partial=True, reference=ref, source=source)
+    return TextOutput(text=rendered, bounds=bounds), ref
+
+
 class PydanticTool[Args](ABC):
     """Tool adapter whose declared model or union is both schema and parsing authority."""
 
     args_model: type[Args] | None = None
     args_adapter: TypeAdapter[Args] | None = None
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        raw_def = cls.__dict__.get("definition")
+        if isinstance(raw_def, ToolDefinition) and not raw_def.input_schema and (cls.args_model is not None or cls.args_adapter is not None):
+            adapter = cls.args_adapter if cls.args_adapter is not None else TypeAdapter(cls.args_model)
+            schema = {"type": "object", **adapter.json_schema()}
+            cls.definition = replace(raw_def, input_schema=schema)
 
     @property
     @abstractmethod

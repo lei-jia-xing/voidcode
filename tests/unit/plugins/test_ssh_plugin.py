@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import os
 import stat
-from dataclasses import dataclass
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from tests.fixtures.core_factory import open_core_for_test, readonly_services
+from tests.fixtures.core_factory import readonly_services
 from tests.fixtures.fake_services import FakeServices
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
@@ -19,14 +20,10 @@ from voidcode.plugins.ssh import create_plugin
 from voidcode.plugins.ssh.config import parse_ssh_config
 from voidcode.plugins.ssh.transport import build_ssh_argv
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceEnumRequest, ResourceReadCaller, ResourceReadRequest, ResourceSearchRequest
+from voidcode.sdk.provider import AbortSignal
+from voidcode.sdk.resources import ResourceEnumRequest, ResourceReadRequest, ResourceSearchRequest
+from voidcode.sdk.testing import MemoryResourceReaderServices, make_resource_caller, make_tool_context
 from voidcode.sdk.tools import CONFIRMED_CANCELLED_STOP, TOOL_OUTPUT_BYTES, ToolCall, ToolEffect, ToolFailure, ToolSuccess
-
-
-@dataclass
-class _StubAbortSignal:
-    cancelled: bool = False
-    reason: str | None = None
 
 
 def _install_fake_ssh(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -154,68 +151,75 @@ def test_ssh_reader_roundtrips_uris_pages_large_files_and_guards_hosts(tmp_path:
     )
     assert len(plugin.resource_readers) == 1
     reader = plugin.resource_readers[0]
+    assert reader.capabilities.pattern_filter is True
     ws = tmp_path / "workspace"
     ws.mkdir()
-    core = open_core_for_test(tmp_path)
-    caller = ResourceReadCaller(session_id="s1", workspace=ws, revision_id=core.revision_id, run_id="r1")
-    ctx = ToolContext(ws, "s1", "r1", "inv1", core.revision_id, "model")
-    with readonly_services(core.plugin_runtime, ctx, owner="ssh") as (_lease, services):
-        # 1. Root inventory lists configured aliases only
-        inv = reader.handler(ResourceReadRequest("ssh://"), caller, services)
-        assert inv is not None
-        assert "ssh://staging/" in inv.output.text
-        assert "ssh://prod-ro/" in inv.output.text
+    caller = make_resource_caller(workspace=ws)
+    services = MemoryResourceReaderServices(owner="ssh")
 
-        enum_root = reader.enumerate(ResourceEnumRequest("ssh://"), caller, services)
-        assert enum_root is not None
-        assert [e.uri for e in enum_root.entries] == ["ssh://prod-ro/", "ssh://staging/"]
+    # 1. Root inventory lists configured aliases only
+    inv = reader.handler(ResourceReadRequest("ssh://"), caller, services)
+    assert inv is not None
+    assert "ssh://staging/" in inv.output.text
+    assert "ssh://prod-ro/" in inv.output.text
 
-        # 2. Read line-paged remote UTF-8 file relative to default_cwd (scheme case-insensitive)
-        file_page = reader.handler(ResourceReadRequest("SSH://staging/service.log", offset=2, limit=1), caller, services)
-        assert file_page is not None
-        assert file_page.body["raw_content"] == "beta target\n"
-        assert "Next offset: 3" in file_page.output.text
-        assert file_page.body.get("truncated") is True
+    enum_root = reader.enumerate(ResourceEnumRequest("ssh://"), caller, services)
+    assert enum_root is not None
+    assert [e.uri for e in enum_root.entries] == ["ssh://prod-ro/", "ssh://staging/"]
 
-        # 3. Large > 1.5 MiB remote file reads mid-file slice cleanly
-        huge_page = reader.handler(ResourceReadRequest("ssh://staging/huge.log", offset=20000, limit=2), caller, services)
-        assert huge_page is not None
-        assert "line-20000 " in str(huge_page.body["raw_content"])
-        assert "line-20001 " in str(huge_page.body["raw_content"])
-        assert huge_page.body["next_offset"] == 20002
+    # 2. Read line-paged remote UTF-8 file relative to default_cwd (scheme case-insensitive)
+    file_page = reader.handler(ResourceReadRequest("SSH://staging/service.log", offset=2, limit=1), caller, services)
+    assert file_page is not None
+    assert file_page.body["raw_content"] == "beta target\n"
+    assert "Next offset: 3" in file_page.output.text
+    assert file_page.body.get("truncated") is True
 
-        # 4. Absent path returns None; out-of-range offset raises ValueError
-        assert reader.handler(ResourceReadRequest("ssh://staging/missing.txt"), caller, services) is None
-        with pytest.raises(ValueError, match="out of range"):
-            reader.handler(ResourceReadRequest("ssh://staging/service.log", offset=99), caller, services)
+    # 3. Large > 1.5 MiB remote file reads mid-file slice cleanly
+    huge_page = reader.handler(ResourceReadRequest("ssh://staging/huge.log", offset=20000, limit=2), caller, services)
+    assert huge_page is not None
+    assert "line-20000 " in str(huge_page.body["raw_content"])
+    assert "line-20001 " in str(huge_page.body["raw_content"])
+    assert huge_page.body["next_offset"] == 20002
 
-        # 5. Binary file fails cleanly
-        with pytest.raises(ValueError, match="binary"):
-            reader.handler(ResourceReadRequest("ssh://staging/bin.dat"), caller, services)
+    # 4. Absent path returns None; out-of-range offset raises ValueError
+    assert reader.handler(ResourceReadRequest("ssh://staging/missing.txt"), caller, services) is None
+    with pytest.raises(ValueError, match="out of range"):
+        reader.handler(ResourceReadRequest("ssh://staging/service.log", offset=99), caller, services)
 
-        # 6. Unconfigured host is refused
-        with pytest.raises(PermissionError, match="not configured"):
-            reader.handler(ResourceReadRequest("ssh://unlisted/etc/passwd"), caller, services)
+    # 5. Binary file fails cleanly
+    with pytest.raises(ValueError, match="binary"):
+        reader.handler(ResourceReadRequest("ssh://staging/bin.dat"), caller, services)
 
-        # 7. Enumerate & Search URIs round-trip cleanly back into read() without double-prefixing default_cwd!
-        listed = reader.enumerate(ResourceEnumRequest("ssh://staging/"), caller, services)
-        assert listed is not None
-        uris = {e.uri for e in listed.entries}
-        assert "ssh://staging/service.log" in uris
-        roundtripped = reader.handler(ResourceReadRequest("ssh://staging/service.log", offset=1, limit=1), caller, services)
-        assert roundtripped is not None and roundtripped.body["raw_content"] == "alpha line\n"
+    # 6. Unconfigured host is refused
+    with pytest.raises(PermissionError, match="not configured"):
+        reader.handler(ResourceReadRequest("ssh://unlisted/etc/passwd"), caller, services)
 
-        matches = reader.search(ResourceSearchRequest("ssh://staging/", pattern="TARGET", ignore_case=True), caller, services)
-        assert matches is not None
-        assert len(matches.matches) == 1
-        assert matches.matches[0].uri == "ssh://staging/service.log"
-        assert matches.matches[0].line == 2
-        match_read = reader.handler(ResourceReadRequest(matches.matches[0].uri, offset=matches.matches[0].line, limit=1), caller, services)
-        assert match_read is not None and match_read.body["raw_content"] == "beta target\n"
+    # 7. Enumerate & Search URIs round-trip cleanly back into read() without double-prefixing default_cwd!
+    listed = reader.enumerate(ResourceEnumRequest("ssh://staging/"), caller, services)
+    assert listed is not None
+    uris = {e.uri for e in listed.entries}
+    assert "ssh://staging/service.log" in uris
+    roundtripped = reader.handler(ResourceReadRequest("ssh://staging/service.log", offset=1, limit=1), caller, services)
+    assert roundtripped is not None and roundtripped.body["raw_content"] == "alpha line\n"
 
-        # 8. Invalid regex surfaces grep failure instead of silently returning empty matches
-        with pytest.raises(RuntimeError, match="failed"):
-            reader.search(ResourceSearchRequest("ssh://staging/service.log", pattern="[unclosed", regex=True), caller, services)
+    # 7b. Pattern pushdown finds *.log on page 1 even behind >220 non-matching files!
+    for idx in range(230):
+        (remote_root / "app" / f"a-{idx:03d}.txt").write_text("noise\n", encoding="utf-8")
+    filtered = reader.enumerate(ResourceEnumRequest("ssh://staging/", pattern="*.log", limit=10), caller, services)
+    assert filtered is not None
+    assert {e.uri for e in filtered.entries} == {"ssh://staging/huge.log", "ssh://staging/service.log"}
+
+    matches = reader.search(ResourceSearchRequest("ssh://staging/", pattern="TARGET", ignore_case=True), caller, services)
+    assert matches is not None
+    assert len(matches.matches) == 1
+    assert matches.matches[0].uri == "ssh://staging/service.log"
+    assert matches.matches[0].line == 2
+    match_read = reader.handler(ResourceReadRequest(matches.matches[0].uri, offset=matches.matches[0].line, limit=1), caller, services)
+    assert match_read is not None and match_read.body["raw_content"] == "beta target\n"
+
+    # 8. Invalid regex surfaces grep failure instead of silently returning empty matches
+    with pytest.raises(RuntimeError, match="failed"):
+        reader.search(ResourceSearchRequest("ssh://staging/service.log", pattern="[unclosed", regex=True), caller, services)
 
     # 9. Plugin close tears down ControlMaster sockets opened during the session
     assert plugin.close is not None
@@ -278,12 +282,27 @@ def test_ssh_exec_tool_execution_utf8_spill_read_only_timeout_and_cancel(tmp_pat
     assert "timed out" in timed_out.error.lower()
 
     # Pre-cancelled abort signal reports CONFIRMED_CANCELLED_STOP
-    abort = _StubAbortSignal(cancelled=True, reason="user_stop")
-    cancel_ctx = ToolContext(tmp_path, "s1", "r1", "inv2", "rev1", "model", abort_signal=abort)
+    abort = AbortSignal(cancelled=True, reason="user_stop")
+    cancel_ctx = make_tool_context(workspace=tmp_path, invocation_id="inv2", abort_signal=abort)
     cancelled = tool.invoke(ToolCall("ssh_exec", {"alias": "dev", "command": "sleep 5"}), context=cancel_ctx, services=services)
     assert isinstance(cancelled, ToolFailure)
     assert cancelled.execution == CONFIRMED_CANCELLED_STOP
     assert "cancel" in cancelled.error.lower()
+
+    # Mid-flight cancellation via AbortSignal.on_cancel terminates sleep promptly
+    live_abort = AbortSignal()
+    timer = threading.Timer(0.1, lambda: live_abort.set_cancelled(True, reason="user_stop"))
+    timer.start()
+    started = time.monotonic()
+    try:
+        mid_ctx = make_tool_context(workspace=tmp_path, invocation_id="inv3", abort_signal=live_abort)
+        mid_cancel = tool.invoke(ToolCall("ssh_exec", {"alias": "dev", "command": "sleep 5"}), context=mid_ctx, services=services)
+    finally:
+        timer.cancel()
+    elapsed = time.monotonic() - started
+    assert isinstance(mid_cancel, ToolFailure)
+    assert mid_cancel.execution == CONFIRMED_CANCELLED_STOP
+    assert elapsed < 2.0
 
 
 def test_ssh_plugin_opt_in_end_to_end_read_glob_grep_and_governance(tmp_path: Path) -> None:

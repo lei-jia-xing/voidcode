@@ -32,7 +32,6 @@ class AstGrepTool(PydanticTool[AstGrepArgs]):
         name="ast_grep",
         icon=Icon(glyph="⌕"),
         description="Structural code search and rewrite preview with ast-grep (read-only query).",
-        input_schema=AstGrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="never",
         path_argument_keys=("path",),

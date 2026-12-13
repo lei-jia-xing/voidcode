@@ -155,7 +155,6 @@ class WriteTool(PydanticTool[_WriteArgs]):
             "- Overwriting an existing file requires expectedHash equal to the current SHA-256 from read.\n"
             "- Prefer edit when modifying a bounded region of an existing file."
         ),
-        input_schema=_WriteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path",),
         supports_local_uris=True,

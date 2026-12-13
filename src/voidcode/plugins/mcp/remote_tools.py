@@ -418,7 +418,6 @@ class McpDiscoverTool(McpProductTool[NoArguments]):
             "Discover tools from every configured MCP server. This may start stdio processes or contact remote servers and execute server code. "
             "Discovered tools are projected natively on the next model turn."
         ),
-        input_schema=NoArguments.model_json_schema(),
         effects=MCP_EFFECTS,
         replay_policy="never",
     )

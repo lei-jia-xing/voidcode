@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from voidcode.sdk.plugin import strict_plugin_config
+from voidcode.sdk.plugin import parse_plugin_config
 
 _ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -90,5 +90,4 @@ class SshPluginConfig(BaseModel):
 
 def parse_ssh_config(raw: Mapping[str, object] | None) -> SshPluginConfig:
     """Strictly parse ``plugins.ssh.config`` while tolerating core-injected keys."""
-    filtered = strict_plugin_config(raw, "ssh", allowed=tuple(SshPluginConfig.model_fields))
-    return SshPluginConfig.model_validate(filtered)
+    return parse_plugin_config(raw, "ssh", SshPluginConfig)

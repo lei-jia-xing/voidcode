@@ -107,7 +107,6 @@ class RangeEditTool(PydanticTool[_RangeEditArgs]):
         icon=Icon(glyph="✎"),
         description="Apply 1-based line/character range edits across one or more workspace or local:// files.",
         manual=_RANGE_EDIT_MANUAL,
-        input_schema=_RangeEditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("edits[].path",),
         supports_local_uris=True,

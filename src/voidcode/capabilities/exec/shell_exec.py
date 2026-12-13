@@ -309,7 +309,6 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         name="shell_exec",
         icon=Icon(glyph="⌁"),
         description="Execute a command inside the current workspace.",
-        input_schema=ShellExecArgs.model_json_schema(),
         effects=frozenset({ToolEffect.EXECUTE}),
         output_schema=SHELL_EXEC_RESULT_SCHEMA,
     )

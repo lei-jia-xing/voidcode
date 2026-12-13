@@ -33,6 +33,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                 inventory_uri="skill://",
                 line_paging=True,
                 byte_paging=True,
+                pattern_filter=True,
             ),
         ),
         commands=(SkillsCommand(skills_config), SkillShowCommand(skills_config)),

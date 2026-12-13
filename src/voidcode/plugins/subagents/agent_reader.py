@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 
-from voidcode.capabilities.resource_pages import render_stored_artifact_page, render_text_resource_page
+from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.resources import (
     ResourcePage,
     ResourceReadCaller,
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
+    render_text_resource_page,
 )
 from voidcode.sdk.services import ChildSessionSnapshot
 from voidcode.sdk.tools import TextOutput

@@ -1,0 +1,285 @@
+"""Tests for plugin-author SDK ergonomics: AbortSignal, UTF-8 output bounds, paging, config & PydanticTool."""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import CancelledError
+from typing import ClassVar
+
+import pytest
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from voidcode.core.cancellation import Cancellation
+from voidcode.sdk import (
+    AbortSignal,
+    Arguments,
+    PluginServices,
+    ProviderAbortSignal,
+    PydanticTool,
+    ResourceEnumEntry,
+    ResourceEnumRequest,
+    ResourceReader,
+    ResourceReadRequest,
+    ResourceSchemeCaps,
+    ResourceSearchMatch,
+    ResourceSearchRequest,
+    TextOutput,
+    ToolCall,
+    ToolContext,
+    ToolDefinition,
+    ToolEffect,
+    ToolResult,
+    ToolSuccess,
+    bounded_text_output,
+    clip_utf8_bytes,
+    enumeration_page,
+    parse_plugin_config,
+    raise_if_cancelled,
+    render_text_resource_page,
+    render_text_window_page,
+    search_page,
+    subscribe_abort,
+    wait_for_abort,
+)
+from voidcode.sdk.testing import (
+    MemoryArtifactStore,
+    MemoryResourceReaderServices,
+    make_resource_caller,
+    make_tool_context,
+)
+
+
+def test_abort_signal_wait_callbacks_and_protocol_helpers() -> None:
+    sig = AbortSignal()
+    assert isinstance(sig, ProviderAbortSignal)
+    assert sig.cancelled is False
+    assert sig.reason is None
+    assert wait_for_abort(sig, 0.01) is False
+
+    events: list[str] = []
+    unsub_dropped = subscribe_abort(sig, lambda: events.append("dropped"))
+    unsub_dropped()
+    unsub_kept = subscribe_abort(sig, lambda: events.append("kept"))
+    assert callable(unsub_kept)
+
+    def _cancel_soon() -> None:
+        sig.set_cancelled(True, reason="user_stop")
+
+    timer = threading.Timer(0.02, _cancel_soon)
+    timer.start()
+    try:
+        assert wait_for_abort(sig, 1.0) is True
+    finally:
+        timer.cancel()
+
+    assert sig.cancelled is True
+    assert sig.reason == "user_stop"
+    assert events == ["kept"]
+
+    # Subscribing to an already-cancelled signal fires immediately once.
+    subscribe_abort(sig, lambda: events.append("immediate"))
+    assert events == ["kept", "immediate"]
+
+    # Minimal custom ProviderAbortSignal without wait/on_cancel still works through helpers.
+    class _MinimalSignal:
+        def __init__(self) -> None:
+            self._flag = False
+
+        @property
+        def cancelled(self) -> bool:
+            return self._flag
+
+        @property
+        def reason(self) -> str | None:
+            return None
+
+        def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
+            del reason
+            self._flag = value
+
+    minimal = _MinimalSignal()
+    assert wait_for_abort(minimal, 0.01) is False
+    minimal.set_cancelled(True)
+    assert wait_for_abort(minimal, 0.01) is True
+
+
+def test_core_cancellation_supports_wait_for_abort() -> None:
+    cancel = Cancellation()
+    assert wait_for_abort(cancel, 0.01) is False
+    timer = threading.Timer(0.02, lambda: cancel.set_cancelled(True, reason="stop"))
+    timer.start()
+    try:
+        assert wait_for_abort(cancel, 1.0) is True
+    finally:
+        timer.cancel()
+    assert cancel.cancelled is True
+
+
+def test_clip_utf8_bytes_and_bounded_text_output_spill() -> None:
+    clipped, truncated = clip_utf8_bytes("hello", 10)
+    assert (clipped, truncated) == ("hello", False)
+
+    # Multi-byte CJK (3 bytes/char) and 4-byte emoji never split mid-codepoint.
+    cjk = "中文测试🎉"
+    out, was_cut = clip_utf8_bytes(cjk, 7)
+    assert was_cut is True
+    assert out == "中文"
+    assert len(out.encode("utf-8")) <= 7
+
+    store = MemoryArtifactStore()
+    small, ref = bounded_text_output("short output", services=store, max_bytes=256)
+    assert small.text == "short output"
+    assert small.bounds.truncated is False
+    assert ref is None
+
+    large_text = "中文日志行\n" * 200
+    bounded, artifact_ref = bounded_text_output(large_text, services=store, max_bytes=256, source="demo://log")
+    assert artifact_ref is not None
+    assert bounded.bounds.truncated is True
+    assert bounded.bounds.partial is True
+    assert bounded.bounds.reference == artifact_ref
+    assert bounded.bounds.source == "demo://log"
+    assert artifact_ref.uri in bounded.text
+    assert len(bounded.text.encode("utf-8")) <= 256
+    stored = store.read_artifact(artifact_ref.sha256, offset=0, limit=100_000)
+    assert stored.text == large_text
+
+
+def test_resource_page_window_and_enum_pattern_helpers() -> None:
+    # Window renderer supports pre-sliced remote pages without holding the full document.
+    page = render_text_window_page(
+        uri="demo://host/file.log",
+        text="line-20\nline-21\n",
+        resource_type="demo_file",
+        offset=20,
+        limit=2,
+        has_more_remote=True,
+        extra_body={"host": "alpha"},
+    )
+    assert page.body["offset"] == 20
+    assert page.body["next_offset"] == 22
+    assert page.body["truncated"] is True
+    assert page.body["partial"] is True
+    assert page.body["host"] == "alpha"
+    assert "Next offset: 22" in page.output.text
+
+    full_page = render_text_resource_page(
+        uri="demo://doc",
+        text="a\nb\nc\n",
+        resource_type="demo_doc",
+        offset=2,
+        limit=1,
+    )
+    assert full_page.body["raw_content"] == "b\n"
+    assert full_page.body["line_count"] == 3
+    assert full_page.body["next_offset"] == 3
+
+    # Pattern pushdown via enumeration_page(apply_pattern=True) + optional unknown total_count=None.
+    entries = (
+        ResourceEnumEntry("demo://a.txt"),
+        ResourceEnumEntry("demo://b.log"),
+        ResourceEnumEntry("demo://sub/c.log"),
+    )
+    req = ResourceEnumRequest(uri="demo://", pattern="*.log", limit=10)
+    filtered = enumeration_page(req, entries, apply_pattern=True)
+    assert [e.uri for e in filtered.entries] == ["demo://b.log", "demo://sub/c.log"]
+    assert filtered.total_count == 2
+
+    capped = enumeration_page(req, entries, total_count=None, apply_pattern=True)
+    assert capped.total_count is None
+
+    # search_page force_truncated honors upstream truncation even when page fits under limit.
+    sp = search_page(
+        ResourceSearchRequest("demo://", pattern="x"),
+        (ResourceSearchMatch("demo://b.log", "hit x", line=4),),
+        force_truncated=True,
+    )
+    assert sp.truncated is True
+    assert sp.next_offset is None
+
+    # ResourceSchemeCaps validates pattern_filter requires enumerable=True.
+    with pytest.raises(ValueError, match="pattern_filter requires enumerable=True"):
+        ResourceSchemeCaps(
+            scheme="demo",
+            enumerable=False,
+            searchable=False,
+            line_paging=False,
+            byte_paging=False,
+            detail="invalid",
+            pattern_filter=True,
+        )
+
+    # raise_if_cancelled honors AbortSignal.
+    cancelled_caller = make_resource_caller(abort_signal=AbortSignal(cancelled=True))
+    with pytest.raises(CancelledError):
+        raise_if_cancelled(cancelled_caller)
+
+
+def test_parse_plugin_config_and_pydantic_tool_auto_schema() -> None:
+    class _Cfg(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        timeout: int = Field(default=10, ge=1)
+
+    parsed = parse_plugin_config({"providers": {"openai": {"api_key": "secret"}}, "timeout": 25}, "demo", _Cfg)
+    assert parsed.timeout == 25
+
+    with pytest.raises(ValueError, match="unsupported keys"):
+        parse_plugin_config({"bogus": 1}, "demo", _Cfg)
+
+    with pytest.raises(ValidationError):
+        parse_plugin_config({"timeout": 0}, "demo", _Cfg)
+
+    class _EchoArgs(Arguments):
+        message: str = Field(min_length=1)
+
+    class _EchoTool(PydanticTool[_EchoArgs]):
+        args_model = _EchoArgs
+        definition: ClassVar[ToolDefinition] = ToolDefinition(
+            name="echo_demo",
+            description="Echo a message.",
+            effects=frozenset({ToolEffect.READ}),
+        )
+
+        def invoke_args(self, args: _EchoArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+            del context, services
+            return ToolSuccess(self.definition.name, TextOutput(args.message))
+
+    assert _EchoTool.definition.input_schema["type"] == "object"
+    assert "message" in _EchoTool.definition.input_schema["properties"]
+    tool = _EchoTool()
+    res = tool.invoke(ToolCall("echo_demo", {"message": "hi"}), context=make_tool_context(), services=None)  # type: ignore[arg-type]
+    assert isinstance(res, ToolSuccess)
+    assert res.output.text == "hi"
+
+
+def test_sdk_testing_memory_doubles_dispatch_reader_without_core() -> None:
+    reader = ResourceReader(
+        scheme="demo",
+        handler=lambda req, caller, services: render_text_resource_page(
+            uri=req.uri,
+            text=f"owner={services.owner}\n",
+            resource_type="demo",
+            offset=req.offset,
+            limit=req.limit,
+        ),
+        enumerate=lambda req, caller, services: enumeration_page(
+            req,
+            (ResourceEnumEntry("demo://one"), ResourceEnumEntry("demo://two.log")),
+            apply_pattern=True,
+        ),
+        line_paging=True,
+        pattern_filter=True,
+        detail="Demo reader",
+    )
+    store = MemoryArtifactStore(readers=(reader,), owner="demo-plugin")
+    page = store.read_resource(ResourceReadRequest("demo://one"))
+    assert page is not None
+    assert "owner=demo-plugin" in page.output.text
+
+    enum_page = store.enumerate_resource(ResourceEnumRequest("demo://", pattern="*.log"))
+    assert enum_page is not None
+    assert [e.uri for e in enum_page.entries] == ["demo://two.log"]
+
+    reader_services = MemoryResourceReaderServices(owner="demo-plugin", read_only=True)
+    assert reader_services.session_read_only() is True
+    assert reader_services.get_state() == (None, 0)

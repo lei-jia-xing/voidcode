@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from voidcode.capabilities.resource_pages import enumeration_page, raise_if_cancelled, render_text_resource_page
 from voidcode.sdk.resources import (
     ResourceEnumEntry,
     ResourceEnumPage,
@@ -14,6 +13,9 @@ from voidcode.sdk.resources import (
     ResourceReader,
     ResourceReaderServices,
     ResourceReadRequest,
+    enumeration_page,
+    raise_if_cancelled,
+    render_text_resource_page,
 )
 
 from .workspace_review import (
@@ -209,7 +211,7 @@ def enumerate_git_resources(
         ResourceEnumEntry("git://diff", "Uncommitted & untracked changes diff"),
         ResourceEnumEntry("git://log", "Recent commits on current history"),
     )
-    return enumeration_page(request, all_entries)
+    return enumeration_page(request, all_entries, apply_pattern=True)
 
 
 GIT_READER = ResourceReader(
@@ -219,4 +221,5 @@ GIT_READER = ResourceReader(
     inventory_uri="git://status",
     detail="Read-only Git repository inspection (status, diff, log, show, blob).",
     enumerate=enumerate_git_resources,
+    pattern_filter=True,
 )

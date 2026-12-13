@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, NoReturn, Protocol
 
-from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES, format_resource_text
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.resources import MAX_RESOURCE_PAGE_BYTES, format_resource_text
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, ToolOutput
 

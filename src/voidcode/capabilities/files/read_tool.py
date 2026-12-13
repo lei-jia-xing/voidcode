@@ -9,11 +9,10 @@ from typing import ClassVar, final
 
 from pydantic import Field, field_validator
 
-from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourceReadRequest
+from voidcode.sdk.resources import MAX_RESOURCE_PAGE_BYTES, ResourceReadRequest
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
@@ -129,7 +128,6 @@ class ReadTool(PydanticTool[ReadArgs]):
             "- Start with info:// for runtime help, tool:// for visible tools, and local:// to list session scratch files.\n"
             "- For long lines in resource pages, continue with byte_offset and byte_limit."
         ),
-        input_schema=ReadArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
         reads_resources=True,

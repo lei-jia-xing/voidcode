@@ -181,10 +181,12 @@ from .plugin import (
     PluginQueryCaller as PluginQueryCaller,
     SessionForkContext as SessionForkContext,
     StateSchema as StateSchema,
+    parse_plugin_config as parse_plugin_config,
     strict_plugin_config as strict_plugin_config,
     StateScope as StateScope,
 )
 from .provider import (
+    AbortSignal as AbortSignal,
     ImageAttachment as ImageAttachment,
     ModelContextLimits as ModelContextLimits,
     ModelLimitsProvider as ModelLimitsProvider,
@@ -204,7 +206,9 @@ from .provider import (
     ProviderTurnResult as ProviderTurnResult,
     StreamableTurnProvider as StreamableTurnProvider,
     TurnProvider as TurnProvider,
+    subscribe_abort as subscribe_abort,
     validate_reasoning_effort as validate_reasoning_effort,
+    wait_for_abort as wait_for_abort,
 )
 from .resources import (
     ResourceContractError as ResourceContractError,
@@ -225,6 +229,12 @@ from .resources import (
     ResourceUnsupported as ResourceUnsupported,
     TOOL_DOCUMENTATION_BODY_TYPE as TOOL_DOCUMENTATION_BODY_TYPE,
     documented_tool_name as documented_tool_name,
+    enumeration_page as enumeration_page,
+    format_resource_text as format_resource_text,
+    raise_if_cancelled as raise_if_cancelled,
+    render_text_resource_page as render_text_resource_page,
+    render_text_window_page as render_text_window_page,
+    search_page as search_page,
 )
 from .result_schema import (
     ToolBodyValidationError as ToolBodyValidationError,
@@ -338,7 +348,9 @@ from .tools import (
     ToolResult as ToolResult,
     ToolSuccess as ToolSuccess,
     UnconfirmedStop as UnconfirmedStop,
+    bounded_text_output as bounded_text_output,
     classify_external_tool_effects as classify_external_tool_effects,
+    clip_utf8_bytes as clip_utf8_bytes,
     composite_ordered_text as composite_ordered_text,
     content_part_text as content_part_text,
     denied_under_restriction as denied_under_restriction,

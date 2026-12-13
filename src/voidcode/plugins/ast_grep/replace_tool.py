@@ -54,7 +54,6 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
             "(either a single path+expectedHash or multi-file targets with staged preflight); "
             "directories, symlinks, and external targets are refused."
         ),
-        input_schema=AstGrepReplaceArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         replay_policy="never",
         path_argument_keys=("path", "targets[].path"),

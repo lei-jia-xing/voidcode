@@ -49,7 +49,6 @@ class GetGoalTool(PydanticTool[NoArguments]):
         name="get_goal",
         icon=Icon(glyph="◎"),
         description=("Get the current goal for this thread, including status, budgets, token and elapsed-time usage, and remaining token budget."),
-        input_schema=NoArguments.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
     )
@@ -86,7 +85,6 @@ class CreateGoalTool(PydanticTool[_CreateGoalArgs]):
             "do not infer goals from ordinary tasks. Set token_budget only when an explicit token budget "
             "is requested. Fails if an unfinished goal exists; use update_goal only for status."
         ),
-        input_schema=_CreateGoalArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )
@@ -163,7 +161,6 @@ class UpdateGoalTool(PydanticTool[_UpdateGoalArgs]):
             "goal turns, counting the original/user-triggered turn and any automatic continuations, and the agent "
             "cannot make meaningful progress without user input or an external-state change."
         ),
-        input_schema=_UpdateGoalArgs.model_json_schema(),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
     )

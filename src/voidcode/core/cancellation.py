@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -103,6 +104,25 @@ class Cancellation:
                 self._event.clear()
         for callback in firing:
             self._fire_cancel_callback(callback)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait until cancelled (directly or via linked event) or ``timeout`` seconds elapse."""
+        if self.cancelled:
+            return True
+        if self._linked_event is None:
+            return self._event.wait(timeout)
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while not self.cancelled:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return self.cancelled
+                step = min(0.05, remaining)
+            else:
+                step = 0.05
+            if self._event.wait(step):
+                return True
+        return True
 
     def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Register a one-shot callback fired when this signal is set-cancelled.
@@ -260,6 +280,10 @@ class _EventAbortSignal:
     def reason(self) -> str | None:
         with self._lock:
             return self._reason
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait until the underlying event is set or ``timeout`` seconds elapse."""
+        return self._event.wait(timeout)
 
     def set_cancelled(self, value: bool, *, reason: str | None = None) -> None:
         with self._lock:

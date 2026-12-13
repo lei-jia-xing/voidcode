@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 import jsonschema
 from jsonschema.protocols import Validator
+from pydantic import BaseModel
 
 from .commands import Command
 from .foreground import ForegroundContext
@@ -80,6 +81,23 @@ def strict_plugin_config(
         raise ValueError(f"plugin {plugin_id} config has unsupported keys: {unknown}")
     keep = injected & set(keep_injected)
     return {key: value for key, value in config.items() if key not in injected or key in keep}
+
+
+def parse_plugin_config[ModelT: BaseModel](
+    config: Mapping[str, object] | None,
+    plugin_id: str,
+    model_cls: type[ModelT],
+    *,
+    keep_injected: Sequence[str] = (),
+) -> ModelT:
+    """Validate one factory config strictly against a Pydantic model in one step."""
+    filtered = strict_plugin_config(
+        config,
+        plugin_id,
+        allowed=tuple(model_cls.model_fields),
+        keep_injected=keep_injected,
+    )
+    return model_cls.model_validate(filtered)
 
 
 def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: str) -> tuple[ToolEffect, ...] | None:
