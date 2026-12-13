@@ -151,3 +151,18 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - [`_order_session_tree`](./session_actions.py) 与 `_present_sessions` 消费 `SessionRow.forked_from_session_id` / `forked_through_sequence`，在保留原始相对排序的前提下按父分叉深度缩进（`└ <id> (from <src>@seq<T>)`）并精准高亮重排后的 `[current]` 节点。
 - [x] **拆薄接近千行的渲染与事件泵模块。**
   - `[x]` 已将 [`view_renderers.py`](./view_renderers.py)（941 → 246 行）拆分为 [`_diff_render.py`](./_diff_render.py)（306 行）与 [`_tool_render.py`](./_tool_render.py)（424 行），并将 [`event_pump.py`](./event_pump.py)（895 → 301 行）拆分为 [`_pump_runtime.py`](./_pump_runtime.py)（380 行）与 [`_pump_session.py`](./_pump_session.py)（366 行），完整保留既有公共与测试内部导出。
+
+## vNext：插件反馈通道、统一 Picker、`$EDITOR` 与 7-Mixin 彻底收口（允许 Breaking Change）
+
+- [ ] **接通插件四层反馈（消除静默丢弃、空转轮询与形状猜测）。**
+  - 消费 Core 下发的 `plugin_notice`：`ephemeral=True` 显示在 footer/echo 行不刷屏，`ephemeral=False` 按语义色写入 transcript 并支持 `detail_uri` 跳转（替代 [`stream_handlers.py`](./stream_handlers.py) 对 `plugin.*` 的静默丢弃）。
+  - Live Views 由 [`_pump_runtime.py`](./_pump_runtime.py) 的 1s 定时全量轮询切换为事件驱动按需刷新（仅保留长周期异常兜底）。
+  - 消费声明式工具卡片与结构化 `ToolProgress`（进度条/阶段状态），删除 [`_tool_render.py`](./_tool_render.py) 中 `_render_execution_body` 对 `shell_exec`/`eval` 的 payload 字段猜形状特判。
+  - 升级 [`statusline.py`](./statusline.py) 与 [`rendering.py`](./rendering.py) 的 `live_view_rows`：尊重插件声明的语义 `HighlightGroup`（不再一刀切涂 `statusline_accent`），删除 `TableViewData` 基于 `"approval"`/`"failed"` 字符串猜色的启发式，让 `live_action` 可直接通过焦点/快捷键触发而非仅作文字提示。
+- [ ] **统一可预览 Picker（Telescope / Vertico）与全局 Palette。**
+  - 基于收敛后的 `PickerViewData` 实现一套带模糊过滤、静态/URI 惰性预览（支持 `local://`/`artifact://`/`skill://`）与多键动作的通用 Picker，取代并清理 `InteractiveChoices`、`InteractiveThemePicker`、`InteractiveModelPicker`、`InteractiveCopyPicker` 中的重复浮层逻辑。
+  - 基于同一 Picker 提供全局 Palette（模糊跳转命令、`local://` 草稿/计划、已注册 views 与近期 artifacts）。
+- [ ] **外部 `$EDITOR` 无缝联动。**
+  - 支持安全挂起终端并拉起 `$EDITOR` 编辑当前 composer 长草稿或预览中的 `local://` 文件（如 `local://plans/*.md`），退出后自动恢复终端状态与内容。
+- [ ] **彻底拆除 `CoreTuiApp` 7-Mixin 遗产并瘦身 TUI。**
+  - 解决 [`terminal_app.py`](./terminal_app.py) 仍通过 7 个 Mixin 继承互相调用私有方法的问题，改为显式组合协作者（InputRouter / OverlayController / ViewStore / StreamDriver），配合 UI 契约收敛削减冗余渲染分支与浮层代码（当前 TUI 约 20.7k 行 / 65 文件）。

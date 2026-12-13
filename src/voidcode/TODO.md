@@ -59,6 +59,18 @@
 - [x] **跨会话复用**。真实模型 `openai/gpt-6-luna` 在隔离工作区按失败原因分组（`logs/run1.jsonl`）并保存工作区技能 `skill://group-jsonl-failures`；换用 `logs/run2.jsonl` 启动空白会话仅给任务与 `info://`，模型自主读取并复用该技能算出准确统计，未重复造工具。
 - [x] **插件生命周期**。保留[确定性回归](../../tests/unit/core/test_self_bootstrap.py)。已用真实模型 `openai/gpt-6-luna` 在 `approval_mode="ask"`（8 次审批）下自主完成新增（`greeter-v1`）、升级（`greeter-v2`）、语法错误 reload 拒绝并保留旧版 `greeter-v2`、以及 `enabled = false` + reload 停用（确认目录与 `tool://greeter` 同步消失）；后续补充 `ToolDefinition.manual`、扁平化 `edit`/`todo`/`background_process` 与静态插件上下文后，live 冒烟 7/7 一次通过。
 
+### Neovim/Emacs 组合体验与插件反馈收敛（允许 Breaking Change）
+
+> 原则：不做生硬模仿（不强塞 Vim 模态编辑到普通输入，不做全屏分屏 IDE，不引入破坏治理的 `vim.g`/`exec_lua` 后门）；聚焦正交可组合原语，优先减代码、清特判。
+
+- [ ] **插件反馈四通道（SDK + Core，零硬编码耦合）**：
+  - `StateServices.emit_notice(message, *, level, ephemeral=False, detail_uri=None)`（`vim.notify` / Emacs `message` 语义）：支持 `observer` / `pre_tool` / `post_tool` / `background_action` / 生命周期发出有界通知，经 Core 统一事件下发客户端（不再被 TUI 静默吞掉）。
+  - 事件驱动视图刷新信号：插件提交 `replace_state` / `set_overlay` / `stage_event` 时在事件流携带 owner 变更提示，取代客户端 1s 全量轮询。
+  - 结构化工具进度与声明式工具卡片：扩展 `ToolProgress` 支持可选 `label`/`current`/`total`/`phase`；允许工具结果携带精简声明式展示（复用收口后的 `UiNode` 子集），由插件自声明卡片长相，消除 TUI `_tool_render.py` 对 `shell_exec`/`eval` 的字段猜测。
+- [ ] **UI 契约收敛瘦身（Breaking Change）**：消除 12 种顶层 `view_type` 与 17 种 `UiNode` 的双轨重叠——展示层统一收敛到精简 `UiNode`（保留便捷构造器），交互容器只保留 4 个正交原语：`picker`（模糊过滤 + 实时/URI 惰性预览 + 多键动作，取代 `choices` 与各特化选择器）、`form`、`confirmation`、`ask`。
+- [ ] **人机统一自省面（Emacs `C-h` / Neovim `:inspect`）**：补充 `info://session` 与运行时自省查询（活跃 overlays、挂载的 pre/post-tool hooks、各插件上下文占用、已注册 queries/readers/views、键位绑定与冲突来源），同时服务 Agent 自诊断与 TUI Inspector 浮层。
+- [ ] **Minor Mode（局部模式）原语泛化**：适度泛化 `OverlayState`（如 `badge`/`label`、`allow_local_uris` 等策略描述），让 `/plan` 与未来只读/受限模式（`/review`、`/research` 等）共享同一套模式组合原语而非各自特例。
+
 ### 代码品味与后续收敛（新增）
 
 - [ ] 拆分大文件以维持单一职责：`src/voidcode/core/engine/turn_execution.py`（1340 行）拆分为回合派发、预算/续跑检查与结果投影协作器；`src/voidcode/capabilities/providers/registry.py`（1036 行）拆分内置目录与解析构造逻辑。
