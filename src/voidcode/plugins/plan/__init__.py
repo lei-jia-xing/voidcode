@@ -9,7 +9,6 @@ from .plan_plugin import (
     SCHEMA_VERSION,
     PlanApproveCommand,
     PlanCommand,
-    PlanDraftTool,
     PlanDraftView,
     PlanOffCommand,
     PlanStatusView,
@@ -23,7 +22,6 @@ from .plan_plugin import (
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "plan")
     return Plugin(
-        tools=(PlanDraftTool(),),
         commands=(PlanCommand(), PlanApproveCommand(), PlanOffCommand()),
         views=(PlanStatusView(), PlanDraftView()),
         context=plan_context,

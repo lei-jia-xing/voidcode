@@ -1,4 +1,4 @@
-"""Plan plugin: read-only role-routed overlay, structured draft, live status, and approval handoff."""
+"""Plan plugin: role-routed planning overlay, file-backed ``local://plan.md`` draft, live views, and handoff."""
 
 from __future__ import annotations
 
@@ -23,23 +23,18 @@ from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import (
-    OpaqueToolBody,
-    PydanticTool,
-    TextOutput,
-    ToolDefinition,
-    ToolEffect,
-    ToolFailure,
-    ToolResult,
-    ToolSuccess,
-)
+from voidcode.sdk.tools import LOCAL_URI_PREFIX, ToolEffect
 from voidcode.sdk.views import PluginViewDescriptor, ViewAction
 
 PLAN_MODE_INSTRUCTION = load_prompt(__package__, "prompts/plan_mode.md")
 
+PLAN_FILE_URI: Final[str] = f"{LOCAL_URI_PREFIX}plan.md"
+_MAX_PLAN_CHARS: Final[int] = 32_768
+
 ENABLED_OUTPUT = (
-    "Plan mode enabled. External mutation (WRITE/EXECUTE) is forbidden; reads, session bookkeeping, "
-    "network access, and read-only delegation remain available. Use /plan approve to execute or /plan off to exit."
+    f"Plan mode enabled. Workspace mutations (WRITE/EXECUTE) are denied, while reads, web access, "
+    f"and edits to {PLAN_FILE_URI} (and other local:// scratch files) run without prompts. "
+    "Use /plan approve to execute or /plan off to exit."
 )
 DISABLED_OUTPUT = "Plan mode disabled."
 APPROVED_OUTPUT = "Plan approved. Switched back to the default implementation model and queued plan handoff for execution."
@@ -55,32 +50,17 @@ PLAN_STATE_SCHEMA: Final[dict[str, Any]] = {
         {
             "type": "object",
             "additionalProperties": False,
-            "required": ["schema_version", "phase", "goal", "steps", "files", "checks", "open_questions"],
+            "required": ["schema_version", "phase", "plan_uri"],
             "properties": {
                 "schema_version": {"const": SCHEMA_VERSION},
                 "phase": {"type": "string", "enum": ["idle", "drafting", "approved", "completed"]},
                 "focus": {"type": ["string", "null"]},
-                "goal": {"type": "string"},
-                "steps": {"type": "array", "items": {"type": "string"}},
-                "files": {"type": "array", "items": {"type": "string"}},
-                "checks": {"type": "array", "items": {"type": "string"}},
-                "open_questions": {"type": "array", "items": {"type": "string"}},
+                "plan_uri": {"type": "string", "pattern": r"^local://\S+"},
                 "approval_note": {"type": ["string", "null"]},
             },
         },
     ]
 }
-
-
-def _string_tuple(raw: object, *, field_name: str) -> tuple[str, ...]:
-    if not isinstance(raw, (list, tuple)):
-        raise ValueError(f"plan state field {field_name!r} must be a list")
-    items: list[str] = []
-    for entry in raw:
-        if not isinstance(entry, str) or not entry.strip():
-            raise ValueError(f"plan state field {field_name!r} entries must be non-empty strings")
-        items.append(entry.strip())
-    return tuple(items)
 
 
 def _optional_text(raw: object, *, field_name: str) -> str | None:
@@ -92,21 +72,26 @@ def _optional_text(raw: object, *, field_name: str) -> str | None:
     return stripped or None
 
 
+def _validate_plan_uri(raw: object) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("plan state field 'plan_uri' must be a string")
+    uri = raw.strip()
+    if not uri.startswith(LOCAL_URI_PREFIX):
+        raise ValueError("plan state field 'plan_uri' must use local://")
+    rel = uri[len(LOCAL_URI_PREFIX) :].lstrip("/")
+    if not rel or "\0" in rel or ".." in rel.split("/"):
+        raise ValueError(f"plan state contains invalid plan_uri {raw!r}")
+    return f"{LOCAL_URI_PREFIX}{rel}"
+
+
 @dataclass(frozen=True, slots=True)
 class PlanState:
-    """Persistent session-scoped structured plan draft and handoff phase."""
+    """Persistent session-scoped planning metadata and handoff phase."""
 
     phase: PlanPhase = "idle"
     focus: str | None = None
-    goal: str = ""
-    steps: tuple[str, ...] = ()
-    files: tuple[str, ...] = ()
-    checks: tuple[str, ...] = ()
-    open_questions: tuple[str, ...] = ()
+    plan_uri: str = PLAN_FILE_URI
     approval_note: str | None = None
-
-    def has_draft(self) -> bool:
-        return bool(self.goal or self.steps or self.files or self.checks or self.open_questions)
 
     @classmethod
     def from_payload(cls, raw: Mapping[str, object] | None) -> PlanState:
@@ -125,17 +110,10 @@ class PlanState:
             phase = "completed"
         else:
             phase = "idle"
-        goal_raw = raw.get("goal", "")
-        if not isinstance(goal_raw, str):
-            raise ValueError("plan state field 'goal' must be a string")
         return cls(
             phase=phase,
             focus=_optional_text(raw.get("focus"), field_name="focus"),
-            goal=goal_raw.strip(),
-            steps=_string_tuple(raw.get("steps", ()), field_name="steps"),
-            files=_string_tuple(raw.get("files", ()), field_name="files"),
-            checks=_string_tuple(raw.get("checks", ()), field_name="checks"),
-            open_questions=_string_tuple(raw.get("open_questions", ()), field_name="open_questions"),
+            plan_uri=_validate_plan_uri(raw.get("plan_uri", PLAN_FILE_URI)),
             approval_note=_optional_text(raw.get("approval_note"), field_name="approval_note"),
         )
 
@@ -144,11 +122,7 @@ class PlanState:
             "schema_version": SCHEMA_VERSION,
             "phase": self.phase,
             "focus": self.focus,
-            "goal": self.goal,
-            "steps": list(self.steps),
-            "files": list(self.files),
-            "checks": list(self.checks),
-            "open_questions": list(self.open_questions),
+            "plan_uri": self.plan_uri,
             "approval_note": self.approval_note,
         }
 
@@ -158,35 +132,55 @@ def _load_plan_state(services: PluginServices) -> tuple[PlanState, int]:
     return PlanState.from_payload(raw), version
 
 
-def _render_plan_markdown(state: PlanState, *, model: str | None) -> str:
+def _read_plan_file(services: PluginServices, plan_uri: str) -> str | None:
+    rel = plan_uri[len(LOCAL_URI_PREFIX) :].lstrip("/")
+    if not rel:
+        return None
+    root = services.session_local_dir(create=False).resolve()
+    target = (root / rel).resolve()
+    if not target.is_relative_to(root) or target.is_symlink() or not target.is_file():
+        return None
+    text = target.read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        return None
+    if len(text) > _MAX_PLAN_CHARS:
+        return f"{text[:_MAX_PLAN_CHARS]}\n\n... (truncated; read {plan_uri} for full plan)"
+    return text
+
+
+def _summary_line(draft_text: str | None) -> str | None:
+    if not draft_text:
+        return None
+    for raw_line in draft_text.splitlines():
+        cleaned = raw_line.strip().lstrip("#").strip()
+        if cleaned:
+            return cleaned[:120]
+    return None
+
+
+def _render_plan_markdown(state: PlanState, *, model: str | None, draft_text: str | None) -> str:
     lines: list[str] = ["## Implementation Plan"]
     if model:
         lines.append(f"- **Planning Model**: `{model}`")
+    lines.append(f"- **Plan File**: `{state.plan_uri}`")
     if state.focus:
         lines.append(f"- **Focus**: {state.focus}")
-    if state.goal:
-        lines.append(f"\n### Goal\n{state.goal}")
-    if state.steps:
-        lines.append("\n### Steps")
-        for idx, step in enumerate(state.steps, start=1):
-            lines.append(f"{idx}. {step}")
-    if state.files:
-        lines.append("\n### Target Files")
-        lines.extend(f"- `{path}`" for path in state.files)
-    if state.checks:
-        lines.append("\n### Verification Checks")
-        lines.extend(f"- {check}" for check in state.checks)
-    if state.open_questions:
-        lines.append("\n### Open Questions")
-        lines.extend(f"- {question}" for question in state.open_questions)
+    if draft_text:
+        lines.append(f"\n{draft_text}")
+    elif not state.focus:
+        lines.append(f"\nNo plan written to `{state.plan_uri}` yet. Ask the assistant to explore and write `{state.plan_uri}`.")
     if state.approval_note:
         lines.append(f"\n### Approval Note\n{state.approval_note}")
-    if not state.has_draft() and not state.focus:
-        lines.append("\nNo structured draft recorded yet. Ask the assistant to explore and call `plan_draft`.")
     return "\n".join(lines)
 
 
-def _review_presentation(state: PlanState, *, model: str | None, active: bool) -> CommandPresentation:
+def _review_presentation(
+    state: PlanState,
+    *,
+    model: str | None,
+    active: bool,
+    draft_text: str | None,
+) -> CommandPresentation:
     actions: tuple[ViewAction, ...]
     if active:
         actions = (
@@ -201,7 +195,7 @@ def _review_presentation(state: PlanState, *, model: str | None, active: bool) -
         title=title,
         view_type="markdown",
         data={
-            "content": _render_plan_markdown(state, model=model),
+            "content": _render_plan_markdown(state, model=model, draft_text=draft_text),
             "actions": [
                 {
                     "label": action.label,
@@ -251,43 +245,14 @@ class _PlanApproveArgs(Arguments):
         return stripped or None
 
 
-class _PlanDraftArgs(Arguments):
-    goal: str = Field(min_length=1, max_length=1000, description="Concise overall goal of the implementation plan.")
-    steps: tuple[str, ...] = Field(min_length=1, max_length=40, description="Ordered concrete implementation steps.")
-    files: tuple[str, ...] = Field(default=(), max_length=60, description="Workspace files expected to be read/modified/created.")
-    checks: tuple[str, ...] = Field(default=(), max_length=30, description="Verification tests or commands to run after implementing.")
-    open_questions: tuple[str, ...] = Field(default=(), max_length=20, description="Unresolved tradeoffs or questions for the user.")
-
-    @field_validator("goal", mode="before")
-    @classmethod
-    def _clean_goal(cls, value: object) -> str:
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("goal must be a non-empty string")
-        return value.strip()
-
-    @field_validator("steps", "files", "checks", "open_questions", mode="before")
-    @classmethod
-    def _clean_items(cls, value: object) -> tuple[str, ...]:
-        if value is None:
-            return ()
-        if not isinstance(value, (list, tuple)):
-            raise ValueError("plan list fields must be string arrays")
-        cleaned: list[str] = []
-        for item in value:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError("plan list entries must be non-empty strings")
-            cleaned.append(item.strip())
-        return tuple(cleaned)
-
-
 class PlanCommand(PydanticCommand[_PlanArgs]):
-    """Enter plan mode or inspect/update the active plan draft."""
+    """Enter plan mode or inspect the active ``local://plan.md`` draft."""
 
     args_model = _PlanArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="plan",
-        description="Enter read-only plan mode or inspect the active structured plan.",
+        description="Enter planning mode or inspect local://plan.md.",
         entry=SlashEntry(path=("plan",), argument="focus"),
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
@@ -310,7 +275,7 @@ class PlanCommand(PydanticCommand[_PlanArgs]):
             base = state if state.phase == "drafting" else PlanState()
             next_state = replace(base, phase="drafting", focus=focus, approval_note=None)
             services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
-            event_payload: dict[str, object] = {}
+            event_payload: dict[str, object] = {"plan_uri": next_state.plan_uri}
             if effective_model is not None:
                 event_payload["model"] = effective_model
             if focus is not None:
@@ -324,24 +289,25 @@ class PlanCommand(PydanticCommand[_PlanArgs]):
             return CommandResult(
                 status="ok",
                 output="\n".join(lines),
-                data={"active": True, "changed": True, "model": effective_model, "focus": focus},
+                data={"active": True, "changed": True, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
             )
 
         changed_focus = args.focus is not None and args.focus != state.focus
         next_state = replace(state, phase="drafting", focus=focus)
         if changed_focus or state.phase != "drafting":
             services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
-        output = _render_plan_markdown(next_state, model=effective_model)
+        draft_text = _read_plan_file(services, next_state.plan_uri)
+        output = _render_plan_markdown(next_state, model=effective_model, draft_text=draft_text)
         return CommandResult(
             status="ok",
             output=output,
-            data={"active": True, "changed": changed_focus, "model": effective_model, "focus": focus},
-            presentation=_review_presentation(next_state, model=effective_model, active=True),
+            data={"active": True, "changed": changed_focus, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
+            presentation=_review_presentation(next_state, model=effective_model, active=True, draft_text=draft_text),
         )
 
 
 class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
-    """Approve the drafted plan, restore default implementation model, and hand off steps."""
+    """Approve ``local://plan.md``, restore the default model, and hand off for execution."""
 
     args_model = _PlanApproveArgs
 
@@ -359,13 +325,10 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
         state, version = _load_plan_state(services)
         if not active and state.phase != "drafting":
             return CommandResult(status="error", error="Plan mode is not active and no pending plan draft exists to approve.")
-        goal = state.goal
-        if not goal:
-            goal = state.focus or "Approved conversational plan (follow the agreed plan steps from the preceding discussion)"
+        draft_text = _read_plan_file(services, state.plan_uri)
         approved_state = replace(
             state,
             phase="approved",
-            goal=goal,
             approval_note=args.note if args.note is not None else state.approval_note,
         )
         services.replace_state(approved_state.as_payload(), expected_version=version, scope="session")
@@ -374,14 +337,15 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
         services.stage_event(
             "plan_approved",
             {
-                "goal": approved_state.goal,
-                "step_count": len(approved_state.steps),
+                "plan_uri": approved_state.plan_uri,
+                "has_plan_file": draft_text is not None,
                 "cleared_overlay": cleared,
             },
         )
-        lines = [APPROVED_OUTPUT, f"Goal: {approved_state.goal}"]
-        if approved_state.steps:
-            lines.append(f"Steps queued: {len(approved_state.steps)}")
+        lines = [APPROVED_OUTPUT, f"Plan file: {approved_state.plan_uri}"]
+        summary = _summary_line(draft_text) or approved_state.focus
+        if summary:
+            lines.append(f"Summary: {summary}")
         if still_ro:
             lines.append(READ_ONLY_AFTER_PLAN)
         return CommandResult(
@@ -392,8 +356,8 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
                 "approved": True,
                 "changed": cleared,
                 "read_only": still_ro,
-                "goal": approved_state.goal,
-                "step_count": len(approved_state.steps),
+                "plan_uri": approved_state.plan_uri,
+                "has_plan_file": draft_text is not None,
             },
         )
 
@@ -426,84 +390,29 @@ class PlanOffCommand(PydanticCommand[NoArguments]):
         return CommandResult(status="ok", output=output, data={"active": False, "changed": changed, "read_only": still_ro})
 
 
-class PlanDraftTool(PydanticTool[_PlanDraftArgs]):
-    """Model-facing SESSION tool to record or refine the structured plan draft while in plan mode."""
-
-    args_model = _PlanDraftArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="plan_draft",
-        description=(
-            "Record or update the structured implementation plan draft (goal, ordered steps, files, checks, "
-            "open_questions) while plan mode is active."
-        ),
-        input_schema=_PlanDraftArgs.model_json_schema(),
-        effects=frozenset({ToolEffect.SESSION}),
-        replay_policy="never",
-    )
-
-    def invoke_args(self, args: _PlanDraftArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = context
-        if not services.overlay_active():
-            return ToolFailure(self.definition.name, "Plan mode is not active; enter /plan before updating the plan draft.")
-        state, version = _load_plan_state(services)
-        next_state = replace(
-            state,
-            phase="drafting",
-            goal=args.goal,
-            steps=args.steps,
-            files=args.files,
-            checks=args.checks,
-            open_questions=args.open_questions,
-            approval_note=None,
-        )
-        services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(
-                f"Plan draft updated: {args.goal} ({len(args.steps)} step(s), "
-                f"{len(args.files)} file(s), {len(args.checks)} check(s)). "
-                "Await user /plan approve or /plan off."
-            ),
-            body=OpaqueToolBody(
-                {
-                    "goal": next_state.goal,
-                    "steps": list(next_state.steps),
-                    "files": list(next_state.files),
-                    "checks": list(next_state.checks),
-                    "open_questions": list(next_state.open_questions),
-                }
-            ),
-        )
-
-
 def plan_context(context: ToolContext, services: PluginServices) -> ContextContribution | None:
     """Contribute plan-mode rules or approved handoff at the cache-safe dynamic tail."""
     _ = context
     overlay = services.overlay_state()
     state, _ = _load_plan_state(services)
+    draft_text = _read_plan_file(services, state.plan_uri)
     if overlay is not None:
-        parts = [PLAN_MODE_INSTRUCTION]
+        parts = [PLAN_MODE_INSTRUCTION, f"Plan file URI: `{state.plan_uri}`"]
         if state.focus:
             parts.append(f"Current planning focus: {state.focus}")
-        if state.has_draft():
-            parts.append(_render_plan_markdown(state, model=overlay.model))
+        if draft_text is not None:
+            parts.append(_render_plan_markdown(state, model=overlay.model, draft_text=draft_text))
         else:
-            parts.append("No plan_draft has been saved yet; explore read-only and call `plan_draft` when ready.")
+            parts.append(f"No plan file exists at `{state.plan_uri}` yet; explore read-only and write `{state.plan_uri}` when ready.")
         return ContextContribution(content="\n\n".join(parts), cache_scope="dynamic")
     if state.phase == "approved":
-        lines = ["[Approved Implementation Plan — execute using the repository tools below]"]
+        lines = [f"[Approved Implementation Plan ({state.plan_uri}) — execute using the repository tools below]"]
         if state.focus:
             lines.append(f"Focus: {state.focus}")
-        if state.goal:
-            lines.append(f"Goal: {state.goal}")
-        if state.steps:
-            lines.append("Steps:")
-            lines.extend(f"{idx}. {step}" for idx, step in enumerate(state.steps, start=1))
-        if state.files:
-            lines.append("Files: " + ", ".join(state.files))
-        if state.checks:
-            lines.append("Verification checks: " + "; ".join(state.checks))
+        if draft_text is not None:
+            lines.append(draft_text)
+        else:
+            lines.append("Follow the agreed plan from the preceding discussion.")
         if state.approval_note:
             lines.append(f"User approval note: {state.approval_note}")
         return ContextContribution(content="\n".join(lines), cache_scope="dynamic")
@@ -553,7 +462,7 @@ class PlanStatusView:
 
 
 class PlanDraftView:
-    """Declarative live/overlay summary of the active plan draft or pending handoff."""
+    """Declarative live/overlay summary of ``local://plan.md`` or pending handoff."""
 
     name: str = "draft"
 
@@ -561,18 +470,14 @@ class PlanDraftView:
         _ = session_id
         overlay = services.overlay_state()
         state, _ = _load_plan_state(services)
-        if overlay is not None and (state.has_draft() or state.focus):
-            rows: list[dict[str, str]] = []
+        draft_text = _read_plan_file(services, state.plan_uri)
+        summary = _summary_line(draft_text)
+        if overlay is not None and (draft_text is not None or state.focus):
+            rows: list[dict[str, str]] = [{"label": "Plan File", "value": state.plan_uri}]
             if state.focus:
                 rows.append({"label": "Focus", "value": state.focus[:120]})
-            if state.goal:
-                rows.append({"label": "Goal", "value": state.goal[:140]})
-            if state.steps:
-                rows.append({"label": "Steps", "value": f"{len(state.steps)} step(s): {state.steps[0][:100]}"})
-            if state.files:
-                rows.append({"label": "Files", "value": ", ".join(state.files[:4])})
-            if state.open_questions:
-                rows.append({"label": "Open", "value": f"{len(state.open_questions)} question(s)"})
+            if summary:
+                rows.append({"label": "Summary", "value": summary})
             return PluginViewDescriptor(
                 owner="plan",
                 name=self.name,
@@ -589,7 +494,7 @@ class PlanDraftView:
                 name=self.name,
                 title="Approved Plan",
                 view_type="status",
-                data={"label": "Plan Handoff", "value": state.goal[:120]},
+                data={"label": "Plan Handoff", "value": summary or state.focus or state.plan_uri},
                 live=True,
                 placement="live",
             )
@@ -598,7 +503,7 @@ class PlanDraftView:
             name=self.name,
             title="Plan Draft",
             view_type="markdown",
-            data={"content": _render_plan_markdown(state, model=overlay.model if overlay else None)},
+            data={"content": _render_plan_markdown(state, model=overlay.model if overlay else None, draft_text=draft_text)},
             live=False,
             placement="overlay",
         )
@@ -610,7 +515,7 @@ def prepare_plan_deactivation(
     scope_key: str,
     tip_sequence: int | None,
 ) -> Mapping[str, object]:
-    """Validate and clear transient plan drafts/handoffs when disabling the ``plan`` plugin."""
+    """Validate and clear transient plan state when disabling the ``plan`` plugin."""
     _ = (scope, scope_key, tip_sequence)
     if state:
         PlanState.from_payload(state)
@@ -621,7 +526,7 @@ def prepare_plan_fork(
     state: Mapping[str, object],
     fork_context: SessionForkContext,
 ) -> Mapping[str, object]:
-    """Preserve validated plan draft/phase state at the causal fork sequence."""
+    """Preserve validated plan metadata and phase at the causal fork sequence."""
     _ = fork_context
     if not state:
         return state

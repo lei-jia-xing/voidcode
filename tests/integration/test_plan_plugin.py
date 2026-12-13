@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -11,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
-from tests.fixtures.narrowing import at_path
 from tests.fixtures.tui_stubs import StubClient
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -87,7 +87,7 @@ def _core(
     if roles:
         model_cfg["roles"] = dict(roles)
     plugins_cfg: dict[str, object] = {
-        **bundled_plugin_config(),
+        **bundled_plugin_config("files"),
         "providers": {"enabled": providers_enabled},
         "plan": {"path": str(_PLAN_PLUGIN_ROOT), "enabled": plan_enabled},
         "notes": {"path": str(notes_root)},
@@ -131,40 +131,68 @@ def _text(request: dict[str, object]) -> str:
     return "\n".join(str(msg.get("content", "")) for msg in messages if isinstance(msg, dict))
 
 
-def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for env_key in ("OPENAI_API_KEY", "ENDPOINT_API_KEY", "ENDPOINT_BASE_URL"):
         monkeypatch.delenv(env_key, raising=False)
+    initial_plan = "# Plan\n\n- Wire role model overlay\n- Draft step\n"
+    initial_hash = hashlib.sha256(initial_plan.encode("utf-8")).hexdigest()
     replies: list[dict[str, object]] = [
         # Turn 1: baseline default model
         openai_response(message={"role": "assistant", "content": "baseline"}, finish="stop"),
-        # Turn 2: inside /plan (uses plan role model) -> invokes plan_draft tool (SESSION effect, allowed!)
+        # Turn 2a: inside /plan (uses plan role model) -> writes local://plan.md (no approval needed!)
         openai_response(
             message={
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [
                     {
-                        "id": "call-draft-1",
+                        "id": "call-write-plan",
                         "type": "function",
                         "function": {
-                            "name": "plan_draft",
-                            "arguments": json.dumps(
-                                {
-                                    "goal": "Ship zero-compat plan workflow",
-                                    "steps": ["Wire role model overlay", "Hand off approved steps"],
-                                    "files": ["src/plan.py"],
-                                    "checks": ["uv run pytest tests/integration/test_plan_plugin.py"],
-                                }
-                            ),
+                            "name": "write",
+                            "arguments": json.dumps({"path": "local://plan.md", "content": initial_plan}),
                         },
                     }
                 ],
             },
             finish="tool_calls",
         ),
-        # Turn 2b: assistant summarizes draft after plan_draft tool completes
-        openai_response(message={"role": "assistant", "content": "Drafted plan for your approval."}, finish="stop"),
-        # Turn 3: after /plan approve -> restored to default implementation model, executes notes_write -> completes
+        # Turn 2b: edits local://plan.md and tries writing a workspace file (must be denied!)
+        openai_response(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-edit-plan",
+                        "type": "function",
+                        "function": {
+                            "name": "edit",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "local://plan.md",
+                                    "expectedHash": initial_hash,
+                                    "oldString": "- Draft step",
+                                    "newString": "- Hand off approved steps",
+                                }
+                            ),
+                        },
+                    },
+                    {
+                        "id": "call-deny-ws",
+                        "type": "function",
+                        "function": {
+                            "name": "write",
+                            "arguments": json.dumps({"path": "forbidden.txt", "content": "nope"}),
+                        },
+                    },
+                ],
+            },
+            finish="tool_calls",
+        ),
+        # Turn 2c: assistant summarizes local://plan.md after edits succeed and workspace write was denied
+        openai_response(message={"role": "assistant", "content": "Drafted local://plan.md for your approval."}, finish="stop"),
+        # Turn 3: after /plan approve -> restored to default implementation model, sees notes_write -> completes
         openai_response(message={"role": "assistant", "content": "Implemented plan cleanly."}, finish="stop"),
         # Turn 4: after execution run completed -> approved handoff consumed cleanly!
         openai_response(message={"role": "assistant", "content": "Follow-up turn."}, finish="stop"),
@@ -178,7 +206,8 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         req0 = server.requests[0]
         assert req0["model"] == "gpt-4o"
         assert "notes_write" in _tool_names(req0)
-        assert at_path(req0, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
+        static_system_msgs = [m for m in req0["messages"] if isinstance(m, dict) and m.get("role") == "system"]  # type: ignore[union-attr]
+        assert any("STATIC_WORKSPACE_PREFIX" in str(m.get("content", "")) for m in static_system_msgs)
         assert PLAN_MODE_INSTRUCTION not in _text(req0)
 
         # Enter /plan with focus: routes to [model.roles].plan & sets PLAN statusline view.
@@ -218,17 +247,33 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         )
         assert "PLAN: openai/gpt-5.4" in row
 
-        # Run turn in plan mode: uses gpt-5.4, hides notes_write, allows plan_draft, preserves static prefix!
-        assert core.run("plan it", session_id=session_id).status == "completed"
+        # Run turn in plan mode: uses gpt-5.4, hides notes_write, exposes write/edit for local:// only, preserves static prefix!
+        plan_run = core.run("plan it", session_id=session_id)
+        assert plan_run.status == "completed"
         req1 = server.requests[1]
         assert req1["model"] == "gpt-5.4"
         assert "notes_write" not in _tool_names(req1)
-        assert "plan_draft" in _tool_names(req1)
-        assert at_path(req1, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
+        assert {"write", "edit", "read"}.issubset(set(_tool_names(req1)))
+        assert [m for m in req1["messages"] if isinstance(m, dict) and m.get("role") == "system"][: len(static_system_msgs)] == static_system_msgs  # type: ignore[union-attr]
         assert PLAN_MODE_INSTRUCTION in _text(req1)
         assert "Clean plan UX" in _text(req1)
+        assert not (tmp_path / "workspace" / "forbidden.txt").exists()
 
-        # Restart Core cleanly: overlay + structured plan draft survive restart!
+        # Verify workspace write failed cleanly while local://plan.md was updated.
+        events = core.store.events(session_id)
+        assert any("call-deny-ws" in str(ev.payload) and "local://" in str(ev.payload) for ev in events)
+        assert "read-only overlay allows local:// targets only" in _text(server.requests[3])
+
+        # Fork/rewind isolation: fork copies local://plan.md and edits in fork leave original intact.
+        tip_seq = events[-1].sequence
+        forked_id = core.rewind_session(session_id, through_sequence=tip_seq).session.session_id
+        local_root = tmp_path / "state" / "local"
+        forked_plan = local_root / forked_id / "plan.md"
+        assert "Hand off approved steps" in forked_plan.read_text(encoding="utf-8")
+        forked_plan.write_text("# Forked Only\n", encoding="utf-8")
+        assert "Hand off approved steps" in (local_root / session_id / "plan.md").read_text(encoding="utf-8")
+
+        # Restart Core cleanly: overlay + local://plan.md draft survive restart!
         core.close()
         discard_core(core)
         reopened = _core(
@@ -239,7 +284,7 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         )
         review = _invoke(reopened, session_id, "plan", {})
         assert review.status == "ok" and review.presentation is not None
-        assert "Ship zero-compat plan workflow" in str(review.output)
+        assert "Hand off approved steps" in str(review.output)
 
         # Approve plan: clears overlay (restores default model gpt-4o) and injects [Approved Implementation Plan].
         approved = _invoke(reopened, session_id, "plan.approve", {"note": "Ship it"})
@@ -252,8 +297,8 @@ def test_plan_role_switching_draft_statusline_approve_handoff_and_cache_prefix(t
         req_exec = server.requests[-1]
         assert req_exec["model"] == "gpt-4o"
         assert "notes_write" in _tool_names(req_exec)
-        assert at_path(req_exec, "messages", 0) == {"role": "system", "content": "[notes context]\nSTATIC_WORKSPACE_PREFIX"}
-        assert "[Approved Implementation Plan" in _text(req_exec)
+        assert [m for m in req_exec["messages"] if isinstance(m, dict) and m.get("role") == "system"][: len(static_system_msgs)] == static_system_msgs  # type: ignore[union-attr]
+        assert "[Approved Implementation Plan (local://plan.md)" in _text(req_exec)
         assert "Wire role model overlay" in _text(req_exec)
         assert "Ship it" in _text(req_exec)
 
