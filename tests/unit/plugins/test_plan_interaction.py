@@ -150,6 +150,15 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert missing.status == "error"
 
 
+def test_plan_unicode_focus_preserves_non_ascii_slug(tmp_path: Path) -> None:
+    services = FakeServices(owner="plan", local_root=tmp_path / "local")
+    context = _context(tmp_path)
+
+    entered = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "重构 auth/OAuth 流程！"}), services)
+    assert entered.status == "ok" and entered.data is not None
+    assert entered.data["plan_uri"] == "local://plans/01-重构-auth-oauth-流程.md"
+
+
 def test_plan_role_falls_back_to_slow_and_plan_off_discards_handoff(tmp_path: Path) -> None:
     services = FakeServices(owner="plan", local_root=tmp_path / "local", model_roles={"slow": "anthropic/claude-opus-4"})
     context = _context(tmp_path)

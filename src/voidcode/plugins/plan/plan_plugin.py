@@ -34,7 +34,7 @@ PLANS_SUBDIR: Final[str] = "plans"
 PLANS_URI_PREFIX: Final[str] = f"{LOCAL_URI_PREFIX}{PLANS_SUBDIR}/"
 PLAN_FILE_URI: Final[str] = f"{PLANS_URI_PREFIX}01-plan.md"
 _MAX_PLAN_CHARS: Final[int] = 32_768
-_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[^a-zA-Z0-9]+")
+_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[^\w]+|_+")
 _PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(\d+)-")
 
 ENABLED_OUTPUT = (
@@ -163,7 +163,7 @@ def _allocate_plan_uri(services: PluginServices, focus: str | None) -> str:
         if matched is not None:
             highest = max(highest, int(matched.group(1)))
     next_num = highest + 1
-    slug = _SLUG_RE.sub("-", focus or "").strip("-").lower()[:40] or "plan"
+    slug = _SLUG_RE.sub("-", focus or "").strip("-").lower()[:40].strip("-") or "plan"
     while (plans_dir / f"{next_num:02d}-{slug}.md").exists():
         next_num += 1
     return f"{PLANS_URI_PREFIX}{next_num:02d}-{slug}.md"
