@@ -158,20 +158,6 @@ def inspect_session_prune(client: SessionClient, target: str, *, session_id: str
     return tuple(notes)
 
 
-def inspect_state_gc(client: SessionClient, *, spool_age_days: int | None, session_id: str, generation: int) -> NoticeEvent:
-    try:
-        plan = client.state_gc_plan(spool_age_days=spool_age_days)
-    except Exception as exc:
-        return NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation)
-    total = sum(artifact.bytes for artifact in plan.artifacts)
-    text = f"State GC preview: {len(plan.artifacts)} unreachable artifact(s), {total:,} bytes."
-    if spool_age_days is not None:
-        spool_bytes = sum(group.bytes for group in plan.process_spool)
-        text += f" {len(plan.process_spool)} expired spool group(s), {spool_bytes:,} bytes."
-    text += " Use the offline command to reclaim them."
-    return NoticeEvent(text=text, session_id=session_id, generation=generation)
-
-
 def load_permissions(client: SessionClient, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:
     try:
         rules = tuple(client.list_approval_policies(session_id))

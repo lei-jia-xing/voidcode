@@ -75,6 +75,8 @@ def todo_presentation(state: TodoState, *, offset: int = 0, limit: int = 10) -> 
         actions.extend(
             {"label": _edit_label(task, duplicates), "action": "todo.edit", "arguments": {"task_id": task["id"]}} for _phase, task in selected
         )
+        if tasks:
+            actions.append({"label": "Clear todos", "action": "todo.clear"})
         data = {"content": "\n".join(lines), "actions": actions}
         if len(json.dumps(data).encode("utf-8")) <= MAX_VIEW_DATA_BYTES - 4096:
             return CommandPresentation(title="Todo list", view_type="markdown", data=data)

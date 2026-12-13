@@ -194,15 +194,20 @@ def test_encode_result_distinguishes_null_empty_and_rejects_other_objects() -> N
 
 
 def test_workflow_input_is_a_configured_selector_and_task_editor(tmp_path):
-    from voidcode.plugins.workflows.commands import WorkflowRunCommand
+    from voidcode.plugins.workflows.commands import WorkflowCommand, WorkflowRunCommand
     from voidcode.sdk.commands import CommandInvocation, SlashEntry
     from voidcode.sdk.invocation import ToolContext
-    from voidcode.sdk.views import FormViewData, validate_form_submission
+    from voidcode.sdk.views import FormViewData, MarkdownViewData, validate_form_submission
 
     context = ToolContext(tmp_path, "s", "r", "i", "v", "user")
     command = WorkflowRunCommand({"review": "flows/review.py", "test": "flows/test.py"})
     services = FakeServices()
-    assert command.definition.entry == SlashEntry(argument="workflow")
+    assert command.definition.entry is None
+    browser = WorkflowCommand({"review": "flows/review.py", "test": "flows/test.py"})
+    assert browser.definition.entry == SlashEntry()
+    panel = browser.invoke(CommandInvocation(context, "workflow"), services)
+    assert panel.status == "ok"
+    assert MarkdownViewData.from_payload(panel.presentation.data).actions[0].action == "workflow.run"
     form = FormViewData.from_payload(command.prepare_input(CommandInvocation(context, "workflow.run"), services).data)
     options = form.fields[0].options
     assert options is not None
@@ -218,12 +223,11 @@ def test_workflow_run_inputs_filter_terminal_and_inapplicable_runs(tmp_path):
         WorkflowResumeCommand,
         WorkflowStatusCommand,
     )
-    from voidcode.sdk.commands import CommandInvocation, SlashEntry
+    from voidcode.sdk.commands import CommandInvocation
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.views import FormViewData
 
-    assert WorkflowStatusCommand.definition.entry == SlashEntry(argument="run_id", hint="")
-    for command_type in (WorkflowPauseCommand, WorkflowResumeCommand, WorkflowCancelCommand):
+    for command_type in (WorkflowStatusCommand, WorkflowPauseCommand, WorkflowResumeCommand, WorkflowCancelCommand):
         assert command_type.definition.entry is None
 
     runs = {

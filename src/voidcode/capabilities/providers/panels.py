@@ -9,7 +9,7 @@ from typing import ClassVar
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -164,6 +164,7 @@ class ProvidersCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="providers",
         description="List configured providers with their shipped table row, catalog size.",
+        entry=None,
         effects=frozenset({ToolEffect.READ}),
     )
 
@@ -187,7 +188,7 @@ class ModelCommand(PydanticCommand[_ModelArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="model",
-        entry=SlashEntry(path=("providers", "models"), argument="provider"),
+        entry=None,
         description="Show the session model or list a provider's catalog models.",
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
     )

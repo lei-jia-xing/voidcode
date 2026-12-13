@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import Field, field_validator
 
-from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
     CommandDefinition,
     CommandInvocation,
@@ -17,7 +17,6 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
-    SlashEntry,
 )
 from voidcode.sdk.json_values import own_json_value
 from voidcode.sdk.services import BackgroundActionStatus, PluginServices
@@ -58,12 +57,65 @@ class _WorkflowRunIdArgs(Arguments):
     run_id: str = Field(min_length=1)
 
 
+class WorkflowCommand(PydanticCommand[NoArguments]):
+    """Interactive ``/workflow`` panel: inspect recent runs and launch configured workflows."""
+
+    args_model = NoArguments
+
+    definition: ClassVar[CommandDefinition] = CommandDefinition(
+        name="workflow",
+        description="Browse workflow runs and start configured workflows.",
+        effects=frozenset({ToolEffect.READ}),
+        busy_gate=False,
+    )
+
+    def __init__(self, workflows: Mapping[str, str] = _NO_CONFIG) -> None:
+        self._workflows = workflows
+
+    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = (args, invocation)
+        try:
+            state = _store(services).load()[0]
+        except ValueError as exc:
+            return CommandResult(status="error", error=str(exc))
+        runs = sorted(state.runs.values(), key=lambda run: run.updated_at, reverse=True)
+        actions: list[dict[str, object]] = []
+        if self._workflows:
+            actions.append({"label": "Run workflow", "action": "workflow.run", "prepare_input": True})
+        lines: list[str] = []
+        if not runs:
+            lines.append("No workflow runs recorded in this session.")
+            if not self._workflows:
+                lines.append("Add a workflow script to voidcode.toml under [plugins.workflows.config.workflows] and run /reload.")
+        else:
+            lines.append(f"Workflow runs ({len(runs)}):")
+            for run in runs[:STATUS_NODE_LIMIT]:
+                lines.append(f"- {run.workflow} · {run.status} · {run.run_id}")
+                actions.append(
+                    {
+                        "label": f"Inspect: {run.workflow} ({run.status})",
+                        "action": "workflow.status",
+                        "arguments": {"run_id": run.run_id},
+                    }
+                )
+        return CommandResult(
+            status="ok",
+            output="\n".join(lines),
+            data={"total": len(runs), "workflows": sorted(self._workflows)},
+            presentation=CommandPresentation(
+                title="Workflows",
+                view_type="markdown",
+                data={"content": "\n".join(lines), "actions": actions},
+            ),
+        )
+
+
 class WorkflowRunCommand(PydanticCommand[_WorkflowRunArgs]):
     args_model = _WorkflowRunArgs
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.run",
-        entry=SlashEntry(argument="workflow"),
+        entry=None,
         description="Start a configured workflow script in the background; returns a stable run receipt.",
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SPAWN, ToolEffect.SESSION}),
         busy_gate=False,
@@ -152,7 +204,7 @@ class WorkflowStatusCommand(PydanticCommand[_WorkflowStatusArgs], _WorkflowRunIn
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="workflow.status",
         description="Read one workflow run's graph and bounded node results.",
-        entry=SlashEntry(argument="run_id", hint=""),
+        entry=None,
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )

@@ -16,23 +16,23 @@ class TuiControl:
     name: str
     usage: str
     summary: str
+    slash_visible: bool = True
 
 
 _TUI_CONTROLS = (
     TuiControl(
         "session", "session [id|--include-archived|archive [id]|unarchive [id]|prune-plan [id]]", "Browse, switch, or manage archived sessions."
     ),
-    TuiControl("state-gc", "state-gc [spool-age-days]", "Preview offline state garbage collection."),
     TuiControl("new", "new", "Create a new session."),
     TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),
     TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
-    TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
+    TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules.", slash_visible=False),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
-    TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords."),
+    TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords.", slash_visible=False),
     TuiControl("palette", "palette", "Open fuzzy command palette (M-x / Telescope)."),
     TuiControl("edit", "edit [path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
-    TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session."),
+    TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session.", slash_visible=False),
     TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
     TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
     TuiControl("export", "export [md|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
@@ -94,6 +94,8 @@ class InputCatalog:
         details: dict[_Path, str] = {}
         for path, target in targets.items():
             if isinstance(target, TuiControl) and path == (target.name,):
+                if not target.slash_visible:
+                    continue
                 usage, summary = f"/{target.usage}", target.summary
             elif isinstance(target, CommandDescriptor):
                 usage, summary = command_usage(target), target.description

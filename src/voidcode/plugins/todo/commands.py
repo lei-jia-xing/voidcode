@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 from pydantic import ConfigDict, Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -78,7 +78,7 @@ class TodoEditCommand(PydanticCommand[_TodoEditArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.edit",
         description="Choose a task operation without changing the todo list.",
-        entry=SlashEntry(argument="task", hint="[task]"),
+        entry=None,
         effects=frozenset({ToolEffect.READ}),
     )
 
@@ -189,6 +189,7 @@ class TodoAddCommand(PydanticCommand[_TodoAddArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.add",
         description="Add tasks to a phase, one task per line.",
+        entry=None,
         effects=frozenset({ToolEffect.SESSION}),
     )
 
@@ -235,6 +236,7 @@ class TodoClearCommand(PydanticCommand[NoArguments]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="todo.clear",
         description="Clear the todo list.",
+        entry=None,
         effects=frozenset({ToolEffect.SESSION}),
         # Deliberate: clear is an explicit user reset and must remain available while
         # a run is busy. The list CAS is retried and owner-scoped queue cancellation

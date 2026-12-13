@@ -14,7 +14,6 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
-    SlashEntry,
 )
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -159,7 +158,7 @@ class GoalSetCommand(PydanticCommand[_GoalSetArgs]):
 
     definition = CommandDefinition(
         name="goal.set",
-        entry=SlashEntry(argument="objective", hint="[objective]"),
+        entry=None,
         description="Create a new goal or replace existing goal.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
@@ -247,7 +246,7 @@ class GoalEditCommand(PydanticCommand[_GoalEditArgs]):
 
     definition = CommandDefinition(
         name="goal.edit",
-        entry=SlashEntry(argument="objective", hint="[objective]"),
+        entry=None,
         description="Edit current goal objective or token budget.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,

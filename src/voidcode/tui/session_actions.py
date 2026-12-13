@@ -163,21 +163,6 @@ class SessionCoordinator:
 
         app._work.submit("CoreSessionPrunePlan", load)
 
-    def show_state_gc_plan(self, raw_days: str) -> None:
-        app = self._app
-        try:
-            days = int(raw_days) if raw_days else None
-            if days is not None and days < 0:
-                raise ValueError
-        except ValueError:
-            app.terminal.commit_rows([app.styles.fg("error", "Spool age must be a nonnegative number of days.")])
-            return
-        session_id, generation, client = app.state.session_id, app._generation, app.client
-        app._work.submit(
-            "CoreStateGcPlan",
-            lambda: app.event_queue.put(operations.inspect_state_gc(client, spool_age_days=days, session_id=session_id, generation=generation)),
-        )
-
     def show_permissions(self) -> None:
         """Load current session approval rules off the UI thread and show status panel."""
         app = self._app

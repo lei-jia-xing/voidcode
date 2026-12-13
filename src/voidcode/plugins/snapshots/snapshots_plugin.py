@@ -19,7 +19,6 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
-    SlashEntry,
 )
 from voidcode.sdk.hooks import (
     ChildSpawnedFact,
@@ -429,7 +428,7 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
         name="snapshots",
         description="Inspect tracked workspace file snapshots and external command boundaries.",
         effects=frozenset({ToolEffect.READ}),
-        entry=SlashEntry(),
+        entry=None,
         busy_gate=False,
     )
 

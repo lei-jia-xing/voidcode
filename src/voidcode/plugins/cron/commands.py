@@ -40,7 +40,7 @@ class CronLoopCommand(PydanticCommand[_CronLoopArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop",
-        entry=SlashEntry(argument="input", hint="[interval] <prompt>"),
+        entry=SlashEntry(argument="input", hint="[list | [interval] <prompt>]"),
         description="Run a prompt on a recurring interval (minimum 1 minute), firing it immediately.",
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
@@ -67,6 +67,8 @@ class CronLoopCommand(PydanticCommand[_CronLoopArgs]):
     def invoke_args(self, args: _CronLoopArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = invocation
         raw_input = args.input
+        if isinstance(raw_input, str) and raw_input.strip().lower() == "list":
+            return CronListCommand().invoke(CommandInvocation(invocation.context, "loop.list"), services)
         interval, prompt = parse_loop_command(raw_input if isinstance(raw_input, str) else "")
         if interval is None or prompt is None:
             return CommandResult(status="ok", output=USAGE_MESSAGE, data={"is_usage": True}, presentation=self.prepare_input(invocation, services))
@@ -134,6 +136,7 @@ class CronListCommand(PydanticCommand[_CronListArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.list",
         description="Browse this session's scheduled prompts.",
+        entry=None,
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -184,7 +187,7 @@ class CronDeleteCommand(PydanticCommand[_CronDeleteArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="loop.delete",
         description="Cancel a scheduled prompt by ID. A run already in flight is not interrupted.",
-        entry=SlashEntry(argument="id", hint=""),
+        entry=None,
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=False,
     )

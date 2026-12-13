@@ -74,9 +74,11 @@ def test_todo_editor_holds_fixed_revision_and_rejects_another_writer(client):
 
 
 def test_internal_form_helpers_stay_callable_without_polluting_human_help(client):
-    descriptor = next(command for command in client.command_catalog().commands if command.name == "todo.update")
-    assert descriptor.entry is None
+    for hidden_id in ("todo.add", "todo.edit", "todo.update", "todo.clear"):
+        descriptor = next(command for command in client.command_catalog().commands if command.name == hidden_id)
+        assert descriptor.entry is None
     help_result = _invoke(client, "help")
-    assert "/todo edit" in help_result.output
-    assert "/todo update" not in help_result.output
+    assert "/todo" in help_result.output
+    for sub in ("/todo add", "/todo edit", "/todo update", "/todo clear"):
+        assert sub not in help_result.output
     assert any(command["name"] == "todo.update" for command in help_result.data["commands"])

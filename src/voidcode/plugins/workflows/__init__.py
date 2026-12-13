@@ -10,6 +10,7 @@ from voidcode.sdk.services import PluginServices
 
 from .commands import (
     WorkflowCancelCommand,
+    WorkflowCommand,
     WorkflowPauseCommand,
     WorkflowResumeCommand,
     WorkflowRunCommand,
@@ -57,6 +58,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         tools=(WorkflowRunTool(workflows),),
         commands=(
+            WorkflowCommand(workflows),
             WorkflowRunCommand(workflows),
             WorkflowStatusCommand(),
             WorkflowPauseCommand(),

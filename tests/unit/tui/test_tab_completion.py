@@ -240,7 +240,7 @@ def test_cursor_moving_outside_slash_token_closes_completion() -> None:
     # Move inside token keeps completion open
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 8
-    assert app.composer.completion == ("/session", "/shout", "/show", "/state-gc")
+    assert app.composer.completion == ("/session", "/shout", "/show")
     app._handle_composer_key(Key("left"))
     assert app.composer.cursor == 7
     assert app.composer.completion  # "/" still matches commands
@@ -679,3 +679,20 @@ def test_recursive_completion_respects_the_result_limit(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
     _type_path(app, "@many/**")
     assert len(app.composer.completion) == 50
+
+
+def test_hidden_inspectors_omit_slash_completion_yet_remain_in_palette(tmp_path: Path) -> None:
+    from voidcode.tui.palette_editor import open_palette
+    from voidcode.tui.views import InteractivePalette
+
+    app, _ = _app(tmp_path)
+    _type(app, "/")
+    for hidden in ("/hotkeys", "/permissions", "/views", "/state-gc"):
+        assert hidden not in app.composer.completion
+
+    open_palette(app)
+    assert isinstance(app.active_overlay, InteractivePalette)
+    palette_labels = {entry.label for entry in app.active_overlay.entries}
+    for inspector in ("/hotkeys", "/permissions", "/views"):
+        assert inspector in palette_labels
+    assert "/state-gc" not in palette_labels

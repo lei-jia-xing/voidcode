@@ -172,8 +172,6 @@ class CommandCoordinator:
                 app._show_sessions()
         elif name == "new":
             sessions.create_session()
-        elif name == "state-gc":
-            sessions.show_state_gc_plan(arg_str)
         elif name == "rewind":
             sessions.show_rewind(arg_str)
         elif name == "model":

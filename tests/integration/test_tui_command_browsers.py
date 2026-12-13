@@ -179,9 +179,6 @@ def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Pa
         terminal.until("Model switched:")
         terminal.until(target)
         assert load_config(workspace).model.model == target
-        terminal.send(b"/providers models deepseek\r")
-        terminal.until("shipped catalog model")
-        assert load_config(workspace).model.model == target
         terminal.quit()
 
 
@@ -204,16 +201,19 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.until("Unknown command: /help")
 
         terminal.send(b"/goal\t")
-        terminal.until("/goal set")
-        terminal.until("[objective] — Edit current goal")
+        terminal.until("/goal")
+        assert "/goal set" not in terminal.screen.visible()
         assert "/goal load" not in terminal.screen.visible()
         assert "expected_goal" not in terminal.screen.visible()
         assert "expected_state_version" not in terminal.screen.visible()
-        terminal.send(b"edit\r")
+        terminal.send(b"\r")
+        terminal.until("Keep the existing goal")
+        terminal.until("Edit goal")
+        composer_row = "▎ ❯"
+        terminal.send(b"\r")
         terminal.until("Edit Goal")
         terminal.send(b"\x1b")
         # Wait for the composer redraw, not just the erasure of an overlay row.
-        composer_row = "▎ ❯"
         terminal.until_screen(lambda screen: composer_row in screen.visible() and "Edit Goal" not in screen.visible(), "composer after edit")
 
         terminal.send(b"/goal\r")
