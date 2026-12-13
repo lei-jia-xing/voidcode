@@ -99,4 +99,4 @@
 - **项目信任门第二套体系**（Pi `trust.json`）：工作区准入+记录配置已覆盖加载面。触发：插件分发出现多来源信任分级需求。
 - **包管理/lockfile UI**（vim.pack/lazy 式）：插件发现三路径（捆绑/.voidcode 发现/显式 path）已够。触发：出现真实分发/版本锁定诉求。
 - **全局可变 option 文化**（Neovim `vim.g` 穿透）：配置仍走类型化准入面。触发：无。
-- **多态虚拟 URI 写入（`edit plan://` 等）**：`ResourceReader` 保持纯只读检查契约（与 `/plan` 只读覆盖层及 `plan_draft` 的 `SESSION` 结构化状态一致），`edit` 专司带 `expectedHash`/快照/LSP 同步的真实工作区文件替换。触发：出现不破坏权限隔离与并发校验的跨状态读写需求。
+- **多态虚拟 URI 写入（非 `local://` 方案如 `edit notes://` 等）**：会与 `ResourceReader` 的纯只读检查契约冲突。已收敛落地方案：统一由 Core `local_store` 管理会话隔离的真实磁盘目录 `state_dir/local/<session_id>`（`local://`），让 `files` 工具直接编辑 `local://plan.md`（替代 `plan_draft`）与 `web_fetch` 输出（`local://web/`，替代 `web://`）。其它只读 URI（`info://`/`tool://`/`artifact://` 等）继续保持纯只读契约。触发：无。
