@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Final, Literal
 
+from voidcode.config import NON_REMAPPABLE_EDITOR_KEYS
 from voidcode.sdk._client_common import HealthModel
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.services import NoticeLevel
@@ -42,63 +43,38 @@ TONE_SLOT: dict[NoticeTone | str, str] = {
 
 #: App/editor keys a catalog shortcut may never claim; the client keeps them.
 #: Compared case-insensitively: catalog chords are lowercase (``alt+pageup``)
-#: while the decoder names keys like ``pageUp``.
-RESERVED_SHORTCUTS: frozenset[str] = frozenset(
+#: Reserved chords derived from ``NON_REMAPPABLE_EDITOR_KEYS``, navigation keys, and default client shortcuts.
+_NAVIGATION_KEYS: Final[frozenset[str]] = frozenset(
+    {"space", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}
+)
+
+CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
     {
-        "escape",
-        "esc",
-        "enter",
-        "tab",
-        "shift+tab",
-        "space",
-        "backspace",
-        "delete",
-        "up",
-        "down",
-        "left",
-        "right",
-        "home",
-        "end",
-        "pageup",
-        "pagedown",
-        "ctrl+o",
-        "ctrl+c",
-        "ctrl+d",
-        "ctrl+s",
-        "ctrl+enter",
-        "shift+enter",
-        "ctrl+j",
-        "alt+enter",
-        "alt+left",
-        "alt+right",
-        "alt+b",
-        "alt+f",
-        "ctrl+left",
-        "ctrl+right",
-        "ctrl+a",
-        "ctrl+e",
-        "ctrl+u",
-        "ctrl+k",
-        "ctrl+w",
-        "alt+backspace",
-        "ctrl+backspace",
-        "alt+delete",
-        "alt+d",
-        "alt+e",
-        "shift+alt+e",
-        "alt+c",
-        "shift+alt+c",
-        "alt+x",
-        "shift+alt+x",
-        "alt+up",
-        "alt+i",
-        "alt+l",
-        "alt+p",
-        "alt+v",
-        "alt+r",
-        "ctrl+g",
+        "artifacts.open",
+        "composer.edit",
+        "copy.picker",
+        "followup.withdraw",
+        "image.attach_path",
+        "image.attach_clipboard",
+        "image.remove_last",
+        "live_view.open",
+        "palette.open",
+        "theme.picker",
     }
 )
+
+DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
+    "ctrl+o": "artifacts.open",
+    "ctrl+g": "composer.edit",
+    "alt+up": "followup.withdraw",
+    "alt+i": "image.attach_path",
+    "alt+l": "live_view.open",
+    "alt+p": "palette.open",
+    "alt+v": "image.attach_clipboard",
+    "alt+r": "image.remove_last",
+}
+
+RESERVED_SHORTCUTS: Final[frozenset[str]] = NON_REMAPPABLE_EDITOR_KEYS | _NAVIGATION_KEYS | frozenset(DEFAULT_CLIENT_SHORTCUTS)
 
 
 def safe(value: object) -> str:
@@ -191,8 +167,6 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
         if presentation is not None:
             if presentation.view_type in ("choices", "form"):
                 return escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True).split("\n") if text else []
-            if presentation.view_type in ("markdown", "ui") and bool(presentation.data.get("actions")):
-                return []
             return render_plugin_view(
                 PluginViewDescriptor(owner="command", name=name, title=presentation.title, view_type=presentation.view_type, data=presentation.data),
                 width,
@@ -200,33 +174,6 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
             )
         return escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True).split("\n") if text else []
     return prefixed_rows(f"Warning: /{label} ({result.status or 'unknown'}):", text, styles, slot="warning")
-
-
-CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
-    {
-        "artifacts.open",
-        "composer.edit",
-        "copy.picker",
-        "followup.withdraw",
-        "image.attach_path",
-        "image.attach_clipboard",
-        "image.remove_last",
-        "live_view.open",
-        "palette.open",
-        "theme.picker",
-    }
-)
-
-DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
-    "ctrl+o": "artifacts.open",
-    "ctrl+g": "composer.edit",
-    "alt+up": "followup.withdraw",
-    "alt+i": "image.attach_path",
-    "alt+l": "live_view.open",
-    "alt+p": "palette.open",
-    "alt+v": "image.attach_clipboard",
-    "alt+r": "image.remove_last",
-}
 
 
 _CHORD_MODIFIERS: tuple[str, ...] = ("shift", "ctrl", "alt", "super")

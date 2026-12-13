@@ -59,6 +59,21 @@ class StatuslineSnapshot:
     latest_output_tps: float | None = None
 
 
+_CONTEXT_ERROR_RATIO = 0.95
+_CONTEXT_WARNING_RATIO = 0.80
+
+
+def _context_ratio_slot(used: int, window: int | None, *, default_slot: str = "statusline_muted") -> str:
+    if window is None or window <= 0:
+        return default_slot
+    ratio = used / window
+    if ratio >= _CONTEXT_ERROR_RATIO:
+        return "error"
+    if ratio >= _CONTEXT_WARNING_RATIO:
+        return "warning"
+    return default_slot
+
+
 def _usage_text(snap: StatuslineSnapshot, *, include_cost: bool, compact: bool = False) -> str | None:
     total = snap.cumulative_input_tokens + snap.cumulative_output_tokens
     cost_text = (
@@ -155,8 +170,7 @@ def _render_segment(
         window = model.context_window if model is not None else None
         if window is not None:
             context_text = f"{used_str}/{window / 1000.0:.0f}k"
-            ratio = snap.latest_input_tokens / window if window > 0 else 0.0
-            slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
+            slot = _context_ratio_slot(snap.latest_input_tokens, window)
             return _status_span(styles, slot, context_text), 20
         return _status_span(styles, "statusline_muted", f"{used_str} ctx"), 20
     if name == "usage":
@@ -206,11 +220,7 @@ def _shrink_elastic_segment(
                 return _status_span(styles, "statusline", short_model)
     if name == "context" and snap.latest_input_tokens is not None:
         compact_ctx = f"{snap.latest_input_tokens // 1000}k" if snap.latest_input_tokens >= 1000 else f"{snap.latest_input_tokens}"
-        window = model.context_window if model is not None else None
-        slot = "statusline_muted"
-        if window is not None and window > 0:
-            ratio = snap.latest_input_tokens / window
-            slot = "error" if ratio >= 0.95 else "warning" if ratio >= 0.80 else "statusline_muted"
+        slot = _context_ratio_slot(snap.latest_input_tokens, model.context_window if model is not None else None)
         candidate = _status_span(styles, slot, compact_ctx)
         if visible_width(candidate) < visible_width(rendered):
             return candidate
@@ -325,13 +335,8 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
             window = model.context_window if model is not None else None
             if window is not None:
                 context_text = f"{used_str}/{window / 1000.0:.0f}k"
-                ratio = snap.latest_input_tokens / window if window > 0 else 0.0
-                if ratio >= 0.95:
-                    context_segment = styles.fg("error", context_text)
-                elif ratio >= 0.80:
-                    context_segment = styles.fg("warning", context_text)
-                else:
-                    context_segment = context_text
+                ctx_slot = _context_ratio_slot(snap.latest_input_tokens, window, default_slot="")
+                context_segment = styles.fg(ctx_slot, context_text) if ctx_slot else context_text
             else:
                 context_segment = f"{used_str} ctx"
         usage_segment = _usage_text(snap, include_cost=True)

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from pathlib import Path
-from typing import Any, ClassVar, Final, Literal
+from dataclasses import replace
+from typing import ClassVar
 
 from pydantic import Field, field_validator
 
@@ -25,17 +23,62 @@ from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import LOCAL_URI_PREFIX, ToolEffect
+from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import PluginViewDescriptor, ViewAction
 
-PLAN_MODE_INSTRUCTION = load_prompt(__package__, "prompts/plan_mode.md")
+from ._storage import (
+    PLAN_FILE_URI as PLAN_FILE_URI,
+)
+from ._storage import (
+    PLAN_STATE_SCHEMA as PLAN_STATE_SCHEMA,
+)
+from ._storage import (
+    PLANS_SUBDIR as PLANS_SUBDIR,
+)
+from ._storage import (
+    PLANS_URI_PREFIX as PLANS_URI_PREFIX,
+)
+from ._storage import (
+    SCHEMA_VERSION as SCHEMA_VERSION,
+)
+from ._storage import (
+    PlanPhase as PlanPhase,
+)
+from ._storage import (
+    PlanState as PlanState,
+)
+from ._storage import (
+    allocate_plan_uri as _allocate_plan_uri,
+)
+from ._storage import (
+    list_plan_entries as _list_plan_entries,
+)
+from ._storage import (
+    load_plan_state as _load_plan_state,
+)
+from ._storage import (
+    read_plan_file as _read_plan_file,
+)
+from ._storage import (
+    read_plan_path as _read_plan_path,
+)
+from ._storage import (
+    render_plan_markdown as _render_plan_markdown,
+)
+from ._storage import (
+    resolve_plan_selector as _resolve_plan_selector,
+)
+from ._storage import (
+    review_presentation as _review_presentation,
+)
+from ._storage import (
+    summarize_entries as _summarize_entries,
+)
+from ._storage import (
+    summary_line as _summary_line,
+)
 
-PLANS_SUBDIR: Final[str] = "plans"
-PLANS_URI_PREFIX: Final[str] = f"{LOCAL_URI_PREFIX}{PLANS_SUBDIR}/"
-PLAN_FILE_URI: Final[str] = f"{PLANS_URI_PREFIX}01-plan.md"
-_MAX_PLAN_CHARS: Final[int] = 32_768
-_SLUG_RE: Final[re.Pattern[str]] = re.compile(r"[^\w]+|_+")
-_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(\d+)-")
+PLAN_MODE_INSTRUCTION = load_prompt(__package__, "prompts/plan_mode.md")
 
 ENABLED_OUTPUT = (
     "Plan mode enabled. Workspace mutations (WRITE/EXECUTE) are denied, while reads, web access, "
@@ -45,264 +88,6 @@ ENABLED_OUTPUT = (
 DISABLED_OUTPUT = "Plan mode disabled."
 APPROVED_OUTPUT = "Plan approved. Switched back to the default implementation model and queued plan handoff for execution."
 READ_ONLY_AFTER_PLAN = "The session is still read-only for another reason (frozen policy or another owner's overlay)."
-
-SCHEMA_VERSION: Final[int] = 1
-type PlanPhase = Literal["idle", "drafting", "approved", "completed"]
-_VALID_PHASES: Final[frozenset[str]] = frozenset({"idle", "drafting", "approved", "completed"})
-
-PLAN_STATE_SCHEMA: Final[dict[str, Any]] = {
-    "oneOf": [
-        {"type": "object", "additionalProperties": False},
-        {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["schema_version", "phase", "plan_uri"],
-            "properties": {
-                "schema_version": {"const": SCHEMA_VERSION},
-                "phase": {"type": "string", "enum": ["idle", "drafting", "approved", "completed"]},
-                "focus": {"type": ["string", "null"]},
-                "plan_uri": {"type": "string", "pattern": r"^local://\S+"},
-                "approval_note": {"type": ["string", "null"]},
-            },
-        },
-    ]
-}
-
-
-def _optional_text(raw: object, *, field_name: str) -> str | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, str):
-        raise ValueError(f"plan state field {field_name!r} must be a string or null")
-    stripped = raw.strip()
-    return stripped or None
-
-
-def _validate_plan_uri(raw: object) -> str:
-    if not isinstance(raw, str):
-        raise ValueError("plan state field 'plan_uri' must be a string")
-    uri = raw.strip()
-    if not uri.startswith(LOCAL_URI_PREFIX):
-        raise ValueError("plan state field 'plan_uri' must use local://")
-    rel = uri[len(LOCAL_URI_PREFIX) :].lstrip("/")
-    if not rel or "\0" in rel or ".." in rel.split("/"):
-        raise ValueError(f"plan state contains invalid plan_uri {raw!r}")
-    return f"{LOCAL_URI_PREFIX}{rel}"
-
-
-@dataclass(frozen=True, slots=True)
-class PlanState:
-    """Persistent session-scoped planning metadata and active plan URI."""
-
-    phase: PlanPhase = "idle"
-    focus: str | None = None
-    plan_uri: str = PLAN_FILE_URI
-    approval_note: str | None = None
-
-    @classmethod
-    def from_payload(cls, raw: Mapping[str, object] | None) -> PlanState:
-        if raw is None or not raw:
-            return cls()
-        if raw.get("schema_version") != SCHEMA_VERSION:
-            raise ValueError(f"plan state schema_version must be {SCHEMA_VERSION}")
-        phase_raw = raw.get("phase")
-        if not isinstance(phase_raw, str) or phase_raw not in _VALID_PHASES:
-            raise ValueError(f"plan state contains invalid phase {phase_raw!r}")
-        if phase_raw == "drafting":
-            phase: PlanPhase = "drafting"
-        elif phase_raw == "approved":
-            phase = "approved"
-        elif phase_raw == "completed":
-            phase = "completed"
-        else:
-            phase = "idle"
-        return cls(
-            phase=phase,
-            focus=_optional_text(raw.get("focus"), field_name="focus"),
-            plan_uri=_validate_plan_uri(raw.get("plan_uri", PLAN_FILE_URI)),
-            approval_note=_optional_text(raw.get("approval_note"), field_name="approval_note"),
-        )
-
-    def as_payload(self) -> dict[str, object]:
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "phase": self.phase,
-            "focus": self.focus,
-            "plan_uri": self.plan_uri,
-            "approval_note": self.approval_note,
-        }
-
-
-def _load_plan_state(services: PluginServices) -> tuple[PlanState, int]:
-    raw, version = services.get_state("session")
-    return PlanState.from_payload(raw), version
-
-
-def _plans_dir(services: PluginServices) -> Path:
-    return (services.session_local_dir(create=False) / PLANS_SUBDIR).resolve()
-
-
-def _list_plan_entries(services: PluginServices) -> tuple[tuple[str, Path], ...]:
-    plans_dir = _plans_dir(services)
-    if plans_dir.is_symlink() or not plans_dir.is_dir():
-        return ()
-    entries: list[tuple[str, Path]] = []
-    for child in sorted(plans_dir.iterdir(), key=lambda p: p.name):
-        if child.is_symlink() or not child.is_file() or child.suffix != ".md":
-            continue
-        entries.append((f"{PLANS_URI_PREFIX}{child.name}", child))
-    return tuple(entries)
-
-
-def _allocate_plan_uri(services: PluginServices, focus: str | None) -> str:
-    plans_dir = _plans_dir(services)
-    entries = _list_plan_entries(services)
-    highest = len(entries)
-    for _, path in entries:
-        matched = _PREFIX_RE.match(path.stem)
-        if matched is not None:
-            highest = max(highest, int(matched.group(1)))
-    next_num = highest + 1
-    slug = _SLUG_RE.sub("-", focus or "").strip("-").lower()[:40].strip("-") or "plan"
-    while (plans_dir / f"{next_num:02d}-{slug}.md").exists():
-        next_num += 1
-    return f"{PLANS_URI_PREFIX}{next_num:02d}-{slug}.md"
-
-
-def _resolve_plan_selector(services: PluginServices, target: str) -> str:
-    cleaned = target.strip()
-    if not cleaned or "\0" in cleaned or ".." in cleaned.split("/"):
-        raise ValueError(f"invalid plan selector: {target!r}")
-    entries = _list_plan_entries(services)
-    if not entries:
-        raise ValueError(f"No plans found under {PLANS_URI_PREFIX}.")
-
-    candidates = {cleaned}
-    if not cleaned.startswith(LOCAL_URI_PREFIX):
-        bare = cleaned.lstrip("/")
-        candidates.add(f"{PLANS_URI_PREFIX}{bare}")
-        if not bare.endswith(".md"):
-            candidates.add(f"{PLANS_URI_PREFIX}{bare}.md")
-    for uri, _ in entries:
-        if uri in candidates:
-            return uri
-
-    if cleaned.isdigit():
-        num = int(cleaned)
-        matched = [uri for uri, path in entries if (m := _PREFIX_RE.match(path.stem)) is not None and int(m.group(1)) == num]
-        if len(matched) == 1:
-            return matched[0]
-        if len(matched) > 1:
-            raise ValueError(f"Ambiguous plan index {cleaned}: {', '.join(matched)}")
-
-    available = ", ".join(uri for uri, _ in entries)
-    raise ValueError(f"Plan not found: {cleaned}. Available: {available}")
-
-
-def _read_plan_path(target: Path, *, root: Path, plan_uri: str) -> str | None:
-    resolved = target.resolve()
-    if not resolved.is_relative_to(root) or target.is_symlink() or not resolved.is_file():
-        return None
-    text = resolved.read_text(encoding="utf-8", errors="replace").strip()
-    if not text:
-        return None
-    if len(text) > _MAX_PLAN_CHARS:
-        return f"{text[:_MAX_PLAN_CHARS]}\n\n... (truncated; read {plan_uri} for full plan)"
-    return text
-
-
-def _read_plan_file(services: PluginServices, plan_uri: str) -> str | None:
-    rel = plan_uri[len(LOCAL_URI_PREFIX) :].lstrip("/")
-    if not rel:
-        return None
-    root = services.session_local_dir(create=False).resolve()
-    return _read_plan_path(root / rel, root=root, plan_uri=plan_uri)
-
-
-def _summary_line(draft_text: str | None) -> str | None:
-    if not draft_text:
-        return None
-    for raw_line in draft_text.splitlines():
-        cleaned = raw_line.strip().lstrip("#").strip()
-        if cleaned:
-            return cleaned[:120]
-    return None
-
-
-def _render_plan_markdown(
-    state: PlanState,
-    *,
-    model: str | None,
-    draft_text: str | None,
-    other_plans: tuple[tuple[str, str | None], ...] = (),
-) -> str:
-    lines: list[str] = ["## Implementation Plan"]
-    if model:
-        lines.append(f"- **Planning Model**: `{model}`")
-    lines.append(f"- **Plan File**: `{state.plan_uri}`")
-    if state.focus:
-        lines.append(f"- **Focus**: {state.focus}")
-    if draft_text:
-        lines.append(f"\n{draft_text}")
-    elif not state.focus:
-        lines.append(f"\nNo plan written to `{state.plan_uri}` yet. Ask the assistant to explore and write `{state.plan_uri}`.")
-    if state.approval_note:
-        lines.append(f"\n### Approval Note\n{state.approval_note}")
-    if other_plans:
-        lines.append(f"\n### Session Plans (`{PLANS_URI_PREFIX}`)")
-        for uri, summary in other_plans:
-            marker = " *(active)*" if uri == state.plan_uri else ""
-            suffix = f" — {summary}" if summary else ""
-            lines.append(f"- `{uri}`{marker}{suffix}")
-    return "\n".join(lines)
-
-
-def _summarize_entries(services: PluginServices) -> tuple[tuple[str, str | None], ...]:
-    root = services.session_local_dir(create=False).resolve()
-    summaries: list[tuple[str, str | None]] = []
-    for uri, path in _list_plan_entries(services):
-        summaries.append((uri, _summary_line(_read_plan_path(path, root=root, plan_uri=uri))))
-    return tuple(summaries)
-
-
-def _actions_payload(actions: tuple[ViewAction, ...]) -> list[dict[str, object]]:
-    return [
-        {
-            "label": action.label,
-            "action": action.action,
-            "arguments": dict(action.arguments),
-            "prepare_input": action.prepare_input,
-        }
-        for action in actions
-    ]
-
-
-def _review_presentation(
-    state: PlanState,
-    *,
-    model: str | None,
-    active: bool,
-    draft_text: str | None,
-    other_plans: tuple[tuple[str, str | None], ...] = (),
-) -> CommandPresentation:
-    actions: tuple[ViewAction, ...]
-    if active:
-        actions = (
-            ViewAction(label="Approve & Execute", action="plan.approve"),
-            ViewAction(label="Exit Plan Mode", action="plan.off"),
-        )
-        title = f"Plan Review · {model or 'read-only'}"
-    else:
-        actions = (ViewAction(label="Enter Plan Mode", action="plan"),)
-        title = "Plan Mode Inactive"
-    return CommandPresentation(
-        title=title,
-        view_type="markdown",
-        data={
-            "content": _render_plan_markdown(state, model=model, draft_text=draft_text, other_plans=other_plans),
-            "actions": _actions_payload(actions),
-        },
-    )
 
 
 class _PlanArgs(Arguments):

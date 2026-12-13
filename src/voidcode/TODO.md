@@ -63,17 +63,19 @@
 
 > 原则：不做生硬模仿（不强塞 Vim 模态编辑到普通输入，不做全屏分屏 IDE，不引入破坏治理的 `vim.g`/`exec_lua` 后门）；聚焦正交可组合原语，优先减代码、清特判。
 
-- [ ] **插件反馈四通道（SDK + Core，零硬编码耦合）**：
-  - `StateServices.emit_notice(message, *, level, ephemeral=False, detail_uri=None)`（`vim.notify` / Emacs `message` 语义）：支持 `observer` / `pre_tool` / `post_tool` / `background_action` / 生命周期发出有界通知，经 Core 统一事件下发客户端（不再被 TUI 静默吞掉）。
-  - 事件驱动视图刷新信号：插件提交 `replace_state` / `set_overlay` / `stage_event` 时在事件流携带 owner 变更提示，取代客户端 1s 全量轮询。
-  - 结构化工具进度与声明式工具卡片：扩展 `ToolProgress` 支持可选 `label`/`current`/`total`/`phase`；允许工具结果携带精简声明式展示（复用收口后的 `UiNode` 子集），由插件自声明卡片长相，消除 TUI `_tool_render.py` 对 `shell_exec`/`eval` 的字段猜测。
-- [ ] **UI 契约收敛瘦身（Breaking Change）**：消除 12 种顶层 `view_type` 与 17 种 `UiNode` 的双轨重叠——展示层统一收敛到精简 `UiNode`（保留便捷构造器），交互容器只保留 4 个正交原语：`picker`（模糊过滤 + 实时/URI 惰性预览 + 多键动作，取代 `choices` 与各特化选择器）、`form`、`confirmation`、`ask`。
-- [ ] **人机统一自省面（Emacs `C-h` / Neovim `:inspect`）**：补充 `info://session` 与运行时自省查询（活跃 overlays、挂载的 pre/post-tool hooks、各插件上下文占用、已注册 queries/readers/views、键位绑定与冲突来源），同时服务 Agent 自诊断与 TUI Inspector 浮层。
-- [ ] **Minor Mode（局部模式）原语泛化**：适度泛化 `OverlayState`（如 `badge`/`label`、`allow_local_uris` 等策略描述），让 `/plan` 与未来只读/受限模式（`/review`、`/research` 等）共享同一套模式组合原语而非各自特例。
+- [x] **插件反馈四通道（SDK + Core，零硬编码耦合）**：
+  - `StateServices.emit_notice(message, *, level, ephemeral=False, detail_uri=None)`（`vim.notify` / Emacs `message` 语义）：落地 `EventType.PLUGIN_NOTICE` 与历史渲染，支持插件回调发出临时/持久语义通知（`plan` 与 `compaction` 已接入）。
+  - 事件驱动视图刷新与缓存：`PluginViewDescriptor.parsed_data` 构造期一次解析缓存；Core 视图表按 `owner.name` 命名空间化；前台组合进度归属到真实 `origin_invocation_id`；`invoke_command` 接入 `emit_tool_progress` 与 `command_completed.invocation_id`。
+  - 结构化工具进度与声明式工具卡片：新增 `ToolProgress`（`phase`/`current`/`total`/`tone`/`label`）及 `ToolSuccess`/`ToolFailure.display: UiViewData | None`（codec 严验 + 16 KiB 上界）；`shell_exec` 与 `eval` 改为自声明 `sdk.ui` 卡片，已彻底删除 TUI `_tool_render.py` 中的字段猜测与 `_content_part_text` 重复。
+- [x] **人机统一自省面（Emacs `C-h` / Neovim `:inspect`）**：新增 `ActiveOverlayEntry` + `list_overlays()`，将 `list_providers`/`list_views`/`list_queries`/`list_observers`/`list_hooks`/`list_overlays`/`session_read_only`/`session_info` 透出到 `ResourceReaderServices`，落地 `info://runtime` 与 `info://session`；Hook 匹配升级为 `fnmatch` glob 模式（如 `"mcp_*"`、`"*edit*"`）并清理 `_catalog.py` 匿名 5-tuple 与 NUL 键；同步修复零配置 `/reload` 崩溃与 `[tui]` 热重载。
+- [ ] **UI 契约进一步瘦身与 Minor Mode 泛化**：
+  - `ChoiceOption` 已支持 `detail`/`preview` 与模糊预览（`/plan list` 已接入），后续可按需继续收口 `view_type` 与 `UiNode` 双轨；
+  - 适度泛化 `OverlayState`（如 `badge`/`label`、`allow_local_uris` 等策略描述），让 `/plan` 与未来只读/受限模式共享同一套 Minor Mode 原语。
 
-### 代码品味与后续收敛（新增）
+### 代码品味与后续收敛
 
-- [ ] 拆分大文件以维持单一职责：`src/voidcode/core/engine/turn_execution.py`（1340 行）拆分为回合派发、预算/续跑检查与结果投影协作器；`src/voidcode/capabilities/providers/registry.py`（1036 行）拆分内置目录与解析构造逻辑。
+- [x] 已拆分 `src/voidcode/_config_toml.py`（从 `config.py` 拆出 TOML 序列化与外科更新并统一 `NON_REMAPPABLE_EDITOR_KEYS`）、`src/voidcode/plugins/plan/_storage.py`（从 `plan_plugin.py` 拆出状态与 `local://plans/` 存储），以及 `src/voidcode/tui/palette_editor.py`（从 `session_actions.py` 拆出 `/views`/`/palette`/`$EDITOR`）。
+- [ ] 继续拆分大文件以维持单一职责：`src/voidcode/core/engine/turn_execution.py`（1340 行）拆分为回合派发、预算/续跑检查与结果投影协作器；`src/voidcode/capabilities/providers/registry.py`（1036 行）拆分内置目录与解析构造逻辑。
 - [ ] 收紧边界 `Any` 泄漏：`src/voidcode/config.py`、[`client.py`](tui/client.py)（`show`/`complete_paths`/pending futures）和 [`local_client.py`](tui/local_client.py)（`show`/`complete_paths`）逐步替换为具名类型与协议返回值。
 - [ ] 持续审计剩余 6 个非 strict 工具 schema（`ask`、`lsp`、`lsp_apply`、`task`、`task_batch`、`workflow_run`）：若真实模型出现填参摩擦，优先收敛自由格式对象属性或拆分高频操作，避免靠冗长 prompt 兜底。
 

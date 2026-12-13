@@ -33,7 +33,7 @@ from voidcode.sdk.views import (
     parse_view_data,
 )
 
-from . import catalog, events, operations
+from . import catalog, events, operations, palette_editor
 from .artifact_viewer import (
     InteractiveArtifactViewer,
 )
@@ -54,11 +54,8 @@ from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveMarkdown,
-    InteractivePalette,
     InteractiveUiOverlay,
-    PaletteEntry,
     TuiOverlayAction,
-    render_plugin_view,
 )
 
 if TYPE_CHECKING:
@@ -191,240 +188,16 @@ class SessionActions:
         )
 
     def _show_views(self: CoreTuiApp, target: str = "") -> None:
-        """Fetch all admitted views for the session and open a declarative view inspector."""
-        session_id, generation = self.state.session_id, self._generation
-        self.set_loading_status("Loading plugin views...")
-        client = self.client
-
-        def worker() -> None:
-            try:
-                snap = client.views(session_id)
-                self.event_queue.put(events.ViewsInspectLoadedEvent(views=snap.views, target=target, session_id=session_id, generation=generation))
-            except Exception as exc:
-                self.event_queue.put(
-                    events.ViewsInspectLoadedEvent(views=(), target=target, error=str(exc), session_id=session_id, generation=generation)
-                )
-
-        self._work.submit("CoreViewsInspect", worker)
+        palette_editor.show_views(self, target)
 
     def _present_views(self: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, target: str = "") -> None:
-        """Render one named view or an index of all session views inside a scrollable overlay."""
-        from voidcode.sdk.views import FieldsViewData, JsonViewData, NoticeViewData, StatusViewData, TableViewData
-
-        revision = catalog.displayed_revision(self)
-        if not views:
-            self.terminal.commit_rows([self.styles.fg("dim", "No active plugin views for this session.")])
-            return
-        if target:
-            matches = [v for v in views if f"{v.owner}.{v.name}" == target]
-            if not matches:
-                matches = [v for v in views if v.name == target]
-            if not matches:
-                avail = ", ".join(f"{v.owner}.{v.name}" for v in views)
-                self.terminal.commit_rows([self.styles.fg("warning", f"View not found: {_safe(target)} (available: {_safe(avail)})")])
-                return
-            if len(matches) > 1:
-                opts = ", ".join(f"{v.owner}.{v.name}" for v in matches)
-                self.terminal.commit_rows([self.styles.fg("warning", f"Ambiguous view name {_safe(target)}; use one of: {_safe(opts)}")])
-                return
-            selected = matches[0]
-            parsed = selected.parsed_data
-            if isinstance(parsed, MarkdownViewData):
-                self.state.overlays.show(InteractiveMarkdown(parsed, revision_id=revision, title=selected.title))
-                return
-            if isinstance(parsed, UiViewData):
-                self.state.overlays.show(InteractiveUiOverlay(parsed, revision_id=revision, title=selected.title))
-                return
-            if isinstance(parsed, TableViewData):
-                self.state.overlays.show(
-                    InteractiveUiOverlay(
-                        UiViewData(root=ui.table(parsed.columns, parsed.rows)),
-                        revision_id=revision,
-                        title=selected.title,
-                    )
-                )
-                return
-            if isinstance(parsed, FieldsViewData):
-                self.state.overlays.show(
-                    InteractiveUiOverlay(
-                        UiViewData(root=ui.kv(*((r.label, r.value) for r in parsed.rows))),
-                        revision_id=revision,
-                        title=selected.title,
-                    )
-                )
-                return
-            if isinstance(parsed, StatusViewData):
-                self.state.overlays.show(
-                    InteractiveUiOverlay(
-                        UiViewData(root=ui.kv((parsed.label, parsed.value))),
-                        revision_id=revision,
-                        title=selected.title,
-                    )
-                )
-                return
-            if isinstance(parsed, NoticeViewData):
-                self.state.overlays.show(
-                    InteractiveUiOverlay(
-                        UiViewData(root=ui.text(parsed.message)),
-                        revision_id=revision,
-                        title=selected.title,
-                    )
-                )
-                return
-            if isinstance(parsed, JsonViewData):
-                self.state.overlays.show(
-                    InteractiveUiOverlay(
-                        UiViewData(root=ui.code(parsed.preview, language="json")),
-                        revision_id=revision,
-                        title=selected.title,
-                    )
-                )
-                return
-            self.terminal.commit_rows(render_plugin_view(selected, self.terminal.width, self.styles))
-            return
-
-        rows_data: list[tuple[str, str, str, str]] = []
-        for view in views:
-            mode = "statusline" if view.is_statusline else "live" if view.is_live_strip else view.placement
-            rows_data.append((f"{view.owner}.{view.name}", view.title, view.view_type, mode))
-        root = ui.col(
-            ui.text(f"{len(views)} active view(s) — run /views <owner.name> to inspect one in detail.", highlight="dim"),
-            ui.table(("View", "Title", "Type", "Placement"), tuple(rows_data)),
-            gap=1,
-        )
-        self.state.overlays.show(InteractiveUiOverlay(UiViewData(root=root), revision_id=revision, title="Plugin Views"))
+        palette_editor.present_views(self, views, target=target)
 
     def _open_palette(self: CoreTuiApp) -> None:
-        """Open the Telescope / Emacs M-x fuzzy command palette."""
-        from voidcode.sdk.command_help import command_usage
-
-        from .input_catalog import _TUI_CONTROLS
-
-        commands = catalog.get(self, retry=True)
-        revision = self.catalog_revision
-        entries: list[PaletteEntry] = []
-
-        for control in _TUI_CONTROLS:
-            if control.name == "palette":
-                continue
-            chord = (
-                self._action_chords.get("theme.picker")
-                if control.name == "theme"
-                else self._action_chords.get("copy.picker")
-                if control.name == "copy"
-                else self._action_chords.get("composer.edit")
-                if control.name == "edit"
-                else None
-            )
-            entries.append(
-                PaletteEntry(
-                    id=f"control:{control.name}",
-                    label=f"/{control.name}",
-                    detail=control.summary,
-                    category="control",
-                    shortcut=chord,
-                    preview=f"Usage: /{control.usage}\n{control.summary}",
-                    control_name=control.name,
-                )
-            )
-
-        for desc in commands:
-            label = command_label(desc)
-            usage = command_usage(desc)
-            chord = self._action_chords.get(desc.name)
-            first_line = desc.description.partition("\n")[0]
-            preview = f"Usage: {usage}\nOwner: {desc.owner}\n{desc.description}"
-            entries.append(
-                PaletteEntry(
-                    id=f"cmd:{desc.name}",
-                    label=label,
-                    detail=first_line,
-                    category="command",
-                    shortcut=chord,
-                    preview=preview,
-                    command=desc,
-                )
-            )
-
-        for view in self.state.live_views:
-            qid = f"{view.owner}.{view.name}"
-            entries.append(
-                PaletteEntry(
-                    id=f"view:{qid}",
-                    label=f"view:{qid}",
-                    detail=view.title,
-                    category="view",
-                    preview=f"Inspect active plugin view {qid} ({view.view_type}, placement={view.placement})",
-                    view_target=qid,
-                )
-            )
-
-        self.state.overlays.show(InteractivePalette(entries, revision_id=revision, title="Command Palette (M-x)"))
+        palette_editor.open_palette(self)
 
     def _edit_in_external_editor(self: CoreTuiApp, target: str = "") -> None:
-        """Suspend the TUI cleanly and open the composer draft or a workspace file in ``$VISUAL``/``$EDITOR``."""
-        import os
-        import shlex
-        import shutil
-        import subprocess
-        import tempfile
-
-        editor_cmd = (
-            os.environ.get("VISUAL")
-            or os.environ.get("EDITOR")
-            or shutil.which("nvim")
-            or shutil.which("vim")
-            or shutil.which("vi")
-            or shutil.which("nano")
-        )
-        if not editor_cmd:
-            self.terminal.commit_rows([self.styles.fg("error", "No external editor found; set $VISUAL or $EDITOR.")])
-            return
-        try:
-            argv = shlex.split(editor_cmd)
-        except ValueError as exc:
-            self.terminal.commit_rows([self.styles.fg("error", f"Invalid $EDITOR value: {_safe(exc)}")])
-            return
-        if not argv:
-            self.terminal.commit_rows([self.styles.fg("error", "External editor command is empty.")])
-            return
-
-        edit_file_path: Path | None = None
-        temp_path: Path | None = None
-        if target:
-            candidate = Path(target).expanduser()
-            if not candidate.is_absolute():
-                base = Path(self._workspace_dir) if self._workspace_dir is not None else Path.cwd()
-                candidate = base / candidate
-            edit_file_path = candidate.resolve()
-        else:
-            fd, raw_path = tempfile.mkstemp(prefix="voidcode-draft-", suffix=".md")
-            temp_path = Path(raw_path)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(self.composer.value)
-            edit_file_path = temp_path
-
-        try:
-            with self._terminal_read_lock, self.terminal.suspend_for_child():
-                completed = subprocess.run([*argv, str(edit_file_path)], check=False)
-            if completed.returncode != 0:
-                self.status_line = f"Editor exited with code {completed.returncode}"
-                return
-            if temp_path is not None:
-                updated = temp_path.read_text(encoding="utf-8")
-                self.composer.set_text(updated)
-                self._sync_input_completion()
-                self.status_line = f"Draft updated from {argv[0]} ({len(updated)} chars)"
-            else:
-                self.status_line = f"Closed {argv[0]} on {_safe(str(edit_file_path))}"
-        except OSError as exc:
-            self.terminal.commit_rows([self.styles.fg("error", f"Failed to launch editor {_safe(argv[0])}: {_safe(exc)}")])
-        finally:
-            if temp_path is not None:
-                try:
-                    temp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        palette_editor.edit_in_external_editor(self, target)
 
     def _show_hotkeys(self: CoreTuiApp) -> None:
         """Open the interactive keyboard shortcut palette overlay."""

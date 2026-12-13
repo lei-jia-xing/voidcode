@@ -154,15 +154,13 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
 
 ## vNext：插件反馈通道、统一 Picker、`$EDITOR` 与 7-Mixin 彻底收口（允许 Breaking Change）
 
-- [ ] **接通插件四层反馈（消除静默丢弃、空转轮询与形状猜测）。**
-  - 消费 Core 下发的 `plugin_notice`：`ephemeral=True` 显示在 footer/echo 行不刷屏，`ephemeral=False` 按语义色写入 transcript 并支持 `detail_uri` 跳转（替代 [`stream_handlers.py`](./stream_handlers.py) 对 `plugin.*` 的静默丢弃）。
-  - Live Views 由 [`_pump_runtime.py`](./_pump_runtime.py) 的 1s 定时全量轮询切换为事件驱动按需刷新（仅保留长周期异常兜底）。
-  - 消费声明式工具卡片与结构化 `ToolProgress`（进度条/阶段状态），删除 [`_tool_render.py`](./_tool_render.py) 中 `_render_execution_body` 对 `shell_exec`/`eval` 的 payload 字段猜形状特判。
-  - 升级 [`statusline.py`](./statusline.py) 与 [`rendering.py`](./rendering.py) 的 `live_view_rows`：尊重插件声明的语义 `HighlightGroup`（不再一刀切涂 `statusline_accent`），删除 `TableViewData` 基于 `"approval"`/`"failed"` 字符串猜色的启发式，让 `live_action` 可直接通过焦点/快捷键触发而非仅作文字提示。
-- [ ] **统一可预览 Picker（Telescope / Vertico）与全局 Palette。**
-  - 基于收敛后的 `PickerViewData` 实现一套带模糊过滤、静态/URI 惰性预览（支持 `local://`/`artifact://`/`skill://`）与多键动作的通用 Picker，取代并清理 `InteractiveChoices`、`InteractiveThemePicker`、`InteractiveModelPicker`、`InteractiveCopyPicker` 中的重复浮层逻辑。
-  - 基于同一 Picker 提供全局 Palette（模糊跳转命令、`local://` 草稿/计划、已注册 views 与近期 artifacts）。
-- [ ] **外部 `$EDITOR` 无缝联动。**
-  - 支持安全挂起终端并拉起 `$EDITOR` 编辑当前 composer 长草稿或预览中的 `local://` 文件（如 `local://plans/*.md`），退出后自动恢复终端状态与内容。
-- [ ] **彻底拆除 `CoreTuiApp` 7-Mixin 遗产并瘦身 TUI。**
-  - 解决 [`terminal_app.py`](./terminal_app.py) 仍通过 7 个 Mixin 继承互相调用私有方法的问题，改为显式组合协作者（InputRouter / OverlayController / ViewStore / StreamDriver），配合 UI 契约收敛削减冗余渲染分支与浮层代码（当前 TUI 约 20.7k 行 / 65 文件）。
+- [x] **接通插件四层反馈（消除静默丢弃、空转轮询与形状猜测）。**
+  - 消费 Core 下发的 `core.plugin_notice` 与 `core.hook_invoked`：`ephemeral=True` 显示在 footer/echo 行，`ephemeral=False` 按语义色写入 transcript 并附带 `detail_uri`；`plugin.*` 推进游标并触发去抖合并视图刷新（纯 `statusline` 视图空闲 0 Hz 零轮询）。
+  - 消费声明式工具卡片 `ToolResult.display` 与结构化 `ToolProgress`（进度条/阶段状态/命令进度），已删除 [`_tool_render.py`](./_tool_render.py) 对 `shell_exec`/`eval` 的 payload 猜形状特判与 `_content_part_text` 重复，`TablePart` 改为真表格渲染。
+  - 升级 [`statusline.py`](./statusline.py) 与 [`rendering.py`](./rendering.py)：按插件声明的 `ComponentStyle`/`NoticeViewData.level` 着色，删除 `TableViewData` 字符串猜色启发式，`live_view.open`（默认 `Alt+L`）可直接触发活跃 live strip 的 `live_action`；同步修复 `/hotkeys` 死键 `Ctrl+L` 与未命中 `[tui.keys]` 告警、`/permissions` 无命令插件展示、只读 `Markdown`/`Ui` 浮层、`refresh_after_ms` 透传、`InteractiveUiOverlay` 实时 spinner 与 `j/k/g/G` 滚动，以及 `/reload` 后 `[tui]` 热重载。
+- [x] **共享模糊匹配、可预览 Picker、`/views` 检查器与全局 Palette（`Alt+P` / `/palette`）。**
+  - 新增 [`picker.py`](./picker.py)（Unicode 多词模糊评分 + `InteractivePalette`）与 [`palette_editor.py`](./palette_editor.py)（`/views`、`/palette`、`/edit`），统一 `InteractiveChoices`、`InteractiveThemePicker`、`InteractiveCopyPicker` 的模糊过滤，为 `ChoiceOption` 增加 `detail`/`preview` 实时预览窗格（`/plan list` 已接入），并将 `"tui.*"` 魔法字符串收敛为 `TuiOverlayAction`。
+- [x] **外部 `$EDITOR` 无缝联动（`Ctrl+G` / `/edit`）。**
+  - `TerminalSessionControl.suspend_for_child()` 安全挂起与恢复终端原始/私有模式，支持使用 `$VISUAL`/`$EDITOR` 编辑当前 composer 草稿或工作区文件并自动回填。
+- [ ] **彻底拆除 `CoreTuiApp` 7-Mixin 遗产与 URI 惰性预览。**
+  - 解决 [`terminal_app.py`](./terminal_app.py) 仍通过 7 个 Mixin 继承互相调用私有方法的问题，改为显式组合协作者（InputRouter / OverlayController / ViewStore / StreamDriver）；进一步支持基于 `local://`/`artifact://`/`skill://` 的惰性异步预览。

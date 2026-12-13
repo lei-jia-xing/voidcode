@@ -354,7 +354,7 @@ def test_activation_committed_hot_reloads_tui_config(tmp_path: Path) -> None:
     assert app._action_chords.get("live_view.open") == "alt+m"
 
 
-def test_command_result_rows_avoids_double_rendering_interactive_presentations() -> None:
+def test_command_result_rows_renders_passive_markdown_history_for_actionable_presentations() -> None:
     styles = Styles(None)
     result = CommandResult(
         status="ok",
@@ -371,4 +371,7 @@ def test_command_result_rows_avoids_double_rendering_interactive_presentations()
         ),
     )
     rows = command_result_rows("plan", result, styles, width=80)
-    assert rows == []
+    joined = "\n".join(rows)
+    assert "Step 1" in joined
+    assert "Do the work" in joined
+    assert "Tab action" not in joined
