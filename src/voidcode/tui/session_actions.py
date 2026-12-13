@@ -360,7 +360,7 @@ class SessionCoordinator:
                 break
         app.state.overlays.show(overlay)
 
-    def create_session(self) -> None:
+    def create_session(self, *, draft: str | None = None, submit: bool = False) -> None:
         """Create a session off the UI thread, then switch only if still on the same binding."""
         app = self._app
         session_id, generation = app.state.session_id, app._generation
@@ -369,7 +369,7 @@ class SessionCoordinator:
 
         app._work.submit(
             "CoreCreateSession",
-            lambda: app.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation)),
+            lambda: app.event_queue.put(operations.create_session(client, session_id=session_id, generation=generation, draft=draft, submit=submit)),
         )
 
     def show_rewind(self, arg: str = "") -> None:

@@ -15,6 +15,7 @@ from .compaction_plugin import (
 )
 from .context_commands import ContextCommand, ContextStatsView, create_context_query
 from .context_stats import ContextStatsCache
+from .handoff import HandoffCommand
 
 _PRE_PRUNE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -104,7 +105,11 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     resolved = parse_compaction_config(config)
     cache = ContextStatsCache()
     return Plugin(
-        commands=(CompactCommand(resolved, on_update=cache.invalidate), ContextCommand(resolved, cache=cache)),
+        commands=(
+            CompactCommand(resolved, on_update=cache.invalidate),
+            ContextCommand(resolved, cache=cache),
+            HandoffCommand(),
+        ),
         views=(ContextStatsView(resolved, cache=cache),),
         queries=(create_context_query(cache),),
         observer=partial(compaction_observer, config=resolved, on_update=cache.invalidate),

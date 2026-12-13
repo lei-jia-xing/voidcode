@@ -80,8 +80,9 @@
 - [x] **新增可选官方 `ssh` 插件（基于 OMP 调研，显式白名单 + `ssh://` + `ssh_exec`）**：
   - 接入 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)（默认禁用，按需在 `voidcode.toml` `[plugins.ssh]` 启用），通过 `[plugins.ssh.config.hosts.<alias>]` 显式声明主机/端口/用户/认证密钥路径、`default_cwd` 与 `read_only` 白名单（拒绝未配置主机与 `-` 开头参数注入）。
   - 基于 OpenSSH `BatchMode=yes` + `ControlMaster=auto`（不做 `sshfs` 挂载，并挂载 `Plugin.close` 清理实例私有 ControlMaster socket）：提供只读 `ssh://` [`ResourceReader`](sdk/resources.py)（远端 `sed` 按行分页支持超大日志、相对 `default_cwd` URI 往返一致、接通 `read`/`glob`/`grep`）与受 `EXECUTE`+`NETWORK` 审批门控的 `ssh_exec` 工具（UTF-8 字节安全裁剪 + 超限落盘 `artifact://`、`read_only` 拒绝、支持 `CONFIRMED_CANCELLED_STOP` 取消与超时收敛）。
-- [ ] **`handoff` 会话交接工作流（轻量化迁移长会话到干净新会话）**：
-  - 结合 `compaction`、`local://plans/...` 与会话创建原语，提炼当前目标、关键文件 URI 与未完成事项，带入新建会话首轮继续执行。
+- [x] **`handoff` 会话交接工作流（轻量化迁移长会话到干净新会话）**：
+  - 在 `compaction` 插件中新增 `/handoff [goal]`（[`handoff.py`](plugins/compaction/handoff.py)），通过公开 SDK 契约汇总当前目标、近期对话上下文、修改/读取文件事实及 `local://plans/*.md` 计划摘录，支持模型提炼与无模型结构化输出，并给出严格 UTF-8 限幅的 Markdown 交接提示。
+  - 在 SDK [`ViewAction`](sdk/_ui_nodes.py) 新增通用客户端组合动作类型 `ViewActionKind = Literal["command", "new_session", "seed_draft"]`，TUI（[`overlay_actions.py`](tui/overlay_actions.py)、[`_pump_session.py`](tui/_pump_session.py)）零耦合支持一键创建新会话并载入草稿 / 立即首轮发送 / 回填当前输入框。
 
 ### 插件作者视角的 SDK 改进项（保持零实现依赖，来自 `ssh` 插件实战沉淀）
 

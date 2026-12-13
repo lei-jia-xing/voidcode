@@ -30,6 +30,7 @@ from ._ui_nodes import (
     UiNode,
     UiViewData,
     ViewAction,
+    ViewActionKind,
     WhenNode,
     WrapMode,
 )
@@ -273,6 +274,7 @@ __all__ = [
     "UiNode",
     "UiViewData",
     "ViewAction",
+    "ViewActionKind",
     "WhenNode",
     "WrapMode",
     "badge",

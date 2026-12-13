@@ -15,19 +15,45 @@ MAX_UI_DEPTH = 12
 MAX_UI_NODES = 256
 
 
+type ViewActionKind = Literal["command", "new_session", "seed_draft"]
+_VALID_VIEW_ACTION_KINDS = frozenset({"command", "new_session", "seed_draft"})
+
+
 @dataclass(frozen=True, slots=True)
 class ViewAction:
-    """An explicit command action from a live, revision-bound presentation."""
+    """An explicit command or client composition action from a live presentation."""
 
     label: str
-    action: str
+    action: str = ""
     arguments: Mapping[str, object] = field(default_factory=dict)
     prepare_input: bool = False
+    kind: ViewActionKind = "command"
 
     def __post_init__(self) -> None:
-        if not self.label.strip() or not self.action.strip():
-            raise ValueError("view action label and command must be non-empty")
+        if self.kind not in _VALID_VIEW_ACTION_KINDS:
+            raise ValueError(f"unsupported view action kind: {self.kind!r}")
+        if not self.label.strip():
+            raise ValueError("view action label must be non-empty")
+        if self.kind == "command":
+            if not self.action.strip():
+                raise ValueError("view action label and command must be non-empty")
+        else:
+            if self.prepare_input:
+                raise ValueError("client view actions cannot set prepare_input=True")
+            if not self.action.strip():
+                object.__setattr__(self, "action", self.kind)
         object.__setattr__(self, "arguments", json_wire_object(self.arguments))
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "label": self.label,
+            "action": self.action,
+            "arguments": json_wire_object(self.arguments),
+            "prepare_input": self.prepare_input,
+        }
+        if self.kind != "command":
+            payload["kind"] = self.kind
+        return payload
 
 
 @dataclass(frozen=True, slots=True)

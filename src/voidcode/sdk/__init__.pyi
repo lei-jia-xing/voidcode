@@ -419,6 +419,7 @@ from .views import (
     StyleColorName as StyleColorName,
     TableViewData as TableViewData,
     ViewAction as ViewAction,
+    ViewActionKind as ViewActionKind,
     ViewPlacement as ViewPlacement,
     ViewsSnapshot as ViewsSnapshot,
     validate_view_data as validate_view_data,

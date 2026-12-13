@@ -183,6 +183,12 @@ def _handle_session_created(app: CoreTuiApp, frame: SessionCreatedEvent, rows: l
     if frame.new_session_id:
         app.status_line = ""
         app._switch_session(frame.new_session_id)
+        if frame.draft:
+            if frame.submit:
+                app._commands.dispatch_user_prompt(frame.draft)
+            else:
+                app.composer.set_text(frame.draft)
+                app.status_line = "New session ready — draft loaded in composer"
     else:
         rows.append(app.styles.fg("error", "Failed to create session: empty session id"))
 

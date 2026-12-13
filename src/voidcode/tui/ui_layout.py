@@ -453,7 +453,12 @@ class InteractiveUiOverlay:
             self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
         elif self.view.actions and key.name == "enter":
             selected = self.view.actions[self.selected_index]
-            return OverlayActionSelected(action=selected.action, arguments=selected.arguments, prepare_input=selected.prepare_input)
+            return OverlayActionSelected(
+                action=selected.action,
+                arguments=selected.arguments,
+                prepare_input=selected.prepare_input,
+                kind=selected.kind,
+            )
         return None
 
     def render_rows(

@@ -163,7 +163,9 @@ def test_pruned_commands_hidden_from_catalog_and_argument_completion_works() -> 
     assert "/goal" not in top
     assert "/workflow" not in top
     assert "/plan" not in top
-    assert "/hotkeys" in top
+    assert "/hotkeys" not in top
+    assert "/model" in top
+    assert app._input_catalog.resolve("hotkeys") is not None
 
     # Schema enum argument completion replaces only the partial argument word
     _type(app, "/mode set ")

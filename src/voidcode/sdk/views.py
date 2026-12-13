@@ -36,6 +36,9 @@ from .ui import (
 from .ui import (
     ViewAction as ViewAction,
 )
+from .ui import (
+    ViewActionKind as ViewActionKind,
+)
 
 ViewPlacement = Literal["auto", "live", "overlay", "statusline"]
 

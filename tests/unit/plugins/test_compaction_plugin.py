@@ -1093,7 +1093,7 @@ def test_config_parsing_uses_legacy_defaults_and_rejects_unknown_keys() -> None:
 
 def test_create_plugin_registers_the_command_and_the_observer() -> None:
     plugin = create_plugin({"threshold_tokens": 1_000})
-    assert [command.definition.name for command in plugin.commands] == ["compact", "context"]
+    assert [command.definition.name for command in plugin.commands] == ["compact", "context", "handoff"]
     assert [view.name for view in plugin.views] == ["context"]
     assert [query.name for query in plugin.queries] == ["context.stats"]
     assert plugin.observer is not None

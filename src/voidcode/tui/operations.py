@@ -174,12 +174,25 @@ def revoke_permission(client: SessionClient, *, rule_id: str, session_id: str, g
     return PermissionRevokedEvent(rule_id=rule_id, revoked=bool(revoked), session_id=session_id, generation=generation)
 
 
-def create_session(client: SessionClient, *, session_id: str, generation: int) -> SessionCreatedEvent | SessionCreateFailedEvent:
+def create_session(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    draft: str | None = None,
+    submit: bool = False,
+) -> SessionCreatedEvent | SessionCreateFailedEvent:
     try:
         created = client.create_session()
     except Exception as exc:
         return SessionCreateFailedEvent(error=str(exc), session_id=session_id, generation=generation)
-    return SessionCreatedEvent(new_session_id=created.session_id, session_id=session_id, generation=generation)
+    return SessionCreatedEvent(
+        new_session_id=created.session_id,
+        draft=draft,
+        submit=submit,
+        session_id=session_id,
+        generation=generation,
+    )
 
 
 def load_rewind_points(

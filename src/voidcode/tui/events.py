@@ -360,6 +360,8 @@ class PermissionRevokedEvent(TuiEvent):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionCreatedEvent(TuiEvent):
     new_session_id: str
+    draft: str | None = None
+    submit: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

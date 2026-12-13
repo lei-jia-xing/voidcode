@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.views import ViewActionKind
 
 #: One form draft value. Plugin prefill and load replies arrive as JSON, so a
 #: draft is a bounded JSON value; ``validate_form_submission`` stays the only
@@ -29,11 +30,12 @@ class OverlayCancelled:
 
 @dataclass(frozen=True, slots=True)
 class OverlayActionSelected:
-    """One revision-bound command action selected in an overlay."""
+    """One revision-bound command or client action selected in an overlay."""
 
     action: str
     arguments: Mapping[str, object] = dataclass_field(default_factory=dict)
     prepare_input: bool = False
+    kind: ViewActionKind = "command"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))

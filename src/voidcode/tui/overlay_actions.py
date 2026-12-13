@@ -383,6 +383,22 @@ class OverlayCoordinator:
             if rule_id:
                 app._sessions.revoke_permission(rule_id)
             return
+        if outcome.kind == "new_session":
+            app.state.overlays.clear_active()
+            self.present_queued_confirmation()
+            raw_draft = arguments.get("draft")
+            draft = raw_draft if isinstance(raw_draft, str) and raw_draft.strip() else None
+            submit = bool(arguments.get("submit", False))
+            app._sessions.create_session(draft=draft, submit=submit)
+            return
+        if outcome.kind == "seed_draft":
+            app.state.overlays.clear_active()
+            self.present_queued_confirmation()
+            raw_draft = arguments.get("draft")
+            if isinstance(raw_draft, str) and raw_draft.strip():
+                app.composer.set_text(raw_draft)
+                app.status_line = "Draft loaded in composer"
+            return
         revision = overlay.revision_id
         if outcome.prepare_input:
             descriptors = catalog.get(app, retry=True)

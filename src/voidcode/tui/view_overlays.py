@@ -167,7 +167,7 @@ class InteractiveMarkdown:
             self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
         elif self.view.actions and key.name == "enter":
             action = self.view.actions[self.selected_index]
-            return OverlayActionSelected(action=action.action, arguments=action.arguments, prepare_input=action.prepare_input)
+            return OverlayActionSelected(action=action.action, arguments=action.arguments, prepare_input=action.prepare_input, kind=action.kind)
         return None
 
     def render_rows(

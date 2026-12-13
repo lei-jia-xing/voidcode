@@ -369,6 +369,7 @@ _EXPORTS = {
     "StyleColorName": "views",
     "TableViewData": "views",
     "ViewAction": "views",
+    "ViewActionKind": "views",
     "ViewPlacement": "views",
     "ViewsSnapshot": "views",
     "validate_view_data": "views",
