@@ -31,11 +31,13 @@ from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._resource_access import resource_page
 from .gitignore import GitIgnoreMatcher
 from .paths import (
+    LOCAL_URI_PREFIX,
     MAX_RESULT_LIMIT,
     full_match_path,
     has_hidden_component,
     is_default_ignored,
-    resolve_workspace_path,
+    parse_local_relative,
+    resolve_target_path,
     validate_glob_patterns,
     validate_non_empty,
 )
@@ -427,18 +429,52 @@ class GrepTool(PydanticTool[GrepArgs]):
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
+        try:
+            local_rel = parse_local_relative(args.target_path)
+        except ValueError as exc:
+            raise_tool_diagnostic(
+                message=f"grep could not resolve the target path {args.target_path!r}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="invalid_path",
+                retry_guidance="Retry with a valid file or directory path.",
+                details={"path": args.target_path},
+            )
+        if local_rel is not None:
+            try:
+                local_root = services.session_local_dir(create=False)
+            except (OSError, ValueError) as exc:
+                raise_tool_diagnostic(
+                    message=f"grep could not access local:// storage: {exc}",
+                    error_kind="tool_input_mismatch",
+                    reason="invalid_path",
+                    retry_guidance="Retry with a valid local:// path.",
+                    details={"path": args.target_path},
+                )
+            return self.search_workspace_files(args, context=context, local_root=local_root)
         if "://" in args.target_path:
             return self._search_resource(args, context=context, services=services, pattern=self._compile_pattern(args))
         return self.search_workspace_files(args, context=context)
 
     @expected_failures
-    def search_workspace_files(self, args: GrepArgs, *, context: ToolContext) -> ToolResult:
-        """Search workspace regular files without requiring resource services."""
+    def search_workspace_files(
+        self,
+        args: GrepArgs,
+        *,
+        context: ToolContext,
+        local_root: Path | None = None,
+    ) -> ToolResult:
+        """Search workspace or ``local://`` regular files without requiring resource services."""
         workspace = context.require_workspace()
         workspace_root = workspace.resolve()
         target_path = args.target_path
+        resolved_local = local_root.resolve() if local_root is not None else None
         try:
-            candidate, relative_path = resolve_workspace_path(workspace, target_path)
+            candidate, relative_path, is_local = resolve_target_path(
+                workspace,
+                target_path,
+                local_root=resolved_local,
+                allow_empty_local=True,
+            )
         except ValueError as exc:
             raise_tool_diagnostic(
                 message=f"grep could not resolve the target path {target_path!r}: {exc}",
@@ -447,9 +483,12 @@ class GrepTool(PydanticTool[GrepArgs]):
                 retry_guidance="Retry with a valid file or directory path.",
                 details={"path": target_path},
             )
-        is_external = not candidate.is_relative_to(workspace_root)
+        is_external = (not is_local) and (not candidate.is_relative_to(workspace_root))
 
         if not candidate.exists():
+            if is_local and parse_local_relative(target_path) == "":
+                self._compile_pattern(args)
+                return self._success(args, path_display=LOCAL_URI_PREFIX, matches=[], truncated=False, next_offset=None)
             raise_tool_diagnostic(
                 message=f"grep target does not exist: {target_path}",
                 error_kind="tool_input_mismatch",
@@ -458,9 +497,13 @@ class GrepTool(PydanticTool[GrepArgs]):
                 details={"path": target_path},
             )
 
-        effective_root = candidate if is_external and candidate.is_dir() else workspace_root
+        if is_local and resolved_local is not None:
+            effective_root = resolved_local
+            gitignore = None
+        else:
+            effective_root = candidate if is_external and candidate.is_dir() else workspace_root
+            gitignore = GitIgnoreMatcher.load(effective_root) if args.respect_gitignore else None
         pattern = self._compile_pattern(args)
-        gitignore = GitIgnoreMatcher.load(effective_root) if args.respect_gitignore else None
         targets = self._iter_targets(
             candidate,
             project_root=effective_root,
@@ -478,7 +521,12 @@ class GrepTool(PydanticTool[GrepArgs]):
         skipped_undecodable = 0
         try:
             for target in targets:
-                file_display = str(target.resolve()) if is_external else target.relative_to(workspace_root).as_posix()
+                if is_local and resolved_local is not None:
+                    file_display = f"{LOCAL_URI_PREFIX}{target.relative_to(resolved_local).as_posix()}"
+                elif is_external:
+                    file_display = str(target.resolve())
+                else:
+                    file_display = target.relative_to(workspace_root).as_posix()
                 try:
                     for match in self._iter_matches(target, relative_path=file_display, pattern=pattern, context=args.context, invocation=context):
                         result_index += 1

@@ -59,6 +59,7 @@ type ToolDiagnosticReason = Literal[
     "invalid_regex",
     "invalid_workspace",
     "line_too_long",
+    "mixed_edit_scopes",
     "mixed_line_endings",
     "nested_tool_failure",
     "not_a_regular_file",

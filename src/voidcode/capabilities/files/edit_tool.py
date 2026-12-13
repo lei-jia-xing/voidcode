@@ -29,7 +29,6 @@ from .mutation import (
     check_expected_hash,
     enforce_content_bound,
     invalid_path_failure,
-    literal_target,
     load_text_state,
     outside_workspace_failure,
     raise_symlink_target,
@@ -38,8 +37,10 @@ from .mutation import (
 from .paths import (
     PathEscapesWorkspaceError,
     encode_line_endings,
+    literal_target_path,
     normalize_line_endings,
-    resolve_workspace_path,
+    parse_local_relative,
+    resolve_target_path,
     summarize_diff,
 )
 from .syntax_check import tree_sitter_warnings
@@ -115,7 +116,7 @@ def _replace(
 
 
 class _EditArgs(Arguments):
-    path: str = Field(min_length=1, pattern=r"\S", description="Path relative to the workspace.")
+    path: str = Field(min_length=1, pattern=r"\S", description="Workspace-relative path or local://<path> session URI.")
     expectedHash: str = Field(description="SHA-256 of the current file bytes from read or read(hash_only=true).")
     oldString: str = Field(description="Exact file text to replace (no leading read line-number prefix).")
     newString: str = Field(description="Replacement text.")
@@ -123,7 +124,7 @@ class _EditArgs(Arguments):
 
 
 _EDIT_MANUAL = (
-    "- Replaces exact current text in one existing workspace file using expectedHash optimistic concurrency.\n"
+    "- Replaces exact current text in one existing workspace file or session local://<path> file using expectedHash.\n"
     "- Omit line-number prefixes (such as '42: ') from read output when constructing oldString.\n"
     "- Matching is EOL-insensitive and preserves uniform LF, CRLF, or lone-CR endings; mixed-ending files and symlinks are refused.\n"
     "- Payload limit: 64 KiB of UTF-8 newString per call.\n"
@@ -137,11 +138,12 @@ class EditTool(PydanticTool[_EditArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="edit",
         icon=Icon(glyph="✎"),
-        description="Replace exact text in a workspace file.",
+        description="Replace exact text in a workspace or local:// file.",
         manual=_EDIT_MANUAL,
         input_schema=_EditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path",),
+        supports_local_uris=True,
         approval_preview=ApprovalPreviewSpec(
             path_key="path",
             before_key="oldString",
@@ -155,19 +157,26 @@ class EditTool(PydanticTool[_EditArgs]):
         args: _EditArgs,
         *,
         context: ToolContext,
-        services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
+        services: PluginServices,
     ) -> ToolResult:
         workspace = context.require_workspace()
         path_value = args.path
         enforce_content_bound(len(args.newString.encode("utf-8")), tool_name=self.definition.name)
 
         try:
-            candidate, display_path = resolve_workspace_path(workspace, path_value, allow_outside_workspace=False)
+            is_local = parse_local_relative(path_value) is not None
+            local_root = services.session_local_dir(create=False) if is_local else None
+            candidate, display_path, is_local = resolve_target_path(
+                workspace,
+                path_value,
+                local_root=local_root,
+                allow_outside_workspace=False,
+            )
         except PathEscapesWorkspaceError:
             return outside_workspace_failure(self.definition.name, path_value)
         except (OSError, ValueError) as exc:
             return invalid_path_failure(self.definition.name, path_value, detail=str(exc))
-        if literal_target(workspace, path_value).is_symlink():
+        if literal_target_path(workspace, path_value, local_root=local_root).is_symlink():
             raise_symlink_target(self.definition.name, path_value)
         if not candidate.exists():
             raise_tool_diagnostic(
@@ -235,7 +244,7 @@ class EditTool(PydanticTool[_EditArgs]):
         return ToolSuccess(
             self.definition.name,
             output=TextOutput(content, presentation=presentation),
-            changes=(Change(display_path, content_hash=final_disk_hash),),
+            changes=(Change(display_path, content_hash=final_disk_hash, scratch=is_local),),
             body=EditResultBody(
                 path=display_path,
                 additions=additions,

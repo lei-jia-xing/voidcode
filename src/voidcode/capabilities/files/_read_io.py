@@ -37,12 +37,18 @@ from ._read_paging import (
     _scan_normal_page,
     _spill_verified,
 )
-from .paths import resolve_workspace_path
+from .paths import resolve_target_path
 
 
-def _resolve_read_path(workspace: Path, raw_path: str) -> tuple[Path, str]:
+def _resolve_read_path(workspace: Path, raw_path: str, *, local_root: Path | None = None) -> tuple[Path, str]:
     try:
-        return resolve_workspace_path(workspace, raw_path)
+        candidate, display, _ = resolve_target_path(
+            workspace,
+            raw_path,
+            local_root=local_root,
+            allow_outside_workspace=local_root is None,
+        )
+        return candidate, display
     except ValueError as exc:
         raise_tool_diagnostic(
             message=f"read could not resolve the target path {raw_path!r}: {exc}",

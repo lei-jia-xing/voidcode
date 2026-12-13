@@ -1102,6 +1102,7 @@ class _UriServices:
         commands: tuple[CommandDescriptor, ...] = (),
         scheme_caps: tuple[ResourceSchemeCaps, ...] = (),
         summary: ConfigSummary | None = None,
+        local_dir: Path | None = None,
     ) -> None:
         from voidcode.capabilities.files.resource_readers import create_resource_readers
 
@@ -1115,12 +1116,16 @@ class _UriServices:
         self._events = events
         self._child_events = child_events
         self._refuse_child = refuse_child
+        self._local_dir = local_dir
         self.child_session_ids: list[str] = []
         self._readers = {reader.scheme: reader.handler for reader in create_resource_readers()}
 
     def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
         _ = scope
         return None, 0
+
+    def session_local_dir(self) -> Path | None:
+        return self._local_dir
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
         _ = (offset, limit)
@@ -2610,3 +2615,194 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
     ):
         bad = read_tool.invoke(ToolCall(tool_name="read", arguments=bad_args), context=_context(tmp_path))
         assert isinstance(bad, ToolFailure)
+
+
+def test_local_uri_write_read_edit_range_edit_glob_grep(tmp_path: Path) -> None:
+    plugin = create_plugin({})
+    tools = {t.definition.name: t for t in plugin.tools}
+    assert tools["write"].definition.supports_local_uris is True
+    assert tools["edit"].definition.supports_local_uris is True
+    assert tools["range_edit"].definition.supports_local_uris is True
+
+    services = _DummyServices(local_root=tmp_path / "local-root")
+    ctx = _context(tmp_path)
+
+    # Empty local:// glob/grep succeed cleanly before the scratch directory exists.
+    empty_glob = tools["glob"].invoke(ToolCall(tool_name="glob", arguments={"pattern": "*.md", "path": "local://"}), context=ctx, services=services)
+    assert isinstance(empty_glob, ToolSuccess)
+    assert empty_glob.body.as_payload()["matches"] == []
+
+    empty_grep = tools["grep"].invoke(
+        ToolCall(tool_name="grep", arguments={"pattern": "needle", "path": "local://"}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(empty_grep, ToolSuccess)
+    assert empty_grep.body.as_payload()["match_count"] == 0
+
+    wrote = tools["write"].invoke(
+        ToolCall(tool_name="write", arguments={"path": "local://notes/plan.md", "content": "# Draft\nneedle one\n"}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(wrote, ToolSuccess)
+    assert wrote.changes[0].scratch is True
+    assert wrote.changes[0].path == "local://notes/plan.md"
+
+    disk_file = services.session_local_dir(create=False) / "notes" / "plan.md"
+    assert disk_file.read_text(encoding="utf-8") == "# Draft\nneedle one\n"
+
+    read_full = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md"}), context=ctx, services=services)
+    assert isinstance(read_full, ToolSuccess)
+    digest = str(read_full.body.as_payload()["content_hash"])
+
+    read_hash = tools["read"].invoke(
+        ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md", "hash_only": True}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(read_hash, ToolSuccess)
+    assert read_hash.body.as_payload()["sha256"] == digest
+
+    read_tail = tools["read"].invoke(
+        ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md", "tail": 1}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(read_tail, ToolSuccess)
+    assert read_tail.body.as_payload()["raw_content"] == "needle one\n"
+
+    edited = tools["edit"].invoke(
+        ToolCall(
+            tool_name="edit",
+            arguments={
+                "path": "local://notes/plan.md",
+                "oldString": "needle one",
+                "newString": "needle two",
+                "expectedHash": digest,
+            },
+        ),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(edited, ToolSuccess)
+    assert edited.changes[0].scratch is True
+    edited_hash = str(edited.body.as_payload()["content_hash"])
+
+    ranged = tools["range_edit"].invoke(
+        ToolCall(
+            tool_name="range_edit",
+            arguments={
+                "edits": [
+                    {
+                        "path": "local://notes/plan.md",
+                        "expectedHash": edited_hash,
+                        "startLine": 1,
+                        "startCharacter": 1,
+                        "endLine": 1,
+                        "endCharacter": 8,
+                        "newText": "# Plan",
+                    }
+                ]
+            },
+        ),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(ranged, ToolSuccess)
+    assert ranged.changes[0].scratch is True
+    assert disk_file.read_text(encoding="utf-8") == "# Plan\nneedle two\n"
+
+    mixed = tools["range_edit"].invoke(
+        ToolCall(
+            tool_name="range_edit",
+            arguments={
+                "edits": [
+                    {
+                        "path": "local://notes/plan.md",
+                        "expectedHash": "0" * 64,
+                        "startLine": 1,
+                        "startCharacter": 1,
+                        "endLine": 1,
+                        "endCharacter": 2,
+                        "newText": "X",
+                    },
+                    {
+                        "path": "a.txt",
+                        "expectedHash": "0" * 64,
+                        "startLine": 1,
+                        "startCharacter": 1,
+                        "endLine": 1,
+                        "endCharacter": 2,
+                        "newText": "Y",
+                    },
+                ]
+            },
+        ),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(mixed, ToolFailure)
+    assert mixed.diagnostics is not None and mixed.diagnostics.details["reason"] == "mixed_edit_scopes"
+
+    globbed = tools["glob"].invoke(ToolCall(tool_name="glob", arguments={"pattern": "**/*.md", "path": "local://"}), context=ctx, services=services)
+    assert isinstance(globbed, ToolSuccess)
+    assert globbed.body.as_payload()["matches"] == ["local://notes/plan.md"]
+
+    grepped = tools["grep"].invoke(
+        ToolCall(tool_name="grep", arguments={"pattern": "needle", "path": "local://"}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(grepped, ToolSuccess)
+    assert grepped.body.as_payload()["matches"][0]["file"] == "local://notes/plan.md"
+
+    escaped = tools["write"].invoke(
+        ToolCall(tool_name="write", arguments={"path": "local://../escape.txt", "content": "bad"}),
+        context=ctx,
+        services=services,
+    )
+    assert isinstance(escaped, ToolFailure)
+
+
+def test_local_resource_reader_read_enumerate_search(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.resource_readers import (
+        enumerate_local_resources,
+        read_local_resource,
+        search_local_resource,
+    )
+    from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest, ResourceUnavailable
+
+    caller = ResourceReadCaller(
+        session_id="session-test",
+        workspace=tmp_path,
+        revision_id="rev-test",
+        run_id="run-test",
+    )
+    unavailable = _UriServices(local_dir=None)
+    with pytest.raises(ResourceUnavailable):
+        read_local_resource(ResourceReadRequest("local://"), caller, unavailable)
+
+    local_dir = tmp_path / "local"
+    services = _UriServices(local_dir=local_dir)
+    empty_page = read_local_resource(ResourceReadRequest("local://"), caller, services)
+    assert empty_page is not None
+    assert "No local scratch files" in empty_page.output.text
+
+    local_dir.mkdir()
+    (local_dir / "plan.md").write_text("# Plan\nstep alpha\n", encoding="utf-8")
+
+    listed = read_local_resource(ResourceReadRequest("local://"), caller, services)
+    assert listed is not None and "local://plan.md" in listed.output.text
+
+    file_page = read_local_resource(ResourceReadRequest("local://plan.md"), caller, services)
+    assert file_page is not None and "step alpha" in file_page.output.text
+
+    enum_page = enumerate_local_resources(ResourceEnumRequest("local://"), caller, services)
+    assert enum_page is not None and [entry.uri for entry in enum_page.entries] == ["local://plan.md"]
+
+    search_matches = search_local_resource(ResourceSearchRequest("local://", "alpha"), caller, services)
+    assert search_matches is not None and [(m.uri, m.text) for m in search_matches.matches] == [("local://plan.md", "step alpha")]
+
+    with pytest.raises(ValueError, match="escapes"):
+        read_local_resource(ResourceReadRequest("local://../secret"), caller, services)

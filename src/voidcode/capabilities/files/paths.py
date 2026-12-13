@@ -9,6 +9,8 @@ from pathlib import Path, PurePath
 
 from pydantic import ValidationInfo
 
+from voidcode.sdk.tools import LOCAL_URI_PREFIX
+
 #: Upper bound for an explicit ``limit`` so one call cannot materialize an
 #: unbounded match list.
 MAX_RESULT_LIMIT = 5000
@@ -127,6 +129,52 @@ def resolve_workspace_path(
         raise PathEscapesWorkspaceError(f"Path escapes workspace: {raw_path}")
     display_path = candidate.as_posix() if is_external else candidate.relative_to(workspace_root).as_posix()
     return candidate, display_path
+
+
+def parse_local_relative(raw_path: str) -> str | None:
+    """Return relative path inside ``local://``, ``''`` for root, or ``None`` if not ``local://``."""
+    if not raw_path.startswith(LOCAL_URI_PREFIX):
+        return None
+    suffix = raw_path[len(LOCAL_URI_PREFIX) :]
+    if "\0" in suffix:
+        raise ValueError("embedded null character in local:// path")
+    return suffix.lstrip("/")
+
+
+def literal_target_path(workspace: Path, raw_path: str, *, local_root: Path | None = None) -> Path:
+    """Unresolved target path for leaf-symlink checks across workspace and ``local://`` roots."""
+    rel = parse_local_relative(raw_path)
+    if rel is not None:
+        if local_root is None:
+            raise ValueError("session local:// storage is unavailable")
+        return local_root / rel if rel else local_root
+    requested = Path(raw_path)
+    return requested if requested.is_absolute() else workspace / requested
+
+
+def resolve_target_path(
+    workspace: Path,
+    raw_path: str,
+    *,
+    local_root: Path | None = None,
+    allow_outside_workspace: bool = True,
+    allow_empty_local: bool = False,
+) -> tuple[Path, str, bool]:
+    """Resolve either a workspace path or a ``local://`` URI into ``(candidate, display_path, is_local)``."""
+    rel = parse_local_relative(raw_path)
+    if rel is not None:
+        if local_root is None:
+            raise ValueError("session local:// storage is unavailable")
+        if not rel and not allow_empty_local:
+            raise PathEscapesWorkspaceError(f"local:// URI requires a path: {raw_path}")
+        root = local_root.resolve()
+        candidate = root if not rel else (root / rel).resolve()
+        if not candidate.is_relative_to(root):
+            raise PathEscapesWorkspaceError(f"Path escapes local:// root: {raw_path}")
+        display = LOCAL_URI_PREFIX if not rel else f"{LOCAL_URI_PREFIX}{candidate.relative_to(root).as_posix()}"
+        return candidate, display, True
+    candidate, display = resolve_workspace_path(workspace, raw_path, allow_outside_workspace=allow_outside_workspace)
+    return candidate, display, False
 
 
 def summarize_diff(*, path: Path | str, before: str, after: str) -> tuple[str, int, int]:

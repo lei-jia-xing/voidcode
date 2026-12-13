@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import CancelledError
 from dataclasses import replace
+from pathlib import Path
 from typing import ClassVar, final
 
 from pydantic import Field, field_validator
@@ -50,7 +51,7 @@ from ._read_paging import (
     _ReadOutcome,
 )
 from ._resource_access import resource_page
-from .paths import validate_non_empty
+from .paths import parse_local_relative, validate_non_empty
 
 __all__ = [
     "BINARY_SNIFF_BYTES",
@@ -117,15 +118,15 @@ class ReadTool(PydanticTool[ReadArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="read",
         icon=Icon(glyph="⛁"),
-        description="Read a file or resource URI (info://, tool://, etc.). Whole-file reads report sha256.",
+        description="Read a file, local://<path>, or resource URI (info://, tool://). Whole-file reads report sha256.",
         manual=(
-            "Regular files:\n"
+            "Regular files and session local://<path> files:\n"
             "- Whole-file pages report sha256; partial pages omit it.\n"
             "- Use hash_only=true to stream a file and return only sha256 + bytes (useful before edit/write).\n"
             "- Page with offset (1-based line) + limit, or read the end with tail.\n"
             "\n"
             "Resource URIs:\n"
-            "- Start with info:// for runtime help and tool:// for visible tools.\n"
+            "- Start with info:// for runtime help, tool:// for visible tools, and local:// to list session scratch files.\n"
             "- For long lines in resource pages, continue with byte_offset and byte_limit."
         ),
         input_schema=ReadArgs.model_json_schema(),
@@ -139,8 +140,19 @@ class ReadTool(PydanticTool[ReadArgs]):
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
 
+        try:
+            local_rel = parse_local_relative(args.path)
+        except ValueError as exc:
+            raise_tool_diagnostic(
+                message=f"read could not resolve the target path {args.path!r}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="invalid_path",
+                retry_guidance="Retry with a valid file path or local:// URI.",
+                details={"path": args.path},
+            )
         if args.hash_only:
-            return self._invoke_hash_only(args, context=context)
+            local_root = services.session_local_dir(create=False) if local_rel else None
+            return self._invoke_hash_only(args, context=context, local_root=local_root)
 
         if args.byte_limit is not None and args.byte_offset is None:
             raise_tool_diagnostic(
@@ -158,7 +170,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                     reason="tail_with_page_arguments",
                     retry_guidance="Retry with tail alone, or use offset/limit without tail.",
                 )
-            if "://" in args.path:
+            if "://" in args.path and not local_rel:
                 raise_tool_diagnostic(
                     message="tail only supports regular file paths",
                     error_kind="tool_input_mismatch",
@@ -166,6 +178,10 @@ class ReadTool(PydanticTool[ReadArgs]):
                     retry_guidance="Retry with a regular file path, or omit tail for resource URIs.",
                     details={"path": args.path},
                 )
+
+        if local_rel:
+            local_root = services.session_local_dir(create=False)
+            return self.read_workspace_file(args, context=context, artifacts=services, local_root=local_root)
 
         if "://" in args.path:
             page = resource_page(
@@ -188,8 +204,15 @@ class ReadTool(PydanticTool[ReadArgs]):
         return self.read_workspace_file(args, context=context, artifacts=services)
 
     @expected_failures
-    def read_workspace_file(self, args: ReadArgs, *, context: ToolContext, artifacts: ArtifactStreamSink) -> ToolResult:
-        """Read one workspace regular file page without requiring resource services."""
+    def read_workspace_file(
+        self,
+        args: ReadArgs,
+        *,
+        context: ToolContext,
+        artifacts: ArtifactStreamSink,
+        local_root: Path | None = None,
+    ) -> ToolResult:
+        """Read one workspace or ``local://`` regular file page without requiring resource services."""
         if args.byte_offset is not None or args.byte_limit is not None:
             raise_tool_diagnostic(
                 message="byte_offset and byte_limit require a resource URI",
@@ -198,7 +221,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 retry_guidance="Retry with a resource URI, or omit byte_offset and byte_limit for a text file page.",
             )
         workspace = context.require_workspace()
-        candidate, relative_path = _resolve_read_path(workspace, args.path)
+        candidate, relative_path = _resolve_read_path(workspace, args.path, local_root=local_root)
         offset = args.offset or 1
         limit = args.limit or DEFAULT_READ_LIMIT
 
@@ -234,7 +257,7 @@ class ReadTool(PydanticTool[ReadArgs]):
             _read_failure(self.definition.name, relative_path, exc)
         return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
 
-    def _invoke_hash_only(self, args: ReadArgs, *, context: ToolContext) -> ToolResult:
+    def _invoke_hash_only(self, args: ReadArgs, *, context: ToolContext, local_root: Path | None = None) -> ToolResult:
         if args.offset is not None or args.limit is not None or args.tail is not None or args.byte_offset is not None or args.byte_limit is not None:
             raise_tool_diagnostic(
                 message="hash_only cannot be combined with offset, limit, tail, byte_offset, or byte_limit",
@@ -242,7 +265,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 reason="hash_only_with_page_arguments",
                 retry_guidance="Retry with hash_only alone, or omit hash_only to page the file.",
             )
-        if "://" in args.path:
+        if "://" in args.path and local_root is None:
             raise_tool_diagnostic(
                 message="hash_only only supports regular file paths",
                 error_kind="tool_input_mismatch",
@@ -251,7 +274,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                 details={"path": args.path},
             )
         workspace = context.require_workspace()
-        candidate, relative_path = _resolve_read_path(workspace, args.path)
+        candidate, relative_path = _resolve_read_path(workspace, args.path, local_root=local_root)
         if not candidate.exists():
             raise_tool_diagnostic(
                 message=f"read target does not exist: {args.path}",

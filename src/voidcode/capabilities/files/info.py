@@ -145,6 +145,8 @@ _FILES_STATIC_ORIENTATION = (
     "Workspace & Resource Orientation:\n"
     "- Read info:// for the runtime manual (info://plugin, info://services, info://resources, info://commands, info://config).\n"
     "- Read tool:// for visible tools and tool://<name> for detailed manuals/schemas; grep path='tool://' searches all manuals.\n"
+    "- Use local://<path> (e.g. local://plan.md, local://notes.md) for session-local scratch files — readable, writable, and editable "
+    "with read/write/edit/range_edit/glob/grep (even during /plan without workspace approval).\n"
     "- edit, write (overwrites), and range_edit require expectedHash from read or read(hash_only=true).\n"
     "- glob/grep skip standard dirs (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs); "
     "pass an explicit path or leading directory prefix to search inside one.\n"

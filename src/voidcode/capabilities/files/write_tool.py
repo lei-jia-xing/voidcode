@@ -30,11 +30,13 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from .mutation import enforce_content_bound, invalid_path_failure, literal_target, outside_workspace_failure, raise_symlink_target
+from .mutation import enforce_content_bound, invalid_path_failure, outside_workspace_failure, raise_symlink_target
 from .paths import (
     MAX_MUTATION_CONTENT_BYTES,
     PathEscapesWorkspaceError,
-    resolve_workspace_path,
+    literal_target_path,
+    parse_local_relative,
+    resolve_target_path,
     summarize_diff,
 )
 
@@ -62,7 +64,7 @@ class WriteResultBody:
 
 
 class _WriteArgs(Arguments):
-    path: str = Field(min_length=1, description="Path relative to the workspace.")
+    path: str = Field(min_length=1, description="Workspace-relative path or local://<path> session URI.")
     content: str = Field(description="Complete UTF-8 file contents (at most 64 KiB of UTF-8 bytes).")
     expectedHash: str | None = Field(
         default=None,
@@ -146,8 +148,9 @@ class WriteTool(PydanticTool[_WriteArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="write",
         icon=Icon(glyph="✚"),
-        description="Write a UTF-8 file in the workspace (max 64 KiB). Overwriting requires expectedHash from read.",
+        description="Write a UTF-8 file in the workspace or local:// (max 64 KiB). Overwriting requires expectedHash from read.",
         manual=(
+            "- Targets a workspace-relative path or a session-local scratch URI (local://<path>).\n"
             "- Creating a new file requires path and content only (expectedHash is optional).\n"
             "- Overwriting an existing file requires expectedHash equal to the current SHA-256 from read.\n"
             "- Prefer edit when modifying a bounded region of an existing file."
@@ -155,6 +158,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
         input_schema=_WriteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("path",),
+        supports_local_uris=True,
         replay_policy="never",
         approval_preview=ApprovalPreviewSpec(
             path_key="path",
@@ -169,7 +173,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
         args: _WriteArgs,
         *,
         context: ToolContext,
-        services: PluginServices,  # noqa: ARG002 - required by the frozen Tool ABI
+        services: PluginServices,
     ) -> ToolResult:
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return ToolFailure(
@@ -183,7 +187,14 @@ class WriteTool(PydanticTool[_WriteArgs]):
         enforce_content_bound(len(content_bytes), tool_name=self.definition.name)
 
         try:
-            candidate, display_path = resolve_workspace_path(workspace, args.path, allow_outside_workspace=False)
+            is_local = parse_local_relative(args.path) is not None
+            local_root = services.session_local_dir(create=True) if is_local else None
+            candidate, display_path, is_local = resolve_target_path(
+                workspace,
+                args.path,
+                local_root=local_root,
+                allow_outside_workspace=False,
+            )
         except PathEscapesWorkspaceError:
             return outside_workspace_failure(self.definition.name, args.path)
         except (OSError, ValueError) as exc:
@@ -197,7 +208,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
                 retry_guidance="Retry with a file path; writing a file inside a directory creates that file.",
                 details={"path": display_path},
             )
-        if literal_target(workspace, args.path).is_symlink():
+        if literal_target_path(workspace, args.path, local_root=local_root).is_symlink():
             raise_symlink_target(self.definition.name, args.path)
 
         initial_stat: os.stat_result | None = None
@@ -239,8 +250,9 @@ class WriteTool(PydanticTool[_WriteArgs]):
             )
 
         try:
+            containment_root = local_root.resolve() if local_root is not None else workspace
             candidate.parent.mkdir(parents=True, exist_ok=True)
-            parent_inside_workspace = candidate.parent.resolve().is_relative_to(workspace)
+            parent_inside_workspace = candidate.parent.resolve().is_relative_to(containment_root)
         except OSError as exc:
             raise_tool_diagnostic(
                 message=f"write failed while preparing {display_path}: {exc}",
@@ -317,5 +329,5 @@ class WriteTool(PydanticTool[_WriteArgs]):
             self.definition.name,
             output=TextOutput(output_text, presentation=presentation),
             body=body,
-            changes=(Change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash),),
+            changes=(Change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash, scratch=is_local),),
         )

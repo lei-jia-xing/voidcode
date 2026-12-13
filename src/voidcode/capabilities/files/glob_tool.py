@@ -30,7 +30,15 @@ from voidcode.sdk.tools import (
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._resource_access import resource_page
 from .gitignore import GitIgnoreMatcher
-from .paths import MAX_RESULT_LIMIT, full_match_path, has_hidden_component, is_default_ignored, resolve_workspace_path
+from .paths import (
+    LOCAL_URI_PREFIX,
+    MAX_RESULT_LIMIT,
+    full_match_path,
+    has_hidden_component,
+    is_default_ignored,
+    parse_local_relative,
+    resolve_workspace_path,
+)
 
 LIMIT = 100
 
@@ -246,9 +254,153 @@ class GlobTool(PydanticTool[GlobArgs]):
             text += f"\nContinue with offset={page.next_offset}."
         return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=more, partial=more or args.offset > 1)), body=body)
 
+    def _glob_local(
+        self,
+        args: GlobArgs,
+        target_path: str,
+        local_rel: str,
+        *,
+        context: ToolContext,
+        services: PluginServices,
+    ) -> ToolResult:
+        if args.offset != 1:
+            raise_tool_diagnostic(
+                message="glob offset requires a resource URI",
+                error_kind="tool_input_mismatch",
+                reason="invalid_arguments",
+                retry_guidance="Narrow the file pattern or increase limit.",
+            )
+        try:
+            local_root = services.session_local_dir(create=False)
+        except (OSError, ValueError) as exc:
+            raise_tool_diagnostic(
+                message=f"glob could not access local:// storage: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="invalid_path",
+                retry_guidance="Retry with a valid local:// path.",
+                details={"path": target_path},
+            )
+        root = local_root.resolve()
+        search_path = root if not local_rel else (root / local_rel).resolve()
+        if not search_path.is_relative_to(root):
+            raise_tool_diagnostic(
+                message=f"glob could not resolve the search path {target_path!r}: Path escapes local:// root",
+                error_kind="tool_input_mismatch",
+                reason="invalid_path",
+                retry_guidance="Retry with a valid directory path.",
+                details={"path": target_path},
+            )
+        if not search_path.exists():
+            if not local_rel:
+                body = GlobResultBody(
+                    pattern=args.pattern,
+                    path=LOCAL_URI_PREFIX,
+                    count=0,
+                    truncated=False,
+                    matches=(),
+                    search_error=None,
+                )
+                return ToolSuccess(
+                    tool_name=self.definition.name,
+                    output=TextOutput("No files found.", presentation="No files found."),
+                    body=body,
+                )
+            raise_tool_diagnostic(
+                message=f"glob path does not exist: {target_path}",
+                error_kind="tool_input_mismatch",
+                reason="search_path_not_found",
+                retry_guidance="Retry with an existing directory path.",
+                details={"path": target_path},
+            )
+        if not search_path.is_dir():
+            raise_tool_diagnostic(
+                message=f"glob path must be a directory: {target_path}",
+                error_kind="tool_input_mismatch",
+                reason="search_path_not_directory",
+                retry_guidance="Retry with a directory path; glob searches directories, not single files.",
+                details={"path": target_path},
+            )
+        matched, truncated, search_error = self._find_files(
+            search_path,
+            args.pattern,
+            project_root=root,
+            context=context,
+            include_hidden=args.include_hidden,
+            gitignore=None,
+            limit=args.limit,
+        )
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return ToolFailure(
+                tool_name=self.definition.name,
+                error="glob search cancelled",
+                output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
+                execution=CONFIRMED_CANCELLED_STOP,
+            )
+        relative_matches = [f"{LOCAL_URI_PREFIX}{m.relative_to(root).as_posix()}" for m in matched]
+        path_display = LOCAL_URI_PREFIX if not local_rel else f"{LOCAL_URI_PREFIX}{search_path.relative_to(root).as_posix()}"
+        return self._finish_filesystem_glob(
+            pattern_value=args.pattern,
+            path_display=path_display,
+            relative_matches=relative_matches,
+            truncated=truncated,
+            search_error=search_error,
+        )
+
+    def _finish_filesystem_glob(
+        self,
+        *,
+        pattern_value: str,
+        path_display: str,
+        relative_matches: list[str],
+        truncated: bool,
+        search_error: str | None,
+    ) -> ToolResult:
+        output = "\n".join(relative_matches) or "No files found."
+        body = GlobResultBody(
+            pattern=pattern_value,
+            path=path_display,
+            count=len(relative_matches),
+            truncated=truncated,
+            matches=tuple(relative_matches),
+            search_error=search_error,
+        )
+        if search_error is not None:
+            error_message = f"glob search failed: {search_error}"
+            return ToolFailure(
+                tool_name=self.definition.name,
+                error=error_message,
+                output=TextOutput(error_message, bounds=OutputBounds(truncated=truncated, partial=True)),
+                body=body,
+                diagnostics=ToolDiagnostics(
+                    kind="tool_execution_error",
+                    summary=error_message,
+                    details={"reason": "search_io_error", "path": path_display},
+                    guidance="Retry the search; if the failure persists, check the directory's permissions.",
+                ),
+            )
+
+        presentation = f"{len(relative_matches)} match(es)" + (" (truncated)" if truncated else "") if relative_matches else "No files found."
+        return ToolSuccess(
+            tool_name=self.definition.name,
+            output=TextOutput(output, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
+            body=body,
+        )
+
     @expected_failures
     def invoke_args(self, args: GlobArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         target_path = "." if args.path is None else args.path
+        try:
+            local_rel = parse_local_relative(target_path)
+        except ValueError as exc:
+            raise_tool_diagnostic(
+                message=f"glob could not resolve the search path {target_path!r}: {exc}",
+                error_kind="tool_input_mismatch",
+                reason="invalid_path",
+                retry_guidance="Retry with a valid directory path.",
+                details={"path": target_path},
+            )
+        if local_rel is not None:
+            return self._glob_local(args, target_path, local_rel, context=context, services=services)
         if "://" in target_path:
             return self._list_resources(args, target_path, context, services)
         if args.offset != 1:
@@ -315,34 +467,10 @@ class GlobTool(PydanticTool[GlobArgs]):
             relative_matches = [str(m.resolve()) for m in matched]
             path_display = str(search_path)
 
-        output = "\n".join(relative_matches) or "No files found."
-
-        body = GlobResultBody(
-            pattern=pattern_value,
-            path=path_display,
-            count=len(relative_matches),
+        return self._finish_filesystem_glob(
+            pattern_value=pattern_value,
+            path_display=path_display,
+            relative_matches=relative_matches,
             truncated=truncated,
-            matches=tuple(relative_matches),
             search_error=search_error,
-        )
-        if search_error is not None:
-            error_message = f"glob search failed: {search_error}"
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=error_message,
-                output=TextOutput(error_message, bounds=OutputBounds(truncated=truncated, partial=True)),
-                body=body,
-                diagnostics=ToolDiagnostics(
-                    kind="tool_execution_error",
-                    summary=error_message,
-                    details={"reason": "search_io_error", "path": path_display},
-                    guidance="Retry the search; if the failure persists, check the directory's permissions.",
-                ),
-            )
-
-        presentation = f"{len(relative_matches)} match(es)" + (" (truncated)" if truncated else "") if relative_matches else "No files found."
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(output, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
-            body=body,
         )

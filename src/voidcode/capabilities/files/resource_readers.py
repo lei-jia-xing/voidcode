@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from voidcode.capabilities.resource_pages import (
@@ -30,6 +31,7 @@ from voidcode.sdk.resources import (
     ResourceSearchMatch,
     ResourceSearchPage,
     ResourceSearchRequest,
+    ResourceUnavailable,
     ResourceUnsupported,
 )
 from voidcode.sdk.services import ArtifactPage
@@ -37,6 +39,7 @@ from voidcode.sdk.services.common import SHA256_PATTERN
 from voidcode.sdk.tools import OutputBounds, ToolDefinition, is_read_tier
 
 from .info import PAGES
+from .paths import LOCAL_URI_PREFIX, parse_local_relative
 
 DEFAULT_ARTIFACT_LIMIT = 2000
 DEFAULT_TRANSCRIPT_LIMIT = 20
@@ -357,6 +360,109 @@ def search_info(request: ResourceSearchRequest, caller: ResourceReadCaller, serv
     return search_page(request, matches())
 
 
+def _resolve_local_resource(uri: str, services: ResourceReaderServices) -> tuple[Path, Path]:
+    rel = parse_local_relative(uri)
+    if rel is None:
+        raise ValueError(f"unsupported local URI: {uri}")
+    local_root = services.session_local_dir()
+    if local_root is None:
+        raise ResourceUnavailable("session local:// storage is unavailable")
+    root = local_root.resolve()
+    target = root if not rel else (root / rel).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"Path escapes local:// root: {uri}")
+    return root, target
+
+
+def _iter_local_files(root: Path, base: Path, caller: ResourceReadCaller) -> Iterator[tuple[str, Path]]:
+    if base.is_symlink():
+        return
+    if base.is_file():
+        yield (f"{LOCAL_URI_PREFIX}{base.relative_to(root).as_posix()}", base)
+        return
+    if not base.is_dir():
+        return
+    for directory, dirnames, filenames in base.walk():
+        raise_if_cancelled(caller)
+        dirnames[:] = sorted(name for name in dirnames if not (directory / name).is_symlink())
+        for name in sorted(filenames):
+            raise_if_cancelled(caller)
+            child = directory / name
+            if child.is_symlink() or not child.is_file():
+                continue
+            yield (f"{LOCAL_URI_PREFIX}{child.relative_to(root).as_posix()}", child)
+
+
+def read_local_resource(request: ResourceReadRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourcePage | None:
+    raise_if_cancelled(caller)
+    if request.byte_offset is not None or request.byte_limit is not None:
+        raise ResourceUnsupported("local:// resource reader uses line paging")
+    root, target = _resolve_local_resource(request.uri, services)
+    if not target.exists():
+        if target == root:
+            return render_text_resource_page(
+                uri=LOCAL_URI_PREFIX,
+                text="No local scratch files in this session yet.\n",
+                resource_type="local",
+                offset=request.offset,
+                limit=request.limit,
+                summary_prefix="No local scratch files in this session yet.",
+            )
+        return None
+    if target.is_dir():
+        entries = tuple(uri for uri, _ in _iter_local_files(root, target, caller))
+        listing = "\n".join(entries) if entries else "No local scratch files."
+        summary = "No local scratch files in this session yet." if not entries else f"Listed {len(entries)} local:// file(s)."
+        return render_text_resource_page(
+            uri=request.uri,
+            text=listing + ("\n" if entries else ""),
+            resource_type="local",
+            offset=request.offset,
+            limit=request.limit,
+            summary_prefix=summary,
+        )
+    if target.is_symlink() or not target.is_file():
+        return None
+    try:
+        text = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ResourceUnsupported("local:// resource reader requires UTF-8 text") from exc
+    return render_text_resource_page(
+        uri=f"{LOCAL_URI_PREFIX}{target.relative_to(root).as_posix()}",
+        text=text,
+        resource_type="local",
+        offset=request.offset,
+        limit=request.limit,
+    )
+
+
+def enumerate_local_resources(request: ResourceEnumRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceEnumPage | None:
+    raise_if_cancelled(caller)
+    root, target = _resolve_local_resource(request.uri, services)
+    if not target.exists():
+        return enumeration_page(request, ()) if target == root else None
+    entries = tuple(ResourceEnumEntry(uri, f"{path.stat().st_size} bytes") for uri, path in _iter_local_files(root, target, caller))
+    return enumeration_page(request, entries)
+
+
+def search_local_resource(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
+    raise_if_cancelled(caller)
+    root, target = _resolve_local_resource(request.uri, services)
+    expression = _search_expression(request)
+    if not target.exists():
+        return search_page(request, ()) if target == root else None
+
+    def matches() -> Iterator[ResourceSearchMatch]:
+        for uri, path in _iter_local_files(root, target, caller):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            yield from _matching_lines(uri, text, expression, caller)
+
+    return search_page(request, matches())
+
+
 def create_resource_readers() -> tuple[ResourceReader, ...]:
     """The default resource namespaces the files plugin serves."""
     return (
@@ -390,5 +496,14 @@ def create_resource_readers() -> tuple[ResourceReader, ...]:
             "transcript",
             read_transcript_resource,
             detail="transcript://<session_id> shows session or child history. Follow the returned URI for the next page.",
+        ),
+        ResourceReader(
+            "local",
+            read_local_resource,
+            inventory_uri=LOCAL_URI_PREFIX,
+            line_paging=True,
+            detail="Session-scoped scratch files (local://<path>). Read/write/edit freely even in read-only plugin overlays like /plan.",
+            enumerate=enumerate_local_resources,
+            search=search_local_resource,
         ),
     )

@@ -37,7 +37,6 @@ from .mutation import (
     check_expected_hash,
     enforce_content_bound,
     invalid_path_failure,
-    literal_target,
     load_text_state,
     outside_workspace_failure,
     raise_symlink_target,
@@ -46,8 +45,10 @@ from .mutation import (
 from .paths import (
     PathEscapesWorkspaceError,
     encode_line_endings,
+    literal_target_path,
     normalize_line_endings,
-    resolve_workspace_path,
+    parse_local_relative,
+    resolve_target_path,
     summarize_diff,
 )
 from .syntax_check import tree_sitter_warnings
@@ -55,9 +56,9 @@ from .syntax_check import tree_sitter_warnings
 _TOOL_NAME = "range_edit"
 
 _RANGE_EDIT_MANUAL = (
-    "- Applies 1-based line (and optional startCharacter/endCharacter) edits across one or more workspace files.\n"
+    "- Applies 1-based line (and optional startCharacter/endCharacter) edits across workspace files or session local://<path> files.\n"
     "- Omit both startCharacter and endCharacter together for whole-line replacement.\n"
-    "- Every edit checks expectedHash against current bytes; optional version also checks the active document-state provider.\n"
+    "- Every edit checks expectedHash against current bytes; optional version checks the document-state provider (workspace only).\n"
     "- positionEncoding selects utf-8, utf-16, or utf-32 (defaults to provider encoding or utf-16).\n"
     "- Preflights all files and uniform line endings before committing; payload cap is 64 KiB of newText total."
 )
@@ -104,11 +105,12 @@ class RangeEditTool(PydanticTool[_RangeEditArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name=_TOOL_NAME,
         icon=Icon(glyph="✎"),
-        description="Apply 1-based line/character range edits across one or more workspace files.",
+        description="Apply 1-based line/character range edits across one or more workspace or local:// files.",
         manual=_RANGE_EDIT_MANUAL,
         input_schema=_RangeEditArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),
         path_argument_keys=("edits[].path",),
+        supports_local_uris=True,
         deferred=True,
     )
 
@@ -232,17 +234,36 @@ def apply_range_edits(
     )
 
     # Resolve and existence-check every path before reading or writing anything.
+    local_flags = [parse_local_relative(edit.path) is not None for edit in args.edits]
+    if any(local_flags) and not all(local_flags):
+        raise_tool_diagnostic(
+            message="range_edit cannot mix local:// URIs and workspace paths in a single call",
+            error_kind="tool_input_mismatch",
+            reason="mixed_edit_scopes",
+            retry_guidance="Split local:// edits and workspace edits into separate range_edit calls.",
+        )
+    all_local = all(local_flags)
+    try:
+        local_root = services.session_local_dir(create=False) if all_local else None
+    except (OSError, ValueError, PermissionError, RuntimeError) as exc:
+        return invalid_path_failure(_TOOL_NAME, args.edits[0].path, detail=str(exc))
+
     requested: list[tuple[_RangeTextEdit, Path, str]] = []
     for edit in args.edits:
         if _is_cancelled(context):
             return _cancelled()
         try:
-            path, display_path = resolve_workspace_path(workspace, edit.path, allow_outside_workspace=False)
+            path, display_path, _ = resolve_target_path(
+                workspace,
+                edit.path,
+                local_root=local_root,
+                allow_outside_workspace=False,
+            )
         except PathEscapesWorkspaceError:
             return outside_workspace_failure(_TOOL_NAME, edit.path)
         except (OSError, ValueError) as exc:
             return invalid_path_failure(_TOOL_NAME, edit.path, detail=str(exc))
-        if literal_target(workspace, edit.path).is_symlink():
+        if literal_target_path(workspace, edit.path, local_root=local_root).is_symlink():
             raise_symlink_target(_TOOL_NAME, edit.path)
         if not path.is_file():
             raise_tool_diagnostic(
@@ -281,7 +302,7 @@ def apply_range_edits(
     for edit, path, _ in requested:
         actual_hash = hashes[path]
         if path not in document_states:
-            answer = _query_document_state(services, path)
+            answer = None if all_local else _query_document_state(services, path)
             if isinstance(answer, ToolFailure):
                 return answer
             document_states[path] = answer
@@ -446,7 +467,7 @@ def apply_range_edits(
             error=message,
             output=TextOutput(message, bounds=OutputBounds(partial=True)),
             body=RangeEditResultBody(paths=tuple(applied_paths), files=tuple(applied_files)),
-            changes=tuple(Change(item.path, content_hash=item.content_hash) for item in applied_files),
+            changes=tuple(Change(item.path, content_hash=item.content_hash, scratch=all_local) for item in applied_files),
             execution=ConfirmedStop(cancellation_signalled=cancelled),
         )
 
@@ -459,7 +480,7 @@ def apply_range_edits(
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),
-        changes=tuple(Change(path, content_hash=applied_files_by_path[path].content_hash) for path in ordered_paths),
+        changes=tuple(Change(path, content_hash=applied_files_by_path[path].content_hash, scratch=all_local) for path in ordered_paths),
         body=RangeEditResultBody(
             paths=ordered_paths,
             files=tuple(applied_files_by_path[path] for path in ordered_paths),
