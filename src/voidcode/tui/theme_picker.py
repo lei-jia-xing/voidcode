@@ -12,6 +12,7 @@ from voidcode.sdk import ui
 from voidcode.sdk.ui import ThemeBackground
 
 from .keys import Key
+from .picker import fuzzy_filter
 from .styles import Styles
 from .term import clamp_row, escape_terminal_controls, grapheme_spans, visible_width
 from .ui_layout import render_ui_node
@@ -69,10 +70,7 @@ class InteractiveThemePicker:
 
     @property
     def filtered_entries(self) -> tuple[ThemeEntry, ...]:
-        if not self.filter:
-            return self.entries
-        needle = self.filter.casefold()
-        return tuple(e for e in self.entries if needle in e.name.casefold() or needle in e.background or needle in e.source)
+        return fuzzy_filter(self.entries, self.filter, lambda e: (e.name, e.background, e.source))
 
     @property
     def hovered_name(self) -> str | None:

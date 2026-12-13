@@ -78,10 +78,18 @@ class ChoiceOption:
     label: str
     #: At most one option per question may be recommended; UIs preselect it.
     recommended: bool = False
+    #: Optional short metadata shown dimmed beside ``label`` in picker lists.
+    detail: str | None = None
+    #: Optional bounded preview text shown when this option is highlighted.
+    preview: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.recommended) is not bool:
             raise ValueError("choice option recommended must be a boolean")
+        if self.detail is not None and not isinstance(self.detail, str):
+            raise ValueError("choice option detail must be a string or null")
+        if self.preview is not None and not isinstance(self.preview, str):
+            raise ValueError("choice option preview must be a string or null")
 
 
 @dataclass(frozen=True, slots=True)

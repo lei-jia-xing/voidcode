@@ -125,11 +125,13 @@ def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) ->
     assert ensured == ["ensure"]
     assert composer.completion == (
         "/copy",
+        "/edit",
         "/effort",
         "/export",
         "/hotkeys",
         "/model",
         "/new",
+        "/palette",
         "/permissions",
         "/quit",
         "/rewind",
@@ -137,6 +139,7 @@ def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) ->
         "/state-gc",
         "/theme",
         "/trace",
+        "/views",
     )
 
 

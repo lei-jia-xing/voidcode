@@ -153,6 +153,12 @@ class InputActions:
         if client_action == "live_view.open":
             self._open_active_live_view()
             return
+        if client_action == "palette.open":
+            self._open_palette()
+            return
+        if client_action == "composer.edit":
+            self._edit_in_external_editor()
+            return
         if not self.catalog_revision and "+" in chord and client_action is None and not self.composer.owns_key(chord):
             # A modified chord the composer does not own can only be a catalog
             # shortcut; with no catalog it must say so instead of doing nothing.

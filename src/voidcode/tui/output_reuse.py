@@ -35,6 +35,7 @@ from voidcode.sdk.transcript import (
 
 from .attachments import format_bytes
 from .keys import Key
+from .picker import fuzzy_filter
 from .styles import Styles
 from .term import clamp_row, escape_terminal_controls, grapheme_spans, visible_width
 from .term_clipboard import OSC52_MAX_RAW_BYTES
@@ -292,16 +293,10 @@ class InteractiveCopyPicker:
 
     @property
     def filtered_entries(self) -> tuple[CopyableSnippet, ...]:
-        if not self.filter:
-            return self.entries
-        needle = self.filter.casefold()
-        return tuple(
-            item
-            for item in self.entries
-            if needle in item.label.casefold()
-            or needle in item.kind.casefold()
-            or needle in (item.language or "").casefold()
-            or needle in item.preview.casefold()
+        return fuzzy_filter(
+            self.entries,
+            self.filter,
+            lambda item: (item.label, item.kind, item.language or "", item.preview),
         )
 
     @property

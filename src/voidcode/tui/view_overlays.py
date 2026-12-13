@@ -26,6 +26,7 @@ from voidcode.tui.gates import ApprovalGate
 
 from .formatting import pad_visible_row
 from .keys import Key
+from .picker import fuzzy_filter
 from .styles import Styles, render_icon, resolve_component
 from .term import clamp_row, escape_terminal_controls, grapheme_spans, render_lines, visible_width
 from .view_outcomes import ApprovalDecided, ConfirmationDecided, OverlayActionSelected, OverlayCancelled
@@ -222,11 +223,12 @@ class InteractiveChoices:
 
     @property
     def filtered_options(self) -> tuple[ChoiceOption, ...]:
-        """Options matching the filter (label or id, Unicode casefold)."""
-        if not self.filter:
-            return self.view.options
-        needle = self.filter.casefold()
-        return tuple(opt for opt in self.view.options if needle in opt.label.casefold() or needle in opt.id.casefold())
+        """Options fuzzy-matched against the filter (label, id, or detail; Unicode casefold)."""
+        return fuzzy_filter(
+            self.view.options,
+            self.filter,
+            lambda opt: (opt.label, opt.id, opt.detail or ""),
+        )
 
     @property
     def selected_id(self) -> str | None:
@@ -308,16 +310,22 @@ class InteractiveChoices:
         self._clamp_selection()
         total = len(self.view.options)
         inner = max(8, width - 4)
-        # Floor chrome: panel borders + heading + hint/filter. Overflow markers
-        # and the empty row ride inside the option budget so a viewport of N
-        # physical rows always keeps the selected option on screen.
-        chrome = 2 + 1 + 1
+        selected_opt = filtered[self.selected_index] if filtered and 0 <= self.selected_index < len(filtered) else None
+        preview_lines: list[str] = []
+        if selected_opt is not None and selected_opt.preview and (max_rows is None or max_rows >= 12):
+            raw_preview = escape_terminal_controls(selected_opt.preview, preserve_newlines=True).splitlines()
+            max_preview = 6 if (max_rows is None or max_rows >= 18) else 3
+            preview_lines = [clamp_row(line, max(4, inner - 2)) for line in raw_preview[:max_preview]]
+        preview_chrome = (len(preview_lines) + 1) if preview_lines else 0
+        # Floor chrome: panel borders + heading + hint/filter + optional preview block.
+        chrome = 2 + 1 + 1 + preview_chrome
 
-        def row(label: str, index: int, *, selected: bool) -> Text:
+        def row(option: ChoiceOption, index: int, *, selected: bool) -> Text:
             gutter = " > " if selected else "   "
             number = f"[{index + 1}] "
-            room = max(1, inner - visible_width(gutter) - visible_width(number))
-            clean = escape_terminal_controls(label).replace("\n", " ")
+            detail_clean = f"  {escape_terminal_controls(option.detail)}" if option.detail else ""
+            room = max(1, inner - visible_width(gutter) - visible_width(number) - visible_width(detail_clean))
+            clean = escape_terminal_controls(option.label).replace("\n", " ")
             if visible_width(clean) > room:
                 clean = clamp_row(clean, max(1, room - 1)) + "…"
             line = Text(gutter + number, style=resolved.style("warning" if selected else "dim", bold=selected))
@@ -330,6 +338,8 @@ class InteractiveChoices:
                     bold=selected,
                 ),
             )
+            if detail_clean:
+                line.append(detail_clean, style=resolved.style("dim"))
             return line
 
         if max_rows is None:
@@ -354,7 +364,7 @@ class InteractiveChoices:
         if hidden_above:
             text.append(Text(f"  ↑ {hidden_above} more\n", style=resolved.style("dim")))
         for i in range(start, end):
-            text.append(row(filtered[i].label, i, selected=i == self.selected_index))
+            text.append(row(filtered[i], i, selected=i == self.selected_index))
             text.append("\n")
         if hidden_below:
             text.append(Text(f"  ↓ {hidden_below} more\n", style=resolved.style("dim")))
@@ -363,6 +373,10 @@ class InteractiveChoices:
                 text.append(f"  No matches for {escape_terminal_controls(self.filter)!r}.\n", style=resolved.style("dim"))
             else:
                 text.append("  No options.\n", style=resolved.style("dim"))
+        if preview_lines:
+            text.append("─" * min(inner, 60) + "\n", style=resolved.style("border", dim=True))
+            for pline in preview_lines:
+                text.append(f"  {pline}\n", style=resolved.style("dim"))
         if self.filter:
             text.append(f"Filter: {escape_terminal_controls(self.filter)}\n", style=resolved.style("dim"))
         else:

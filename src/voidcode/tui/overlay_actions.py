@@ -54,13 +54,16 @@ from .views import (
     InteractiveForm,
     InteractiveMarkdown,
     InteractiveModelPicker,
+    InteractivePalette,
     InteractiveThemePicker,
     InteractiveUiOverlay,
     OverlayActionSelected,
     OverlayCancelled,
+    PaletteActionSelected,
     ThemeCancelled,
     ThemePreviewChanged,
     ThemeSelected,
+    TuiOverlayAction,
 )
 
 if TYPE_CHECKING:
@@ -296,10 +299,32 @@ class OverlayActions:
             else:
                 self.status_line = f"Copied {outcome.byte_len} bytes ({_safe(outcome.label)}) to clipboard"
             return
+        if isinstance(outcome, PaletteActionSelected) and isinstance(overlay, InteractivePalette):
+            self.state.overlays.clear_active()
+            self._present_queued_confirmation()
+            self._dispatch_palette_selection(outcome)
+            return
         if isinstance(outcome, OverlayActionSelected) and isinstance(
             overlay, (InteractiveChoices, InteractiveForm, InteractiveMarkdown, InteractiveUiOverlay)
         ):
             self._handle_overlay_action(overlay, outcome)
+
+    def _dispatch_palette_selection(self: CoreTuiApp, selection: PaletteActionSelected) -> None:
+        if selection.category == "control" and selection.control_name is not None:
+            self._dispatch_slash_command(f"/{selection.control_name}")
+            return
+        if selection.category == "view" and selection.view_target is not None:
+            self._show_views(selection.view_target)
+            return
+        if selection.category == "command" and selection.command is not None:
+            descriptor = selection.command
+            if not self.catalog_revision:
+                catalog.unavailable(self)
+                return
+            if descriptor.has_input:
+                self._prepare_command_input_async(descriptor)
+                return
+            self._dispatch_catalog_command(descriptor, "")
 
     def _handle_overlay_action(
         self: CoreTuiApp,
@@ -316,13 +341,13 @@ class OverlayActions:
             if model is not None:
                 self._tui_switch_model("model", model, expected_revision=overlay.revision_id)
             return
-        if isinstance(overlay, InteractiveChoices) and action == "tui.switch_session":
+        if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.SWITCH_SESSION:
             self.state.overlays.clear_active()
             target_id = str(arguments.get("session_id", ""))
             if target_id and target_id != self.state.session_id:
                 self._switch_session(target_id)
             return
-        if isinstance(overlay, InteractiveChoices) and action == "tui.rewind_session":
+        if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.REWIND_SESSION:
             self.state.overlays.clear_active()
             raw_seq = str(arguments.get("sequence", "")).strip()
             if raw_seq.isdigit() and int(raw_seq) >= 1:
@@ -330,7 +355,7 @@ class OverlayActions:
             else:
                 self.terminal.commit_rows([self.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
             return
-        if isinstance(overlay, InteractiveUiOverlay) and action == "tui.rewind_confirm":
+        if isinstance(overlay, InteractiveUiOverlay) and action == TuiOverlayAction.REWIND_CONFIRM:
             self.state.overlays.clear_active()
             raw_seq = arguments.get("before_sequence")
             before_seq = int(raw_seq) if type(raw_seq) is int or (isinstance(raw_seq, str) and raw_seq.isdigit()) else None
@@ -344,7 +369,7 @@ class OverlayActions:
                 restore_mode = "none"
             self._execute_rewind_confirmed(before_sequence=before_seq, restore_mode=restore_mode)
             return
-        if isinstance(overlay, InteractiveUiOverlay) and action == "tui.revoke_approval_policy":
+        if isinstance(overlay, InteractiveUiOverlay) and action == TuiOverlayAction.REVOKE_APPROVAL_POLICY:
             self.state.overlays.clear_active()
             self._present_queued_confirmation()
             rule_id = str(arguments.get("rule_id", ""))

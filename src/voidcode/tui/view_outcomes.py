@@ -5,8 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal
+
+from voidcode.sdk.commands import CommandDescriptor
 
 #: One form draft value. Plugin prefill and load replies arrive as JSON, so a
 #: draft is a bounded JSON value; ``validate_form_submission`` stays the only
@@ -100,3 +103,24 @@ class CopySnippetSelected:
     text: str
     label: str
     byte_len: int
+
+
+@dataclass(frozen=True, slots=True)
+class PaletteActionSelected:
+    """One item confirmed inside the fuzzy command palette."""
+
+    entry_id: str
+    category: Literal["control", "command", "view"]
+    command: CommandDescriptor | None = None
+    control_name: str | None = None
+    view_target: str | None = None
+    revision_id: str = ""
+
+
+class TuiOverlayAction(StrEnum):
+    """Typed internal action ids for local TUI overlays (zero magic strings)."""
+
+    SWITCH_SESSION = "tui.switch_session"
+    REWIND_SESSION = "tui.rewind_session"
+    REWIND_CONFIRM = "tui.rewind_confirm"
+    REVOKE_APPROVAL_POLICY = "tui.revoke_approval_policy"

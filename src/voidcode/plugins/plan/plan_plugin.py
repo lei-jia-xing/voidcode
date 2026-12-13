@@ -444,24 +444,39 @@ class PlanListCommand(PydanticCommand[NoArguments]):
     def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = (args, invocation)
         state, _ = _load_plan_state(services)
-        entries = _summarize_entries(services)
-        if not entries:
+        raw_entries = _list_plan_entries(services)
+        if not raw_entries:
             return CommandResult(
                 status="ok",
                 output=f"No plan files saved under {PLANS_URI_PREFIX} yet.",
                 data={"active_uri": state.plan_uri, "plans": []},
             )
-        lines = [f"## Session Plans ({len(entries)})"]
+        root = services.session_local_dir(create=False).resolve()
+        lines = [f"## Session Plans ({len(raw_entries)})"]
         payload_plans: list[dict[str, object]] = []
-        actions: list[ViewAction] = []
-        for uri, summary in entries:
+        choice_options: list[dict[str, object]] = []
+        for uri, path in raw_entries:
+            text = _read_plan_path(path, root=root, plan_uri=uri)
+            summary = _summary_line(text)
             is_active = uri == state.plan_uri
             marker = " *(active)*" if is_active else ""
             suffix = f" — {summary}" if summary else ""
             lines.append(f"- `{uri}`{marker}{suffix}")
             payload_plans.append({"uri": uri, "active": is_active, "summary": summary})
-            if not is_active:
-                actions.append(ViewAction(label=f"Use {uri.removeprefix(PLANS_URI_PREFIX)}", action="plan.use", arguments={"target": uri}))
+            short_name = uri.removeprefix(PLANS_URI_PREFIX)
+            label = f"{short_name} — {summary}" if summary else short_name
+            line_count = len(text.splitlines()) if text else 0
+            detail = "active" if is_active else f"{line_count} lines"
+            preview = "\n".join(text.splitlines()[:16])[:1200] if text else "(empty plan file)"
+            choice_options.append(
+                {
+                    "id": uri,
+                    "label": label,
+                    "recommended": is_active,
+                    "detail": detail,
+                    "preview": preview,
+                }
+            )
         content = "\n".join(lines)
         return CommandResult(
             status="ok",
@@ -469,8 +484,12 @@ class PlanListCommand(PydanticCommand[NoArguments]):
             data={"active_uri": state.plan_uri, "plans": payload_plans},
             presentation=CommandPresentation(
                 title="Session Plans",
-                view_type="markdown",
-                data={"content": content, "actions": _actions_payload(tuple(actions))},
+                view_type="choices",
+                data={
+                    "options": choice_options,
+                    "action": "plan.use",
+                    "argument_name": "target",
+                },
             ),
         )
 

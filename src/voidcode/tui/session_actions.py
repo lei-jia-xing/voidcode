@@ -54,7 +54,10 @@ from .views import (
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveMarkdown,
+    InteractivePalette,
     InteractiveUiOverlay,
+    PaletteEntry,
+    TuiOverlayAction,
     render_plugin_view,
 )
 
@@ -291,6 +294,138 @@ class SessionActions:
         )
         self.state.overlays.show(InteractiveUiOverlay(UiViewData(root=root), revision_id=revision, title="Plugin Views"))
 
+    def _open_palette(self: CoreTuiApp) -> None:
+        """Open the Telescope / Emacs M-x fuzzy command palette."""
+        from voidcode.sdk.command_help import command_usage
+
+        from .input_catalog import _TUI_CONTROLS
+
+        commands = catalog.get(self, retry=True)
+        revision = self.catalog_revision
+        entries: list[PaletteEntry] = []
+
+        for control in _TUI_CONTROLS:
+            if control.name == "palette":
+                continue
+            chord = (
+                self._action_chords.get("theme.picker")
+                if control.name == "theme"
+                else self._action_chords.get("copy.picker")
+                if control.name == "copy"
+                else self._action_chords.get("composer.edit")
+                if control.name == "edit"
+                else None
+            )
+            entries.append(
+                PaletteEntry(
+                    id=f"control:{control.name}",
+                    label=f"/{control.name}",
+                    detail=control.summary,
+                    category="control",
+                    shortcut=chord,
+                    preview=f"Usage: /{control.usage}\n{control.summary}",
+                    control_name=control.name,
+                )
+            )
+
+        for desc in commands:
+            label = command_label(desc)
+            usage = command_usage(desc)
+            chord = self._action_chords.get(desc.name)
+            first_line = desc.description.partition("\n")[0]
+            preview = f"Usage: {usage}\nOwner: {desc.owner}\n{desc.description}"
+            entries.append(
+                PaletteEntry(
+                    id=f"cmd:{desc.name}",
+                    label=label,
+                    detail=first_line,
+                    category="command",
+                    shortcut=chord,
+                    preview=preview,
+                    command=desc,
+                )
+            )
+
+        for view in self.state.live_views:
+            qid = f"{view.owner}.{view.name}"
+            entries.append(
+                PaletteEntry(
+                    id=f"view:{qid}",
+                    label=f"view:{qid}",
+                    detail=view.title,
+                    category="view",
+                    preview=f"Inspect active plugin view {qid} ({view.view_type}, placement={view.placement})",
+                    view_target=qid,
+                )
+            )
+
+        self.state.overlays.show(InteractivePalette(entries, revision_id=revision, title="Command Palette (M-x)"))
+
+    def _edit_in_external_editor(self: CoreTuiApp, target: str = "") -> None:
+        """Suspend the TUI cleanly and open the composer draft or a workspace file in ``$VISUAL``/``$EDITOR``."""
+        import os
+        import shlex
+        import shutil
+        import subprocess
+        import tempfile
+
+        editor_cmd = (
+            os.environ.get("VISUAL")
+            or os.environ.get("EDITOR")
+            or shutil.which("nvim")
+            or shutil.which("vim")
+            or shutil.which("vi")
+            or shutil.which("nano")
+        )
+        if not editor_cmd:
+            self.terminal.commit_rows([self.styles.fg("error", "No external editor found; set $VISUAL or $EDITOR.")])
+            return
+        try:
+            argv = shlex.split(editor_cmd)
+        except ValueError as exc:
+            self.terminal.commit_rows([self.styles.fg("error", f"Invalid $EDITOR value: {_safe(exc)}")])
+            return
+        if not argv:
+            self.terminal.commit_rows([self.styles.fg("error", "External editor command is empty.")])
+            return
+
+        edit_file_path: Path | None = None
+        temp_path: Path | None = None
+        if target:
+            candidate = Path(target).expanduser()
+            if not candidate.is_absolute():
+                base = Path(self._workspace_dir) if self._workspace_dir is not None else Path.cwd()
+                candidate = base / candidate
+            edit_file_path = candidate.resolve()
+        else:
+            fd, raw_path = tempfile.mkstemp(prefix="voidcode-draft-", suffix=".md")
+            temp_path = Path(raw_path)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(self.composer.value)
+            edit_file_path = temp_path
+
+        try:
+            with self._terminal_read_lock, self.terminal.suspend_for_child():
+                completed = subprocess.run([*argv, str(edit_file_path)], check=False)
+            if completed.returncode != 0:
+                self.status_line = f"Editor exited with code {completed.returncode}"
+                return
+            if temp_path is not None:
+                updated = temp_path.read_text(encoding="utf-8")
+                self.composer.set_text(updated)
+                self._sync_input_completion()
+                self.status_line = f"Draft updated from {argv[0]} ({len(updated)} chars)"
+            else:
+                self.status_line = f"Closed {argv[0]} on {_safe(str(edit_file_path))}"
+        except OSError as exc:
+            self.terminal.commit_rows([self.styles.fg("error", f"Failed to launch editor {_safe(argv[0])}: {_safe(exc)}")])
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def _show_hotkeys(self: CoreTuiApp) -> None:
         """Open the interactive keyboard shortcut palette overlay."""
         commands = catalog.get(self)
@@ -429,7 +564,7 @@ class SessionActions:
         actions = tuple(
             ViewAction(
                 label=f"Revoke {rule.tool_name} ({rule.pattern or '*'})",
-                action="tui.revoke_approval_policy",
+                action=TuiOverlayAction.REVOKE_APPROVAL_POLICY,
                 arguments={"rule_id": rule.rule_id},
             )
             for rule in rules
@@ -449,7 +584,7 @@ class SessionActions:
             )
             for row, depth in ordered
         )
-        data = ChoicesViewData(options=options, action="tui.switch_session", argument_name="session_id")
+        data = ChoicesViewData(options=options, action=TuiOverlayAction.SWITCH_SESSION, argument_name="session_id")
         overlay = InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Sessions" if include_archived else "Active Sessions")
         for idx, (row, _depth) in enumerate(ordered):
             if row.session_id == self.state.session_id:
@@ -514,7 +649,7 @@ class SessionActions:
                     label=f"Turn {point.turn_index} (seq {point.sequence}) · {first_line or '(empty)'}{img_suffix}",
                 )
             )
-        data = ChoicesViewData(options=tuple(options), action="tui.rewind_session", argument_name="sequence")
+        data = ChoicesViewData(options=tuple(options), action=TuiOverlayAction.REWIND_SESSION, argument_name="sequence")
         self.state.overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(self), title="Rewind Session — Fork Before Prompt"))
 
     def _execute_rewind(self: CoreTuiApp, *, before_sequence: int | None) -> None:
@@ -602,7 +737,7 @@ class SessionActions:
             actions.append(
                 ViewAction(
                     label=f"Rewind conversation & restore {restorable} file(s)",
-                    action="tui.rewind_confirm",
+                    action=TuiOverlayAction.REWIND_CONFIRM,
                     arguments={"before_sequence": event.before_sequence, "restore": "safe"},
                 )
             )
@@ -610,7 +745,7 @@ class SessionActions:
             actions.append(
                 ViewAction(
                     label=f"Rewind & force-overwrite {conflicts} conflict(s)",
-                    action="tui.rewind_confirm",
+                    action=TuiOverlayAction.REWIND_CONFIRM,
                     arguments={"before_sequence": event.before_sequence, "restore": "force"},
                 )
             )
@@ -618,7 +753,7 @@ class SessionActions:
         actions.append(
             ViewAction(
                 label=keep_label,
-                action="tui.rewind_confirm",
+                action=TuiOverlayAction.REWIND_CONFIRM,
                 arguments={"before_sequence": event.before_sequence, "restore": "none"},
             )
         )

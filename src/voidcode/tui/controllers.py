@@ -20,12 +20,14 @@ from .tui_state import TuiState
 #: Friendly labels for built-in client key actions displayed in /hotkeys.
 _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "artifacts.open": "Inspect latest tool artifacts",
+    "composer.edit": "Edit composer draft in $EDITOR",
     "copy.picker": "Browse and copy code, diff, or reply",
     "followup.withdraw": "Withdraw last queued follow-up",
     "image.attach_path": "Attach image by file path",
     "image.attach_clipboard": "Paste image from clipboard",
     "image.remove_last": "Remove last pending image",
     "live_view.open": "Open active live view",
+    "palette.open": "Open fuzzy command palette (M-x)",
     "theme.picker": "Open theme picker",
 }
 

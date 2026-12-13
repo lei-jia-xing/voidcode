@@ -93,8 +93,10 @@ RESERVED_SHORTCUTS: frozenset[str] = frozenset(
         "alt+up",
         "alt+i",
         "alt+l",
+        "alt+p",
         "alt+v",
         "alt+r",
+        "ctrl+g",
     }
 )
 
@@ -203,21 +205,25 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
 CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
     {
         "artifacts.open",
+        "composer.edit",
         "copy.picker",
         "followup.withdraw",
         "image.attach_path",
         "image.attach_clipboard",
         "image.remove_last",
         "live_view.open",
+        "palette.open",
         "theme.picker",
     }
 )
 
 DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
     "ctrl+o": "artifacts.open",
+    "ctrl+g": "composer.edit",
     "alt+up": "followup.withdraw",
     "alt+i": "image.attach_path",
     "alt+l": "live_view.open",
+    "alt+p": "palette.open",
     "alt+v": "image.attach_clipboard",
     "alt+r": "image.remove_last",
 }

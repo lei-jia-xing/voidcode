@@ -42,6 +42,7 @@ from .attachments import PendingImage
 from .formatting import NoticeTone
 from .gates import ApprovalGate
 from .output_reuse import CopyableSnippet, InteractiveCopyPicker
+from .picker import InteractivePalette
 from .term import TerminalKittyReply
 from .views import (
     InteractiveAsk,
@@ -78,6 +79,7 @@ type InteractiveOverlay = (
     | InteractiveThemePicker
     | InteractiveCopyPicker
     | InteractiveArtifactViewer
+    | InteractivePalette
 )
 
 

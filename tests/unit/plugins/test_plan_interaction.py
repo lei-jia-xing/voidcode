@@ -134,13 +134,18 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert plan_file_1.is_file()
     (plans_dir / "02-add-retry-policy.md").write_text("# Retry Plan\n\nAdd exponential backoff.\n", encoding="utf-8")
 
-    # /plan list shows both plans with action button to switch to the inactive one; /plan use switches cleanly.
+    # /plan list presents a previewing choices picker for switching plans; /plan use switches cleanly.
     listed = PlanListCommand().invoke(CommandInvocation(context, "plan.list"), services)
     assert listed.status == "ok" and listed.data is not None
     assert listed.data["active_uri"] == expected_uri_2
     assert len(listed.data["plans"]) == 2
     assert listed.presentation is not None
-    assert listed.presentation.data["actions"][0]["arguments"] == {"target": expected_uri_1}
+    assert listed.presentation.view_type == "choices"
+    assert listed.presentation.data["action"] == "plan.use"
+    options = listed.presentation.data["options"]
+    assert [opt["id"] for opt in options] == [expected_uri_1, expected_uri_2]
+    assert "Scheduler Plan" in str(options[0]["preview"])
+    assert options[1]["recommended"] is True
 
     switched = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "1"}), services)
     assert switched.status == "ok" and switched.data is not None

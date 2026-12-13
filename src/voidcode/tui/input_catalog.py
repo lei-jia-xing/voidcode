@@ -30,6 +30,8 @@ _TUI_CONTROLS = (
     TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
     TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords."),
+    TuiControl("palette", "palette", "Open fuzzy command palette (M-x / Telescope)."),
+    TuiControl("edit", "edit [path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
     TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session."),
     TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
     TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),

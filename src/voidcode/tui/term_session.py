@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import signal
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any
 
 import regex
@@ -198,6 +200,24 @@ class TerminalSessionControl:
             return
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
+
+    @contextmanager
+    def suspend_for_child(self) -> Generator[None]:
+        """Suspend raw/private terminal modes so an interactive child (e.g. ``$EDITOR``) owns the TTY."""
+        if not self._is_tty:
+            yield
+            return
+        self._restore_for_suspend()
+        try:
+            yield
+        finally:
+            self._enter_raw_mode()
+            self._capture_private_modes()
+            self._enter_application_mode()
+            self._resize = True
+            if self._suspended_alt:
+                self._suspended_alt = False
+                self.enter_alt_screen()
 
     def _on_suspend(self, _signum: int, _frame: Any) -> None:
         self._restore_for_suspend()

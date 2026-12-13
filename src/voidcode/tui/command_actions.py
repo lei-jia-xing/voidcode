@@ -187,6 +187,10 @@ class CommandActions:
             self._tui_theme(arg_str.strip())
         elif name == "hotkeys":
             self._show_hotkeys()
+        elif name == "palette":
+            self._open_palette()
+        elif name == "edit":
+            self._edit_in_external_editor(arg_str.strip())
         elif name == "views":
             self._show_views(arg_str.strip())
         elif name == "trace":

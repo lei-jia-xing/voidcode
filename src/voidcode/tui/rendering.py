@@ -43,6 +43,7 @@ from .views import (
     InteractiveCopyPicker,
     InteractiveForm,
     InteractiveMarkdown,
+    InteractivePalette,
     InteractiveThemePicker,
     InteractiveUiOverlay,
     render_active_tool,
@@ -598,7 +599,7 @@ def render_frame(app: CoreTuiApp) -> None:
                 spinner_char=spinner,
                 key_resolver=app.effective_shortcut_for,
             )
-        elif isinstance(overlay, (InteractiveThemePicker, InteractiveCopyPicker)):
+        elif isinstance(overlay, (InteractiveThemePicker, InteractiveCopyPicker, InteractivePalette)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         elif isinstance(overlay, (InteractiveMarkdown, InteractiveChoices)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
