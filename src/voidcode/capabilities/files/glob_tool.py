@@ -4,7 +4,7 @@ import heapq
 import stat
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import ClassVar
 
 from pydantic import Field, ValidationInfo, field_validator
@@ -139,11 +139,36 @@ class GlobTool(PydanticTool[GlobArgs]):
         def fail_walk(error: OSError) -> None:
             raise error
 
+        # Leading literal directory segments in ``pattern`` (e.g. ``logs/run1.jsonl``
+        # or ``build/*.json``) explicitly name that directory, just like passing it as ``path``.
+        explicit_prefix: list[str] = []
+        for segment in PurePath(pattern).parts[:-1]:
+            if any(ch in segment for ch in "*?["):
+                break
+            explicit_prefix.append(segment)
+        explicit_prefix_tuple = tuple(explicit_prefix)
+
+        def default_ignored_for_scan(scanned: PurePath, *, is_directory: bool) -> bool:
+            if not explicit_prefix_tuple:
+                return is_default_ignored(scanned, is_directory=is_directory)
+            parts = scanned.parts
+            if is_directory:
+                if len(parts) <= len(explicit_prefix_tuple) and explicit_prefix_tuple[: len(parts)] == parts:
+                    return False
+                if parts[: len(explicit_prefix_tuple)] == explicit_prefix_tuple:
+                    remainder = PurePath(*parts[len(explicit_prefix_tuple) :])
+                    return is_default_ignored(remainder, is_directory=True)
+                return is_default_ignored(scanned, is_directory=True)
+            if parts[: len(explicit_prefix_tuple)] == explicit_prefix_tuple:
+                remainder = PurePath(*parts[len(explicit_prefix_tuple) :])
+                return is_default_ignored(remainder, is_directory=False)
+            return is_default_ignored(scanned, is_directory=False)
+
         def excluded(path: Path, *, is_directory: bool) -> bool:
             relative = path.relative_to(project_root)
             scanned = path.relative_to(search_dir)
             return (
-                is_default_ignored(scanned, is_directory=is_directory)
+                default_ignored_for_scan(scanned, is_directory=is_directory)
                 or (not include_hidden and has_hidden_component(relative))
                 or (gitignore is not None and gitignore.is_ignored(relative.as_posix(), is_directory=is_directory))
             )

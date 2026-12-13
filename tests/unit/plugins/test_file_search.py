@@ -305,3 +305,21 @@ def test_glob_and_grep_accept_explicit_null_path_as_workspace_root(tmp_path: Pat
     grep_res = invoke(GrepTool(), tmp_path, {"pattern": "needle", "path": None})
     assert grep_res.status == "ok"
     assert [match.file for match in grep_res.body.matches] == ["sample.txt"]
+
+
+def test_glob_pattern_with_explicit_ignored_directory_prefix_finds_matches(tmp_path: Path) -> None:
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "run1.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "logs" / "node_modules").mkdir()
+    (tmp_path / "logs" / "node_modules" / "skip.jsonl").write_text("{}\n", encoding="utf-8")
+
+    # Generic recursive glob still skips default-ignored directories.
+    generic = invoke(GlobTool(), tmp_path, {"pattern": "**/*.jsonl"})
+    assert generic.body.matches == ()
+
+    # Explicitly naming the directory prefix in pattern descends into it, while still skipping nested ignored dirs.
+    direct = invoke(GlobTool(), tmp_path, {"pattern": "logs/run1.jsonl"})
+    assert direct.body.matches == ("logs/run1.jsonl",)
+
+    under_logs = invoke(GlobTool(), tmp_path, {"pattern": "logs/**/*.jsonl"})
+    assert under_logs.body.matches == ("logs/run1.jsonl",)
