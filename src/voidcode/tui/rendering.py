@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -455,6 +456,9 @@ def attachment_path_cursor(prompt: str, width: int) -> int:
     return min(max(0, width - 1), visible_width(ATTACHMENT_PATH_PREFIX) + visible_width(typed))
 
 
+_EXPLICIT_CHORD_RE = re.compile(r"\b(?:ctrl|alt|shift|super)\+", re.IGNORECASE)
+
+
 def _live_action_hint(view: PluginViewDescriptor, key_resolver: Callable[[str], str] | None) -> str:
     if view.live_action is None:
         return ""
@@ -464,6 +468,8 @@ def _live_action_hint(view: PluginViewDescriptor, key_resolver: Callable[[str], 
     bound = key_resolver(view.live_action.action)
     if bound != view.live_action.action:
         return f" · {safe(bound)} {label}" if bound.lower() not in label.lower() else f" · {label}"
+    if label and _EXPLICIT_CHORD_RE.search(label):
+        return f" · {label}"
     open_chord = key_resolver("live_view.open")
     if open_chord != "live_view.open" and open_chord.lower() not in label.lower():
         return f" · {safe(open_chord)} · {label}" if label else f" · {safe(open_chord)}"

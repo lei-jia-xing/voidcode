@@ -54,7 +54,7 @@ def _cron_source(tmp_path: Path) -> Path:
 def _plugin_clock(core: Core, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """Pin the admitted cron callback's wall clock so recurrence needs no sleeping."""
     observer = next(
-        (candidate for candidate, _facts, owner in core.plugin_runtime._observers if owner == "cron"),
+        (entry.callback for entry in core.plugin_runtime._observers if entry.owner == "cron"),
         None,
     )
     if observer is None:

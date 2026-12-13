@@ -15,7 +15,7 @@ from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
-    from ...sdk._client_common import SessionRow
+    from ...sdk._session_row import SessionRow
     from ...sdk.services import SessionInfo
 
 _SESSION_COLUMNS = """
@@ -70,7 +70,7 @@ def _fork_origin(raw: str | None) -> tuple[str | None, int | None]:
 
 
 def _decode_session_row(row: Sequence[object]) -> SessionRow:
-    from ...sdk._client_common import SessionRow
+    from ...sdk._session_row import SessionRow
 
     record = _decode_session(row[:12])
     created_at, updated_at, message, rewind = row[12:]

@@ -334,6 +334,7 @@ def admit_live(
     bundled_sources: Mapping[str, Path],
     revision_id: str | None = None,
     use_environment: bool = True,
+    implicit_default_config: bool = False,
 ) -> Admission:
     """Resolve every enabled configured plugin to a runtime input and build Admission."""
     inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment)
@@ -373,6 +374,8 @@ def admit_live(
         "plugin_metadata": inputs.plugin_metadata,
         "private_config_sha256": hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest(),
     }
+    if implicit_default_config:
+        payload["implicit_default_config"] = True
     return _build_admission(
         config,
         inputs,
@@ -557,13 +560,21 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
     fresh_first_adoption = current_revision is None and current_payload is None and recorded_schema is None and not database.exists()
 
     snapshots = FilePrivateSnapshotStore(state_dir)
+    config_file = workspace / CONFIG_FILE_NAME
     if current_revision is None:
+        implicit_default = fresh_first_adoption and not config_file.exists()
         config = load_config(workspace, allow_missing=fresh_first_adoption)
-        admission = admit_live(config, workspace=workspace, bundled_sources=bundled_sources())
+        admission = admit_live(
+            config,
+            workspace=workspace,
+            bundled_sources=bundled_sources(),
+            implicit_default_config=implicit_default,
+        )
         snapshots.write(admission.revision_id, admission.private_snapshot)
     else:
         if current_payload is None or recorded_schema is None:
             raise ValueError(f"workspace revision {current_revision} disappeared from the database")
+        implicit_default = bool(current_payload.get("implicit_default_config"))
         snapshot = snapshots.load(current_revision)
         config = config_from_snapshot(snapshot)
         admission = restore_admission(
@@ -577,11 +588,25 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
 
     def load_revision(target: str | None) -> tuple[Admission, SandboxBackend | None]:
         """Use the approved configuration when one is pinned, reading current plugin source."""
-        cfg = load_config(workspace, allow_missing=True) if target is None else config_from_snapshot(snapshots.load(target))
-        candidate = admit_live(cfg, workspace=workspace, bundled_sources=bundled_sources(), revision_id=target, use_environment=target is None)
+        nonlocal implicit_default
+        if target is None:
+            cfg = load_config(workspace, allow_missing=implicit_default)
+            next_implicit = implicit_default and not config_file.exists()
+        else:
+            cfg = config_from_snapshot(snapshots.load(target))
+            next_implicit = False
+        candidate = admit_live(
+            cfg,
+            workspace=workspace,
+            bundled_sources=bundled_sources(),
+            revision_id=target,
+            use_environment=target is None,
+            implicit_default_config=next_implicit,
+        )
         backend = sandbox_backend_for(config=cfg, workspace=workspace, state_dir=state_dir, admission=candidate)
         if target is None:
             snapshots.write(candidate.revision_id, candidate.private_snapshot)
+            implicit_default = next_implicit
         return candidate, backend
 
     process_host = ProcessHost(spool_dir=state_dir / "process-spool")
@@ -658,10 +683,18 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                     raise ValueError("session belongs to another workspace")
                 session.require_unarchived()
             snapshot = FilePrivateSnapshotStore(state_dir).load(expected_revision)
-            previous = _recorded_plugins(store.revision(expected_revision), snapshot)
+            previous_payload = store.revision(expected_revision)
+            previous = _recorded_plugins(previous_payload, snapshot)
             config = config_from_snapshot(snapshot)
             plugins_sources = bundled_sources()
-            admission = admit_live(config, workspace=workspace, bundled_sources=plugins_sources, revision_id=uuid4().hex, use_environment=False)
+            admission = admit_live(
+                config,
+                workspace=workspace,
+                bundled_sources=plugins_sources,
+                revision_id=uuid4().hex,
+                use_environment=False,
+                implicit_default_config=bool(previous_payload.get("implicit_default_config")),
+            )
 
             candidate_runtime: PluginRuntime | None = None
             try:

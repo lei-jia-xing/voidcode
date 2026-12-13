@@ -283,6 +283,12 @@ def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[s
     raw_json = json.dumps(json_wire_object(data), allow_nan=False)
     parsed: ViewData = adapter.validate_json(raw_json, strict=True, extra="forbid")
     canonical = asdict(parsed)
+    if isinstance(parsed, ChoicesViewData):
+        for option in canonical["options"]:
+            if option.get("detail") is None:
+                option.pop("detail", None)
+            if option.get("preview") is None:
+                option.pop("preview", None)
     # The limit applies to the canonical (stored) form: defaults materialized by
     # validation (e.g. a choice option's recommended flag) are part of the payload
     # every consumer receives, so a raw-only check could store oversize data.
