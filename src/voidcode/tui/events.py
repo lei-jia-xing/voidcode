@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
@@ -209,6 +209,16 @@ class CommandPresentationEvent(TuiEvent):
     token: AbortToken
     view: PluginViewDescriptor
     revision_id: str
+    refresh_after_ms: int | None = None
+    action: str = ""
+    arguments: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ViewsInspectLoadedEvent(TuiEvent):
+    views: tuple[PluginViewDescriptor, ...]
+    target: str = ""
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -546,6 +556,7 @@ type TuiFrame = (
     | SessionRewindFailedEvent
     | LiveViewsLoadedEvent
     | LiveViewsFailedEvent
+    | ViewsInspectLoadedEvent
     | TraceLoadedEvent
     | TraceFailedEvent
     | CopySnippetsLoadedEvent

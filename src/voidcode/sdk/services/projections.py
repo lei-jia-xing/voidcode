@@ -445,3 +445,13 @@ class OverlayState:
             "model": self.model,
             "reasoning_effort": self.reasoning_effort,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveOverlayEntry:
+    """One active session overlay reported for runtime/session introspection."""
+
+    owner: str
+    tier: Literal["read-only"] = "read-only"
+    model: str | None = None
+    reasoning_effort: ProviderReasoningEffort | None = None

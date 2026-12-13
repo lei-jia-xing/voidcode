@@ -232,6 +232,7 @@ from .result_schema import (
     validate_tool_body as validate_tool_body,
 )
 from .services import (
+    ActiveOverlayEntry as ActiveOverlayEntry,
     ArtifactPage as ArtifactPage,
     ArtifactReference as ArtifactReference,
     ArtifactServices as ArtifactServices,

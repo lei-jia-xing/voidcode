@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.machinery
 import importlib.util
 import inspect
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import get_args
 
@@ -30,7 +31,15 @@ from voidcode.sdk.tools import (
     ToolEffect,
 )
 
-from ._base import RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
+from ._base import (
+    RESERVED_COMMAND_NAMES,
+    RESERVED_COMMAND_PREFIXES,
+    RESERVED_TOOL_NAMES,
+    ObserverEntry,
+    PostToolHookEntry,
+    PreToolHookEntry,
+    ToolPolicyEntry,
+)
 from ._contracts import EffectiveTool, PluginSource
 from ._state import PluginState
 
@@ -150,7 +159,7 @@ class PluginCatalog(PluginState):
             self._context_transform_callbacks[plugin_id] = plugin_instance.context_transform
         if plugin_instance.observer is not None:
             _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
-            self._observers.append((plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
+            self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
         if plugin_instance.background_action is not None:
             _check_arity(plugin_instance.background_action, 1, f"Plugin {plugin_id} background_action callback")
         if plugin_instance.foreground_composition is not None:
@@ -159,7 +168,13 @@ class PluginCatalog(PluginState):
             _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
             post_effects = frozenset(plugin_instance.post_tool_effects) if plugin_instance.post_tool_effects is not None else None
             self._post_tool_hooks.append(
-                (plugin_instance.post_tool, plugin_instance.post_tool_match, plugin_instance.post_tool_mutating, plugin_id, post_effects)
+                PostToolHookEntry(
+                    callback=plugin_instance.post_tool,
+                    match=plugin_instance.post_tool_match,
+                    mutating=plugin_instance.post_tool_mutating,
+                    owner=plugin_id,
+                    effects=post_effects,
+                )
             )
         for kind, callback in (
             ("session_start", plugin_instance.session_start),
@@ -167,21 +182,32 @@ class PluginCatalog(PluginState):
         ):
             if callback is not None:
                 _check_arity(callback, 3, f"Plugin {plugin_id} {kind} callback")
-                self._lifecycle_hooks[f"{plugin_id}\0{kind}"] = (callback, plugin_id)
+                self._lifecycle_hooks[(plugin_id, kind)] = callback
         if plugin_instance.pre_tool is not None:
             _check_arity(plugin_instance.pre_tool, 3, f"Plugin {plugin_id} pre_tool callback")
             pre_effects = frozenset(plugin_instance.pre_tool_effects) if plugin_instance.pre_tool_effects is not None else None
             self._pre_tool_hooks.append(
-                (plugin_instance.pre_tool, plugin_instance.pre_tool_match, plugin_instance.pre_tool_mutating, plugin_id, pre_effects)
+                PreToolHookEntry(
+                    callback=plugin_instance.pre_tool,
+                    match=plugin_instance.pre_tool_match,
+                    mutating=plugin_instance.pre_tool_mutating,
+                    owner=plugin_id,
+                    effects=pre_effects,
+                )
             )
         if plugin_instance.tool_policy is not None:
             _check_arity(plugin_instance.tool_policy, 3, f"Plugin {plugin_id} tool_policy callback")
             if self._tool_policy is not None:
                 raise ValueError(
-                    f"Plugin {plugin_id} registers a duplicate tool policy; {self._tool_policy[3]} already owns the generation's tool policy"
+                    f"Plugin {plugin_id} registers a duplicate tool policy; {self._tool_policy.owner} already owns the generation's tool policy"
                 )
             policy_effects = frozenset(plugin_instance.tool_policy_effects) if plugin_instance.tool_policy_effects is not None else None
-            self._tool_policy = (plugin_instance.tool_policy, plugin_instance.tool_policy_match, policy_effects, plugin_id)
+            self._tool_policy = ToolPolicyEntry(
+                callback=plugin_instance.tool_policy,
+                match=plugin_instance.tool_policy_match,
+                effects=policy_effects,
+                owner=plugin_id,
+            )
         if plugin_instance.prepare_deactivate is not None:
             _check_arity(plugin_instance.prepare_deactivate, 4, f"Plugin {plugin_id} prepare_deactivate callback")
         if plugin_instance.prepare_fork is not None:
@@ -262,7 +288,7 @@ class PluginCatalog(PluginState):
         self._view_names = tuple(self._views)
         self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
-            fact_type: tuple(pid for _, obs_facts, pid in self._observers if fact_type in obs_facts) for fact_type in get_args(ObservedFactKind)
+            fact_type: tuple(entry.owner for entry in self._observers if fact_type in entry.kinds) for fact_type in get_args(ObservedFactKind)
         }
 
     @property
@@ -343,7 +369,7 @@ class PluginCatalog(PluginState):
     @property
     def lifecycle_hooks(self) -> tuple[tuple[str, str], ...]:
         """Declared lifecycle hooks: (owner, kind) pairs, kinds session_start/session_end."""
-        return tuple((plugin_id, kind) for key, (_, plugin_id) in self._lifecycle_hooks.items() for kind in (key.split("\0", 1)[1],))
+        return tuple(self._lifecycle_hooks)
 
     @property
     def context_hooks(self) -> tuple[tuple[str, str], ...]:
@@ -354,40 +380,46 @@ class PluginCatalog(PluginState):
         )
 
     @staticmethod
+    def _matches_tool_pattern(tool_name: str, patterns: tuple[str, ...]) -> bool:
+        return any(pattern == "*" or pattern == tool_name or fnmatch.fnmatchcase(tool_name, pattern) for pattern in patterns)
+
+    @classmethod
     def _filter_tool_hooks(
-        hooks: list[tuple[object, tuple[str, ...], bool, str, frozenset[ToolEffect] | None]],
+        cls,
+        hooks: Sequence[PreToolHookEntry | PostToolHookEntry],
         tool_name: str,
         effects: frozenset[ToolEffect] | None,
     ) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         return tuple(
-            (plugin_id, match, mutating)
-            for _, match, mutating, plugin_id, req_effects in hooks
-            if (tool_name in match or "*" in match) and (req_effects is None or (effects is not None and bool(effects & req_effects)))
+            (entry.owner, entry.match, entry.mutating)
+            for entry in hooks
+            if cls._matches_tool_pattern(tool_name, entry.match)
+            and (entry.effects is None or (effects is not None and bool(effects & entry.effects)))
         )
 
     @property
     def pre_tool_hooks(self) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         """Declared pre-tool gates: (owner, tool match patterns, mutating)."""
-        return tuple((plugin_id, match, mutating) for _, match, mutating, plugin_id, _ in self._pre_tool_hooks)
+        return tuple((entry.owner, entry.match, entry.mutating) for entry in self._pre_tool_hooks)
 
     def pre_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         """Declared pre-tool gates matching ``tool_name`` and optional declared tool effects."""
-        return self._filter_tool_hooks(list(self._pre_tool_hooks), tool_name, effects)
+        return self._filter_tool_hooks(self._pre_tool_hooks, tool_name, effects)
 
     @property
     def tool_policy_entry(self) -> tuple[str, tuple[str, ...]] | None:
         """The generation's single tool policy as ``(owner, tool match patterns)``, or None."""
         if self._tool_policy is None:
             return None
-        return self._tool_policy[3], self._tool_policy[1]
+        return self._tool_policy.owner, self._tool_policy.match
 
     def tool_policy_owner_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> str | None:
         """The tool-policy owner matching ``tool_name`` and optional declared tool effects, or None."""
-        if self._tool_policy is None:
+        entry = self._tool_policy
+        if entry is None:
             return None
-        _, match, req_effects, plugin_id = self._tool_policy
-        if (tool_name in match or "*" in match) and (req_effects is None or (effects is not None and bool(effects & req_effects))):
-            return plugin_id
+        if self._matches_tool_pattern(tool_name, entry.match) and (entry.effects is None or (effects is not None and bool(effects & entry.effects))):
+            return entry.owner
         return None
 
     def background_driver(self, owner: str) -> Callable[[BackgroundContext], None] | None:
@@ -408,11 +440,11 @@ class PluginCatalog(PluginState):
     @property
     def post_tool_hooks(self) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         """Declared post-tool hooks: (owner, tool match patterns, mutating)."""
-        return tuple((plugin_id, match, mutating) for _, match, mutating, plugin_id, _ in self._post_tool_hooks)
+        return tuple((entry.owner, entry.match, entry.mutating) for entry in self._post_tool_hooks)
 
     def post_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
         """Declared post-tool hooks matching ``tool_name`` and optional declared tool effects."""
-        return self._filter_tool_hooks(list(self._post_tool_hooks), tool_name, effects)
+        return self._filter_tool_hooks(self._post_tool_hooks, tool_name, effects)
 
 
 def _check_arity(fn: Callable[..., object], expected_arity: int, name: str) -> None:

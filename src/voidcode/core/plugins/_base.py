@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -65,6 +66,39 @@ RESERVED_TOOL_NAMES: frozenset[str] = frozenset({"reload"})
 MAX_QUERY_RESULT_BYTES: Final[int] = 256 * 1024
 
 
+@dataclass(frozen=True, slots=True)
+class PreToolHookEntry:
+    callback: Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision]
+    match: tuple[str, ...]
+    mutating: bool
+    owner: str
+    effects: frozenset[ToolEffect] | None
+
+
+@dataclass(frozen=True, slots=True)
+class PostToolHookEntry:
+    callback: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision]
+    match: tuple[str, ...]
+    mutating: bool
+    owner: str
+    effects: frozenset[ToolEffect] | None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyEntry:
+    callback: Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision]
+    match: tuple[str, ...]
+    effects: frozenset[ToolEffect] | None
+    owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class ObserverEntry:
+    callback: Callable[[PluginFact, ToolContext, PluginServices], None]
+    kinds: tuple[ObservedFactKind, ...]
+    owner: str
+
+
 class PluginRuntimeState:
     """Declarations for the runtime fields plus the narrow core-facing accessors."""
 
@@ -118,18 +152,11 @@ class PluginRuntimeState:
     _context_transform_callbacks: dict[
         str, Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None]
     ]
-    _post_tool_hooks: list[
-        tuple[Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
-    ]
-    _pre_tool_hooks: list[
-        tuple[Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision], tuple[str, ...], bool, str, frozenset[ToolEffect] | None]
-    ]
-    _tool_policy: (
-        tuple[Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision], tuple[str, ...], frozenset[ToolEffect] | None, str]
-        | None
-    )
-    _lifecycle_hooks: dict[str, tuple[Callable[[RunLifecycle, ToolContext, PluginServices], str | None], str]]
-    _observers: list[tuple[Callable[[PluginFact, ToolContext, PluginServices], None], tuple[ObservedFactKind, ...], str]]
+    _post_tool_hooks: list[PostToolHookEntry]
+    _pre_tool_hooks: list[PreToolHookEntry]
+    _tool_policy: ToolPolicyEntry | None
+    _lifecycle_hooks: dict[tuple[str, str], Callable[[RunLifecycle, ToolContext, PluginServices], str | None]]
+    _observers: list[ObserverEntry]
     _queries: dict[str, tuple[Callable[[Mapping[str, object], PluginQueryCaller], Mapping[str, object] | None], str]]
     _resource_readers: dict[str, tuple[ResourceReader, str]]
     _plugins: dict[str, Plugin]

@@ -69,6 +69,7 @@ from .processes import (
     ServiceProcessTransport,
 )
 from .projections import (
+    ActiveOverlayEntry,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildPublicationDraft,
@@ -140,6 +141,7 @@ __all__ = [
     "BudgetExhaustion",
     "ContinuationResult",
     "EventView",
+    "ActiveOverlayEntry",
     "OverlayState",
     "ChildOutcome",
     "ChildPublicationDraft",

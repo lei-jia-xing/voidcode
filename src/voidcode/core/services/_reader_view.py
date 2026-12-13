@@ -14,8 +14,10 @@ from ..history_renderer import HistoryPage
 if TYPE_CHECKING:
     from voidcode.sdk.commands import CommandDescriptor
     from voidcode.sdk.resources import ResourceSchemeCaps
+    from voidcode.sdk.services import ActiveOverlayEntry, HookCatalogEntry, ObserverCatalogEntry, SessionInfo
     from voidcode.sdk.services._read_protocols import ConfigSummary
     from voidcode.sdk.tools import ToolDefinition
+    from voidcode.sdk.views import ViewCatalogEntry
 
     from ..plugins import LeaseContext, PluginRuntime
     from . import RuntimeServices
@@ -61,6 +63,30 @@ class ResourceReaderServicesView:
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         return self._services.list_commands()
+
+    def list_providers(self) -> tuple[str, ...]:
+        return self._services.list_providers()
+
+    def list_views(self) -> tuple[ViewCatalogEntry, ...]:
+        return self._services.list_views()
+
+    def list_queries(self) -> tuple[str, ...]:
+        return self._services.list_queries()
+
+    def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
+        return self._services.list_observers()
+
+    def list_hooks(self) -> tuple[HookCatalogEntry, ...]:
+        return self._services.list_hooks()
+
+    def list_overlays(self) -> tuple[ActiveOverlayEntry, ...]:
+        return self._services.list_overlays()
+
+    def session_read_only(self) -> bool:
+        return self._services.session_read_only()
+
+    def session_info(self) -> SessionInfo:
+        return self._services.session_info()
 
     def config_summary(self) -> ConfigSummary:
         return self._services.config_summary()

@@ -195,6 +195,7 @@ _EXPORTS = {
     "try_validate_tool_body": "result_schema",
     "validate_tool_body": "result_schema",
     "ArtifactPage": "services",
+    "ActiveOverlayEntry": "services",
     "ArtifactReference": "services",
     "ArtifactServices": "services",
     "BackgroundActionStatus": "services",

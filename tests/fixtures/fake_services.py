@@ -34,6 +34,7 @@ from voidcode.sdk.resources import (
 )
 from voidcode.sdk.services import (
     PAGE_BYTES,
+    ActiveOverlayEntry,
     ArtifactPage,
     ArtifactReference,
     BackgroundActionStatus,
@@ -581,6 +582,12 @@ class FakeServices(PluginServices):
         if self.overlay == "read-only":
             return OverlayState(tier="read-only")
         return None
+
+    def list_overlays(self) -> tuple[ActiveOverlayEntry, ...]:
+        state = self.overlay_state()
+        if state is None:
+            return ()
+        return (ActiveOverlayEntry(owner=self.owner, tier=state.tier, model=state.model, reasoning_effort=state.reasoning_effort),)
 
     def session_read_only(self) -> bool:
         return self.read_only or self.overlay is not None

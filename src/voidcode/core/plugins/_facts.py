@@ -123,15 +123,15 @@ class PluginFacts(PluginDispatch):
             )
             services = RuntimeServices(self, lease)
             try:
-                for obs, observed_kinds, plugin_id in self._observers:
-                    if plugin_id != owner or fact_type not in observed_kinds:
+                for entry in self._observers:
+                    if entry.owner != owner or fact_type not in entry.kinds:
                         continue
                     try:
-                        obs(typed, context, services)
+                        entry.callback(typed, context, services)
                     except Exception as exc:
                         # A raised observer callback invalidates every proposal it staged:
                         # truth (bill/fact) stays, its partial side effects do not.
-                        all_errors.append({"owner": plugin_id, "error": f"{type(exc).__name__}: {exc}"})
+                        all_errors.append({"owner": entry.owner, "error": f"{type(exc).__name__}: {exc}"})
                         break
                 else:
                     frozen = self.freeze_staged(lease)

@@ -15,8 +15,20 @@ from .tools import TOOL_OUTPUT_BYTES, AttachmentOutput, CompositeOutput, TextOut
 if TYPE_CHECKING:
     from .commands import CommandDescriptor
     from .provider import ProviderAbortSignal
-    from .services import ArtifactPage, ChildSessionSnapshot, ConfigSummary, EvictedJob, HistoryPageView, ProcessOutput
+    from .services import (
+        ActiveOverlayEntry,
+        ArtifactPage,
+        ChildSessionSnapshot,
+        ConfigSummary,
+        EvictedJob,
+        HistoryPageView,
+        HookCatalogEntry,
+        ObserverCatalogEntry,
+        ProcessOutput,
+        SessionInfo,
+    )
     from .tools import ToolDefinition
+    from .views import ViewCatalogEntry
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,6 +383,38 @@ class ResourceReaderServices(Protocol):
 
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         """Every admitted command descriptor in catalog order (reserved core included)."""
+        ...
+
+    def list_providers(self) -> tuple[str, ...]:
+        """Provider ids admitted in the active revision, in registration order."""
+        ...
+
+    def list_views(self) -> tuple[ViewCatalogEntry, ...]:
+        """Every admitted view's catalog identity (name + owner), without rendering any."""
+        ...
+
+    def list_queries(self) -> tuple[str, ...]:
+        """Names of read-only plugin queries admitted in the active revision."""
+        ...
+
+    def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
+        """Every admitted fact subscription in this generation, by owner."""
+        ...
+
+    def list_hooks(self) -> tuple[HookCatalogEntry, ...]:
+        """Every admitted hook declaration in this generation, by owner."""
+        ...
+
+    def list_overlays(self) -> tuple[ActiveOverlayEntry, ...]:
+        """Every active restrictive overlay on the bound session, ordered by owner."""
+        ...
+
+    def session_read_only(self) -> bool:
+        """Effective read-only stance for the bound session (core policy or any overlay)."""
+        ...
+
+    def session_info(self) -> SessionInfo:
+        """Current session metadata (id, status, turn, parent, revision)."""
         ...
 
     def config_summary(self) -> ConfigSummary:

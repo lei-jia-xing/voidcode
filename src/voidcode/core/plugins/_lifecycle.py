@@ -95,10 +95,9 @@ class PluginLifecycle(PluginFacts):
         abort_signal: ProviderAbortSignal | None = None,
     ) -> str | None:
         """Notify one owner's lifecycle hook; returns its note (never a decision)."""
-        entry = self._lifecycle_hooks.get(f"{owner}\0{kind}")
-        if entry is None:
+        callback = self._lifecycle_hooks.get((owner, kind))
+        if callback is None:
             return None
-        callback, _pid = entry
         lifecycle = RunLifecycle(
             phase="start" if kind == "session_start" else "end",
             session_id=session_id,
@@ -180,11 +179,11 @@ class PluginLifecycle(PluginFacts):
         )
         services = RuntimeServices(self, lease)
         try:
-            for callback, _, _, plugin_id, _ in self._pre_tool_hooks:
-                if plugin_id != owner:
+            for entry in self._pre_tool_hooks:
+                if entry.owner != owner:
                     continue
                 try:
-                    decision = callback(intent, context, services)
+                    decision = entry.callback(intent, context, services)
                 except Exception as exc:
                     raise RuntimeError(f"Gate failed: {type(exc).__name__}: {exc}") from exc
                 if decision is None:
@@ -192,7 +191,7 @@ class PluginLifecycle(PluginFacts):
                 if isinstance(decision, ToolRewrite):
                     return decision
                 if not isinstance(decision, str) or not decision.strip():
-                    raise ValueError(f"pre_tool gate of {plugin_id} must return a non-empty reason, a ToolRewrite, or None")
+                    raise ValueError(f"pre_tool gate of {entry.owner} must return a non-empty reason, a ToolRewrite, or None")
                 return decision
             return None
         finally:
@@ -236,9 +235,9 @@ class PluginLifecycle(PluginFacts):
         )
         services = RuntimeServices(self, lease)
         try:
-            if self._tool_policy is None or self._tool_policy[3] != owner:
+            if self._tool_policy is None or self._tool_policy.owner != owner:
                 raise ValueError(f"tool policy of {owner} is not admitted in this generation")
-            callback = self._tool_policy[0]
+            callback = self._tool_policy.callback
             try:
                 decision = callback(intent, context, services)
             except Exception as exc:
@@ -305,11 +304,11 @@ class PluginLifecycle(PluginFacts):
         services = RuntimeServices(self, lease)
         try:
             decision: PostToolDecision = None
-            for callback, _, _, plugin_id, _ in self._post_tool_hooks:
-                if plugin_id != owner:
+            for entry in self._post_tool_hooks:
+                if entry.owner != owner:
                     continue
                 try:
-                    returned = callback(outcome, context, services)
+                    returned = entry.callback(outcome, context, services)
                 except Exception as exc:
                     raise RuntimeError(f"Hook failed: {type(exc).__name__}: {exc}") from exc
                 if returned is None:
@@ -318,7 +317,7 @@ class PluginLifecycle(PluginFacts):
                     decision = returned
                     continue
                 if not isinstance(returned, str):
-                    raise ValueError(f"post_tool hook of {plugin_id} must return str, a ToolOutputReplacement, or None")
+                    raise ValueError(f"post_tool hook of {entry.owner} must return str, a ToolOutputReplacement, or None")
                 decision = returned
             return decision
         finally:

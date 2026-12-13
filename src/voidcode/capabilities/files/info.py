@@ -132,6 +132,96 @@ def _config(services: ResourceReaderServices) -> str:
     return "\n".join(lines)
 
 
+def _runtime(services: ResourceReaderServices) -> str:
+    providers = services.list_providers()
+    views = services.list_views()
+    queries = services.list_queries()
+    hooks = services.list_hooks()
+    observers = services.list_observers()
+    lines = ["# Runtime introspection (active revision)", ""]
+
+    lines.append(f"## Providers ({len(providers)})")
+    lines.append("")
+    if providers:
+        lines.extend(f"- {name}" for name in providers)
+    else:
+        lines.append("- (none)")
+
+    lines.extend(("", f"## Views ({len(views)})", ""))
+    if views:
+        lines.extend(f"- {entry.owner}.{entry.name}" for entry in views)
+    else:
+        lines.append("- (none)")
+
+    lines.extend(("", f"## Queries ({len(queries)})", ""))
+    if queries:
+        lines.extend(f"- {name}" for name in queries)
+    else:
+        lines.append("- (none)")
+
+    lines.extend(("", f"## Hooks ({len(hooks)})", ""))
+    if hooks:
+        for hook in hooks:
+            lines.append(f"- {hook.owner}: {', '.join(hook.hooks)}")
+    else:
+        lines.append("- (none)")
+
+    lines.extend(("", f"## Observers ({len(observers)})", ""))
+    if observers:
+        for obs in observers:
+            lines.append(f"- {obs.owner}: {', '.join(obs.kinds)}")
+    else:
+        lines.append("- (none)")
+    return "\n".join(lines)
+
+
+def _session(services: ResourceReaderServices) -> str:
+    info = services.session_info()
+    overlays = services.list_overlays()
+    read_only = services.session_read_only()
+    visible_tools = services.list_tools()
+    lines = [
+        "# Active session introspection",
+        "",
+        f"session_id: {info.session_id}",
+        f"status: {info.status}",
+        f"turn: {info.turn}",
+        f"read_only: {str(read_only).lower()}",
+    ]
+    if info.parent_session_id is not None:
+        lines.append(f"parent_session_id: {info.parent_session_id}")
+    lines.extend(("", f"## Active overlays / minor modes ({len(overlays)})", ""))
+    if overlays:
+        for ov in overlays:
+            bits = [ov.tier]
+            if ov.model:
+                bits.append(f"model={ov.model}")
+            if ov.reasoning_effort:
+                bits.append(f"effort={ov.reasoning_effort}")
+            lines.append(f"- {ov.owner}: {', '.join(bits)}")
+    else:
+        lines.append("- (none)")
+
+    local_dir = services.session_local_dir()
+    local_files: list[str] = []
+    if local_dir is not None and local_dir.is_dir():
+        for path in sorted(local_dir.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(local_dir).as_posix()
+                local_files.append(f"local://{rel} ({path.stat().st_size} B)")
+    lines.extend(("", f"## Session scratch files ({len(local_files)})", ""))
+    if local_files:
+        lines.extend(f"- {entry}" for entry in local_files[:50])
+        if len(local_files) > 50:
+            lines.append(f"- … ({len(local_files) - 50} more)")
+    else:
+        lines.append("- (none)")
+
+    lines.extend(("", f"## Visible tools ({len(visible_tools)})", ""))
+    lines.append(", ".join(tool.name for tool in visible_tools) if visible_tools else "(none)")
+    return "\n".join(lines)
+
+
 PAGES: dict[str, tuple[str, Callable[[ResourceReaderServices], str]]] = {
     "": ("Manual", _home),
     "plugin": ("Write, load, verify and disable a plugin", _plugin),
@@ -139,11 +229,14 @@ PAGES: dict[str, tuple[str, Callable[[ResourceReaderServices], str]]] = {
     "resources": ("Resource URIs, operations and paging", _resources),
     "commands": ("Available commands and usage", _commands),
     "config": ("Effective settings and admitted plugins", _config),
+    "runtime": ("Admitted providers, views, queries, hooks, and observers", _runtime),
+    "session": ("Current session status, active overlays, local:// files, and visible tools", _session),
 }
 
 _FILES_STATIC_ORIENTATION = (
     "Workspace & Resource Orientation:\n"
-    "- Read info:// for the runtime manual (info://plugin, info://services, info://resources, info://commands, info://config).\n"
+    "- Read info:// for the runtime manual (info://plugin, info://services, info://resources, info://commands, info://config, "
+    "info://runtime, info://session).\n"
     "- Read tool:// for visible tools and tool://<name> for detailed manuals/schemas; grep path='tool://' searches all manuals.\n"
     "- Use local://<path> (e.g. local://plan.md, local://notes.md) for session-local scratch files — readable, writable, and editable "
     "with read/write/edit/range_edit/glob/grep (even during /plan without workspace approval).\n"

@@ -139,6 +139,7 @@ from .events import (
     TraceLoadedEvent,
     TranscriptExportedEvent,
     TranscriptExportFailedEvent,
+    ViewsInspectLoadedEvent,
     WakeEvent,
 )
 
@@ -262,6 +263,12 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_live_views_loaded(app, frame, rows_to_commit)
             case LiveViewsFailedEvent():
                 _handle_live_views_failed(app, frame, rows_to_commit)
+            case ViewsInspectLoadedEvent():
+                app.clear_loading_status()
+                if frame.error:
+                    rows_to_commit.append(app.styles.fg("error", f"Views unavailable: {frame.error}"))
+                else:
+                    app._present_views(frame.views, target=frame.target)
             case TraceLoadedEvent():
                 _handle_trace_loaded(app, frame)
             case TraceFailedEvent():

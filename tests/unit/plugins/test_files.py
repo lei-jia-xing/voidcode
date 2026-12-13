@@ -1143,6 +1143,42 @@ class _UriServices:
     def list_commands(self) -> tuple[CommandDescriptor, ...]:
         return self._commands
 
+    def list_providers(self) -> tuple[str, ...]:
+        return ()
+
+    def list_views(self) -> tuple[object, ...]:
+        return ()
+
+    def list_queries(self) -> tuple[str, ...]:
+        return ()
+
+    def list_observers(self) -> tuple[object, ...]:
+        return ()
+
+    def list_hooks(self) -> tuple[object, ...]:
+        return ()
+
+    def list_overlays(self) -> tuple[object, ...]:
+        return ()
+
+    def session_read_only(self) -> bool:
+        return False
+
+    def session_info(self) -> object:
+        from voidcode.sdk.services import SessionInfo
+
+        return SessionInfo(
+            session_id="session-test",
+            status="idle",
+            run_id=None,
+            turn=0,
+            revision_id="rev-1",
+            root_session_id="session-test",
+            parent_session_id=None,
+            depth=0,
+            last_event_sequence=0,
+        )
+
     def resource_capabilities(self) -> tuple[ResourceSchemeCaps, ...]:
         return self._scheme_caps
 
@@ -1439,7 +1475,15 @@ def test_manual_topics_are_readable_listed_and_searchable_without_aliases() -> N
     assert "proc://" not in home.output.text
     page = info.enumerate(ResourceEnumRequest("info://"), caller, services)
     assert page is not None and page.next_offset is None
-    assert {entry.uri for entry in page.entries} == {"info://plugin", "info://services", "info://commands", "info://resources", "info://config"}
+    assert {entry.uri for entry in page.entries} == {
+        "info://plugin",
+        "info://services",
+        "info://commands",
+        "info://resources",
+        "info://config",
+        "info://runtime",
+        "info://session",
+    }
     for entry in page.entries:
         assert entry.uri in home.output.text
         topic = info.handler(ResourceReadRequest(entry.uri), caller, services)

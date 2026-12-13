@@ -55,6 +55,7 @@ from .views import (
     InteractiveForm,
     InteractiveMarkdown,
     InteractiveUiOverlay,
+    render_plugin_view,
 )
 
 if TYPE_CHECKING:
@@ -185,6 +186,110 @@ class SessionActions:
             "CorePermissions",
             lambda: self.event_queue.put(operations.load_permissions(client, session_id=session_id, generation=generation)),
         )
+
+    def _show_views(self: CoreTuiApp, target: str = "") -> None:
+        """Fetch all admitted views for the session and open a declarative view inspector."""
+        session_id, generation = self.state.session_id, self._generation
+        self.set_loading_status("Loading plugin views...")
+        client = self.client
+
+        def worker() -> None:
+            try:
+                snap = client.views(session_id)
+                self.event_queue.put(events.ViewsInspectLoadedEvent(views=snap.views, target=target, session_id=session_id, generation=generation))
+            except Exception as exc:
+                self.event_queue.put(
+                    events.ViewsInspectLoadedEvent(views=(), target=target, error=str(exc), session_id=session_id, generation=generation)
+                )
+
+        self._work.submit("CoreViewsInspect", worker)
+
+    def _present_views(self: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, target: str = "") -> None:
+        """Render one named view or an index of all session views inside a scrollable overlay."""
+        from voidcode.sdk.views import FieldsViewData, JsonViewData, NoticeViewData, StatusViewData, TableViewData
+
+        revision = catalog.displayed_revision(self)
+        if not views:
+            self.terminal.commit_rows([self.styles.fg("dim", "No active plugin views for this session.")])
+            return
+        if target:
+            matches = [v for v in views if f"{v.owner}.{v.name}" == target]
+            if not matches:
+                matches = [v for v in views if v.name == target]
+            if not matches:
+                avail = ", ".join(f"{v.owner}.{v.name}" for v in views)
+                self.terminal.commit_rows([self.styles.fg("warning", f"View not found: {_safe(target)} (available: {_safe(avail)})")])
+                return
+            if len(matches) > 1:
+                opts = ", ".join(f"{v.owner}.{v.name}" for v in matches)
+                self.terminal.commit_rows([self.styles.fg("warning", f"Ambiguous view name {_safe(target)}; use one of: {_safe(opts)}")])
+                return
+            selected = matches[0]
+            parsed = selected.parsed_data
+            if isinstance(parsed, MarkdownViewData):
+                self.state.overlays.show(InteractiveMarkdown(parsed, revision_id=revision, title=selected.title))
+                return
+            if isinstance(parsed, UiViewData):
+                self.state.overlays.show(InteractiveUiOverlay(parsed, revision_id=revision, title=selected.title))
+                return
+            if isinstance(parsed, TableViewData):
+                self.state.overlays.show(
+                    InteractiveUiOverlay(
+                        UiViewData(root=ui.table(parsed.columns, parsed.rows)),
+                        revision_id=revision,
+                        title=selected.title,
+                    )
+                )
+                return
+            if isinstance(parsed, FieldsViewData):
+                self.state.overlays.show(
+                    InteractiveUiOverlay(
+                        UiViewData(root=ui.kv(*((r.label, r.value) for r in parsed.rows))),
+                        revision_id=revision,
+                        title=selected.title,
+                    )
+                )
+                return
+            if isinstance(parsed, StatusViewData):
+                self.state.overlays.show(
+                    InteractiveUiOverlay(
+                        UiViewData(root=ui.kv((parsed.label, parsed.value))),
+                        revision_id=revision,
+                        title=selected.title,
+                    )
+                )
+                return
+            if isinstance(parsed, NoticeViewData):
+                self.state.overlays.show(
+                    InteractiveUiOverlay(
+                        UiViewData(root=ui.text(parsed.message)),
+                        revision_id=revision,
+                        title=selected.title,
+                    )
+                )
+                return
+            if isinstance(parsed, JsonViewData):
+                self.state.overlays.show(
+                    InteractiveUiOverlay(
+                        UiViewData(root=ui.code(parsed.preview, language="json")),
+                        revision_id=revision,
+                        title=selected.title,
+                    )
+                )
+                return
+            self.terminal.commit_rows(render_plugin_view(selected, self.terminal.width, self.styles))
+            return
+
+        rows_data: list[tuple[str, str, str, str]] = []
+        for view in views:
+            mode = "statusline" if view.is_statusline else "live" if view.is_live_strip else view.placement
+            rows_data.append((f"{view.owner}.{view.name}", view.title, view.view_type, mode))
+        root = ui.col(
+            ui.text(f"{len(views)} active view(s) — run /views <owner.name> to inspect one in detail.", highlight="dim"),
+            ui.table(("View", "Title", "Type", "Placement"), tuple(rows_data)),
+            gap=1,
+        )
+        self.state.overlays.show(InteractiveUiOverlay(UiViewData(root=root), revision_id=revision, title="Plugin Views"))
 
     def _show_hotkeys(self: CoreTuiApp) -> None:
         """Open the interactive keyboard shortcut palette overlay."""
@@ -553,14 +658,15 @@ class SessionActions:
         )
 
     def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
-        """Mount an interactive view returned by a command."""
+        """Mount an interactive or overlay-placed view returned by a command or /views."""
         data = view.parsed_data
+        allow_readonly = from_input or view.placement == "overlay"
         if isinstance(data, MarkdownViewData):
-            if not data.actions:
+            if not data.actions and not allow_readonly:
                 return False
             self.state.overlays.show(InteractiveMarkdown(data, revision_id=revision, title=view.title))
         elif isinstance(data, UiViewData):
-            if not data.actions and not from_input:
+            if not data.actions and not allow_readonly:
                 return False
             self.state.overlays.show(InteractiveUiOverlay(data, revision_id=revision, title=view.title))
         elif isinstance(data, ChoicesViewData):

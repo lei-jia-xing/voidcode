@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from ...sdk.provider import ProviderReasoningEffort
-from ...sdk.services import OverlayState
+from ...sdk.services import ActiveOverlayEntry, OverlayState
 from ..events import EventType
 from ..local_store import session_local_dir as _resolve_session_local_dir
 from ._lease import ServiceLease
@@ -77,6 +77,20 @@ class SessionServices(ServiceLease):
         if row is None:
             return None
         return OverlayState(tier=row.tier, model=row.model_override, reasoning_effort=row.reasoning_effort_override)
+
+    def list_overlays(self) -> tuple[ActiveOverlayEntry, ...]:
+        lease = self._active_lease()
+        self._check_hook("list_overlays")
+        rows = self._runtime.require_store().session_overlay_records(lease.identity.session_id)
+        return tuple(
+            ActiveOverlayEntry(
+                owner=row.owner,
+                tier=row.tier,
+                model=row.model_override,
+                reasoning_effort=row.reasoning_effort_override,
+            )
+            for row in rows
+        )
 
     def session_read_only(self) -> bool:
         lease = self._active_lease()

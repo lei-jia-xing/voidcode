@@ -532,9 +532,17 @@ class OverlayActions:
                     events.CommandPresentationEvent(
                         token=token,
                         view=PluginViewDescriptor(
-                            owner="command", name=name, title=presentation.title, view_type=presentation.view_type, data=presentation.data
+                            owner="command",
+                            name=name,
+                            title=presentation.title,
+                            view_type=presentation.view_type,
+                            data=presentation.data,
+                            placement="overlay",
                         ),
                         revision_id=revision,
+                        refresh_after_ms=presentation.refresh_after_ms,
+                        action=name,
+                        arguments=dict(arguments),
                         session_id=session_id,
                         generation=generation,
                     )

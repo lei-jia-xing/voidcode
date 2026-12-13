@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 from .artifacts import ArtifactPageReader, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
 from .common import NoticeLevel
 from .projections import (
+    ActiveOverlayEntry,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildPublicationDraft,
@@ -164,6 +165,10 @@ class StateServices(Protocol):
 
     def overlay_state(self) -> OverlayState | None:
         """Return this owner's active overlay state (tier and optional overrides), or None."""
+        ...
+
+    def list_overlays(self) -> tuple[ActiveOverlayEntry, ...]:
+        """Return every active restrictive overlay on the bound session, ordered by owner."""
         ...
 
     def session_read_only(self) -> bool:

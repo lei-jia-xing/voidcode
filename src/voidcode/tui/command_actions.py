@@ -187,6 +187,8 @@ class CommandActions:
             self._tui_theme(arg_str.strip())
         elif name == "hotkeys":
             self._show_hotkeys()
+        elif name == "views":
+            self._show_views(arg_str.strip())
         elif name == "trace":
             self._show_trace()
         elif name == "copy":

@@ -287,7 +287,16 @@ def _handle_command_presentation(app: CoreTuiApp, frame: CommandPresentationEven
     view = frame.view
     if isinstance(view, PluginViewDescriptor) and frame.revision_id == app.catalog_revision:
         if app.pending_approval is None and app.active_overlay is None:
-            app._mount_interactive_view(view, frame.revision_id)
+            if frame.refresh_after_ms is not None:
+                app._mount_live_view(
+                    view,
+                    frame.revision_id,
+                    name=frame.action or view.name,
+                    arguments=dict(frame.arguments),
+                    refresh_after_ms=frame.refresh_after_ms,
+                )
+            else:
+                app._mount_interactive_view(view, frame.revision_id)
 
 
 def _handle_gate_accepted(app: CoreTuiApp, frame: GateAcceptedEvent, _rows: list[str]) -> None:
