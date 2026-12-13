@@ -257,7 +257,7 @@ class RuntimeActions:
 
     def _live_views_armed(self: CoreTuiApp) -> bool:
         return self.state.live_views_refresh_at > 0.0 and (
-            self.state.working.run_active or bool(self.state.working.active_tools) or bool(self.state.live_views)
+            self.state.working.run_active or bool(self.state.working.active_tools) or any(view.is_live_strip for view in self.state.live_views)
         )
 
     def _poll_live_views(self: CoreTuiApp) -> None:
@@ -270,7 +270,9 @@ class RuntimeActions:
 
     def _refresh_live_views(self: CoreTuiApp) -> None:
         if self.state.live_views_inflight:
+            self.state.live_views_dirty = True
             return
+        self.state.live_views_dirty = False
         self.state.live_views_inflight = True
         session_id, generation = self.state.session_id, self._generation
         self._work.submit(

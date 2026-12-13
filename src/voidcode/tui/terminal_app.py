@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
+from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from voidcode.sdk._client_protocol import SessionClient
 from voidcode.sdk._client_stream import StreamCancellation
 from voidcode.sdk.commands import PrefixEntry
@@ -88,6 +88,11 @@ class CoreTuiApp(
         self._tui_config = tui_config
         self._tui_config_dir = tui_config_dir
         self._themes_dir = themes_dir
+        self._cli_style = style
+        self._cli_border = border
+        self._cli_footer = footer
+        self._cli_theme = theme
+        self._cli_show_session = show_session
         self.banner = banner
         self.terminal = terminal or Terminal.open()
         if border is not None and border not in ("lines", "box", "borderless", "rail", "rule", "band", "pi", "field"):
@@ -372,6 +377,53 @@ class CoreTuiApp(
     def effective_shortcut_for(self, action_id: str) -> str:
         """Return active bound chord for a client action or command id."""
         return self._action_chords.get(action_id, action_id)
+
+    def _reload_tui_config(self) -> None:
+        """Hot-reload ``[tui]`` settings (keys, theme, highlights, chrome, statusline) after ``/reload``."""
+        config_root = self._tui_config_dir or (Path(self._workspace_dir) if self._workspace_dir else None)
+        if config_root is None:
+            return
+        try:
+            loaded = load_config(config_root, allow_missing=True)
+        except Exception:
+            return
+        tui_config = loaded.tui
+        self._tui_config = tui_config
+        self._tui_keys = tui_config.keys
+        self.chrome = resolve_chrome(
+            tui_config,
+            style_override=self._cli_style,
+            border_override=self._cli_border,
+            footer_override=self._cli_footer,
+        )
+        self.border = self.chrome.border
+        self.footer_mode = self.chrome.footer
+        self._has_custom_statusline = bool(tui_config.statusline.segments is not None or tui_config.statusline.separator is not None)
+        self.show_session = bool(self._cli_show_session or tui_config.show_session)
+        theme_name = self._cli_theme if self._cli_theme is not None else tui_config.theme
+        surfaces = tui_config.surfaces
+        resolved_theme = (
+            None
+            if (
+                theme_name == "native"
+                and surfaces == "transparent"
+                and self._themes_dir is None
+                and not tui_config.palette
+                and not tui_config.highlights
+                and "native" not in tui_config.themes
+            )
+            else resolve_theme(theme_name, tui_config=tui_config, themes_dir=self._themes_dir, surfaces=surfaces)
+        )
+        self.styles = Styles(self.terminal.color_system, theme=resolved_theme, glyphs=self.chrome.glyphs, surfaces=surfaces)
+        self.composer.set_styles(self.styles)
+        self.composer.set_chrome(style=self.chrome.composer_style, gutter=self.chrome.gutter, padding=self.chrome.padding)
+        self._completion.set_styles(self.styles)
+        (
+            self._shortcut_bindings,
+            self._shortcut_conflicts,
+            self._client_key_bindings,
+            self._action_chords,
+        ) = resolve_keymaps(self._input_catalog.commands, overrides=self._tui_keys)
 
     def _apply_theme(self, name: str) -> str:
         """Resolve and apply ``name`` across ``styles``, ``composer``, and ``completion``."""

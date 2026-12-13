@@ -119,6 +119,11 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
     def set_styles(self, styles: Styles) -> None:
         self._styles = styles
 
+    def set_chrome(self, *, style: str, gutter: str, padding: str) -> None:
+        self._style = style
+        self._gutter = gutter
+        self._padding = padding
+
     def status_width(self) -> int:
         """Width reserved for the single app-owned statusline row."""
         frame = _FRAMES[self._style]

@@ -27,7 +27,7 @@ from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
 from . import catalog
 from .artifact_viewer import InteractiveArtifactViewer
-from .formatting import command_result_rows, prefixed_rows, safe
+from .formatting import NoticeTone, command_result_rows, prefixed_rows, safe, tone_slot
 from .gates import (
     ActivationCommitted,
     ApprovalRequested,
@@ -241,6 +241,54 @@ class _ObserverErrorPayload:
         return _ObserverErrorPayload(error=str(payload.get("error") or "Observer failed"))
 
 
+@dataclass(frozen=True, slots=True)
+class _PluginNoticePayload:
+    owner: str
+    level: NoticeTone
+    message: str
+    ephemeral: bool
+    detail_uri: str | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _PluginNoticePayload | None:
+        message = _nonempty_str(payload.get("message"))
+        if message is None:
+            return None
+        owner = _nonempty_str(payload.get("owner")) or "plugin"
+        raw_level = payload.get("level")
+        level: NoticeTone
+        if raw_level == "success":
+            level = "success"
+        elif raw_level == "warning":
+            level = "warning"
+        elif raw_level == "error":
+            level = "error"
+        else:
+            level = "info"
+        ephemeral = payload.get("ephemeral") is True
+        detail_uri = _nonempty_str(payload.get("detail_uri"))
+        return _PluginNoticePayload(owner=owner, level=level, message=message, ephemeral=ephemeral, detail_uri=detail_uri)
+
+
+@dataclass(frozen=True, slots=True)
+class _HookInvokedPayload:
+    owner: str
+    kind: str
+    outcome: str
+    note: str | None
+    failure: str | None
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _HookInvokedPayload:
+        return _HookInvokedPayload(
+            owner=_nonempty_str(payload.get("owner")) or "hook",
+            kind=_nonempty_str(payload.get("kind")) or "hook",
+            outcome=_nonempty_str(payload.get("outcome")) or "silent",
+            note=_nonempty_str(payload.get("note")),
+            failure=_nonempty_str(payload.get("failure")),
+        )
+
+
 def _followup_from_payload(payload: Mapping[str, object], *, revision_id: str) -> QueuedFollowup | None:
     cid = _nonempty_str(payload.get("continuation_id"))
     prompt = payload.get("prompt")
@@ -288,12 +336,14 @@ def _decode_event_type(raw: str) -> EventType | None:
 def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) -> None:
     if event.session_id != app.state.session_id:
         return  # Reject wrong-session events immediately without advancing this session's cursor
-    event_type = _decode_event_type(event.type)
-    if event_type is None:
-        return  # Non-core bookkeeping: no dispatch, no cursor, no rows
     committed = app.state.session_cursors.get(app.state.session_id, 0)
     if event.sequence <= committed:
         return  # Settled ledger: never replay already committed events
+    event_type = _decode_event_type(event.type)
+    if event_type is None:
+        if event.type.startswith("plugin."):
+            app.state.session_cursors[app.state.session_id] = event.sequence
+        return  # Non-core bookkeeping: cursor advances for plugin.* without transcript rows
     app.state.session_cursors[app.state.session_id] = event.sequence
     payload = event.payload
     entry = event.transcript
@@ -365,6 +415,11 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             _session_rewound(app, payload, rows)
         case EventType.OBSERVER_ERROR:
             _observer_error(app, _ObserverErrorPayload.from_payload(payload), rows)
+        case EventType.PLUGIN_NOTICE:
+            if notice := _PluginNoticePayload.from_payload(payload):
+                _plugin_notice(app, notice, rows)
+        case EventType.HOOK_INVOKED:
+            _hook_invoked(app, _HookInvokedPayload.from_payload(payload), rows)
 
 
 def _run_started(app: CoreTuiApp) -> None:
@@ -501,6 +556,7 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         app._close_live_input()
         app.state.overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
+    app._reload_tui_config()
     catalog.invalidate(app, to_revision_id)
     if not app.catalog_revision:
         catalog.load(app, rows=rows)
@@ -535,6 +591,23 @@ def _run_completed(app: CoreTuiApp, event: StreamEvent, event_type: EventType) -
 
 def _observer_error(app: CoreTuiApp, error: _ObserverErrorPayload, rows: list[str]) -> None:
     rows.extend(prefixed_rows("Warning: plugin observer:", error.error, app.styles, slot="warning"))
+
+
+def _plugin_notice(app: CoreTuiApp, notice: _PluginNoticePayload, rows: list[str]) -> None:
+    if notice.ephemeral:
+        gate_open = app.pending_approval is not None or app.active_overlay is not None
+        if not gate_open:
+            app.status_line = f"[{safe(notice.owner)}] {safe(notice.message)}"
+        return
+    body = f"{notice.message} ({notice.detail_uri})" if notice.detail_uri else notice.message
+    rows.extend(prefixed_rows(f"[{safe(notice.owner)}]", body, app.styles, slot=tone_slot(notice.level)))
+
+
+def _hook_invoked(app: CoreTuiApp, hook: _HookInvokedPayload, rows: list[str]) -> None:
+    if hook.outcome == "failed" and hook.failure:
+        rows.extend(prefixed_rows(f"[hook:{safe(hook.owner)}]", f"{hook.kind} failed: {hook.failure}", app.styles, slot="error"))
+    elif hook.outcome == "noted" and hook.note:
+        rows.extend(prefixed_rows(f"[hook:{safe(hook.owner)}]", hook.note, app.styles, slot="dim"))
 
 
 def _session_rewound(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:

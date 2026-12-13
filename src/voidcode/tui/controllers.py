@@ -25,6 +25,7 @@ _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "image.attach_path": "Attach image by file path",
     "image.attach_clipboard": "Paste image from clipboard",
     "image.remove_last": "Remove last pending image",
+    "live_view.open": "Open active live view",
     "theme.picker": "Open theme picker",
 }
 
@@ -236,6 +237,7 @@ def build_hotkeys_view(
     client_bindings: Mapping[str, str],
     shortcut_bindings: Mapping[str, CommandDescriptor],
     shortcut_conflicts: Mapping[str, tuple[str, ...]],
+    unknown_overrides: Mapping[str, str] | None = None,
 ) -> ui.UiViewData:
     """Build declarative UI overlay documenting active composer, client, and catalog shortcuts."""
     editor_rows = (
@@ -243,8 +245,7 @@ def build_hotkeys_view(
         ("Shift+Enter / Ctrl+J", "Insert newline in composer"),
         ("Tab", "Complete slash command, argument, or @path"),
         ("Up / Down", "Navigate completion or prompt history"),
-        ("Ctrl+O", "Inspect latest tool artifacts"),
-        ("Ctrl+L", "Clear scrollback and redraw screen"),
+        ("j / k / g / G", "Scroll open Markdown or UI overlays"),
         ("Ctrl+C (x2)", "Clear draft / quit interactive TUI"),
         ("Ctrl+D (empty)", "Exit interactive TUI"),
     )
@@ -273,5 +274,9 @@ def build_hotkeys_view(
         )
         nodes.append(ui.divider("Unbound Conflicts"))
         nodes.append(ui.table(("Chord", "Claimants"), conflict_rows))
-    nodes.append(ui.row(ui.key_hint("up/down", "Scroll"), ui.key_hint("esc", "Close"), gap=2))
+    if unknown_overrides:
+        bad_rows = tuple((chord, f"Unknown target: {target}") for chord, target in sorted(unknown_overrides.items()))
+        nodes.append(ui.divider("Unmatched [tui.keys] Overrides"))
+        nodes.append(ui.table(("Chord", "Target"), bad_rows))
+    nodes.append(ui.row(ui.key_hint("j/k", "Scroll"), ui.key_hint("esc", "Close"), gap=2))
     return ui.UiViewData(root=ui.col(*nodes))

@@ -11,12 +11,12 @@ from voidcode.sdk._client_protocol import (
     SessionClient,
 )
 from voidcode.sdk.views import (
+    ComponentStyle,
     FieldsViewData,
     NoticeViewData,
     PluginViewDescriptor,
     StatusViewData,
     UiViewData,
-    parse_view_data,
 )
 
 from .chrome import ChromeConfig
@@ -29,7 +29,7 @@ from .formatting import (
     safe,
     short_workspace,
 )
-from .styles import Styles
+from .styles import Styles, resolve_component
 from .term import clamp_row, crop_row_right, visible_width
 from .ui_layout import render_ui_view
 
@@ -94,18 +94,27 @@ def _status_span(styles: Styles, slot: str, text: str) -> str:
     return styles.fg(slot, text)
 
 
+def _styled_status_span(styles: Styles, default_slot: str, text: str, *, style: ComponentStyle | None = None) -> str:
+    fg, bg, tone_slot = resolve_component(style)
+    slot = tone_slot or default_slot
+    if bg is None and styles.surfaces == "tinted":
+        bg = styles.surface_bg("panel")
+    if fg is not None or bg is not None:
+        return styles.render(slot, text, color=fg, background=bg)
+    return _status_span(styles, slot, text)
+
+
 def _plugin_segment_text(view: PluginViewDescriptor, styles: Styles, *, max_width: int) -> str:
-    try:
-        parsed = parse_view_data(view.view_type, view.data)
-    except ValueError:
-        return ""
+    parsed = view.parsed_data
     if isinstance(parsed, StatusViewData):
-        return _status_span(styles, "statusline_accent", clamp_row(f"{safe(parsed.label)}: {safe(parsed.value)}", max_width))
+        label_text = clamp_row(f"{safe(parsed.label)}: {safe(parsed.value)}", max_width)
+        return _styled_status_span(styles, "statusline_accent", label_text, style=parsed.style)
     if isinstance(parsed, NoticeViewData):
-        return _status_span(styles, "statusline_accent", clamp_row(safe(parsed.message), max_width))
+        default_slot = "error" if parsed.level == "error" else "warning" if parsed.level == "warning" else "statusline_accent"
+        return _styled_status_span(styles, default_slot, clamp_row(safe(parsed.message), max_width), style=parsed.style)
     if isinstance(parsed, FieldsViewData) and parsed.rows:
         first = parsed.rows[0]
-        return _status_span(styles, "statusline_accent", clamp_row(f"{safe(first.label)}: {safe(first.value)}", max_width))
+        return _styled_status_span(styles, "statusline_accent", clamp_row(f"{safe(first.label)}: {safe(first.value)}", max_width), style=parsed.style)
     if isinstance(parsed, UiViewData):
         rows = render_ui_view(parsed, max_width, styles)
         return clamp_row(rows[0], max_width) if rows else ""
@@ -300,7 +309,7 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
     local = snap.client.capabilities.supports(ClientCapability.EMBEDDED)
     workspace = short_workspace(snap.upgrade.workspace, local=local) if snap.upgrade is not None and snap.upgrade.workspace else ""
 
-    statusline_views = {f"{view.owner}.{view.name}": view for view in snap.live_views if view.placement == "statusline"}
+    statusline_views = {f"{view.owner}.{view.name}": view for view in snap.live_views if view.is_statusline}
     # Keep transparent native classic clean without bright_black chrome or opaque bg slabs;
     # named palettes and surface-tinted classic use rich segment styling directly.
     if (

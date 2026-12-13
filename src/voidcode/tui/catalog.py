@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.commands import CommandDescriptor, PluginCatalogEntry
 
 from .formatting import prefixed_rows, resolve_keymaps, safe
 from .input_catalog import InputCatalog
@@ -19,9 +19,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def cache(app: CoreTuiApp, commands: tuple[CommandDescriptor, ...], revision: str) -> None:
+def cache(
+    app: CoreTuiApp,
+    commands: tuple[CommandDescriptor, ...],
+    revision: str,
+    *,
+    plugins: tuple[PluginCatalogEntry, ...] | None = None,
+) -> None:
     """Replace the displayed revision and its compiled input routes."""
     app.state.catalog_error = None
+    if plugins is not None:
+        app.state.catalog_plugins = plugins
     previous = app._input_catalog
     if previous.revision == revision and previous.commands == commands:
         return
@@ -54,14 +62,14 @@ def load(app: CoreTuiApp, *, rows: list[str] | None = None) -> bool:
         logger.warning("command catalog unavailable", exc_info=True)
         unavailable(app, safe(exc) or type(exc).__name__, rows=rows)
         return False
-    cache(app, catalog.commands, catalog.revision_id)
+    cache(app, catalog.commands, catalog.revision_id, plugins=catalog.plugins)
     return True
 
 
 def invalidate(app: CoreTuiApp, revision: str) -> None:
     """Drop obsolete routes immediately, whichever of the receipt or stream event arrives first."""
     if app.catalog_revision and app.catalog_revision != revision:
-        cache(app, (), "")
+        cache(app, (), "", plugins=())
 
 
 def get(app: CoreTuiApp, *, retry: bool = False) -> tuple[CommandDescriptor, ...]:

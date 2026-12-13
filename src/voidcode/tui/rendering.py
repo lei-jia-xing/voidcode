@@ -18,7 +18,15 @@ from voidcode.sdk.transcript import (
     TranscriptRun,
     TranscriptTool,
 )
-from voidcode.sdk.views import FieldsViewData, PluginViewDescriptor, StatusViewData, TableViewData, UiViewData, parse_view_data
+from voidcode.sdk.views import (
+    FieldsViewData,
+    MarkdownViewData,
+    NoticeViewData,
+    PluginViewDescriptor,
+    StatusViewData,
+    TableViewData,
+    UiViewData,
+)
 
 from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import MAX_PENDING_IMAGES, PendingImage, format_bytes
@@ -426,6 +434,21 @@ def attachment_path_cursor(prompt: str, width: int) -> int:
     return min(max(0, width - 1), visible_width(ATTACHMENT_PATH_PREFIX) + visible_width(typed))
 
 
+def _live_action_hint(view: PluginViewDescriptor, key_resolver: Callable[[str], str] | None) -> str:
+    if view.live_action is None:
+        return ""
+    label = safe(view.live_action.label)
+    if key_resolver is None:
+        return f" · {label}" if label else ""
+    bound = key_resolver(view.live_action.action)
+    if bound != view.live_action.action:
+        return f" · {safe(bound)} {label}" if bound.lower() not in label.lower() else f" · {label}"
+    open_chord = key_resolver("live_view.open")
+    if open_chord != "live_view.open" and open_chord.lower() not in label.lower():
+        return f" · {safe(open_chord)} · {label}" if label else f" · {safe(open_chord)}"
+    return f" · {label}" if label else ""
+
+
 def live_view_rows(
     views: tuple[PluginViewDescriptor, ...],
     *,
@@ -440,10 +463,10 @@ def live_view_rows(
         return []
     rows: list[str] = []
     for view in views:
-        if not view.live or view.placement == "statusline" or len(rows) >= max_rows:
+        if not view.is_live_strip or len(rows) >= max_rows:
             continue
-        parsed = parse_view_data(view.view_type, view.data)
-        action_hint = f" · {safe(view.live_action.label)}" if view.live_action is not None else ""
+        parsed = view.parsed_data
+        action_hint = _live_action_hint(view, key_resolver)
         header = clamp_row(f"◈ {safe(view.title)}{action_hint}", width)
         rows.append(styles.fg("accent", header))
         if isinstance(parsed, TableViewData):
@@ -453,20 +476,22 @@ def live_view_rows(
             shown_count = remaining_rows if len(parsed.rows) <= remaining_rows else max(0, remaining_rows - 1)
             for cells in parsed.rows[:shown_count]:
                 text = " · ".join(safe(cell) for cell in cells if cell)
-                lower = text.lower()
-                tone = "dim"
-                if "approval" in lower:
-                    tone = "warning"
-                elif "failed" in lower or "interrupted" in lower:
-                    tone = "error"
-                elif "running" in lower or "queued" in lower:
-                    tone = "accent"
-                rows.append(styles.fg(tone, clamp_row(f"  {text}", width)))
+                rows.append(styles.fg("text", clamp_row(f"  {text}", width)))
             hidden = len(parsed.rows) - shown_count
             if hidden > 0 and len(rows) < max_rows:
                 rows.append(styles.fg("dim", clamp_row(f"  +{hidden} more", width)))
         elif isinstance(parsed, StatusViewData) and len(rows) < max_rows:
             rows.append(styles.fg("text", clamp_row(f"  {safe(parsed.label)}: {safe(parsed.value)}", width)))
+        elif isinstance(parsed, NoticeViewData) and len(rows) < max_rows:
+            slot = "error" if parsed.level == "error" else "warning" if parsed.level == "warning" else "text"
+            rows.append(styles.fg(slot, clamp_row(f"  {safe(parsed.message)}", width)))
+        elif isinstance(parsed, MarkdownViewData):
+            for line in parsed.content.splitlines():
+                if len(rows) >= max_rows:
+                    break
+                cleaned = safe(line.strip())
+                if cleaned:
+                    rows.append(styles.fg("text", clamp_row(f"  {cleaned}", width)))
         elif isinstance(parsed, FieldsViewData):
             for field_row in parsed.rows:
                 if len(rows) >= max_rows:
@@ -544,11 +569,13 @@ def render_frame(app: CoreTuiApp) -> None:
         overlay = app.active_overlay
         max_rows = max(6, app.terminal.height - len(footer_rows))
         if isinstance(overlay, InteractiveUiOverlay):
+            spinner = SPINNER_FRAMES[snap.border.spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
             overlay_rows = overlay.render_rows(
                 width,
                 app.styles,
                 max_rows=max_rows,
                 panel_box=panel_box,
+                spinner_char=spinner,
                 key_resolver=app.effective_shortcut_for,
             )
         elif isinstance(overlay, (InteractiveThemePicker, InteractiveCopyPicker)):

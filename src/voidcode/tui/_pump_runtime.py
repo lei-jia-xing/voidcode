@@ -96,15 +96,26 @@ def _handle_stream_event(app: CoreTuiApp, frame: StreamEventEvent, rows: list[st
         handle_stream_event(app, event, rows)
     except Exception as exc:
         _report_stream_event_error(app, event, rows, exc)
-    if event.type in {
+    if event.type.startswith("plugin.") or event.type in {
+        "core.plugin_notice",
+        "core.hook_invoked",
+        "core.window_projected",
+        "core.wakeup_fired",
+        "core.continuation_started",
         "core.child_spawned",
+        "core.child_yielded",
         "core.child_finished",
+        "core.composition_requested",
+        "core.composition_settled",
+        "core.command_completed",
+        "core.activation_committed",
         "core.tool_intent",
         "core.tool_completed",
         "core.tool_interrupted",
         "core.run_completed",
         "core.run_failed",
         "core.run_interrupted",
+        "core.session_rewound",
     }:
         app._refresh_live_views()
 
@@ -137,7 +148,7 @@ def _handle_reconciled(app: CoreTuiApp, frame: ReconciledEvent, rows: list[str])
     if frame.token.aborted:
         return
     if frame.catalog is not None:
-        catalog.cache(app, frame.catalog.commands, frame.catalog.revision_id)
+        catalog.cache(app, frame.catalog.commands, frame.catalog.revision_id, plugins=frame.catalog.plugins)
     elif frame.failures and not app.catalog_revision:
         failure = next((item for item in frame.failures if item.stage == "catalog"), None)
         if failure is not None:
@@ -352,12 +363,16 @@ def _handle_form_load(app: CoreTuiApp, frame: FormLoadEvent, _rows: list[str]) -
 
 def _handle_live_views_loaded(app: CoreTuiApp, frame: LiveViewsLoadedEvent, _rows: list[str]) -> None:
     app.state.live_views_inflight = False
-    app.state.live_views = tuple(view for view in frame.views if view.live or view.placement == "statusline")
+    app.state.live_views = tuple(view for view in frame.views if view.is_live_strip or view.is_statusline)
     app.state.live_views_error = None
     if app.state.live_views_outage_status:
         app.state.live_views_outage_status = False
         app.status_line = ""
-    if app.state.working.run_active or app.state.working.active_tools or app.state.live_views:
+    if app.state.live_views_dirty:
+        app._refresh_live_views()
+        return
+    has_active_strip = any(view.is_live_strip for view in app.state.live_views)
+    if app.state.working.run_active or app.state.working.active_tools or has_active_strip:
         app.state.live_views_refresh_at = time.monotonic() + 1.0
     else:
         app.state.live_views_refresh_at = 0.0

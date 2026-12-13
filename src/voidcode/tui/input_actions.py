@@ -150,6 +150,9 @@ class InputActions:
         if client_action == "copy.picker":
             self._show_copy_picker()
             return
+        if client_action == "live_view.open":
+            self._open_active_live_view()
+            return
         if not self.catalog_revision and "+" in chord and client_action is None and not self.composer.owns_key(chord):
             # A modified chord the composer does not own can only be a catalog
             # shortcut; with no catalog it must say so instead of doing nothing.
@@ -433,3 +436,23 @@ class InputActions:
         safe_message = _safe(message)
         self.terminal.commit_rows([self.styles.fg(tone, safe_message)])
         self.status_line = safe_message
+
+    def _open_active_live_view(self: CoreTuiApp) -> None:
+        """Trigger the first active live strip's declared ``live_action``."""
+        target = next((view for view in self.state.live_views if view.is_live_strip and view.live_action is not None), None)
+        if target is None or target.live_action is None:
+            self.status_line = "No interactive live view is active"
+            return
+        action = target.live_action
+        commands = catalog.get(self, retry=True)
+        if not self.catalog_revision:
+            catalog.unavailable(self)
+            return
+        descriptor = next((item for item in commands if item.name == action.action), None)
+        if descriptor is None:
+            self.status_line = f"Live view action unavailable: {_safe(action.action)}"
+            return
+        if action.prepare_input:
+            self._prepare_command_input_async(descriptor, arguments=dict(action.arguments))
+        else:
+            self._invoke_async(descriptor.name, dict(action.arguments), self.catalog_revision)

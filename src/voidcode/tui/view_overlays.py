@@ -98,11 +98,15 @@ def scroll_offset_for_key(key_name: str, scroll: int, max_scroll: int, *, page_r
     """Return clamped scroll offset if ``key_name`` is a scroll navigation key, else None."""
     deltas = {
         "up": -1,
+        "k": -1,
         "down": 1,
+        "j": 1,
         "pageUp": -page_rows,
         "pageDown": page_rows,
         "home": -max_scroll,
+        "g": -max_scroll,
         "end": max_scroll,
+        "G": max_scroll,
     }
     delta = deltas.get(key_name)
     if delta is None:

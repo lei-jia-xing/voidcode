@@ -14,12 +14,13 @@ from typing import Final, Literal
 
 from voidcode.sdk._client_common import HealthModel
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
+from voidcode.sdk.services import NoticeLevel
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .styles import Styles
 from .term import clamp_row, crop_row_right, escape_terminal_controls, visible_width
 
-type NoticeTone = Literal["info", "success", "warning", "error"]
+type NoticeTone = NoticeLevel
 
 
 class StatusLineKind(StrEnum):
@@ -91,6 +92,7 @@ RESERVED_SHORTCUTS: frozenset[str] = frozenset(
         "shift+alt+x",
         "alt+up",
         "alt+i",
+        "alt+l",
         "alt+v",
         "alt+r",
     }
@@ -184,7 +186,11 @@ def command_result_rows(name: str, result: CommandResult, styles: Styles, width:
         return [styles.fg("warning", f"Confirmation required: /{label}")]
     if result.status == "ok":
         presentation = result.presentation
-        if presentation is not None and presentation.view_type not in ("choices", "form"):
+        if presentation is not None:
+            if presentation.view_type in ("choices", "form"):
+                return escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True).split("\n") if text else []
+            if presentation.view_type in ("markdown", "ui") and bool(presentation.data.get("actions")):
+                return []
             return render_plugin_view(
                 PluginViewDescriptor(owner="command", name=name, title=presentation.title, view_type=presentation.view_type, data=presentation.data),
                 width,
@@ -202,6 +208,7 @@ CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
         "image.attach_path",
         "image.attach_clipboard",
         "image.remove_last",
+        "live_view.open",
         "theme.picker",
     }
 )
@@ -210,6 +217,7 @@ DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
     "ctrl+o": "artifacts.open",
     "alt+up": "followup.withdraw",
     "alt+i": "image.attach_path",
+    "alt+l": "live_view.open",
     "alt+v": "image.attach_clipboard",
     "alt+r": "image.remove_last",
 }
@@ -280,10 +288,27 @@ def resolve_keymaps(
 
     action_to_chord: dict[str, str] = {}
     for chord, action_id in client_bindings.items():
-        action_to_chord.setdefault(action_id, chord)
+        action_to_chord[action_id] = chord
     for chord, descriptor in bindings.items():
-        action_to_chord.setdefault(descriptor.name, chord)
+        action_to_chord[descriptor.name] = chord
     return bindings, conflicts, client_bindings, action_to_chord
+
+
+def unknown_key_overrides(
+    overrides: Mapping[str, str | Literal[False]] | None,
+    descriptors: tuple[CommandDescriptor, ...],
+) -> dict[str, str]:
+    """Return ``[tui.keys]`` targets that match neither a client action nor an admitted command."""
+    if not overrides:
+        return {}
+    known_commands = {descriptor.name for descriptor in descriptors}
+    unknown: dict[str, str] = {}
+    for raw_chord, target in overrides.items():
+        if target is False:
+            continue
+        if target not in CLIENT_ACTION_IDS and target not in known_commands:
+            unknown[normalize_chord(raw_chord)] = target
+    return unknown
 
 
 def shortcut_bindings(descriptors: tuple[CommandDescriptor, ...]) -> tuple[dict[str, CommandDescriptor], dict[str, tuple[str, ...]]]:

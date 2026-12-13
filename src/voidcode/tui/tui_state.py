@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk._client_common import HealthStatus
 from voidcode.sdk._client_run_models import QueuedFollowup
+from voidcode.sdk.commands import PluginCatalogEntry
 from voidcode.sdk.views import PluginViewDescriptor
 
 from . import events
@@ -197,9 +198,11 @@ class TuiState:
     live_views_error: str | None = None
     live_views_outage_status: bool = False
     live_views_inflight: bool = False
+    live_views_dirty: bool = False
     live_views_refresh_at: float = 0.0
     live_input: events.LiveInput | None = None
     live_refresh_at: float = 0.0
+    catalog_plugins: tuple[PluginCatalogEntry, ...] = ()
     catalog_error: str | None = None
     status_line: str = "Connecting to server..."
     status_line_kind: StatusLineKind = StatusLineKind.NOTICE

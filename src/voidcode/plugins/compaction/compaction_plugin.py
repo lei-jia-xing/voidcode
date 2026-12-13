@@ -397,6 +397,12 @@ def apply_projection(
             "pre_prune": pre_prune.as_payload(),
         },
     )
+    saved_kib = dropped_bytes / 1024.0
+    services.emit_notice(
+        f"Compacted {plan.covered_event_count} events ({reason}; -{saved_kib:.1f} KiB).",
+        level="info",
+        ephemeral=False,
+    )
     return outcome
 
 

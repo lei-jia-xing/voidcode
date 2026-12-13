@@ -16,7 +16,7 @@ from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import DescendantNode
-from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoicesViewData, MarkdownViewData, StatusViewData, TableViewData, ViewAction, choices_dispatch
+from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoicesViewData, MarkdownViewData, StatusViewData, ViewAction, choices_dispatch
 
 
 class MonitorServices(FakeServices):
@@ -255,12 +255,20 @@ def test_subagent_status_view_projects_live_state_and_elapsed_time() -> None:
     )
     assert mixed.live is True
     assert mixed.title == "Subagents (3 active)"
-    assert mixed.live_action == ViewAction(label="Alt+A monitor", action=MONITOR_COMMAND, prepare_input=True)
-    table = TableViewData.from_payload(mixed.data)
-    assert table.columns == ("Subagent", "Status", "Activity", "Elapsed")
-    assert table.rows == (
-        ("Researcher", "running", "reading docs", "1m05s"),
-        ("Patcher", "approval", "edit src/app.py", "3s"),
-        ("Verifier", "queued", "pytest run", "0s"),
-        ("Migrator", "failed", "migration error", "8s"),
-    )
+    assert mixed.live_action == ViewAction(label="monitor", action=MONITOR_COMMAND, prepare_input=True)
+    assert mixed.view_type == "ui"
+    rendered_text = str(mixed.data)
+    for token in (
+        "Researcher",
+        "running",
+        "reading docs",
+        "1m05s",
+        "Patcher",
+        "approval",
+        "edit src/app.py",
+        "Verifier",
+        "queued",
+        "Migrator",
+        "failed",
+    ):
+        assert token in rendered_text

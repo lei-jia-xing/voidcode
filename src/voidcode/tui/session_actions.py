@@ -44,6 +44,9 @@ from .formatting import (
 from .formatting import (
     safe as _safe,
 )
+from .formatting import (
+    unknown_key_overrides as _unknown_key_overrides,
+)
 from .output_reuse import CopyableSnippet, InteractiveCopyPicker, parse_export_args
 from .trace_view import build_trace_view
 from .views import (
@@ -185,11 +188,12 @@ class SessionActions:
 
     def _show_hotkeys(self: CoreTuiApp) -> None:
         """Open the interactive keyboard shortcut palette overlay."""
-        catalog.get(self)
+        commands = catalog.get(self)
         view_data = build_hotkeys_view(
             client_bindings=self._client_key_bindings,
             shortcut_bindings=self._shortcut_bindings,
             shortcut_conflicts=self._shortcut_conflicts,
+            unknown_overrides=_unknown_key_overrides(self._tui_keys, commands),
         )
         self.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=catalog.displayed_revision(self), title="Keyboard Shortcuts (/hotkeys)"))
 
@@ -280,12 +284,19 @@ class SessionActions:
         caps = ", ".join(sorted(cap.value for cap in self.client.capabilities.supported)) or "standard"
         owner_effects: dict[str, set[str]] = {}
         owner_counts: dict[str, int] = {}
+        for plugin in self.state.catalog_plugins:
+            owner_counts.setdefault(plugin.id, 0)
+            owner_effects.setdefault(plugin.id, set())
         for descriptor in commands:
             owner_counts[descriptor.owner] = owner_counts.get(descriptor.owner, 0) + 1
             owner_effects.setdefault(descriptor.owner, set()).update(effect.value for effect in descriptor.effects)
 
         capability_rows = tuple(
-            (owner, str(owner_counts[owner]), ", ".join(sorted(owner_effects[owner])) or "read")
+            (
+                owner,
+                str(owner_counts[owner]),
+                ", ".join(sorted(owner_effects[owner])) or ("tools/hooks" if owner_counts[owner] == 0 else "read"),
+            )
             for owner in sorted(owner_counts, key=lambda name: "" if name == "core" else name)
         )
         nodes: list[ui.UiNode] = [
@@ -543,7 +554,7 @@ class SessionActions:
 
     def _mount_interactive_view(self: CoreTuiApp, view: PluginViewDescriptor, revision: str, *, from_input: bool = False) -> bool:
         """Mount an interactive view returned by a command."""
-        data = parse_view_data(view.view_type, view.data)
+        data = view.parsed_data
         if isinstance(data, MarkdownViewData):
             if not data.actions:
                 return False

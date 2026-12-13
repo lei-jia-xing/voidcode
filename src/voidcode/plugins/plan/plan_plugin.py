@@ -639,6 +639,7 @@ def plan_fact_observer(fact: PluginFact, context: ToolContext, services: PluginS
     state, version = _load_plan_state(services)
     if state.phase == "approved":
         services.replace_state(replace(state, phase="completed").as_payload(), expected_version=version, scope="session")
+        services.emit_notice(f"Approved plan handoff completed ({state.plan_uri}).", level="success", ephemeral=True)
 
 
 class PlanStatusView:

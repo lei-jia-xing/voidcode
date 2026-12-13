@@ -463,12 +463,13 @@ class InteractiveUiOverlay:
         *,
         max_rows: int = 22,
         panel_box: rich_box.Box | None = None,
+        spinner_char: str = SPINNER_FRAMES[0],
         key_resolver: Callable[[str], str] | None = None,
     ) -> list[str]:
         resolved = styles if styles is not None else Styles()
         fg, bg, tone_slot = resolve_component(self.view.style)
         inner_w = max(1, width - 4)
-        body = render_ui_view(self.view, inner_w, resolved, key_resolver=key_resolver, panel_box=panel_box)
+        body = render_ui_view(self.view, inner_w, resolved, spinner_char=spinner_char, key_resolver=key_resolver, panel_box=panel_box)
         action_rows = min(3, max(1, max_rows - 5)) if self.view.actions else 0
         chrome_overhead = 4 if self.view.actions else 3
         body_rows = max(1, max_rows - action_rows - chrome_overhead)

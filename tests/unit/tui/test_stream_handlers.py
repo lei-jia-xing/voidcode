@@ -48,14 +48,16 @@ def _transcript_tool() -> TranscriptTool:
     )
 
 
-def test_plugin_and_unknown_event_types_are_ignored_without_side_effects() -> None:
+def test_plugin_event_advances_cursor_and_unknown_core_event_is_ignored() -> None:
     app = _app()
     rows: list[str] = []
 
     handle_stream_event(app, _event(1, "plugin.demo.tick", content=ProviderTurnResult(output="plugin detail")), rows)
+    assert app.state.session_cursors == {"s1": 1}
+
     handle_stream_event(app, _event(2, "core.future_event", content=ProviderTurnResult(output="future detail")), rows)
 
-    assert app.state.session_cursors == {}
+    assert app.state.session_cursors == {"s1": 1}
     assert app.state.working.stream_buffers == {}
     assert app.state.working.run_active is False
     assert rows == []

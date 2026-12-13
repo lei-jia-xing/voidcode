@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
+from voidcode.sdk import ui
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     CommandDefinition,
@@ -535,6 +536,16 @@ def _bound_cell(text: str, limit: int) -> str:
     return clean[: max(1, limit - 1)] + "…"
 
 
+def _status_highlight(status: str) -> ui.HighlightGroup:
+    if status == "approval":
+        return "warning"
+    if status in ("failed", "interrupted"):
+        return "error"
+    if status in ("running", "queued"):
+        return "accent"
+    return "dim"
+
+
 class SubagentStatusView:
     """Declarative subtask status projection for live client strips and view panels."""
 
@@ -559,27 +570,31 @@ class SubagentStatusView:
             selected = [(node, level) for node, level in ordered if node.status in _VISIBLE_STATUSES or node.has_queued_followup]
         else:
             selected = ordered
-        rows: list[list[str]] = []
-        columns = ["Subagent", "Status", "Activity", "Elapsed"]
+        row_nodes: list[ui.UiNode] = []
         for node, level in selected:
             indent = "  " * min(level, 4)
             label = indent + _bound_cell(node.label or _short(node.session_id), 48)
             status = _live_status_text(node)
             activity = _bound_cell(node.activity, 64) if node.activity else (f"turn {node.turn}" if node.turn else "starting")
             elapsed = _format_elapsed_ms(node.elapsed_ms)
-            candidate = [*rows, [label, status, activity, elapsed]]
-            if _view_bytes({"columns": columns, "rows": candidate}) > MAX_VIEW_DATA_BYTES - 512:
+            tone = _status_highlight(status)
+            candidate_row = ui.text(
+                ui.span(label, highlight=tone),
+                ui.span(f" · {status}", highlight=tone, bold=status in ("approval", "failed")),
+                ui.span(f" · {activity} · {elapsed}", highlight="dim"),
+                wrap="ellipsis",
+            )
+            if len(row_nodes) >= 12:
                 break
-            rows = candidate
+            row_nodes.append(candidate_row)
         title = f"Subagents ({len(active)} active)" if has_live else f"Subagents ({len(nodes)})"
-        return PluginViewDescriptor(
+        return ui.ui_view(
             owner="subagents",
             name=self.name,
             title=title,
-            view_type="table",
-            data={"columns": columns, "rows": rows},
+            root=ui.col(*row_nodes),
             live=has_live,
-            live_action=ViewAction(label="Alt+A monitor", action=MONITOR_COMMAND, prepare_input=True),
+            live_action=ViewAction(label="monitor", action=MONITOR_COMMAND, prepare_input=True),
         )
 
 
