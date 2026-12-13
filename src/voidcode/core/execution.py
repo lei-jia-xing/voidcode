@@ -43,6 +43,7 @@ _PARKED_INTERVENING_TYPES = frozenset(
         EventType.TOOL_PROGRESS,
         EventType.PROVIDER_PROGRESS,
         EventType.OBSERVER_ERROR,
+        EventType.PLUGIN_NOTICE,
         EventType.WINDOW_PROJECTED,
         EventType.PROVIDER_INTERRUPTED,
         EventType.ACTIVATION_REQUESTED,

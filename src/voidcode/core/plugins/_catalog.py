@@ -136,10 +136,11 @@ class PluginCatalog(PluginState):
         seen_views: set[str] = set()
         for view in plugin_instance.views:
             name = view.name
-            if name in seen_views or name in self._views:
+            key = name if name.startswith(f"{plugin_id}.") else f"{plugin_id}.{name}"
+            if name in seen_views or key in self._views:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate view name: {name}")
             seen_views.add(name)
-            self._views[name] = (view, plugin_id)
+            self._views[key] = (view, plugin_id)
 
         if plugin_instance.context is not None:
             _check_arity(plugin_instance.context, 2, f"Plugin {plugin_id} context callback")
@@ -316,9 +317,18 @@ class PluginCatalog(PluginState):
         return self._view_names
 
     def view_owner(self, view_name: str) -> str:
-        if view_name not in self._view_owners:
-            raise KeyError(f"View {view_name} not found in catalog")
-        return self._view_owners[view_name]
+        if view_name in self._view_owners:
+            return self._view_owners[view_name]
+        matches = [owner for _key, (view, owner) in self._views.items() if view.name == view_name]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise KeyError(f"Ambiguous view name {view_name!r}; qualify with <owner>.{view_name}")
+        raise KeyError(f"View {view_name} not found in catalog")
+
+    def view_entries(self) -> tuple[tuple[str, str], ...]:
+        """Registered ``(view.name, owner)`` pairs in admission order."""
+        return tuple((view.name, owner) for view, owner in self._views.values())
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:

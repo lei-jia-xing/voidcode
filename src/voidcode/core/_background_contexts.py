@@ -108,6 +108,8 @@ class _ForegroundCompositionContext(ForegroundContext):
         origin_visible_tools: tuple[str, ...] | None,
         origin_readonly: bool | None,
         abort: threading.Event,
+        origin_invocation_id: str | None = None,
+        origin_run_id: str | None = None,
     ) -> None:
         self._execution = execution
         self._composition_id = composition_id
@@ -120,6 +122,8 @@ class _ForegroundCompositionContext(ForegroundContext):
         self._initial_root_budget = initial_root_budget
         self._origin_visible_tools = origin_visible_tools
         self._origin_readonly = origin_readonly
+        self._origin_invocation_id = origin_invocation_id
+        self._origin_run_id = origin_run_id
         self._abort = abort
         self._terminal: ToolResult | None = None
 

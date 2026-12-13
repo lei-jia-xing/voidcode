@@ -577,7 +577,7 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
 
     def load_revision(target: str | None) -> tuple[Admission, SandboxBackend | None]:
         """Use the approved configuration when one is pinned, reading current plugin source."""
-        cfg = load_config(workspace) if target is None else config_from_snapshot(snapshots.load(target))
+        cfg = load_config(workspace, allow_missing=True) if target is None else config_from_snapshot(snapshots.load(target))
         candidate = admit_live(cfg, workspace=workspace, bundled_sources=bundled_sources(), revision_id=target, use_environment=target is None)
         backend = sandbox_backend_for(config=cfg, workspace=workspace, state_dir=state_dir, admission=candidate)
         if target is None:

@@ -50,6 +50,7 @@ class EventType(StrEnum):
     HOOK_INVOKED = "core.hook_invoked"
     HOOK_SKIPPED = "core.hook_skipped"
     OBSERVER_ERROR = "core.observer_error"
+    PLUGIN_NOTICE = "core.plugin_notice"
     MODEL_QUERY = "core.model_query"
     SESSION_REWOUND = "core.session_rewound"
     SESSION_ARCHIVED = "core.session_archived"

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from .artifacts import ArtifactPageReader, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
+from .common import NoticeLevel
 from .projections import (
     CancelSubtreeReceipt,
     ChildOutcome,
@@ -101,6 +102,17 @@ class StateServices(Protocol):
 
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
         """Stage a plugin-namespaced event to be committed atomically with this turn."""
+        ...
+
+    def emit_notice(
+        self,
+        message: str,
+        *,
+        level: NoticeLevel = "info",
+        ephemeral: bool = False,
+        detail_uri: str | None = None,
+    ) -> None:
+        """Emit a bounded plugin notice surfaced by clients without entering model history."""
         ...
 
     def project_window(

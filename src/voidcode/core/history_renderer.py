@@ -123,6 +123,15 @@ def render_event_block(event: HistoryEvent) -> str | None:
             return f"## wakeup from {payload.get('owner', event.source)} [{event.sequence}]\n{text}"
         if event_type == EventType.TOOL_PROGRESS:
             return f"## progress from {payload.get('owner', event.source)} [{event.sequence}]\n{_json(payload.get('progress', payload))}"
+        if event_type == EventType.PLUGIN_NOTICE:
+            if payload.get("ephemeral") is True:
+                return None
+            owner = payload.get("owner") or event.source
+            level = payload.get("level") or "info"
+            msg = str(payload.get("message") or "")
+            detail_uri = payload.get("detail_uri")
+            suffix = f"\nDetail: {detail_uri}" if isinstance(detail_uri, str) and detail_uri else ""
+            return f"## notice ({level}) from {owner} [{event.sequence}]\n{msg}{suffix}"
         if event_type == EventType.CHILD_SPAWNED:
             return f"## child started [{event.sequence}]\n{_json(payload)}"
         if event_type == EventType.CHILD_YIELDED:

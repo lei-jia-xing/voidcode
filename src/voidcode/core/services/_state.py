@@ -9,8 +9,15 @@ from uuid import uuid4
 
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.plugin import StateScope
-from voidcode.sdk.services import PluginBudget
+from voidcode.sdk.services import (
+    MAX_NOTICE_MESSAGE_CHARS,
+    MAX_NOTICE_URI_CHARS,
+    VALID_NOTICE_LEVELS,
+    NoticeLevel,
+    PluginBudget,
+)
 
+from ..events import EventType
 from ..storage.store import StagedStateUpdate, StateVersionConflict
 from ._lease import ServiceLease
 
@@ -90,6 +97,54 @@ class StateServices(ServiceLease):
                     source=f"plugin.{lease.identity.owner}",
                     actor="plugin",
                     payload=owned,
+                )
+            )
+
+    def emit_notice(
+        self,
+        message: str,
+        *,
+        level: NoticeLevel = "info",
+        ephemeral: bool = False,
+        detail_uri: str | None = None,
+    ) -> None:
+        from ..storage.store import EventDraft
+
+        lease = self._active_lease()
+        self._check_hook("emit_notice")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("notice message must be a non-empty string")
+        cleaned = message.strip()
+        if len(cleaned) > MAX_NOTICE_MESSAGE_CHARS:
+            raise ValueError(f"notice message exceeds {MAX_NOTICE_MESSAGE_CHARS} characters")
+        if level not in VALID_NOTICE_LEVELS:
+            raise ValueError(f"invalid notice level: {level!r}")
+        if type(ephemeral) is not bool:
+            raise ValueError("notice ephemeral must be a boolean")
+        cleaned_uri: str | None = None
+        if detail_uri is not None:
+            if not isinstance(detail_uri, str) or not detail_uri.strip() or len(detail_uri.strip()) > MAX_NOTICE_URI_CHARS or "://" not in detail_uri:
+                raise ValueError("notice detail_uri must be a valid URI string or None")
+            cleaned_uri = detail_uri.strip()
+        payload: dict[str, object] = {
+            "owner": lease.identity.owner,
+            "level": level,
+            "message": cleaned,
+            "ephemeral": ephemeral,
+        }
+        if cleaned_uri is not None:
+            payload["detail_uri"] = cleaned_uri
+        with self._runtime.lease_lock:
+            if lease.identity.internal_restricted:
+                raise PermissionError("Cannot emit notices from a read-only service lease")
+            if lease.revoked:
+                raise PermissionError("Service lease was revoked")
+            lease.staging.events.append(
+                EventDraft(
+                    event_type=EventType.PLUGIN_NOTICE,
+                    source=f"plugin.{lease.identity.owner}",
+                    actor="plugin",
+                    payload=payload,
                 )
             )
 

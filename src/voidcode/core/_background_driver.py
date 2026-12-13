@@ -243,6 +243,8 @@ def drive_foreground_composition(
     driver = snapshot.plugin_runtime.foreground_composition_driver(claimed.owner)
     if driver is None:
         raise StoreConflict(f"owner {claimed.owner!r} registers no foreground composition driver")
+    raw_origin_invocation_id = intent.payload.get("invocation_id")
+    origin_invocation_id = raw_origin_invocation_id if isinstance(raw_origin_invocation_id, str) and raw_origin_invocation_id else None
     context = _ForegroundCompositionContext(
         execution,
         composition_id=action_id,
@@ -256,6 +258,8 @@ def drive_foreground_composition(
         origin_visible_tools=origin_visible_tools,
         origin_readonly=origin_readonly,
         abort=abort,
+        origin_invocation_id=origin_invocation_id,
+        origin_run_id=session.run_id,
     )
     failure: str | None = None
     terminal_status = "completed"
@@ -377,6 +381,8 @@ def invoke_driver_callback[T](
                 origin_readonly=effective_origin_readonly,
                 background_action_id=None if foreground else action_id,
                 foreground_composition_id=action_id if foreground else None,
+                progress_invocation_id=context._origin_invocation_id if isinstance(context, _ForegroundCompositionContext) else None,
+                progress_run_id=context._origin_run_id if isinstance(context, _ForegroundCompositionContext) else None,
                 abort_signal=signal,
             ) as lease:
                 progress = runtime.progress_callback

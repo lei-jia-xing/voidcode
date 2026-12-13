@@ -86,6 +86,7 @@ class FakeServices(PluginServices):
     workspace_root: Path = field(default_factory=Path.cwd)
     states: dict[tuple[str, str, str], tuple[int, dict[str, object]]] = field(default_factory=dict)
     staged_events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
+    notices: list[tuple[str, str, bool, str | None]] = field(default_factory=list)
     staged_continuations: list[tuple[dict[str, object], str | None, Literal["system", "user"]]] = field(default_factory=list)
     row_counts: dict[str, int] = field(default_factory=dict)
 
@@ -230,6 +231,17 @@ class FakeServices(PluginServices):
     def stage_event(self, event_type: str, payload: Mapping[str, object]) -> None:
         self.staged_events.append((event_type, dict(payload)))
         self.row_counts[event_type] = self.row_counts.get(event_type, 0) + 1
+
+    def emit_notice(
+        self,
+        message: str,
+        *,
+        level: Literal["info", "success", "warning", "error"] = "info",
+        ephemeral: bool = False,
+        detail_uri: str | None = None,
+    ) -> None:
+        self.notices.append((message, level, ephemeral, detail_uri))
+        self.row_counts["plugin_notice"] = self.row_counts.get("plugin_notice", 0) + 1
 
     # --- Continuations ---
 

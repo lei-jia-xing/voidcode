@@ -27,11 +27,15 @@ from .budgets import (
     SessionUsageReport,
 )
 from .common import (
+    MAX_NOTICE_MESSAGE_CHARS,
+    MAX_NOTICE_URI_CHARS,
     PAGE_BYTES,
     SHA256_PATTERN,
     SQLITE_INT_MAX,
+    VALID_NOTICE_LEVELS,
     ChildSpawnIncomplete,
     ChildWaitCycleError,
+    NoticeLevel,
     QueryContractError,
     QueryUnavailable,
     StateConflict,
@@ -100,9 +104,13 @@ from .protocols import (
 )
 
 __all__ = [
+    "MAX_NOTICE_MESSAGE_CHARS",
+    "MAX_NOTICE_URI_CHARS",
+    "NoticeLevel",
     "PAGE_BYTES",
     "SHA256_PATTERN",
     "SQLITE_INT_MAX",
+    "VALID_NOTICE_LEVELS",
     "is_sha256",
     "ProcessStream",
     "StructuredQueryParseError",

@@ -265,22 +265,28 @@ _VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 MAX_VIEW_DATA_BYTES = 64 * 1024
 
 
-def validate_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> Mapping[str, object]:
-    """Validate data shape matches view_type exactly, failing visibly on mismatch."""
+def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> tuple[Mapping[str, object], ViewData]:
+    """Validate and decode view data in one pass, failing visibly on mismatch."""
     adapter = _VIEW_ADAPTERS.get(view_type)
     if adapter is None:
         raise ValueError(f"Unknown view_type: {view_type}")
     if not isinstance(data, Mapping):
         raise ValueError(f"View data for {view_type} must be an object")
     raw_json = json.dumps(json_wire_object(data), allow_nan=False)
-    parsed = adapter.validate_json(raw_json, strict=True, extra="forbid")
+    parsed: ViewData = adapter.validate_json(raw_json, strict=True, extra="forbid")
     canonical = asdict(parsed)
     # The limit applies to the canonical (stored) form: defaults materialized by
     # validation (e.g. a choice option's recommended flag) are part of the payload
     # every consumer receives, so a raw-only check could store oversize data.
     if len(json.dumps(canonical, allow_nan=False).encode("utf-8")) > MAX_VIEW_DATA_BYTES:
         raise ValueError(f"View data exceeds {MAX_VIEW_DATA_BYTES} bytes limit")
-    return own_json_object(canonical)
+    return own_json_object(canonical), parsed
+
+
+def validate_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> Mapping[str, object]:
+    """Validate data shape matches view_type exactly, failing visibly on mismatch."""
+    owned, _parsed = _validate_and_parse_view_data(view_type, data)
+    return owned
 
 
 type ViewData = (
@@ -329,6 +335,7 @@ class PluginViewDescriptor:
     live: bool = False
     live_action: ViewAction | None = None
     placement: ViewPlacement = "auto"
+    _parsed: ViewData = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.owner or not isinstance(self.owner, str):
@@ -343,8 +350,24 @@ class PluginViewDescriptor:
             raise ValueError("live_action must be a ViewAction or null")
         if self.placement not in ("auto", "live", "overlay", "statusline"):
             raise ValueError(f"unknown view placement: {self.placement!r}")
-        validated = validate_view_data(self.view_type, self.data)
+        validated, parsed = _validate_and_parse_view_data(self.view_type, self.data)
         object.__setattr__(self, "data", validated)
+        object.__setattr__(self, "_parsed", parsed)
+
+    @property
+    def parsed_data(self) -> ViewData:
+        """Cached typed view data decoded once at construction (zero render-loop JSON parsing)."""
+        return self._parsed
+
+    @property
+    def is_statusline(self) -> bool:
+        """Whether this descriptor targets the client statusline."""
+        return self.placement == "statusline"
+
+    @property
+    def is_live_strip(self) -> bool:
+        """Whether this descriptor renders inline above the composer."""
+        return (self.live or self.placement == "live") and self.placement not in ("statusline", "overlay")
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {

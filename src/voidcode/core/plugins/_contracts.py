@@ -119,6 +119,8 @@ class LeaseIdentity:
     origin_readonly: bool | None = None
     background_action_id: str | None = None
     foreground_composition_id: str | None = None
+    progress_invocation_id: str | None = None
+    progress_run_id: str | None = None
     actor: str = "model"
     #: Hook leases cannot start nested work.
     hook: bool = False

@@ -209,7 +209,7 @@ class CapabilityGeneration:
                 visible=bindings,
                 commands=(*commands, *runtime.commands),
                 providers=runtime.providers,
-                views=tuple(ViewCatalogEntry(name=name, owner=runtime.view_owner(name)) for name in runtime.views),
+                views=tuple(ViewCatalogEntry(name=name, owner=owner) for name, owner in runtime.view_entries()),
                 queries=runtime.query_names(),
                 observers=_observer_entries(runtime),
                 hooks=_hook_entries(runtime),

@@ -6,7 +6,21 @@ from typing import Final, Literal
 
 from ..json_values import SHA256_PATTERN, SQLITE_INT_MAX, is_sha256
 
-__all__ = ["SHA256_PATTERN", "SQLITE_INT_MAX", "is_sha256"]
+__all__ = [
+    "MAX_NOTICE_MESSAGE_CHARS",
+    "MAX_NOTICE_URI_CHARS",
+    "NoticeLevel",
+    "SHA256_PATTERN",
+    "SQLITE_INT_MAX",
+    "VALID_NOTICE_LEVELS",
+    "is_sha256",
+]
+
+#: Semantic tone for plugin notices surfaced in clients.
+type NoticeLevel = Literal["info", "success", "warning", "error"]
+VALID_NOTICE_LEVELS: Final[frozenset[str]] = frozenset({"info", "success", "warning", "error"})
+MAX_NOTICE_MESSAGE_CHARS: Final[int] = 2048
+MAX_NOTICE_URI_CHARS: Final[int] = 512
 
 #: Cache-placement tier for prompt system context and neutral provider messages.
 type ContributionCacheScope = Literal["static", "dynamic"]

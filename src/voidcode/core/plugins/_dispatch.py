@@ -407,6 +407,12 @@ class PluginDispatch(PluginLeases):
         """Render a declarative plugin view for a session by direct call."""
         view_entry = self._views.get(name)
         if view_entry is None:
+            matches = [entry for entry in self._views.values() if entry[0].name == name]
+            if len(matches) == 1:
+                view_entry = matches[0]
+            elif len(matches) > 1:
+                raise ValueError(f"Ambiguous view: {name}; qualify with <owner>.{name}")
+        if view_entry is None:
             raise ValueError(f"Unknown view: {name}")
         view_instance, view_owner = view_entry
         lease = self._open_lease(

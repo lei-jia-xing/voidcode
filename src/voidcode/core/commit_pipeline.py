@@ -532,9 +532,9 @@ class CommitPipeline:
                 f"plugin.{lease.identity.owner}",
                 lease.identity.actor,
                 {
-                    "invocation_id": lease.identity.invocation_id,
+                    "invocation_id": lease.identity.progress_invocation_id or lease.identity.invocation_id,
                     "owner": lease.identity.owner,
-                    "run_id": lease.identity.run_id,
+                    "run_id": lease.identity.progress_run_id or lease.identity.run_id,
                     "revision_id": lease.identity.revision_id,
                     "progress": json_wire_object(payload),
                 },
