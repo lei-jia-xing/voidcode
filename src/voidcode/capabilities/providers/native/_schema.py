@@ -20,10 +20,14 @@ from ._schema_common import (
 )
 from ._schema_providers import (
     NormalizeSchemaOptions,
+    flatten_top_level_object_schema,
     normalize_schema,
+    normalize_schema_for_anthropic,
     normalize_schema_for_google,
     normalize_schema_for_moonshot,
+    normalize_schema_for_openai_chat,
     normalize_schema_for_openai_responses,
+    normalize_schema_for_openai_responses_checked,
 )
 from ._schema_strict import (
     adapt_schema_for_strict,
@@ -42,10 +46,14 @@ __all__ = [
     "adapt_schema_for_strict",
     "dereference_json_schema",
     "enforce_strict_schema",
+    "flatten_top_level_object_schema",
     "normalize_schema",
+    "normalize_schema_for_anthropic",
     "normalize_schema_for_google",
     "normalize_schema_for_moonshot",
+    "normalize_schema_for_openai_chat",
     "normalize_schema_for_openai_responses",
+    "normalize_schema_for_openai_responses_checked",
     "sanitize_schema_for_strict_mode",
     "spill_to_description",
     "strip_dollar_schema",

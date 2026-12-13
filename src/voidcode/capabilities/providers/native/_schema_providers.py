@@ -18,7 +18,10 @@ from ._schema_common import (
     TYPE_SPECIFIC_SCHEMA_KEYS,
     _classify_schema_child,
     _infer_json_type,
+    _json_values_equal,
+    _parse_local_ref,
     _push_unique,
+    _resolve_local_ref,
     dereference_json_schema,
     spill_to_description,
     upgrade_json_schema_to_202012,
@@ -40,6 +43,7 @@ class NormalizeSchemaOptions:
     fold_one_of_into_any_of: bool = False
     drop_non_scalar_enum: bool = False
     string_enums_only: bool = False
+    flatten_top_level_object: bool = False
 
 
 def _apply_snake_case_renames(obj: dict[str, object]) -> dict[str, object]:
@@ -352,6 +356,8 @@ def _normalize_object_node(
 def normalize_schema(schema: object, options: NormalizeSchemaOptions) -> dict[str, object]:
     upgraded = upgrade_json_schema_to_202012(schema)
     dereferenced = dereference_json_schema(upgraded)
+    if options.flatten_top_level_object and isinstance(dereferenced, Mapping):
+        dereferenced, _ = flatten_top_level_object_schema(dereferenced)
     normalized = _normalize_node(
         dereferenced,
         options,
@@ -380,6 +386,7 @@ def normalize_schema_for_google(schema: Mapping[str, object]) -> dict[str, objec
             drop_non_scalar_enum=False,
             string_enums_only=True,
             fold_one_of_into_any_of=False,
+            flatten_top_level_object=True,
         ),
     )
 
@@ -401,14 +408,248 @@ def normalize_schema_for_moonshot(schema: Mapping[str, object]) -> dict[str, obj
             infer_type_for_bare_enum=True,
             drop_non_scalar_enum=True,
             fold_one_of_into_any_of=True,
+            flatten_top_level_object=True,
         ),
     )
 
 
+#: Top-level JSON Schema keywords OpenAI function tools forbid on ``parameters``.
+_OPENAI_FORBIDDEN_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"oneOf", "anyOf", "allOf", "enum", "const", "not"})
+_LITERAL_ONLY_KEYS: frozenset[str] = frozenset({"type", "const", "enum", "title", "description", "default"})
+
+
+def _resolve_top_level_ref(node: Mapping[str, object], root: Mapping[str, object]) -> Mapping[str, object]:
+    current: Mapping[str, object] = node
+    seen: set[str] = set()
+    while isinstance((ref := current.get("$ref")), str) and ref not in seen:
+        seen.add(ref)
+        target = _resolve_local_ref(ref, root)
+        if target is None:
+            break
+        if len(current) > 1:
+            merged = dict(target)
+            for k, v in current.items():
+                if k != "$ref":
+                    merged[str(k)] = v
+            current = merged
+        else:
+            current = target
+    return current
+
+
+def _collect_union_branches(
+    items: list[object],
+    root: Mapping[str, object],
+    *,
+    seen_ids: set[int] | None = None,
+) -> list[Mapping[str, object]]:
+    seen = set() if seen_ids is None else seen_ids
+    branches: list[Mapping[str, object]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        resolved = _resolve_top_level_ref(item, root)
+        obj_id = id(resolved)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        nested = resolved.get("anyOf") if isinstance(resolved.get("anyOf"), list) else resolved.get("oneOf")
+        if isinstance(nested, list) and "properties" not in resolved:
+            branches.extend(_collect_union_branches(nested, root, seen_ids=seen))
+        else:
+            branches.append(resolved)
+    return branches
+
+
+def _merge_property_variants(variants: list[object]) -> object:
+    unique: list[object] = []
+    for variant in variants:
+        if not any(_json_values_equal(variant, existing) for existing in unique):
+            unique.append(variant)
+    if len(unique) == 1:
+        return unique[0]
+
+    # Collapse literal const/enum variants (e.g. discriminated op/mode fields) into one enum.
+    if all(isinstance(v, Mapping) and ("const" in v or isinstance(v.get("enum"), list)) and set(v).issubset(_LITERAL_ONLY_KEYS) for v in unique):
+        values: list[object] = []
+        descriptions: list[str] = []
+        for variant in unique:
+            assert isinstance(variant, Mapping)
+            if "const" in variant:
+                _push_unique(values, variant["const"])
+            elif isinstance((enum_vals := variant.get("enum")), list):
+                for item in enum_vals:
+                    _push_unique(values, item)
+            desc = variant.get("description")
+            if isinstance(desc, str) and desc and desc not in descriptions:
+                descriptions.append(desc)
+        merged_literal: dict[str, object] = {"enum": values}
+        inferred_types = [_infer_json_type(v) for v in values]
+        if inferred_types and all(t is not None for t in inferred_types) and len(set(inferred_types)) == 1:
+            merged_literal["type"] = inferred_types[0]
+        if len(descriptions) == 1:
+            merged_literal["description"] = descriptions[0]
+        return merged_literal
+
+    flattened: list[object] = []
+    for variant in unique:
+        if isinstance(variant, Mapping) and isinstance(variant.get("anyOf"), list) and set(variant).issubset({"anyOf", "description"}):
+            for inner in variant["anyOf"]:
+                if not any(_json_values_equal(inner, existing) for existing in flattened):
+                    flattened.append(inner)
+        else:
+            flattened.append(variant)
+    return {"anyOf": flattened}
+
+
+def _prune_unused_defs(schema: dict[str, object]) -> None:
+    raw_defs = schema.get("$defs")
+    if not isinstance(raw_defs, Mapping):
+        return
+    referenced: set[str] = set()
+
+    def scan(value: object, *, skip_defs: bool) -> None:
+        if isinstance(value, list):
+            for entry in value:
+                scan(entry, skip_defs=False)
+            return
+        if not isinstance(value, Mapping):
+            return
+        ref = value.get("$ref")
+        if isinstance(ref, str):
+            pointer = _parse_local_ref(ref)
+            if pointer and len(pointer) >= 2 and pointer[0] == "$defs" and pointer[1] not in referenced:
+                referenced.add(pointer[1])
+                target = raw_defs.get(pointer[1])
+                if target is not None:
+                    scan(target, skip_defs=False)
+        for key, entry in value.items():
+            if skip_defs and key == "$defs":
+                continue
+            scan(entry, skip_defs=False)
+
+    scan(schema, skip_defs=True)
+    if referenced:
+        schema["$defs"] = {str(name): sub for name, sub in raw_defs.items() if str(name) in referenced}
+    else:
+        schema.pop("$defs", None)
+
+
+def flatten_top_level_object_schema(schema: Mapping[str, object]) -> tuple[dict[str, object], bool]:
+    """Ensure a function tool schema has top-level ``type: "object"`` with no top-level combinators.
+
+    OpenAI rejects function parameter schemas carrying top-level ``oneOf``,
+    ``anyOf``, ``allOf``, ``enum``, ``const``, or ``not``. Internal Draft
+    2020-12 validation still enforces the full declared schema on arguments.
+    Returns ``(normalized_schema, flattened)`` where ``flattened`` is True when
+    top-level combinators or refs were collapsed.
+    """
+    working = dict(schema)
+    if not (_OPENAI_FORBIDDEN_TOP_LEVEL_KEYS & working.keys()) and "$ref" not in working:
+        return working, False
+
+    resolved_root = _resolve_top_level_ref(working, working)
+    if resolved_root is not working:
+        merged_root = dict(resolved_root)
+        if "$defs" in working and "$defs" not in merged_root:
+            merged_root["$defs"] = working["$defs"]
+        working = merged_root
+
+    out: dict[str, object] = {
+        str(k): v for k, v in working.items() if str(k) not in _OPENAI_FORBIDDEN_TOP_LEVEL_KEYS and str(k) not in {"$ref", "discriminator"}
+    }
+    prop_variants: dict[str, list[object]] = {}
+    if isinstance((existing_props := working.get("properties")), Mapping):
+        for prop_name, prop_schema in existing_props.items():
+            prop_variants.setdefault(str(prop_name), []).append(prop_schema)
+
+    required: list[str] = []
+    if isinstance((existing_req := working.get("required")), list):
+        for name in existing_req:
+            if isinstance(name, str) and name not in required:
+                required.append(name)
+
+    if isinstance((all_of := working.get("allOf")), list):
+        for entry in all_of:
+            if not isinstance(entry, Mapping):
+                continue
+            branch = _resolve_top_level_ref(entry, working)
+            if "if" in branch:
+                continue
+            if isinstance((branch_props := branch.get("properties")), Mapping):
+                for prop_name, prop_schema in branch_props.items():
+                    prop_variants.setdefault(str(prop_name), []).append(prop_schema)
+            if isinstance((branch_req := branch.get("required")), list):
+                for name in branch_req:
+                    if isinstance(name, str) and name not in required:
+                        required.append(name)
+
+    raw_union = working.get("anyOf") if isinstance(working.get("anyOf"), list) else working.get("oneOf")
+    if isinstance(raw_union, list):
+        branches = _collect_union_branches(raw_union, working)
+        object_branches = [b for b in branches if isinstance(b.get("properties"), Mapping) or b.get("type") == "object"]
+        branch_required_sets: list[list[str]] = []
+        all_closed = bool(object_branches)
+        for branch in object_branches:
+            if isinstance((branch_props := branch.get("properties")), Mapping):
+                for prop_name, prop_schema in branch_props.items():
+                    prop_variants.setdefault(str(prop_name), []).append(prop_schema)
+            raw_branch_req = branch.get("required")
+            branch_req = [r for r in raw_branch_req if isinstance(r, str)] if isinstance(raw_branch_req, list) else []
+            branch_required_sets.append(branch_req)
+            if branch.get("additionalProperties") is not False:
+                all_closed = False
+        if branch_required_sets:
+            common_sets = [set(req) for req in branch_required_sets[1:]]
+            for name in branch_required_sets[0]:
+                if all(name in other for other in common_sets) and name not in required:
+                    required.append(name)
+        if "additionalProperties" not in out and all_closed:
+            out["additionalProperties"] = False
+
+    out["type"] = "object"
+    out["properties"] = {name: _merge_property_variants(variants) for name, variants in prop_variants.items()}
+    if required:
+        out["required"] = required
+    else:
+        out.pop("required", None)
+    _prune_unused_defs(out)
+    return out, True
+
+
+def normalize_schema_for_anthropic(schema: Mapping[str, object]) -> dict[str, object]:
+    """Normalize a tool schema for Anthropic Messages (top-level object, no combinators)."""
+    upgraded = upgrade_json_schema_to_202012(json_wire_object(schema))
+    base = dict(upgraded) if isinstance(upgraded, Mapping) else {}
+    flattened, _ = flatten_top_level_object_schema(base)
+    if "type" not in flattened:
+        flattened["type"] = "object"
+    return flattened
+
+
+def normalize_schema_for_openai_chat(schema: Mapping[str, object]) -> tuple[dict[str, object], bool]:
+    """Normalize a tool schema for OpenAI Chat Completions and compatible gateways."""
+    upgraded = upgrade_json_schema_to_202012(json_wire_object(schema))
+    base = dict(upgraded) if isinstance(upgraded, Mapping) else {}
+    flattened, was_flattened = flatten_top_level_object_schema(base)
+    if "type" not in flattened:
+        flattened["type"] = "object"
+    return flattened, was_flattened
+
+
+def normalize_schema_for_openai_responses_checked(schema: Mapping[str, object]) -> tuple[dict[str, object], bool]:
+    """Normalize a schema for OpenAI Responses and report whether top-level combinators were flattened."""
+    upgraded = upgrade_json_schema_to_202012(json_wire_object(schema))
+    normalized = _normalize_responses_node(upgraded, inside_schema_map=False, active=set())
+    flattened, was_flattened = flatten_top_level_object_schema(normalized)
+    if "type" not in flattened:
+        flattened["type"] = "object"
+    return flattened, was_flattened
+
+
 def normalize_schema_for_openai_responses(schema: Mapping[str, object]) -> dict[str, object]:
     """Normalize a schema for OpenAI Responses without closing open shapes unless strict."""
-    upgraded = upgrade_json_schema_to_202012(json_wire_object(schema))
-    return _normalize_responses_node(upgraded, inside_schema_map=False, active=set())
+    return normalize_schema_for_openai_responses_checked(schema)[0]
 
 
 def _normalize_responses_node(value: object, *, inside_schema_map: bool, active: set[int]) -> dict[str, object]:

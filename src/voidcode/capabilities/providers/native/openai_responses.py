@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TypeGuard
 
 from voidcode.sdk.json_values import json_wire_object
@@ -18,7 +18,11 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.tools import ToolCall
 
-from ._schema import adapt_schema_for_strict, normalize_schema_for_moonshot, normalize_schema_for_openai_responses
+from ._schema import (
+    adapt_schema_for_strict,
+    normalize_schema_for_moonshot,
+    normalize_schema_for_openai_responses_checked,
+)
 from ._wire_common import (
     TransportError,
     build_usage,
@@ -36,8 +40,8 @@ from .thinking_rules import is_kimi_family_model
 _RESPONSE_STATE_KEY = "openai_responses"
 
 
-def _mapping_items(value: object) -> TypeGuard[list[Mapping[str, object]]]:
-    return isinstance(value, list) and all(isinstance(item, Mapping) for item in value)
+def _mapping_items(value: object) -> TypeGuard[Sequence[Mapping[str, object]]]:
+    return isinstance(value, (list, tuple)) and all(isinstance(item, Mapping) for item in value)
 
 
 def _malformed_response(message: str, *, provider_name: str, model_name: str, reason: str) -> ProviderExecutionError:
@@ -81,7 +85,7 @@ def _stored_output_items(message: ProviderMessage, *, provider_name: str, model_
             model_name=model_name,
             reason="malformed_response_state",
         )
-    return output
+    return [json_wire_object(item) for item in output]
 
 
 def _previous_response(request: ProviderTurnRequest) -> tuple[int, str] | None:
@@ -91,6 +95,8 @@ def _previous_response(request: ProviderTurnRequest) -> tuple[int, str] | None:
             continue
         state = message.metadata.get(_RESPONSE_STATE_KEY)
         if not isinstance(state, Mapping):
+            continue
+        if state.get("stored") is False:
             continue
         response_id = state.get("id")
         if isinstance(response_id, str) and response_id:
@@ -133,10 +139,11 @@ def build_responses_input(
     *,
     provider_name: str,
     model_name: str,
+    use_previous_response_id: bool = True,
 ) -> tuple[list[Mapping[str, object]], str | None, str | None]:
     """Build Responses input, a repeated instruction string, and an optional state anchor."""
     original_to_provider, _ = tool_name_maps(request)
-    previous = _previous_response(request)
+    previous = _previous_response(request) if use_previous_response_id else None
     start_index, previous_response_id = (previous[0] + 1, previous[1]) if previous is not None else (0, None)
     instructions = "\n\n".join(
         message.content
@@ -222,6 +229,7 @@ def build_responses_payload(
     model_name: str,
     extra_request_headers: Mapping[str, str],
     stream: bool,
+    store: bool = True,
 ) -> dict[str, object]:
     metadata = static_catalog_metadata(provider_name, model_name)
     if (
@@ -241,12 +249,13 @@ def build_responses_payload(
         request,
         provider_name=provider_name,
         model_name=model_name,
+        use_previous_response_id=store,
     )
     payload: dict[str, object] = {
         "model": model_name,
         "input": input_items,
         "stream": stream,
-        "store": True,
+        "store": store,
     }
     if instructions is not None:
         payload["instructions"] = instructions
@@ -261,17 +270,18 @@ def build_responses_payload(
         allow_strict = provider_name == "openai" and metadata is not None and not is_moonshot
         tools: list[dict[str, object]] = []
         for tool in request.available_tools:
-            sanitized = normalize_schema_for_openai_responses(tool.input_schema)
+            # Top-level union/allOf schemas cannot safely use strict mode: strict
+            # requires emitting null for every unused branch field, which breaks
+            # extra="forbid" discriminated unions.
+            sanitized, top_level_flattened = normalize_schema_for_openai_responses_checked(tool.input_schema)
             if is_moonshot:
                 schema = normalize_schema_for_moonshot(sanitized)
                 strict_emitted = False
-            elif allow_strict:
+            elif allow_strict and not top_level_flattened:
                 schema, strict_emitted = adapt_schema_for_strict(sanitized, strict=True)
             else:
                 schema = sanitized
                 strict_emitted = False
-            if "type" not in schema and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "$ref")):
-                schema["type"] = "object"
             entry: dict[str, object] = {
                 "type": "function",
                 "name": original_to_provider.get(tool.name, tool.name),
@@ -297,7 +307,7 @@ def build_responses_payload(
 
 
 def _parse_response_tool_calls(
-    output_items: list[Mapping[str, object]],
+    output_items: Sequence[Mapping[str, object]],
     request: ProviderTurnRequest,
     *,
     provider_name: str,
@@ -384,6 +394,7 @@ def parse_responses_response(
     *,
     provider_name: str,
     model_name: str,
+    stored: bool = True,
 ) -> ProviderTurnResult:
     _raise_response_error(payload)
     raw_output = payload.get("output")
@@ -421,6 +432,8 @@ def parse_responses_response(
     response_id = payload.get("id")
     if isinstance(response_id, str) and response_id:
         response_state["id"] = response_id
+    if not stored:
+        response_state["stored"] = False
     result_metadata[_RESPONSE_STATE_KEY] = response_state
     status = payload.get("status")
     finish_reason_reported = status in {"completed", "incomplete", "cancelled", "canceled"}

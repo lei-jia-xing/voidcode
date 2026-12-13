@@ -100,6 +100,40 @@ def test_openai_api_protocol_is_explicit_and_strict(api):
         parse_provider_configs_payload({"openai": {"api": api}}, source="test")
 
 
+@pytest.mark.parametrize(("field", "value"), [("store", "false"), ("store", 0), ("stream_only", "true"), ("stream_only", 1)])
+def test_responses_boolean_options_reject_non_booleans(field, value):
+    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
+
+    with pytest.raises(ValueError, match=field):
+        parse_provider_configs_payload({"openai": {"api": "responses", field: value}}, source="test")
+
+
+@pytest.mark.parametrize(
+    ("raw", "field"),
+    [
+        ({"openai": {"store": False}}, "store"),
+        ({"openai": {"stream_only": True}}, "stream_only"),
+        ({"endpoint": {"store": False}}, "store"),
+        ({"custom": {"gw": {"base_url": "http://127.0.0.1:4000/v1", "stream_only": True}}}, "stream_only"),
+    ],
+)
+def test_responses_options_require_responses_api(raw, field):
+    from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
+
+    with pytest.raises(ValueError, match=rf"{field} requires api = 'responses'"):
+        parse_provider_configs_payload(raw, source="test")
+
+
+def test_abliteration_accepts_responses_options_without_explicit_api():
+    from voidcode.capabilities.providers.native.config import ProviderEndpointConfig
+
+    configs = _configs({"abliteration": {"store": False, "stream_only": True}})
+    entry = configs.entry("abliteration")
+    assert isinstance(entry, ProviderEndpointConfig)
+    assert entry.store is False
+    assert entry.stream_only is True
+
+
 @pytest.mark.parametrize(("field", "value"), [("api_key", 123), ("base_url", False), ("ssl_verify", "false"), ("ssl_verify", 1)])
 def test_provider_config_does_not_coerce_strings_or_booleans(field, value):
     from voidcode.capabilities.providers.native.config import parse_provider_configs_payload

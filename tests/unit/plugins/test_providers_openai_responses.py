@@ -417,3 +417,139 @@ def test_responses_http_errors_are_reported_without_chat_completions_fallback(pr
         provider.propose_turn(_request(ProviderMessage("user", "Hello.")))
 
     assert server.paths == ["/v1/responses"]
+
+
+def test_stateless_responses_replays_full_history_and_skips_unstored_anchors(server: _ResponsesLoopback) -> None:
+    reasoning = _summary("plan statelessly")
+    call = _function_call()
+    stateless = _named_adapter(
+        server,
+        "openai",
+        {"api": "responses", "store": False, "api_key": "responses-loopback-key", "base_url": server.base_url},
+    )
+    stateful = _named_adapter(
+        server,
+        "openai",
+        {"api": "responses", "store": True, "api_key": "responses-loopback-key", "base_url": server.base_url},
+    )
+    server.replies.extend(
+        [
+            _response("resp_stateless_1", [reasoning, call]),
+            _response("resp_stateless_2", [_message("Stateless ok.")]),
+            _response("resp_stateful_3", [_message("Stateful after reload.")]),
+        ]
+    )
+    try:
+        first = stateless.propose_turn(
+            _request(ProviderMessage("system", "Follow instructions."), ProviderMessage("user", "Read a.txt"), available_tools=(_tool(),))
+        )
+        assert first.metadata is not None
+        first_state = as_mapping(first.metadata["openai_responses"], what="openai_responses")
+        assert first_state["id"] == "resp_stateless_1"
+        assert first_state["stored"] is False
+
+        assistant_turn_1 = ProviderMessage("assistant", first.output, tool_calls=first.tool_calls, reasoning=first.reasoning, metadata=first.metadata)
+        second = stateless.propose_turn(
+            _request(
+                ProviderMessage("system", "Follow instructions."),
+                ProviderMessage("user", "Read a.txt"),
+                assistant_turn_1,
+                ProviderMessage("tool", "hello", tool_call_id="call-1", tool_name="read_file"),
+                available_tools=(_tool(),),
+            )
+        )
+        assert second.output == "Stateless ok."
+        assert second.metadata is not None
+        assert as_mapping(second.metadata["openai_responses"], what="openai_responses")["stored"] is False
+
+        # Switching back to store=True mid-session must not anchor on unstored responses.
+        third = stateful.propose_turn(
+            _request(
+                ProviderMessage("system", "Follow instructions."),
+                ProviderMessage("user", "Read a.txt"),
+                assistant_turn_1,
+                ProviderMessage("tool", "hello", tool_call_id="call-1", tool_name="read_file"),
+                ProviderMessage("assistant", second.output, metadata=second.metadata),
+                ProviderMessage("user", "Follow up"),
+                available_tools=(_tool(),),
+            )
+        )
+        assert third.output == "Stateful after reload."
+    finally:
+        stateless.close()
+        stateful.close()
+
+    r1, r2, r3 = server.requests
+    assert r1["store"] is False and "previous_response_id" not in r1
+    assert r2["store"] is False and "previous_response_id" not in r2
+    assert r2["input"] == [
+        {"role": "user", "content": "Read a.txt"},
+        reasoning,
+        call,
+        {"type": "function_call_output", "call_id": "call-1", "output": "hello"},
+    ]
+    assert r3["store"] is True and "previous_response_id" not in r3
+
+
+def test_stream_only_propose_turn_streams_and_respects_cancellation(server: _ResponsesLoopback) -> None:
+    adapter = _named_adapter(
+        server,
+        "openai",
+        {"api": "responses", "store": False, "stream_only": True, "api_key": "responses-loopback-key", "base_url": server.base_url},
+    )
+    summary = "streamed for propose_turn"
+    terminal = _response(
+        "resp_stream_only",
+        [_summary(summary), _message("Collected.")],
+        usage={"input_tokens": 12, "output_tokens": 5, "total_tokens": 17},
+    )
+    server.replies.append(
+        {
+            "events": [
+                _stream_event("response.reasoning_summary_text.delta", 0, item_id="rs_reasoning", output_index=0, summary_index=0, delta=summary),
+                _stream_event("response.output_text.delta", 1, item_id="msg_answer", output_index=1, content_index=0, delta="Collected."),
+                _stream_event("response.completed", 2, response=terminal),
+            ]
+        }
+    )
+    try:
+        result = adapter.propose_turn(_request(ProviderMessage("user", "Summarize.")))
+        assert server.requests[0]["stream"] is True
+        assert server.requests[0]["store"] is False
+        assert result.output == "Collected."
+        assert result.reasoning == summary
+        assert result.usage is not None and (result.usage.input_tokens, result.usage.output_tokens) == (12, 5)
+        assert result.metadata is not None
+        assert as_mapping(result.metadata["openai_responses"], what="openai_responses")["stored"] is False
+
+        abort = _AbortSignal()
+        abort.set_cancelled(True, reason="stopped before call")
+        with pytest.raises(ProviderExecutionError) as caught:
+            adapter.propose_turn(_request(ProviderMessage("user", "Cancelled."), abort_signal=abort))
+        assert caught.value.kind == "cancelled"
+        assert len(server.requests) == 1
+
+        # Mid-stream abort via stream_only path raises ProviderExecutionError(kind="cancelled").
+        class _MidAbortSignal:
+            def __init__(self) -> None:
+                self._checks = 0
+                self.reason: str | None = "mid-stream cancel"
+
+            @property
+            def cancelled(self) -> bool:
+                self._checks += 1
+                return self._checks >= 2
+
+        server.replies.append(
+            {
+                "events": [
+                    _stream_event("response.output_text.delta", 0, item_id="msg_answer", output_index=0, content_index=0, delta="partial"),
+                    _stream_event("response.completed", 1, response=terminal),
+                ]
+            }
+        )
+        with pytest.raises(ProviderExecutionError) as mid_caught:
+            adapter.propose_turn(_request(ProviderMessage("user", "Mid cancel."), abort_signal=_MidAbortSignal()))
+        assert mid_caught.value.kind == "cancelled"
+    finally:
+        adapter.close()

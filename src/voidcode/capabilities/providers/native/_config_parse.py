@@ -17,6 +17,7 @@ from ._config_payloads import (
     PROVIDER_WIRES,
     CopilotProviderConfig,
     GoogleProviderConfig,
+    OpenAIProviderConfig,
     ProviderConfigEntry,
     ProviderConfigs,
     ProviderConfigsPayload,
@@ -69,6 +70,21 @@ def _check_copilot_auth(config: CopilotProviderConfig, field_path: str) -> None:
         raise ValueError(f"{_nested_config_field(field_path, 'auth')} requires token")
 
 
+def _check_responses_options(
+    config: OpenAIProviderConfig | ProviderEndpointConfig,
+    field_path: str,
+    *,
+    effective_api: str | None = None,
+) -> None:
+    api = config.api if effective_api is None else effective_api
+    if api == "responses":
+        return
+    if not config.store:
+        raise ValueError(f"{_nested_config_field(field_path, 'store')} requires api = 'responses'")
+    if config.stream_only:
+        raise ValueError(f"{_nested_config_field(field_path, 'stream_only')} requires api = 'responses'")
+
+
 def _resolve_custom_providers(
     payload: dict[str, ProviderEndpointConfig],
     *,
@@ -99,6 +115,7 @@ def _resolve_custom_providers(
                 f"{_nested_config_field(field_path, previous)}: provider ids are case-insensitive"
             )
         spelled[normalized_provider_name] = raw_provider_name
+        _check_responses_options(provider_config, _nested_config_field(field_path, raw_provider_name))
 
         resolved[normalized_provider_name] = provider_config
     return resolved
@@ -131,6 +148,10 @@ def parse_provider_configs_payload(
         elif wire.shape == "copilot":
             assert isinstance(value, CopilotProviderConfig)
             _check_copilot_auth(value, _nested_config_field(source, wire.payload_key))
+        elif wire.shape in ("openai", "endpoint"):
+            assert isinstance(value, OpenAIProviderConfig | ProviderEndpointConfig)
+            effective_api = "responses" if provider_id == "abliteration" else value.api
+            _check_responses_options(value, _nested_config_field(source, wire.payload_key), effective_api=effective_api)
         entries[provider_id] = value
 
     return ProviderConfigs(

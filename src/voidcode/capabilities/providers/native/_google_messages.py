@@ -7,6 +7,7 @@ from google.genai import types
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderExecutionError, ProviderMessage, ProviderTurnRequest
 
+from ._wire_common import tool_name_maps
 from .model_catalog import static_catalog_metadata
 
 
@@ -34,6 +35,7 @@ def google_contents(request: ProviderTurnRequest, *, default_provider_name: str)
                 message=f"model '{model_name}' does not support image input",
                 retryable=False,
             )
+    original_to_provider, _ = tool_name_maps(request)
     system: list[str] = []
     contents: list[dict[str, object]] = []
     wire_ids: dict[str, str | None] = {}
@@ -72,7 +74,7 @@ def google_contents(request: ProviderTurnRequest, *, default_provider_name: str)
                     {
                         "function_call": {
                             "id": call.tool_call_id,
-                            "name": call.tool_name,
+                            "name": original_to_provider.get(call.tool_name, call.tool_name),
                             "args": json_wire_object(call.arguments or {}),
                         }
                     }
@@ -92,7 +94,9 @@ def google_contents(request: ProviderTurnRequest, *, default_provider_name: str)
                     {
                         "function_response": {
                             "id": wire_ids.get(following.tool_call_id or "", following.tool_call_id),
-                            "name": following.tool_name,
+                            "name": original_to_provider.get(following.tool_name, following.tool_name)
+                            if following.tool_name
+                            else following.tool_name,
                             "response": tool_response(following),
                         }
                     }

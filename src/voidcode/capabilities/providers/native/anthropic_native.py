@@ -21,7 +21,7 @@ from voidcode.sdk.provider import (
 from voidcode.sdk.tools import ToolCall
 
 from ._anthropic_wire import AnthropicMessagesTransport, AnthropicWireCodec, _apply_cache_control
-from ._schema import strip_dollar_schema
+from ._schema import normalize_schema_for_anthropic
 from ._wire_common import (
     DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS,
     OUTPUT_CAP_WHEN_UNKNOWN,
@@ -258,9 +258,7 @@ class AnthropicMessagesProvider:
         if request.available_tools and (metadata is None or metadata.supports_tools is not False):
             original_to_provider, _ = tool_name_maps(request)
             for tool in request.available_tools:
-                schema = strip_dollar_schema(tool.input_schema)
-                if "type" not in schema and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "$ref")):
-                    schema["type"] = "object"
+                schema = normalize_schema_for_anthropic(tool.input_schema)
                 tools.append({"name": original_to_provider[tool.name], "description": tool.description, "input_schema": schema})
             payload["tools"] = tools
             payload["tool_choice"] = {"type": "auto"}

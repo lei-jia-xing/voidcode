@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderMessage, ProviderTurnRequest
 
-from ._schema import adapt_schema_for_strict, normalize_schema_for_moonshot, strip_dollar_schema
+from ._schema import adapt_schema_for_strict, normalize_schema_for_moonshot, normalize_schema_for_openai_chat
 from ._wire_common import resolve_extra_request_headers, tool_name_maps
 from .model_catalog import static_catalog_metadata
 from .openai_wire import output_cap, requires_reasoning_content_with_tool_calls, session_id
@@ -150,13 +150,13 @@ def build_tools(request: ProviderTurnRequest, *, provider_name: str = "", model_
         if is_moonshot:
             schema = normalize_schema_for_moonshot(raw_schema)
             strict_emitted = False
-        elif allow_strict:
-            schema, strict_emitted = adapt_schema_for_strict(raw_schema, strict=True)
         else:
-            schema = strip_dollar_schema(raw_schema)
-            strict_emitted = False
-        if "type" not in schema and not any(k in schema for k in ("anyOf", "oneOf", "allOf", "$ref")):
-            schema["type"] = "object"
+            flattened, was_flattened = normalize_schema_for_openai_chat(raw_schema)
+            if allow_strict and not was_flattened:
+                schema, strict_emitted = adapt_schema_for_strict(flattened, strict=True)
+            else:
+                schema = flattened
+                strict_emitted = False
         fn_payload: dict[str, object] = {
             "name": original_to_provider.get(tool.name, tool.name),
             "description": tool.description,

@@ -516,11 +516,17 @@ def _stored_oauth_resolution(
             updates["auth_header"] = "Authorization"
         return credential.access, updates, None
     if name == "openai":
-        # ChatGPT sign-in tokens reach only the Responses API (pi filters its
-        # catalog the same way); an explicit api= in the file still wins.
+        # ChatGPT sign-in tokens reach only the stateless streaming Responses
+        # API (store=false, stream=true); explicit fields in the file still win.
         updates = {}
         if "api" not in entry_extra:
             updates["api"] = "responses"
+        effective_api = entry_extra.get("api", updates.get("api"))
+        if effective_api == "responses":
+            if "store" not in entry_extra:
+                updates["store"] = False
+            if "stream_only" not in entry_extra:
+                updates["stream_only"] = True
         return credential.access, updates, None
     from .capabilities.providers.native.config import PROVIDER_WIRES
 

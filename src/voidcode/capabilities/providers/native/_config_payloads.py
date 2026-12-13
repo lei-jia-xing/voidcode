@@ -49,6 +49,8 @@ class OpenAIProviderConfig:
     project: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
     api: Literal["chat_completions", "responses"] = "chat_completions"
+    store: StrictBool = True
+    stream_only: StrictBool = False
 
 
 @pydantic_dataclass(config=_CONFIG_DATACLASS)
@@ -102,6 +104,8 @@ class ProviderEndpointConfig:
     timeout_seconds: BoundaryOptionalTimeout = None
     model_map: BoundaryStringMapping = Field(default_factory=dict)
     api: Literal["chat_completions", "responses"] = "chat_completions"
+    store: StrictBool = True
+    stream_only: StrictBool = False
     # Routing facts set by materialization, not by config files.
     openai_organization: BoundaryOptionalString = None
     openai_project: BoundaryOptionalString = None

@@ -178,10 +178,21 @@ def test_stored_oauth_openai_pins_responses_unless_explicit(monkeypatch: pytest.
     resolved = as_mapping(resolve_providers(parse_config({"providers": {"openai": {}}}), stored_credentials=stored)["openai"], what="openai")
     assert resolved["api_key"] == "acc"
     assert resolved["api"] == "responses"
-    explicit = as_mapping(
+    assert resolved["store"] is False
+    assert resolved["stream_only"] is True
+    explicit_chat = as_mapping(
         resolve_providers(parse_config({"providers": {"openai": {"api": "chat_completions"}}}), stored_credentials=stored)["openai"], what="openai"
     )
-    assert explicit["api"] == "chat_completions"
+    assert explicit_chat["api"] == "chat_completions"
+    assert "store" not in explicit_chat
+    assert "stream_only" not in explicit_chat
+    explicit_store = as_mapping(
+        resolve_providers(parse_config({"providers": {"openai": {"store": True, "stream_only": False}}}), stored_credentials=stored)["openai"],
+        what="openai",
+    )
+    assert explicit_store["api"] == "responses"
+    assert explicit_store["store"] is True
+    assert explicit_store["stream_only"] is False
 
 
 def test_stored_oauth_flat_providers_use_access_as_key(monkeypatch: pytest.MonkeyPatch) -> None:

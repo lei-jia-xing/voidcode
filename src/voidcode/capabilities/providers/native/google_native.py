@@ -36,6 +36,7 @@ from ._wire_common import (
     normalize_tool_call_id,
     resolve_extra_request_headers,
     resolve_timeout,
+    tool_name_maps,
 )
 from .config import GoogleProviderConfig
 from .errors import provider_execution_error_from_payload
@@ -217,10 +218,11 @@ class GoogleGenAIProvider:
 
     def _config(self, request: ProviderTurnRequest, system: str | None) -> types.GenerateContentConfig:
         metadata = static_catalog_metadata(request.provider_name or self.name, request.model_name or "")
+        original_to_provider, _ = tool_name_maps(request)
         declarations = (
             [
                 types.FunctionDeclaration(
-                    name=tool.name,
+                    name=original_to_provider[tool.name],
                     description=tool.description,
                     parameters_json_schema=normalize_schema_for_google(tool.input_schema) or {"type": "object", "properties": {}},
                 )
@@ -466,10 +468,12 @@ class GoogleGenAIProvider:
                 retryable=False,
                 details={"source": "api", "reason": "malformed_tool_call_arguments"},
             )
+        reverse = tool_name_maps(request)[1]
+        original_name = reverse.get(provider_tool_name, provider_tool_name)
         return ToolCall(
-            tool_name=provider_tool_name,
+            tool_name=original_name,
             arguments=parsed_args,
-            tool_call_id=normalize_tool_call_id(getattr(function_call, "id", None), fallback=f"{provider_tool_name}_{ordinal + 1}"),
+            tool_call_id=normalize_tool_call_id(getattr(function_call, "id", None), fallback=f"{original_name}_{ordinal + 1}"),
         )
 
     def _timeout(self) -> float:

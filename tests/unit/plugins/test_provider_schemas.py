@@ -227,3 +227,106 @@ def test_wire_adapters_apply_provider_specific_tool_schema_normalization() -> No
     assert decl_schema is not None
     assert "additionalProperties" not in decl_schema
     assert "minLength: 1" in str(_node(decl_schema, "properties", "path")["description"])
+
+
+def test_top_level_combinator_schemas_flatten_across_all_native_providers() -> None:
+    forbidden = {"oneOf", "anyOf", "allOf", "enum", "const", "not", "$ref", "discriminator"}
+    union_tool = ToolDefinition(
+        name="multi_edit",
+        description="Union schema tool",
+        input_schema={
+            "type": "object",
+            "$defs": {
+                "Item": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"], "additionalProperties": False},
+                "Single": {
+                    "type": "object",
+                    "properties": {"op": {"const": "single"}, "path": {"type": "string"}, "text": {"type": "string"}},
+                    "required": ["op", "path", "text"],
+                    "additionalProperties": False,
+                },
+                "Batch": {
+                    "type": "object",
+                    "properties": {
+                        "op": {"const": "batch"},
+                        "path": {"type": "string"},
+                        "items": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+                    },
+                    "required": ["op", "path", "items"],
+                    "additionalProperties": False,
+                },
+            },
+            "discriminator": {"propertyName": "op"},
+            "oneOf": [{"$ref": "#/$defs/Single"}, {"$ref": "#/$defs/Batch"}],
+        },
+    )
+    conditional_tool = ToolDefinition(
+        name="conditional_op",
+        description="allOf if/then tool",
+        input_schema={
+            "type": "object",
+            "properties": {"op": {"type": "string", "enum": ["start", "view"]}, "task": {"type": "string"}},
+            "required": ["op"],
+            "additionalProperties": False,
+            "allOf": [{"if": {"properties": {"op": {"const": "start"}}}, "then": {"required": ["task"]}}],
+        },
+    )
+    tools = (union_tool, conditional_tool)
+
+    # OpenAI Chat (strict-capable model) + OpenAI-compatible (deepseek) + Moonshot
+    for provider_name, model_name in (("openai", "gpt-4o"), ("deepseek", "deepseek-chat"), ("moonshot", "kimi-k2.5")):
+        req = ProviderTurnRequest(
+            messages=(ProviderMessage("user", "hi"),), available_tools=tools, provider_name=provider_name, model_name=model_name
+        )
+        built = build_tools(req, provider_name=provider_name, model_name=model_name)
+        for entry in built:
+            fn = _node(entry, "function")
+            assert "strict" not in fn
+            params = _node(fn, "parameters")
+            assert params["type"] == "object"
+            assert not (forbidden & set(params))
+        multi = _node(built[0], "function", "parameters")
+        assert _node(multi, "properties", "op") == {"type": "string", "enum": ["single", "batch"]}
+        assert multi["required"] == ["op", "path"]
+        if "$defs" in multi:
+            assert sorted(_node(multi, "$defs")) == ["Item"]
+
+    # OpenAI Responses (strict-capable model)
+    resp_req = ProviderTurnRequest(messages=(ProviderMessage("user", "hi"),), available_tools=tools, provider_name="openai", model_name="gpt-4o")
+    resp_payload = build_responses_payload(resp_req, provider_name="openai", model_name="gpt-4o", extra_request_headers={}, stream=True, store=False)
+    for raw_tool in as_sequence(resp_payload["tools"]):
+        tool_obj = as_mapping(raw_tool)
+        assert "strict" not in tool_obj
+        params = _node(tool_obj, "parameters")
+        assert params["type"] == "object"
+        assert not (forbidden & set(params))
+    resp_multi = _node(as_sequence(resp_payload["tools"])[0], "parameters")
+    assert _node(resp_multi, "properties", "op") == {"type": "string", "enum": ["single", "batch"]}
+    assert resp_multi["required"] == ["op", "path"]
+    assert sorted(_node(resp_multi, "$defs")) == ["Item"]
+
+    # Anthropic Messages
+    anth_payload = AnthropicMessagesProvider()._payload(
+        ProviderTurnRequest(
+            messages=(ProviderMessage("user", "hi"),), available_tools=tools, provider_name="anthropic", model_name="claude-sonnet-4-5"
+        ),
+        stream=False,
+    )
+    for raw_tool in as_sequence(anth_payload["tools"]):
+        params = _node(raw_tool, "input_schema")
+        assert params["type"] == "object"
+        assert not (forbidden & set(params))
+    assert _node(as_sequence(anth_payload["tools"])[0], "input_schema", "properties", "op") == {"type": "string", "enum": ["single", "batch"]}
+
+    # Google Gemini / Vertex
+    google_cfg = GoogleGenAIProvider()._config(
+        ProviderTurnRequest(messages=(ProviderMessage("user", "hi"),), available_tools=tools, provider_name="google", model_name="gemini-2.5-flash"),
+        system=None,
+    )
+    assert google_cfg.tools and google_cfg.tools[0].function_declarations
+    for decl in google_cfg.tools[0].function_declarations:
+        params = as_mapping(decl.parameters_json_schema)
+        assert params["type"] == "object"
+        assert not (forbidden & set(params))
+    google_multi = as_mapping(google_cfg.tools[0].function_declarations[0].parameters_json_schema)
+    assert _node(google_multi, "properties", "op") == {"type": "string", "enum": ["single", "batch"]}
+    assert google_multi["required"] == ["op", "path"]

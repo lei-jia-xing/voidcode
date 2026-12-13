@@ -36,7 +36,7 @@ from .config import OpenAIProviderConfig, ProviderEndpointConfig
 from .model_catalog import catalog_model_limits
 from .openai_payload import build_messages, build_payload
 from .openai_responses import build_responses_payload, decode_responses_payload, parse_responses_response
-from .openai_responses_stream import stream_responses_events
+from .openai_responses_stream import collect_responses_stream, stream_responses_events
 from .openai_stream import stream_turn_events
 from .openai_transport import OpenAIHttpTransport
 from .openai_wire import OpenAIWireCodec as OpenAIWireCodec
@@ -164,6 +164,16 @@ class OpenAIChatCompletionsProvider:
             return self.config.api == "responses" and self.name not in ("opencode-zen", "opencode-go")
         return False
 
+    def _store_responses(self) -> bool:
+        if isinstance(self.config, OpenAIProviderConfig | ProviderEndpointConfig):
+            return self.config.store
+        return True
+
+    def _stream_only(self) -> bool:
+        if isinstance(self.config, OpenAIProviderConfig | ProviderEndpointConfig):
+            return self.config.stream_only
+        return False
+
     def _model_name(self, request: ProviderTurnRequest) -> str:
         model_name = request.model_name
         if not model_name:
@@ -289,6 +299,7 @@ class OpenAIChatCompletionsProvider:
                 model_name=self._model_name(request),
                 extra_request_headers=self.extra_request_headers,
                 stream=stream,
+                store=self._store_responses(),
             )
         return build_payload(
             request,
@@ -305,13 +316,29 @@ class OpenAIChatCompletionsProvider:
         provider_name = request.provider_name or self.name
         model_name = request.model_name or "unknown"
         try:
+            if self._uses_responses_api() and self._stream_only():
+                payload = self._payload(request, stream=True)
+                return collect_responses_stream(
+                    request,
+                    default_provider_name=self.name,
+                    transport=self._transport(),
+                    payload=payload,
+                    timeout_seconds=self._timeout(),
+                    store=self._store_responses(),
+                )
             payload = self._payload(request, stream=False)
             raw_response = self._transport().request(payload, timeout_seconds=self._timeout())
             response_payload = decode_responses_payload(raw_response) if self._uses_responses_api() else decode_response_payload(raw_response)
             if response_payload.get("error") is not None or response_payload.get("type") == "error":
                 raise TransportError(response_payload)
             if self._uses_responses_api():
-                turn_result = parse_responses_response(response_payload, request, provider_name=provider_name, model_name=model_name)
+                turn_result = parse_responses_response(
+                    response_payload,
+                    request,
+                    provider_name=provider_name,
+                    model_name=model_name,
+                    stored=self._store_responses(),
+                )
                 transport_kind = "openai_responses"
             else:
                 turn_result = parse_chat_response(response_payload, request, provider_name=provider_name, model_name=model_name)
@@ -347,6 +374,7 @@ class OpenAIChatCompletionsProvider:
                     transport=self._transport(),
                     payload=payload,
                     timeout_seconds=self._timeout(),
+                    store=self._store_responses(),
                 )
             else:
                 yield from stream_turn_events(

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 
-from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
+from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest, ProviderTurnResult
 
 from ._wire_common import (
     DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS,
@@ -207,14 +207,15 @@ def _finish_call(
     return tuple(events)
 
 
-def stream_responses_events(
+def _drive_responses_stream(
     request: ProviderTurnRequest,
     *,
     default_provider_name: str,
     transport: Transport,
     payload: dict[str, object],
     timeout_seconds: float,
-) -> Iterator[ProviderStreamEvent]:
+    store: bool = True,
+) -> Generator[ProviderStreamEvent, None, ProviderTurnResult | None]:
     provider_name = request.provider_name or default_provider_name
     model_name = request.model_name or "unknown"
     stream = open_event_stream(transport, payload, timeout_seconds=timeout_seconds)
@@ -222,7 +223,7 @@ def stream_responses_events(
     calls: dict[int, _FunctionCall] = {}
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
-    terminal_response: Mapping[str, object] | None = None
+    terminal_result: ProviderTurnResult | None = None
 
     for raw_event in iter_stream_with_timeout(
         stream,
@@ -234,7 +235,7 @@ def stream_responses_events(
     ):
         if abort_signal_cancelled(request):
             yield from cancelled_events()
-            return
+            return None
         try:
             event = decode_responses_payload(raw_event)
         except ValueError:
@@ -341,7 +342,7 @@ def stream_responses_events(
                     model_name=model_name,
                     reason="malformed_response",
                 )
-            result = parse_responses_response(response, request, provider_name=provider_name, model_name=model_name)
+            result = parse_responses_response(response, request, provider_name=provider_name, model_name=model_name, stored=store)
             output_items = response.get("output")
             if not isinstance(output_items, list):
                 raise _stream_error(
@@ -367,16 +368,15 @@ def stream_responses_events(
                     model_name=model_name,
                     reason="terminal_reasoning_mismatch",
                 )
-            terminal_response = response
+            terminal_result = result
 
-    if terminal_response is None:
+    if terminal_result is None:
         raise _stream_error(
             "provider stream ended without a terminal response",
             provider_name=provider_name,
             model_name=model_name,
             reason="missing_terminal_event",
         )
-    terminal_result = parse_responses_response(terminal_response, request, provider_name=provider_name, model_name=model_name)
     metadata = dict(terminal_result.metadata or {})
     metadata["finish_reason_reported"] = terminal_result.finish_reason_reported
     yield ProviderStreamEvent(
@@ -397,6 +397,79 @@ def stream_responses_events(
             "transport": "openai_responses",
         },
     )
+    return terminal_result
 
 
-__all__ = ["stream_responses_events"]
+def stream_responses_events(
+    request: ProviderTurnRequest,
+    *,
+    default_provider_name: str,
+    transport: Transport,
+    payload: dict[str, object],
+    timeout_seconds: float,
+    store: bool = True,
+) -> Iterator[ProviderStreamEvent]:
+    yield from _drive_responses_stream(
+        request,
+        default_provider_name=default_provider_name,
+        transport=transport,
+        payload=payload,
+        timeout_seconds=timeout_seconds,
+        store=store,
+    )
+
+
+def collect_responses_stream(
+    request: ProviderTurnRequest,
+    *,
+    default_provider_name: str,
+    transport: Transport,
+    payload: dict[str, object],
+    timeout_seconds: float,
+    store: bool = True,
+) -> ProviderTurnResult:
+    """Run one streaming Responses turn and return its validated terminal result."""
+    provider_name = request.provider_name or default_provider_name
+    model_name = request.model_name or "unknown"
+    if abort_signal_cancelled(request):
+        raise ProviderExecutionError(
+            kind="cancelled",
+            provider_name=provider_name,
+            model_name=model_name,
+            message="provider turn cancelled",
+            retryable=False,
+        )
+    stream = _drive_responses_stream(
+        request,
+        default_provider_name=default_provider_name,
+        transport=transport,
+        payload=payload,
+        timeout_seconds=timeout_seconds,
+        store=store,
+    )
+    try:
+        while True:
+            try:
+                event = next(stream)
+            except StopIteration as stop:
+                if isinstance(stop.value, ProviderTurnResult):
+                    return stop.value
+                raise _stream_error(
+                    "provider stream ended without a terminal response",
+                    provider_name=provider_name,
+                    model_name=model_name,
+                    reason="missing_terminal_event",
+                ) from None
+            if event.kind == "error":
+                raise ProviderExecutionError(
+                    kind=event.error_kind or "provider_error",
+                    provider_name=provider_name,
+                    model_name=model_name,
+                    message=event.error or "provider stream failed",
+                    retryable=bool(event.retryable),
+                )
+    finally:
+        stream.close()
+
+
+__all__ = ["collect_responses_stream", "stream_responses_events"]
