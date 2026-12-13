@@ -71,17 +71,30 @@
 
 ### 主流 Agent 体验收敛：CLI 瘦身、TUI 斜杠裁剪与 OMP 扩展能力（允许 Breaking Change）
 
-- [ ] **CLI 命令行大瘦身（清除堆砌选项与平铺 RPC 原语，统一命令树）**：
-  - 精简根命令裸启动选项：移除已由 `voidcode.toml [tui]` 和 `/theme` 覆盖的一次性外观 flag（`--theme`、`--style`、`--no-border`、`--footer`、`--show-session`），仅保留连接与会话附着选项，并统一 `--session` / `session` 命名。
-  - 收敛 29 个平铺顶层命令为清晰树状入口：常用顶层保留 `voidcode`（TUI）、`run`、`resume`、`serve`、`auth <login|logout|check>`、`session <list|new|show|archive|unarchive|rewind|usage|trace|prune|prune-plan>`、`state <usage|compact|gc|adopt>`；将机器专用原语（`catalog`、`invoke`、`confirm`、`views`、`drain`、`answer-ask`、`cancel-ask`、`approval-policies`）收归 `rpc` 子命令组，并同步清理 `run`/`resume`/`rewind` 上过度细碎的低频 option，更新 CLI 文档与集成测试。
-- [ ] **TUI Slash Command 裁剪（只留日常真正高频有用的入口，交互全进浮层与 `Alt+P`）**：
-  - 从 TUI 移除离线运维控制 `/state-gc`（收归 CLI `voidcode state gc`）。
-  - 将已有浮层按钮或高度重复的插件子命令与诊断面板收敛为 `entry=None`（仍保留浮层交互、`Alt+P` 命令面板与 canonical ID 调用）：`todo.{add,clear,edit}`（主入口 `/todo`）、`goal.{set,edit}`（主入口 `/goal`）、`skills.show`（主入口 `/skills`）、`loop.{list,delete}`（合并入 `/loop`）、`providers` / `providers.models`（统一走 `/model`）、`snapshots`（`/rewind` 已集成预览恢复）、`workflow.status` / `workflow.run` 收口为统一 `/workflow`，`hotkeys` / `permissions` / `views` 保留在 `Alt+P` 命令面板而不再占用 `/` 一级补全。
-- [ ] **新增可选官方 `ssh` 插件（基于 OMP 调研，显式白名单 + `ssh://` + `ssh_exec`）**：
-  - 接入 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)（默认禁用，按需在 `voidcode.toml` `[plugins.ssh]` 启用），通过 `[plugins.ssh.hosts.<alias>]` 显式声明主机/端口/用户/认证密钥路径或受控 alias 白名单（不暗读未授权任意主机）。
-  - 基于 OpenSSH `BatchMode=yes` + `ControlMaster=auto` 实现连接复用（不做 `sshfs` 挂载）：提供只读 `ssh://` [`ResourceReader`](sdk/resources.py)（接通 `read`/`glob`/`grep` 分页，`/plan` 只读下可直接侦察远端）与受 `EXECUTE` 审批门控的 `ssh_exec` 工具（`read_only` 模式拒绝、支持取消信号与进程收敛）。
+- [x] **CLI 命令行大瘦身（清除堆砌选项与平铺 RPC 原语，统一命令树）**：
+  - 精简根命令裸启动选项：移除已由 `voidcode.toml [tui]` 和 `/theme` 覆盖的一次性外观 flag（`--theme`、`--style`、`--no-border`、`--footer`、`--show-session`），仅保留连接与会话附着选项，并统一 `--session` / `--new-session` 命名。
+  - 收敛 29 个平铺顶层命令为清晰树状入口：顶层保留 `voidcode`（TUI）、`run`、`resume`、`serve`、`auth <login|logout|check>`、`session <list|new|show|archive|unarchive|rewind|usage|trace|prune|prune-plan>`、`state <usage|compact|gc|adopt>`、`rpc <catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies>`，移除 CLI `--interaction` 透传，并同步更新全部单测与集成测试。
+- [x] **TUI Slash Command 裁剪（只留日常真正高频有用的入口，交互全进浮层与 `Alt+P`）**：
+  - 从 TUI 移除离线运维控制 `/state-gc`（收归 CLI `voidcode state gc`）及死代码 `show_state_gc_plan`/`inspect_state_gc`。
+  - 将已有浮层按钮或高度重复的插件子命令与诊断面板收敛为 `entry=None`（保留浮层交互、`Alt+P` 命令面板与 canonical ID 调用）：`todo.{add,clear,edit}`（主入口 `/todo`，浮层补齐 `Clear todos` 按钮）、`goal.{set,edit}`（主入口 `/goal`）、`skills.show`（主入口 `/skills`）、`loop.{list,delete}`（`/loop list` 合并入 `/loop`）、`providers` / `providers.models`（统一走 `/model`）、`snapshots`（`/rewind` 已集成预览恢复）、新增统一 `/workflow` 面板收口 `workflow.{run,status}`；`TuiControl.slash_visible=False` 将 `hotkeys` / `permissions` / `views` 留在 `Alt+P` 命令面板而不再占用 `/` 一级补全。
+- [x] **新增可选官方 `ssh` 插件（基于 OMP 调研，显式白名单 + `ssh://` + `ssh_exec`）**：
+  - 接入 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)（默认禁用，按需在 `voidcode.toml` `[plugins.ssh]` 启用），通过 `[plugins.ssh.config.hosts.<alias>]` 显式声明主机/端口/用户/认证密钥路径、`default_cwd` 与 `read_only` 白名单（拒绝未配置主机与 `-` 开头参数注入）。
+  - 基于 OpenSSH `BatchMode=yes` + `ControlMaster=auto`（不做 `sshfs` 挂载，并挂载 `Plugin.close` 清理实例私有 ControlMaster socket）：提供只读 `ssh://` [`ResourceReader`](sdk/resources.py)（远端 `sed` 按行分页支持超大日志、相对 `default_cwd` URI 往返一致、接通 `read`/`glob`/`grep`）与受 `EXECUTE`+`NETWORK` 审批门控的 `ssh_exec` 工具（UTF-8 字节安全裁剪 + 超限落盘 `artifact://`、`read_only` 拒绝、支持 `CONFIRMED_CANCELLED_STOP` 取消与超时收敛）。
 - [ ] **`handoff` 会话交接工作流（轻量化迁移长会话到干净新会话）**：
   - 结合 `compaction`、`local://plans/...` 与会话创建原语，提炼当前目标、关键文件 URI 与未完成事项，带入新建会话首轮继续执行。
+
+### 插件作者视角的 SDK 改进项（保持零实现依赖，来自 `ssh` 插件实战沉淀）
+
+- [ ] **`ResourceEnumRequest` 过滤下推（`pattern: str | None = None`）**：当前 [`ResourceEnumRequest`](sdk/resources.py) 仅有 `(uri, offset, limit)`，`glob` 只能先拉 200 条再客户端 `fnmatchcase`，对 `ssh://`/`git://`/`archive://` 等大命名空间体验极差；补齐可选 `pattern` 与能力声明，让 `glob_tool` 下推过滤。
+- [ ] **具体化 `AbortSignal` 与阻塞/回调取消原语**：当前 [`ProviderAbortSignal`](sdk/provider.py) 只是纯 `Protocol`（无具体类、无 `wait(timeout)` / `on_cancel`），导致阻塞 I/O 与子进程插件只能 `time.sleep(0.05)` 忙轮询，单测也无法直接实例化；在 SDK 提供基于 `threading.Event` 的具体 `AbortSignal` 类与事件等待接口。
+- [ ] **UTF-8 字节边界裁剪与 `TextOutput` 自动落盘辅助**：在 [`_tool_outputs.py`](sdk/_tool_outputs.py) 提供 `clip_utf8_bytes(text, max_bytes)` 及基于 `ArtifactServices` 协议的 `bounded_text_output(...)`（自动按 UTF-8 字节限幅 + 超限 `spill_artifact` + 填充 `OutputBounds`），避免各执行插件（`shell_exec`/`ssh_exec`/`eval`）重复造轮子或误用字符切片撑破 `TOOL_OUTPUT_BYTES`（尤其是 CJK 多字节输出）。
+- [ ] **SDK 原生 `ResourcePage` 文本分页构造器（含远端预切片窗口模式）**：将纯文本分页构造（目前位于 `capabilities/resource_pages.py` 且仅支持全量全文入内存）上提或补充预切片窗口构造器到 [`sdk/resources.py`](sdk/resources.py)（支持 `offset` + `has_more` 提示），让外部只依赖 `voidcode.sdk` 的插件与流式/远端 reader 不必手抄 70 行 `ResourcePage.body` 字段协议。
+- [ ] **减少插件配置与工具声明样板**：
+  - 在 [`sdk/plugin.py`](sdk/plugin.py) 增加 `parse_plugin_config(raw, plugin_id, model_cls)`，一步完成 `strict_plugin_config` 注入键剥离、未知键拒绝与 Pydantic 严格校验。
+  - 让 [`PydanticTool`](sdk/tools.py) 支持从 `args_model` 自动派生 `ToolDefinition.input_schema`（与 `PydanticCommand` 对齐，消除手写 `input_schema=Args.model_json_schema()` 的重复声明）。
+- [ ] **插件测试替身与受控 runtime 目录评估**：
+  - 评估在 SDK 提供轻量级 `sdk.testing`（如最小内存版 `ResourceReaderServices` 替身、`ToolContext` 测试构造器与具体 `AbortSignal`），消除外部插件写单测必须启动完整 `Core` + SQLite 的门槛。
+  - 评估为连接复用/缓存型插件（`ssh` ControlMaster、`lsp`、`mcp`）提供 Core 分配的 `0700` 插件级 runtime 目录约定（类比 `session_local_dir()`），以及审慎评估只读 CLI 型 `ResourceReader`（`git://`/`ssh://`）的受管只读子进程 helper（注意严格区分「宿主网络/密钥通道」与「workspace 断网沙箱」边界）。
 
 ### 代码品味与后续收敛
 

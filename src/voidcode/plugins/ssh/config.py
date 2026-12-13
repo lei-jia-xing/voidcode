@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from voidcode.sdk.plugin import strict_plugin_config
 
@@ -20,9 +20,11 @@ def _clean_ssh_token(value: str, *, field_name: str) -> str:
     return value
 
 
-def _clean_ssh_path(value: str, *, field_name: str) -> str:
+def _clean_ssh_path(value: str, *, field_name: str, reject_leading_dash: bool = False) -> str:
     if not value or "\x00" in value or "\n" in value or "\r" in value:
         raise ValueError(f"ssh {field_name} cannot be empty or contain NUL/newlines")
+    if reject_leading_dash and value.startswith("-"):
+        raise ValueError(f"ssh {field_name} cannot start with '-'")
     return value
 
 
@@ -52,11 +54,10 @@ class SshHostConfig(BaseModel):
 
     @field_validator("identity_file", "known_hosts_file", "default_cwd")
     @classmethod
-    def _validate_path_field(cls, value: str | None, info: object) -> str | None:
+    def _validate_path_field(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
             return None
-        field_name = getattr(info, "field_name", None) or "path"
-        return _clean_ssh_path(value, field_name=str(field_name))
+        return _clean_ssh_path(value, field_name=info.field_name or "path")
 
     @property
     def destination(self) -> str:
@@ -76,7 +77,7 @@ class SshPluginConfig(BaseModel):
     @field_validator("ssh_binary")
     @classmethod
     def _validate_ssh_binary(cls, value: str) -> str:
-        return _clean_ssh_path(value, field_name="ssh_binary")
+        return _clean_ssh_path(value, field_name="ssh_binary", reject_leading_dash=True)
 
     @field_validator("hosts")
     @classmethod

@@ -1,13 +1,20 @@
-"""Read-only ``ssh://`` resource reader with file reading, directory enumeration, and pattern search."""
+"""Read-only ``ssh://`` resource reader with remote line paging, enumeration, and search."""
 
 from __future__ import annotations
 
-import fnmatch
+import re
 import shlex
 from urllib.parse import unquote
 
-from voidcode.capabilities.resource_pages import enumeration_page, raise_if_cancelled, render_text_resource_page, search_page
+from voidcode.capabilities.resource_pages import (
+    enumeration_page,
+    format_resource_text,
+    raise_if_cancelled,
+    render_text_resource_page,
+    search_page,
+)
 from voidcode.sdk.resources import (
+    MAX_RESOURCE_PAGE_BYTES,
     MAX_RESOURCE_PAGE_ITEMS,
     ResourceEnumEntry,
     ResourceEnumPage,
@@ -21,21 +28,21 @@ from voidcode.sdk.resources import (
     ResourceSearchPage,
     ResourceSearchRequest,
 )
-from voidcode.sdk.tools import TOOL_OUTPUT_BYTES
+from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, OutputBounds
 
 from .config import SshHostConfig, SshPluginConfig
-from .transport import run_ssh_command
+from .transport import SshSessionPool, run_ssh_command
 
-_MAX_REMOTE_READ_BYTES = 1024 * 1024
 _DIR_MARKER = b"__VOIDCODE_SSH_DIR__\n"
 _FILE_MARKER = b"__VOIDCODE_SSH_FILE__\n"
 _ABSENT_EXIT = 44
 _NOT_READABLE_TYPE_EXIT = 45
+_GREP_LINE_RE = re.compile(r"^(.+?):([0-9]+):(.*)$")
 
 
 def _parse_ssh_uri(uri: str) -> tuple[str | None, str]:
     """Parse ``ssh://``, ``ssh://<alias>``, ``ssh://<alias>/<rel>``, ``ssh://<alias>//<abs>``."""
-    raw = uri[len("ssh://") :]
+    raw = uri.partition("://")[2]
     if not raw or raw == "/":
         return None, ""
     alias_part, sep, path_part = raw.partition("/")
@@ -56,15 +63,33 @@ def _resolve_host(cfg: SshPluginConfig, alias: str) -> SshHostConfig:
     return host_cfg
 
 
-def _effective_remote_path(host_cfg: SshHostConfig, raw_path: str) -> str:
-    if not raw_path:
-        return host_cfg.default_cwd or "."
+def _split_remote_scope(host_cfg: SshHostConfig, raw_path: str) -> tuple[str | None, str, bool]:
+    """Return ``(base_cwd, target_path, is_absolute)`` so emitted paths round-trip cleanly.
+
+    Absolute URIs (``ssh://<alias>//abs/path``) run without ``default_cwd`` and keep their
+    leading ``/``. Relative URIs (``ssh://<alias>/<rel>``) ``cd`` into ``default_cwd`` first
+    when configured so ``find``/``grep`` emit paths relative to ``default_cwd``, preventing
+    double-prefixing when callers feed returned URIs back into ``read``.
+    """
     if raw_path.startswith("/"):
-        return raw_path
-    if host_cfg.default_cwd:
-        base = host_cfg.default_cwd.rstrip("/")
-        return f"{base}/{raw_path}"
-    return raw_path
+        return None, raw_path, True
+    target = raw_path.rstrip("/") or "."
+    return host_cfg.default_cwd, target, False
+
+
+def _prefix_cd(base_cwd: str | None) -> str:
+    if not base_cwd:
+        return ""
+    return f"cd -- {shlex.quote(base_cwd)} 2>/dev/null || exit {_ABSENT_EXIT}; "
+
+
+def _normalize_emitted_path(path: str, *, is_absolute: bool) -> str:
+    if is_absolute:
+        return path
+    cleaned = path
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
 
 
 def _format_uri(alias: str, path: str) -> str:
@@ -88,7 +113,106 @@ def _ssh_error(res_stderr: bytes, *, exit_code: int, action: str) -> RuntimeErro
     return RuntimeError(f"ssh://{action} failed: {detail}")
 
 
-def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
+def _render_remote_file_page(
+    *,
+    uri: str,
+    alias: str,
+    remote_path: str,
+    raw_bytes: bytes,
+    stream_truncated: bool,
+    offset: int,
+    page_limit: int,
+) -> ResourcePage:
+    if b"\x00" in raw_bytes:
+        raise ValueError(f"remote file {remote_path} appears to be binary")
+    if not raw_bytes:
+        if offset > 1:
+            raise ValueError(f"Offset {offset} is out of range for {uri}")
+        body: dict[str, object] = {
+            "path": uri,
+            "type": "ssh_file",
+            "offset": 1,
+            "limit": page_limit,
+            "next_offset": None,
+            "truncated": False,
+            "partial": False,
+            "byte_count": 0,
+            "line_count": 0,
+            "raw_content": "",
+            "alias": alias,
+            "remote_path": remote_path,
+        }
+        return ResourcePage(output=format_resource_text(f"Read 0 lines from {uri}.", bounds=OutputBounds(source=uri)), body=body)
+
+    if stream_truncated:
+        # Cut back to the last complete line when remote byte capture hit the page cap.
+        last_nl = raw_bytes.rfind(b"\n")
+        if last_nl != -1:
+            try:
+                text = raw_bytes[: last_nl + 1].decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"remote file {remote_path} is not valid UTF-8 text") from exc
+        else:
+            text = raw_bytes[:MAX_RESOURCE_PAGE_BYTES].decode("utf-8", errors="ignore")
+    else:
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"remote file {remote_path} is not valid UTF-8 text") from exc
+
+    lines = text.splitlines(keepends=True)
+    remote_has_more = stream_truncated or len(lines) > page_limit
+    candidate_lines = lines[:page_limit]
+
+    shown: list[str] = []
+    bytes_used = 0
+    clipped = False
+    for line in candidate_lines:
+        encoded = line.encode("utf-8")
+        if bytes_used + len(encoded) > MAX_RESOURCE_PAGE_BYTES:
+            if not shown:
+                clipped = True
+                prefix = encoded[:MAX_RESOURCE_PAGE_BYTES].decode("utf-8", errors="ignore")
+                shown.append(prefix)
+                bytes_used = len(prefix.encode("utf-8"))
+            break
+        shown.append(line)
+        bytes_used += len(encoded)
+
+    has_more = remote_has_more or len(shown) < len(candidate_lines) or clipped
+    next_offset = offset + len(shown) if (remote_has_more or len(shown) < len(candidate_lines)) else None
+    partial = offset > 1 or has_more
+    raw_content = "".join(shown)
+    label = f"Read {len(shown)} line(s) from {uri}"
+    label += f"; continue with offset={next_offset}." if next_offset is not None else (" (truncated)." if clipped else ".")
+    body = {
+        "path": uri,
+        "type": "ssh_file",
+        "offset": offset,
+        "limit": page_limit,
+        "next_offset": next_offset,
+        "truncated": has_more,
+        "partial": partial,
+        "byte_count": bytes_used,
+        "line_count": len(shown),
+        "raw_content": raw_content,
+        "alias": alias,
+        "remote_path": remote_path,
+    }
+    return ResourcePage(
+        output=format_resource_text(
+            label,
+            raw_content=raw_content,
+            next_offset=next_offset,
+            truncated=has_more,
+            partial=partial,
+            bounds=OutputBounds(truncated=has_more, partial=partial, source=uri),
+        ),
+        body=body,
+    )
+
+
+def make_ssh_reader(cfg: SshPluginConfig, *, pool: SshSessionPool | None = None) -> ResourceReader:
     """Create the config-bound read-only ``ssh://`` resource reader."""
 
     def read_ssh_resource(
@@ -111,12 +235,16 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
             )
 
         host_cfg = _resolve_host(cfg, alias)
-        remote_path = _effective_remote_path(host_cfg, raw_path)
-        quoted = shlex.quote(remote_path)
+        base_cwd, target, _is_abs = _split_remote_scope(host_cfg, raw_path)
+        page_limit = min(request.limit if request.limit is not None else 2000, 2000)
+        start = request.offset
+        end = start + page_limit
+        quoted = shlex.quote(target)
         script = (
+            f"{_prefix_cd(base_cwd)}"
             f"P={quoted}; "
             'if [ -d "$P" ]; then printf "__VOIDCODE_SSH_DIR__\\n"; ls -la -- "$P"; '
-            f'elif [ -f "$P" ]; then printf "__VOIDCODE_SSH_FILE__\\n"; head -c {_MAX_REMOTE_READ_BYTES + 1} -- "$P"; '
+            f'elif [ -f "$P" ]; then printf "__VOIDCODE_SSH_FILE__\\n"; sed -n "{start},{end}p;{end}q" -- "$P"; '
             f'elif [ -e "$P" ]; then exit {_NOT_READABLE_TYPE_EXIT}; '
             f"else exit {_ABSENT_EXIT}; fi"
         )
@@ -125,13 +253,14 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
             host_cfg,
             script,
             timeout=cfg.default_timeout,
-            max_output_bytes=_MAX_REMOTE_READ_BYTES + len(_FILE_MARKER) + 128,
+            max_output_bytes=MAX_RESOURCE_PAGE_BYTES + len(_FILE_MARKER) + 1024,
             abort_signal=caller.abort_signal,
+            pool=pool,
         )
         if res.exit_code == _ABSENT_EXIT:
             return None
         if res.exit_code == _NOT_READABLE_TYPE_EXIT:
-            raise ValueError(f"remote path is not a regular file or directory: {remote_path}")
+            raise ValueError(f"remote path is not a regular file or directory: {target}")
         if res.exit_code != 0:
             raise _ssh_error(res.stderr, exit_code=res.exit_code, action=f"{alias}/{raw_path}")
 
@@ -143,25 +272,18 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
                 resource_type="ssh_dir",
                 offset=request.offset,
                 limit=request.limit,
-                extra_body={"alias": alias, "remote_path": remote_path},
+                extra_body={"alias": alias, "remote_path": target},
             )
         if res.stdout.startswith(_FILE_MARKER):
             raw_bytes = res.stdout[len(_FILE_MARKER) :]
-            if len(raw_bytes) > _MAX_REMOTE_READ_BYTES:
-                raise ValueError(f"remote file {remote_path} exceeds {_MAX_REMOTE_READ_BYTES}-byte limit")
-            if b"\x00" in raw_bytes[:4096]:
-                raise ValueError(f"remote file {remote_path} appears to be binary")
-            try:
-                content = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise ValueError(f"remote file {remote_path} is not valid UTF-8 text") from exc
-            return render_text_resource_page(
+            return _render_remote_file_page(
                 uri=request.uri,
-                text=content,
-                resource_type="ssh_file",
-                offset=request.offset,
-                limit=request.limit,
-                extra_body={"alias": alias, "remote_path": remote_path},
+                alias=alias,
+                remote_path=target,
+                raw_bytes=raw_bytes,
+                stream_truncated=res.stdout_truncated,
+                offset=start,
+                page_limit=page_limit,
             )
         raise RuntimeError(f"unexpected ssh:// read response from {alias}")
 
@@ -180,16 +302,14 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
             return enumeration_page(request, entries)
 
         host_cfg = _resolve_host(cfg, alias)
-        glob_pat: str | None = None
-        clean_raw = raw_path
-        if any(ch in raw_path for ch in ("*", "?", "[")):
-            if "/" in raw_path:
-                clean_raw, glob_pat = raw_path.rsplit("/", 1)
-            else:
-                clean_raw, glob_pat = "", raw_path
-        remote_path = _effective_remote_path(host_cfg, clean_raw)
+        base_cwd, target, is_abs = _split_remote_scope(host_cfg, raw_path)
         limit_lines = MAX_RESOURCE_PAGE_ITEMS * 4
-        script = f'P={shlex.quote(remote_path)}; [ -e "$P" ] || exit {_ABSENT_EXIT}; find "$P" -maxdepth 4 -mindepth 1 | head -n {limit_lines}'
+        script = (
+            f"{_prefix_cd(base_cwd)}"
+            f"P={shlex.quote(target)}; "
+            f'[ -e "$P" ] || exit {_ABSENT_EXIT}; '
+            f'find "$P" -maxdepth 4 -mindepth 1 2>/dev/null | head -n {limit_lines}'
+        )
         res = run_ssh_command(
             cfg,
             host_cfg,
@@ -197,17 +317,25 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
             timeout=cfg.default_timeout,
             max_output_bytes=TOOL_OUTPUT_BYTES,
             abort_signal=caller.abort_signal,
+            pool=pool,
         )
         if res.exit_code == _ABSENT_EXIT:
             return None
         if res.exit_code != 0:
             raise _ssh_error(res.stderr, exit_code=res.exit_code, action=f"{alias}/{raw_path}")
 
-        paths = [line for line in res.stdout.decode("utf-8", errors="replace").splitlines() if line]
-        if glob_pat:
-            paths = [item for item in paths if fnmatch.fnmatchcase(item, glob_pat) or fnmatch.fnmatchcase(item.rsplit("/", 1)[-1], glob_pat)]
-        entries = [ResourceEnumEntry(uri=_format_uri(alias, item)) for item in sorted(paths)]
-        return enumeration_page(request, entries)
+        decoded = res.stdout.decode("utf-8", errors="replace")
+        raw_lines = decoded.splitlines()
+        capped = res.stdout_truncated or len(raw_lines) >= limit_lines
+        if res.stdout_truncated and raw_lines:
+            # Drop the potentially partial final line when byte capture hit the cap.
+            raw_lines = raw_lines[:-1]
+        paths = [_normalize_emitted_path(line, is_absolute=is_abs) for line in raw_lines if line]
+        entries = [ResourceEnumEntry(uri=_format_uri(alias, item)) for item in sorted(paths) if item]
+        page = enumeration_page(request, entries)
+        if capped:
+            return ResourceEnumPage(page.entries, page.next_offset, total_count=None)
+        return page
 
     def search_ssh_resources(
         request: ResourceSearchRequest,
@@ -219,16 +347,19 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
         if alias is None:
             raise ValueError("ssh:// search requires a configured host alias (ssh://<alias>/<path>)")
         host_cfg = _resolve_host(cfg, alias)
-        remote_path = _effective_remote_path(host_cfg, raw_path)
-        flags = ["-rnI", "-m", str(MAX_RESOURCE_PAGE_ITEMS + 1)]
+        base_cwd, target, is_abs = _split_remote_scope(host_cfg, raw_path)
+        flags = ["-rnIH"]
         flags.append("-E" if request.regex else "-F")
         if request.ignore_case:
             flags.append("-i")
+        max_lines = request.offset + (request.limit or MAX_RESOURCE_PAGE_ITEMS) + 1
+        grep_cmd = f'grep {" ".join(flags)} -- {shlex.quote(request.pattern)} "$P"'
         script = (
-            f"P={shlex.quote(remote_path)}; "
+            f"{_prefix_cd(base_cwd)}"
+            f"P={shlex.quote(target)}; "
             f'[ -e "$P" ] || exit {_ABSENT_EXIT}; '
-            f'grep {" ".join(flags)} -- {shlex.quote(request.pattern)} "$P"; '
-            'status=$?; if [ "$status" -le 1 ]; then exit 0; else exit "$status"; fi'
+            f"{{ rc=$({{ {{ {grep_cmd}; echo $? >&3; }} | head -n {max_lines} >&4; }} 3>&1); }} 4>&1; "
+            'case "$rc" in 0|1|141) exit 0;; *) exit "${rc:-1}";; esac'
         )
         res = run_ssh_command(
             cfg,
@@ -237,24 +368,36 @@ def make_ssh_reader(cfg: SshPluginConfig) -> ResourceReader:
             timeout=cfg.default_timeout,
             max_output_bytes=TOOL_OUTPUT_BYTES,
             abort_signal=caller.abort_signal,
+            pool=pool,
         )
         if res.exit_code == _ABSENT_EXIT:
             return None
         if res.exit_code != 0:
             raise _ssh_error(res.stderr, exit_code=res.exit_code, action=f"{alias}/{raw_path}")
 
+        decoded = res.stdout.decode("utf-8", errors="replace")
+        raw_lines = decoded.splitlines()
+        if res.stdout_truncated and raw_lines:
+            raw_lines = raw_lines[:-1]
         matches: list[ResourceSearchMatch] = []
-        single_file = not remote_path.endswith("/")
-        for raw_line in res.stdout.decode("utf-8", errors="replace").splitlines():
-            if not raw_line:
+        for raw_line in raw_lines:
+            matched = _GREP_LINE_RE.match(raw_line)
+            if matched is None:
                 continue
-            parts = raw_line.split(":", 2)
-            if len(parts) == 3 and parts[1].isdigit():
-                match_uri = _format_uri(alias, parts[0])
-                matches.append(ResourceSearchMatch(uri=match_uri, line=int(parts[1]), text=parts[2][:400]))
-            elif single_file and len(parts) >= 2 and parts[0].isdigit():
-                matches.append(ResourceSearchMatch(uri=_format_uri(alias, remote_path), line=int(parts[0]), text=raw_line.split(":", 1)[1][:400]))
-        return search_page(request, matches)
+            emitted_path = _normalize_emitted_path(matched.group(1), is_absolute=is_abs)
+            if not emitted_path:
+                continue
+            matches.append(
+                ResourceSearchMatch(
+                    uri=_format_uri(alias, emitted_path),
+                    line=int(matched.group(2)),
+                    text=matched.group(3)[:400],
+                )
+            )
+        page = search_page(request, matches)
+        if res.stdout_truncated and not page.truncated:
+            return ResourceSearchPage(page.matches, page.next_offset, truncated=True)
+        return page
 
     return ResourceReader(
         scheme="ssh",

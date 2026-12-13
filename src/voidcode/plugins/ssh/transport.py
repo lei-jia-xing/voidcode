@@ -1,4 +1,4 @@
-"""OpenSSH subprocess execution with BatchMode, ControlMaster multiplexing, and cancellation."""
+"""OpenSSH subprocess execution with BatchMode, ControlMaster lifecycle, and cancellation."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
+from uuid import uuid4
 
 from voidcode.sdk.provider import ProviderAbortSignal
 
@@ -49,10 +50,62 @@ def _ensure_control_dir() -> Path | None:
         return None
 
 
+class SshSessionPool:
+    """Per-plugin-instance ControlMaster scope with clean shutdown teardown."""
+
+    def __init__(self, plugin_cfg: SshPluginConfig) -> None:
+        self._plugin_cfg = plugin_cfg
+        self._instance_id = uuid4().hex[:8]
+        self._lock = threading.Lock()
+        self._touched: set[SshHostConfig] = set()
+
+    def control_path_pattern(self) -> Path | None:
+        if self._plugin_cfg.control_persist <= 0:
+            return None
+        control_dir = _ensure_control_dir()
+        if control_dir is None:
+            return None
+        return control_dir / f"cm-{self._instance_id}-%C"
+
+    def record_host(self, host_cfg: SshHostConfig) -> None:
+        if self._plugin_cfg.control_persist <= 0:
+            return
+        with self._lock:
+            self._touched.add(host_cfg)
+
+    def close(self) -> None:
+        """Ask every ControlMaster opened by this plugin instance to exit cleanly."""
+        control_path = self.control_path_pattern()
+        with self._lock:
+            hosts = tuple(self._touched)
+            self._touched.clear()
+        if control_path is None or not hosts:
+            return
+        for host_cfg in hosts:
+            argv = [
+                self._plugin_cfg.ssh_binary,
+                "-O",
+                "exit",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                f"ControlPath={control_path}",
+            ]
+            if host_cfg.port is not None:
+                argv.extend(["-p", str(host_cfg.port)])
+            argv.extend(["--", host_cfg.destination])
+            try:
+                subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
+            except OSError, subprocess.SubprocessError:
+                continue
+
+
 def build_ssh_argv(
     plugin_cfg: SshPluginConfig,
     host_cfg: SshHostConfig,
     remote_command: str,
+    *,
+    control_path: Path | None = None,
 ) -> tuple[str, ...]:
     """Build deterministic non-interactive OpenSSH command arguments."""
     argv: list[str] = [
@@ -64,8 +117,12 @@ def build_ssh_argv(
         f"ConnectTimeout={host_cfg.connect_timeout}",
     ]
     if plugin_cfg.control_persist > 0:
-        control_dir = _ensure_control_dir()
-        if control_dir is not None:
+        resolved_control = control_path
+        if resolved_control is None:
+            control_dir = _ensure_control_dir()
+            if control_dir is not None:
+                resolved_control = control_dir / "cm-%C"
+        if resolved_control is not None:
             argv.extend(
                 [
                     "-o",
@@ -73,7 +130,7 @@ def build_ssh_argv(
                     "-o",
                     f"ControlPersist={plugin_cfg.control_persist}",
                     "-o",
-                    f"ControlPath={control_dir / 'cm-%C'}",
+                    f"ControlPath={resolved_control}",
                 ]
             )
     if host_cfg.port is not None:
@@ -87,7 +144,7 @@ def build_ssh_argv(
 
 
 def wrap_remote_cwd(command: str, cwd: str | None) -> str:
-    """Prefix a remote shell command with a safely quoted directory change."""
+    """Prefix a remote shell command with a safely quoted literal directory change."""
     if not cwd:
         return command
     return f"cd -- {shlex.quote(cwd)} && ({command})"
@@ -132,12 +189,14 @@ def run_ssh_command(
     timeout: int,
     max_output_bytes: int,
     abort_signal: ProviderAbortSignal | None = None,
+    pool: SshSessionPool | None = None,
 ) -> SshRunResult:
     """Execute one remote command over OpenSSH with bounded capture and abort handling."""
     if abort_signal is not None and abort_signal.cancelled:
         raise CancelledError("SSH command cancelled before start")
 
-    argv = build_ssh_argv(plugin_cfg, host_cfg, remote_command)
+    control_path = pool.control_path_pattern() if pool is not None else None
+    argv = build_ssh_argv(plugin_cfg, host_cfg, remote_command, control_path=control_path)
     started = time.monotonic()
     deadline = started + timeout
     try:
@@ -150,6 +209,9 @@ def run_ssh_command(
         )
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"OpenSSH binary {plugin_cfg.ssh_binary!r} was not found on PATH") from exc
+
+    if pool is not None:
+        pool.record_host(host_cfg)
 
     stdout_buf = bytearray()
     stderr_buf = bytearray()
@@ -174,10 +236,16 @@ def run_ssh_command(
             _terminate_process(proc)
         t_out.join(timeout=1.0)
         t_err.join(timeout=1.0)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
     duration_ms = max(0, int((time.monotonic() - started) * 1000))
     return SshRunResult(
-        exit_code=int(proc.returncode or 0),
+        exit_code=0 if proc.returncode is None else int(proc.returncode),
         stdout=bytes(stdout_buf),
         stderr=bytes(stderr_buf),
         duration_ms=duration_ms,
