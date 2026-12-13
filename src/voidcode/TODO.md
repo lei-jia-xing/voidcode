@@ -75,8 +75,8 @@
 ### 代码品味与后续收敛
 
 - [x] 已拆分 `src/voidcode/_config_toml.py`（从 `config.py` 拆出 TOML 序列化与外科更新并统一 `NON_REMAPPABLE_EDITOR_KEYS`）、`src/voidcode/plugins/plan/_storage.py`（从 `plan_plugin.py` 拆出状态与 `local://plans/` 存储），以及 `src/voidcode/tui/palette_editor.py`（从 `session_actions.py` 拆出 `/views`/`/palette`/`$EDITOR`）。
-- [ ] 继续拆分大文件以维持单一职责：`src/voidcode/core/engine/turn_execution.py`（1340 行）拆分为回合派发、预算/续跑检查与结果投影协作器；`src/voidcode/capabilities/providers/registry.py`（1036 行）拆分内置目录与解析构造逻辑。
-- [ ] 收紧边界 `Any` 泄漏：`src/voidcode/config.py`、[`client.py`](tui/client.py)（`show`/`complete_paths`/pending futures）和 [`local_client.py`](tui/local_client.py)（`show`/`complete_paths`）逐步替换为具名类型与协议返回值。
+- [x] 已拆分 `src/voidcode/core/engine/turn_execution.py`（1344 → 699 行），抽离停机与审批决策 [`_turn_outcomes.py`](core/engine/_turn_outcomes.py)（406 行）与回合派发/流式聚合同 [`_turn_provider.py`](core/engine/_turn_provider.py)（476 行），并彻底拆除 [`CoreTuiApp`](tui/terminal_app.py) 的 7-Mixin 多重继承，改为 7 个显式组合协作者（`registry.py` 经核对几乎全为纯声明式 `PROVIDER_TABLE`，不按行数硬拆）。
+- [x] 已收紧边界 `Any` 泄漏：`src/voidcode/config.py`、[`_client_protocol.py`](sdk/_client_protocol.py)、[`client.py`](tui/client.py)（`show`/`complete_paths`/pending futures/streams）与 [`local_client.py`](tui/local_client.py)（`show`/`complete_paths`）已收敛为 `object`/`Mapping[str, object]` 与强类型协议，并在 `client.py` 显式校验 `list_sessions`/`drain` 响应形状。
 - [ ] 持续审计剩余 6 个非 strict 工具 schema（`ask`、`lsp`、`lsp_apply`、`task`、`task_batch`、`workflow_run`）：若真实模型出现填参摩擦，优先收敛自由格式对象属性或拆分高频操作，避免靠冗长 prompt 兜底。
 
 ## 暂缓事项

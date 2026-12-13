@@ -162,5 +162,5 @@ TUI 是服务端事件流之上的内联终端客户端：不持有业务真相�
   - 新增 [`picker.py`](./picker.py)（Unicode 多词模糊评分 + `InteractivePalette`）与 [`palette_editor.py`](./palette_editor.py)（`/views`、`/palette`、`/edit`），统一 `InteractiveChoices`、`InteractiveThemePicker`、`InteractiveCopyPicker` 的模糊过滤，为 `ChoiceOption` 增加 `detail`/`preview` 实时预览窗格（`/plan list` 已接入），并将 `"tui.*"` 魔法字符串收敛为 `TuiOverlayAction`。
 - [x] **外部 `$EDITOR` 无缝联动（`Ctrl+G` / `/edit`）。**
   - `TerminalSessionControl.suspend_for_child()` 安全挂起与恢复终端原始/私有模式，支持使用 `$VISUAL`/`$EDITOR` 编辑当前 composer 草稿或工作区文件并自动回填。
-- [ ] **彻底拆除 `CoreTuiApp` 7-Mixin 遗产与 URI 惰性预览。**
-  - 解决 [`terminal_app.py`](./terminal_app.py) 仍通过 7 个 Mixin 继承互相调用私有方法的问题，改为显式组合协作者（InputRouter / OverlayController / ViewStore / StreamDriver）；进一步支持基于 `local://`/`artifact://`/`skill://` 的惰性异步预览。
+- [x] **彻底拆除 [`CoreTuiApp`](./terminal_app.py) 7-Mixin 多重继承遗产。**
+  - 已去掉 `ArtifactActions`/`CommandActions`/`InputActions`/`OverlayActions`/`RuntimeActions`/`SessionActions`/`StreamActions` 七重继承，改为显式组合 [`ArtifactCoordinator`](./artifact_actions.py)、[`CommandCoordinator`](./command_actions.py)、[`InputRouter`](./input_actions.py)、[`OverlayCoordinator`](./overlay_actions.py)、[`RuntimeDriver`](./runtime.py)、[`SessionCoordinator`](./session_actions.py) 与 [`StreamCoordinator`](./stream_actions.py)，并统一 [`terminal_app.py`](./terminal_app.py) 主题解析路径；基于 `local://`/`artifact://`/`skill://` 的惰性异步预览留待实际多列表场景触发时再接。

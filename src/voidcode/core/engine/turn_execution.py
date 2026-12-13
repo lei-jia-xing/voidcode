@@ -1,204 +1,69 @@
-"""Governed turn execution loop and provider turn streaming.
+"""Governed turn execution loop coordinating outcomes, provider dispatches, and tool steps.
 
-One TurnDriver class: terminal decisions, approval policy, provider streaming,
-and the drive loop, over the TurnExecutionHost contract.
+One TurnDriver facade delegating outcome decisions (``_turn_outcomes``) and
+provider dispatch/streaming (``_turn_provider``) over ``TurnExecutionHost``.
 """
 
 from __future__ import annotations
 
-import math
-import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
-from enum import Enum
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk.codec import decode_provider_result, decode_tool_call, encode_provider_result, encode_tool_call, encode_tool_result
+from ...sdk.codec import decode_provider_result, decode_tool_call, encode_tool_call
 from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolicyDeny
-from ...sdk.provider import (
-    ProviderDoneReason,
-    ProviderExecutionError,
-    ProviderReasoningEffort,
-    ProviderTurnRequest,
-    ProviderTurnResult,
-)
+from ...sdk.provider import ProviderTurnRequest, ProviderTurnResult
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
 from ..cancellation import Cancellation
-from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import (
-    DeferredToolRequest,
     RewriteStep,
     ToolIntentPayload,
     _Cursor,
     _Execution,
     committed_event,
-    deferred_cancellation_draft,
     find_pending_deferred_request,
     pending_tool_call,
     wire_object,
 )
-from ..retry import MAX_ATTEMPTS, _backoff_or_raise, _retry_delay_seconds, should_retry
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
     EventDraft,
     RootBudgetExhausted,
-    SessionOverlayRecord,
     SessionStatus,
-    StoreConflict,
     StoredEvent,
 )
 from ._loop_guard import ToolCallLoopGuard
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
-from .governance import request_window, tool_schema_characters
+from ._turn_outcomes import (
+    TerminalStopDecision,
+    ToolApprovalAction,
+    ToolApprovalState,
+    build_turn_result,
+    check_abort_stop,
+    check_budget_admission,
+    decide_terminal_stop,
+    decide_tool_approval,
+    fail_turn_execution,
+    stop_turn_execution,
+)
+from ._turn_provider import (
+    MAX_PAUSED_TURN_CONTINUATIONS as MAX_PAUSED_TURN_CONTINUATIONS,
+)
+from ._turn_provider import (
+    _ProviderDispatch,
+    execute_provider_call,
+    setup_provider_dispatch,
+    stream_provider_turn,
+)
+from ._turn_provider import (
+    _resolve_overlay_overrides as _resolve_overlay_overrides,
+)
+from .governance import request_window
 from .reload import pending_reload
-
-"""Terminal turn outcomes: cancellation stop, failure, and result construction."""
-
-
-@dataclass(frozen=True, slots=True)
-class TerminalStopDecision:
-    """Pure decision outcome for stopping a run before executing transaction commits."""
-
-    deliberate: bool
-    interrupt_foreground_batch: bool
-    interrupt_active_batch: bool
-    skip_batch_interrupt: bool
-    emit_bridge_cancellation: bool
-    checkpoint_kind: CheckpointKind
-    deferred_terminal_status: Literal["cancelled", "interrupted", "budget_exhausted"]
-
-
-def decide_terminal_stop(
-    *,
-    stop_cause: StopCause,
-    budget_exhaustion: BudgetExhaustion | None,
-    foreground_has_pending_batch: bool,
-    active_has_pending_batch: bool,
-    active_composition_id: str | None,
-    bridge_action_key: Literal["background_action_id", "foreground_composition_id"] | None,
-    bridge_not_dispatched: bool,
-) -> TerminalStopDecision:
-    """Classify batch interruption, checkpoint finality, and deferred cancellation status."""
-    deliberate = stop_cause in ("user_stop", "owner_cancel")
-    skip_batch_interrupt = bridge_not_dispatched and bridge_action_key == "background_action_id"
-    interrupt_active_batch = (
-        (deliberate or bridge_action_key is not None or active_composition_id is not None) and not skip_batch_interrupt and active_has_pending_batch
-    )
-    deferred_terminal_status: Literal["cancelled", "interrupted", "budget_exhausted"] = (
-        "budget_exhausted" if budget_exhaustion is not None and stop_cause == "limit_reached" else "cancelled" if deliberate else "interrupted"
-    )
-    return TerminalStopDecision(
-        deliberate=deliberate,
-        interrupt_foreground_batch=foreground_has_pending_batch,
-        interrupt_active_batch=interrupt_active_batch,
-        skip_batch_interrupt=skip_batch_interrupt,
-        emit_bridge_cancellation=bridge_not_dispatched and bridge_action_key == "background_action_id",
-        checkpoint_kind=CheckpointKind.TERMINAL if deliberate else CheckpointKind.INTERRUPTED,
-        deferred_terminal_status=deferred_terminal_status,
-    )
-
-
-def _deferred_stop_bridge(
-    execution: _Execution,
-    bridge_cursor: _Cursor,
-) -> tuple[
-    DeferredToolRequest | None,
-    Literal["background_action_id", "foreground_composition_id"] | None,
-    str | None,
-    str | None,
-]:
-    if bridge_cursor.deferred_sequence is None:
-        return None, None, None, None
-    req = DeferredToolRequest.from_event(committed_event(execution, bridge_cursor.deferred_sequence, EventType.TOOL_DEFERRED))
-    action_key: Literal["background_action_id", "foreground_composition_id"] | None = None
-    action_id: str | None = None
-    if req.background_action_id is not None:
-        if bridge_cursor.deferred_action_id != req.background_action_id:
-            raise StoreConflict("deferred background request identity changed before stop")
-        action_key = "background_action_id"
-        action_id = req.background_action_id
-    elif req.foreground_composition_id is not None:
-        if bridge_cursor.composition_id != req.foreground_composition_id:
-            raise StoreConflict("deferred foreground request identity changed before stop")
-        action_key = "foreground_composition_id"
-        action_id = req.foreground_composition_id
-    if action_key is None:
-        return None, None, None, None
-    if req.request_id is None:
-        raise StoreConflict("deferred request has no stable request id")
-    return req, action_key, action_id, req.request_id
-
-
-"""Turn policy: tool approvals, budgets, abort checks, deferred calls, and readonly batch eligibility."""
-
-
-class ToolApprovalAction(Enum):
-    """Action selected by the tool approval gate."""
-
-    INVOKE = "invoke"
-    REQUEST = "request"
-    REFUSE_UNATTENDED = "refuse_unattended"
-
-
-@dataclass(frozen=True, slots=True)
-class ToolApprovalState:
-    """Typed facts needed to decide whether a tool may be invoked."""
-
-    approval_required: bool
-    policy_satisfied: bool
-    interaction: Literal["interactive", "unattended"] | None
-
-
-def decide_tool_approval(state: ToolApprovalState) -> ToolApprovalAction:
-    """Select invoke, request, or unattended refusal without performing governance I/O."""
-    if not state.approval_required or state.policy_satisfied:
-        return ToolApprovalAction.INVOKE
-    if state.interaction == "unattended":
-        return ToolApprovalAction.REFUSE_UNATTENDED
-    return ToolApprovalAction.REQUEST
-
-
-MAX_PAUSED_TURN_CONTINUATIONS = 4
-
-
-def _resolve_overlay_overrides(
-    overlays: Sequence[SessionOverlayRecord],
-) -> tuple[str | None, ProviderReasoningEffort | None]:
-    model_owners = [row for row in overlays if row.model_override is not None]
-    effort_owners = [row for row in overlays if row.reasoning_effort_override is not None]
-    unique_models = {row.model_override for row in model_owners}
-    unique_efforts = {row.reasoning_effort_override for row in effort_owners}
-    if len(unique_models) > 1:
-        owners = ", ".join(row.owner for row in model_owners)
-        raise ValueError(f"conflicting active overlay model overrides from owners: {owners}")
-    if len(unique_efforts) > 1:
-        owners = ", ".join(row.owner for row in effort_owners)
-        raise ValueError(f"conflicting active overlay reasoning_effort overrides from owners: {owners}")
-    model_override = model_owners[0].model_override if model_owners else None
-    effort_override = effort_owners[0].reasoning_effort_override if effort_owners else None
-    return model_override, effort_override
-
-
-@dataclass(frozen=True, slots=True)
-class _ProviderDispatch:
-    """One admitted provider dispatch: the request plus its billing identity."""
-
-    request: ProviderTurnRequest
-    catalog_digest: str
-    provider_name: str
-    model_name: str
-    dispatch_id: str
-    start_time_ms: int
-    effective_abort: Cancellation
-
-    @property
-    def identity(self) -> dict[str, str]:
-        return {"dispatch_id": self.dispatch_id, "provider": self.provider_name, "model": self.model_name}
 
 
 class TurnDriver:
@@ -216,199 +81,18 @@ class TurnDriver:
         budget_exhaustion: BudgetExhaustion | None = None,
     ) -> CoreResult:
         """Stop a run without replaying an abandoned native batch."""
-        cursor = execution.cursor
-        bridge_cursor = cursor
-        bridge_request, bridge_action_key, bridge_action_id, bridge_request_id = _deferred_stop_bridge(execution, bridge_cursor)
-        bridge_not_dispatched = bridge_request is not None and bridge_cursor.intent_sequence is None
-        foreground_resume = cursor.foreground_resume_payload
-        foreground_has_pending_batch = foreground_resume is not None and (cursor.batch_sequence is not None or cursor.deferred_sequence is not None)
-        final_cursor = _Cursor.model_validate(foreground_resume) if foreground_resume is not None else cursor
-        decision = decide_terminal_stop(
-            stop_cause=stop_cause,
-            budget_exhaustion=budget_exhaustion,
-            foreground_has_pending_batch=foreground_has_pending_batch,
-            active_has_pending_batch=(final_cursor.batch_sequence is not None or final_cursor.deferred_sequence is not None),
-            active_composition_id=final_cursor.composition_id,
-            bridge_action_key=bridge_action_key,
-            bridge_not_dispatched=bridge_not_dispatched,
-        )
-        if foreground_resume is not None:
-            cursor.stop_cause = stop_cause
-            if decision.interrupt_foreground_batch:
-                self._host.tool_execution.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
-            cursor = final_cursor
-            execution.cursor = cursor
-        cursor.stop_cause = stop_cause
-        if decision.interrupt_active_batch:
-            self._host.tool_execution.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
-        self._host.cancel_pending_continuations(execution.session.session_id, "core")
-        stop_payload: dict[str, object] = {
-            "reason": message,
-            "stop_cause": stop_cause,
-            "logical_turn": cursor.logical_turn,
-            **({"budget_exhaustion": asdict(budget_exhaustion)} if budget_exhaustion is not None else {}),
-            **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
-        }
-        if bridge_request_id is not None and bridge_action_id is not None and bridge_action_key is not None:
-            stop_payload["deferred_request_id"] = bridge_request_id
-            stop_payload[bridge_action_key] = bridge_action_id
-        if cursor.composition_id is not None:
-            stop_payload["foreground_composition_id"] = cursor.composition_id
-        stop_event = EventDraft(EventType.RUN_INTERRUPTED, "core", "core", stop_payload)
-        terminal_events = list(events)
-        if decision.emit_bridge_cancellation and bridge_request is not None and bridge_action_id is not None and bridge_request_id is not None:
-            terminal_events.append(
-                deferred_cancellation_draft(
-                    bridge_request,
-                    action_key="background_action_id",
-                    action_id=bridge_action_id,
-                    request_id=bridge_request_id,
-                    status=decision.deferred_terminal_status,
-                    reason=message,
-                    stop_cause=stop_cause,
-                    budget_exhaustion=budget_exhaustion,
-                )
-            )
-            cursor.deferred_sequence = None
-            cursor.deferred_depth = 0
-            cursor.deferred_action_id = None
-            cursor.deferred_origin_tools = None
-            cursor.deferred_origin_readonly = None
-            cursor.deferred_authority_missing = False
-            cursor.batch_sequence = None
-            cursor.next_call = 0
-            cursor.intent_sequence = None
-            cursor.approval_sequence = None
-        if cursor.composition_id is not None:
-            terminal_ids = {
-                event.payload.get("request_id")
-                for event in execution.events
-                if event.event_type == EventType.TOOL_DEFERRED_CANCELLED
-                or (event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is True)
-            }
-            terminal_ids.update(event.payload.get("request_id") for event in terminal_events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED)
-            for request in execution.events:
-                if request.event_type != EventType.TOOL_DEFERRED:
-                    continue
-                req = DeferredToolRequest.from_event(request)
-                if (
-                    req.foreground_composition_id != cursor.composition_id
-                    or req.result_delivery != "requester"
-                    or req.request_id is None
-                    or req.request_id in terminal_ids
-                ):
-                    continue
-                intent_exists = any(
-                    event.event_type == EventType.TOOL_INTENT and event.payload.get("batch_sequence") == request.sequence
-                    for event in execution.events
-                )
-                terminal_events.append(
-                    deferred_cancellation_draft(
-                        req,
-                        action_key="foreground_composition_id",
-                        action_id=cursor.composition_id,
-                        request_id=req.request_id,
-                        status=decision.deferred_terminal_status,
-                        reason=message,
-                        stop_cause=stop_cause,
-                        budget_exhaustion=budget_exhaustion,
-                        dispatched_without_completion=intent_exists,
-                    )
-                )
-                terminal_ids.add(req.request_id)
-            if cursor.composition_sequence is not None and not any(
-                event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == cursor.composition_id
-                for event in execution.events
-            ):
-                composition_request = committed_event(execution, cursor.composition_sequence, EventType.COMPOSITION_REQUESTED)
-                tool_name = composition_request.payload.get("tool_name")
-                if not isinstance(tool_name, str) or not tool_name:
-                    raise StoreConflict("foreground composition has no tool identity at stop")
-                terminal_events.append(
-                    EventDraft(
-                        EventType.COMPOSITION_SETTLED,
-                        "core",
-                        "core",
-                        {
-                            "composition_id": cursor.composition_id,
-                            "owner": composition_request.payload.get("owner", ""),
-                            "revision_id": composition_request.payload.get("revision_id", ""),
-                            "tool_name": tool_name,
-                            "status": "cancelled" if decision.deliberate else "interrupted",
-                            "result": encode_tool_result(ToolFailure(tool_name, message)),
-                        },
-                    )
-                )
-        terminal_events.append(stop_event)
-        # A stop is this run's terminal event too: the hook outcome rides the same atomic
-        # commit as RUN_INTERRUPTED, and the durable per-run guard prevents a duplicate
-        # end when this session is later resumed under a new run identity.
-        terminal_events.extend(
-            self._host.governance.lifecycle_events(
-                execution,
-                self._host.snapshot,
-                "session_end",
-                status="interrupted",
-                error=message,
-            )
-        )
-        if decision.deliberate and cursor.continuation_id is not None:
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.INTERRUPTED,
-                decision.checkpoint_kind,
-                *terminal_events,
-                completed_continuation_id=cursor.continuation_id,
-                completed_continuation_status=ContinuationStatus.CANCELLED,
-            )
-        else:
-            self._host.commit_pipeline.commit(execution, SessionStatus.INTERRUPTED, decision.checkpoint_kind, *terminal_events)
-        return self.result(
+        return stop_turn_execution(
+            self._host,
             execution,
-            error=message,
+            message,
+            *events,
             stop_cause=stop_cause,
             budget_exhaustion=budget_exhaustion,
+            result_fn=self.result,
         )
 
     def fail(self, execution: _Execution, message: str, *events: EventDraft) -> CoreResult:
-        execution.cursor.stop_cause = "error"
-        self._host.commit_pipeline.commit(
-            execution,
-            SessionStatus.FAILED,
-            CheckpointKind.TERMINAL,
-            *events,
-            EventDraft(
-                EventType.RUN_FAILED,
-                "core",
-                "core",
-                {
-                    "error": message,
-                    "logical_turn": execution.cursor.logical_turn,
-                    **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
-                },
-            ),
-            *self._host.governance.lifecycle_events(execution, self._host.snapshot, "session_end", status="failed", error=message),
-            completed_continuation_id=execution.cursor.continuation_id,
-            completed_continuation_status=ContinuationStatus.FAILED,
-        )
-        return self.result(execution, error=message, stop_cause="error")
-
-    def _pending_composition(self, execution: _Execution) -> Mapping[str, object] | None:
-        cursor = execution.cursor
-        composition_id = cursor.composition_id
-        composition_sequence = cursor.composition_sequence
-        if composition_sequence is None and isinstance(cursor.foreground_resume_payload, Mapping):
-            composition_id = cursor.foreground_resume_payload.get("composition_id")
-            composition_sequence = cursor.foreground_resume_payload.get("composition_sequence")
-        if not isinstance(composition_id, str) or type(composition_sequence) is not int:
-            return None
-        event = next(
-            (item for item in execution.events if item.sequence == composition_sequence and item.event_type == EventType.COMPOSITION_REQUESTED),
-            None,
-        )
-        if event is None or event.payload.get("composition_id") != composition_id:
-            return None
-        return dict(event.payload)
+        return fail_turn_execution(self._host, execution, message, *events, result_fn=self.result)
 
     def result(
         self,
@@ -422,13 +106,9 @@ class TurnDriver:
         stop_cause: StopCause | None = None,
         budget_exhaustion: BudgetExhaustion | None = None,
     ) -> CoreResult:
-        if pending_composition is None:
-            pending_composition = self._pending_composition(execution)
-        return CoreResult(
-            execution.session.session_id,
-            execution.run_id,
-            self._host.revision_id,
-            execution.session.status,
+        return build_turn_result(
+            self._host,
+            execution,
             output=output,
             error=error,
             pending_approval=pending_approval,
@@ -439,21 +119,11 @@ class TurnDriver:
         )
 
     def budget_admission(self, execution: _Execution) -> CoreResult | None:
-        block = self._host.reports.budget_block(execution.session)
-        if block is None:
-            return None
-        if block.unknown or block.exhaustion is None:
-            return self.fail(execution, block.message)
-        return self.stop(execution, block.message, stop_cause="limit_reached", budget_exhaustion=block.exhaustion)
+        return check_budget_admission(self._host, execution, fail_fn=self.fail, stop_fn=self.stop)
 
     def abort_stop(self, execution: _Execution, session_abort: Cancellation | None) -> CoreResult | None:
         """Stop the run when the core or its session was cancelled."""
-        if session_abort is not None and session_abort.cancelled:
-            return self.stop(execution, session_abort.reason or "cancelled", stop_cause=session_abort.stop_cause or "user_stop")
-        default_abort = self._host.default_abort
-        if default_abort.cancelled:
-            return self.stop(execution, default_abort.reason or "cancelled", stop_cause=default_abort.stop_cause or "shutdown")
-        return None
+        return check_abort_stop(self._host, execution, session_abort, stop_fn=self.stop)
 
     def next_deferred(self, execution: _Execution) -> StoredEvent | None:
         """Unsettled requests of this chain, in commit order; no synthetic provider turns."""
@@ -535,128 +205,17 @@ class TurnDriver:
         dispatch_sequence: int,
         first_token_ms: list[int] | None = None,
     ) -> ProviderTurnResult:
-        """Aggregate one provider stream into propose_turn's turn shape, with progress.
-
-        Pre-first-byte retries are supported when the adapter/network failure is retryable.
-        Once any bytes or tokens flow, retries are forbidden to prevent duplicate outputs.
-        """
-        session_id = execution.session.session_id
-
-        def malformed(message: str) -> ProviderExecutionError:
-            return ProviderExecutionError(
-                kind="provider_error", provider_name=provider_name, model_name=request.model_name or "unknown", message=message, retryable=False
-            )
-
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            numbered = replace(request, attempt=attempt)
-            text_parts: list[str] = []
-            reasoning_parts: list[str] = []
-            calls: dict[int, ToolCall] = {}
-            pending: set[int] = set()
-            metadata: dict[str, object] = {}
-            usage = None
-            done_reason: ProviderDoneReason = "unknown"
-            finish_reason_reported = False
-            saw_done = False
-            bytes_flowed = False
-            stream_t0 = time.monotonic()
-
-            def _mark_first_byte(started: float = stream_t0) -> None:
-                nonlocal bytes_flowed
-                if not bytes_flowed:
-                    bytes_flowed = True
-                    if first_token_ms is not None and not first_token_ms:
-                        first_token_ms.append(max(0, int((time.monotonic() - started) * 1000)))
-
-            try:
-                for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
-                    if saw_done:
-                        raise malformed("provider stream continued after its terminal event")
-                    if event.kind == "delta":
-                        if event.channel not in ("text", "reasoning"):
-                            raise malformed("provider stream delta requires a text or reasoning channel")
-                        if not event.text:
-                            continue
-                        _mark_first_byte()
-                        parts = reasoning_parts if event.channel == "reasoning" else text_parts
-                        parts.append(event.text)
-                        self._host.commit_pipeline.report_provider_progress(
-                            session_id,
-                            run_id=execution.run_id,
-                            dispatch_id=dispatch_id,
-                            dispatch_sequence=dispatch_sequence,
-                            channel=event.channel,
-                            text_delta=event.text,
-                        )
-                    elif event.kind in ("tool_call_start", "tool_call_delta", "tool_call_end"):
-                        ordinal = event.tool_call_ordinal
-                        if type(ordinal) is not int or ordinal < 0:
-                            raise malformed("provider stream requires a non-negative tool call ordinal")
-                        if ordinal in calls:
-                            raise malformed("provider stream continued a completed tool call")
-                        if event.kind != "tool_call_end":
-                            # A bare start still permits a pre-first-byte retry.
-                            pending.add(ordinal)
-                            if event.arguments_delta:
-                                _mark_first_byte()
-                            continue
-                        _mark_first_byte()
-                        name, arguments, call_id = event.tool_name, event.parsed_arguments, event.tool_call_id
-                        if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
-                            raise malformed("provider stream ended with an incomplete tool call")
-                        if call_id is not None and (not isinstance(call_id, str) or not call_id):
-                            raise malformed("provider stream tool call id was malformed")
-                        calls[ordinal] = ToolCall(name, arguments, call_id)
-                        pending.discard(ordinal)
-                    elif event.kind == "error":
-                        raise ProviderExecutionError(
-                            kind=event.error_kind or "provider_error",
-                            provider_name=provider_name,
-                            model_name=request.model_name or "unknown",
-                            message=event.error or "provider stream failed",
-                            retryable=event.retryable,
-                            retry_after=event.retry_after,
-                        )
-                    elif event.kind == "done":
-                        saw_done = True
-                        if event.done_reason is not None:
-                            done_reason = event.done_reason
-                        if event.usage is not None:
-                            usage = event.usage
-                        if event.metadata:
-                            metadata.update(event.metadata)
-                            finish_reason_reported = bool(event.metadata.get("finish_reason_reported", finish_reason_reported))
-                    else:
-                        raise malformed(f"unknown provider stream event: {event.kind!r}")
-                if not saw_done:
-                    raise ProviderExecutionError(
-                        kind="provider_error",
-                        provider_name=provider_name,
-                        model_name=request.model_name or "unknown",
-                        message="provider stream ended without a terminal event",
-                        retryable=not bytes_flowed,
-                    )
-                if pending:
-                    raise malformed("provider stream ended with an incomplete tool call")
-                return ProviderTurnResult(
-                    tool_calls=tuple(calls[index] for index in sorted(calls)),
-                    output="".join(text_parts),
-                    reasoning="".join(reasoning_parts) or None,
-                    usage=usage,
-                    done_reason=done_reason,
-                    finish_reason_reported=finish_reason_reported,
-                    metadata=metadata or None,
-                )
-            except ProviderExecutionError as exc:
-                if bytes_flowed or not should_retry(exc) or attempt >= MAX_ATTEMPTS:
-                    raise
-                _backoff_or_raise(
-                    request.abort_signal,
-                    _retry_delay_seconds(exc, attempt),
-                    provider=provider_name,
-                    model=request.model_name or "unknown",
-                )
-        raise AssertionError("unreachable: retry loop always returns or raises")
+        """Aggregate one provider stream into propose_turn's turn shape, with progress."""
+        return stream_provider_turn(
+            self._host,
+            snapshot,
+            execution,
+            request,
+            provider_name=provider_name,
+            dispatch_id=dispatch_id,
+            dispatch_sequence=dispatch_sequence,
+            first_token_ms=first_token_ms,
+        )
 
     def _claim_deferred(self, execution: _Execution) -> CoreResult | Literal["continue"] | None:
         cursor = execution.cursor
@@ -762,106 +321,16 @@ class TurnDriver:
         session_abort: Cancellation | None,
         default_abort: Cancellation,
     ) -> _ProviderDispatch | CoreResult:
-        cursor = execution.cursor
-        if not execution.lifecycle_started:
-            self._host.governance.lifecycle_events(execution, dispatch_snapshot, "session_start")
-            execution.lifecycle_started = True
-        try:
-            overlays = self._host.session_overlay_records(execution.session.session_id)
-            overlay_model, overlay_effort = _resolve_overlay_overrides(overlays)
-        except ValueError as exc:
-            return self.fail(execution, str(exc))
-        if execution.cursor.model_override is not None:
-            model = execution.cursor.model_override
-            reasoning_effort = dispatch_snapshot.config.reasoning_effort
-        else:
-            model = overlay_model or dispatch_snapshot.config.model
-            reasoning_effort = overlay_effort if overlay_effort is not None else dispatch_snapshot.config.reasoning_effort
-        if model is None:
-            return self.fail(execution, MODEL_CONFIGURATION_GUIDANCE)
-        try:
-            provider_name, model_name = self._host.validate_model_target(model, snapshot=dispatch_snapshot)
-        except ValueError as exc:
-            return self.fail(execution, str(exc))
-        # Settle any earlier dispatch of this run that never completed BEFORE
-        # context assembly: observers see unknown usage exactly once, and any
-        # budget they set (even a zero cap) or cancellation they raise is
-        # already durable when the admission checks below read it.
-        self._host.settle_unsettled_dispatches(execution)
-        action = guard.check(execution.events)
-        if action is not None:
-            if action.kind == "abort":
-                return self.fail(execution, action.message)
-            execution.ephemeral_steering.append(action.message)
-        try:
-            catalog = self._host.governance.catalog(execution, dispatch_snapshot, refresh=True)
-            visible_tools = self._host.governance.model_tools(execution, dispatch_snapshot, catalog)
-            schema_chars = tool_schema_characters(visible_tools)
-            messages = self._host.context_projection.messages(
-                execution,
-                model=model,
-                tool_schema_characters=schema_chars,
-            )
-        except ValueError as exc:
-            return self.fail(execution, str(exc))
-        except (OSError, RuntimeError) as exc:
-            # Critical context/admission failure: the run finishes durably
-            # failed before any intent is committed or provider is billed.
-            return self.fail(execution, f"context assembly failed: {type(exc).__name__}: {exc}")
-
-        limits = dispatch_snapshot.plugin_runtime.provider_model_limits(provider_name, model_name)
-        allocation = execution.projection_allocation
-        prompt_tokens_est: int | None = None
-        if (
-            allocation is not None
-            and allocation.rate_tokens_per_char is not None
-            and allocation.rate_tokens_per_char > 0
-            and not any(m.images for m in messages)
-        ):
-            wire_chars = sum(len(m.content or "") + len(m.reasoning or "") for m in messages) + schema_chars
-            prompt_tokens_est = max(1, math.ceil(wire_chars * allocation.rate_tokens_per_char))
-        fitted_max_output = fit_output_tokens_to_context_window(
-            limits=limits,
-            prompt_tokens_estimate=prompt_tokens_est,
-        )
-
-        effective_abort = session_abort or default_abort
-        request = ProviderTurnRequest(
-            messages=messages,
-            available_tools=visible_tools,
-            raw_model=model,
-            provider_name=provider_name,
-            model_name=model_name,
-            reasoning_effort=reasoning_effort,
-            abort_signal=effective_abort,
-            metadata={"session_id": execution.session.session_id},
-            max_output_tokens=fitted_max_output,
-        )
-
-        dispatch_id = uuid4().hex
-        start_time_ms = self._host.now_ms()
-        # Final admission: context assembly may have taken a long RPC, so
-        # re-check cancellation and budgets immediately before the native
-        # call that reserves the root step and bills the provider.
-        late_abort = self.abort_stop(execution, session_abort)
-        if late_abort is not None:
-            return late_abort
-        late_budget = self.budget_admission(execution)
-        if late_budget is not None:
-            return late_budget
-        # A fresh provider dispatch is a new logical turn. The current
-        # native batch keeps this identity (checkpointed), so approvals,
-        # tool reports, and resumes all attribute to the same turn.
-        cursor.logical_turn = uuid4().hex
-
-        return _ProviderDispatch(
-            request=request,
-            catalog_digest=catalog.digest,
-            provider_name=provider_name,
-            model_name=model_name,
-            dispatch_id=dispatch_id,
-            start_time_ms=start_time_ms,
-            effective_abort=effective_abort,
+        return setup_provider_dispatch(
+            self._host,
+            execution,
+            dispatch_snapshot,
+            guard,
+            session_abort,
+            default_abort,
+            fail_fn=self.fail,
+            abort_stop_fn=self.abort_stop,
+            budget_admission_fn=self.budget_admission,
         )
 
     def _call_provider(
@@ -871,136 +340,17 @@ class TurnDriver:
         dispatch: _ProviderDispatch,
         intent_seq: int,
     ) -> CoreResult | Literal["continue"] | None:
-        first_token_ms: list[int] = []
-        t0 = time.monotonic()
-        try:
-            if dispatch_snapshot.plugin_runtime.provider_supports_streaming(dispatch.provider_name):
-                turn = self.stream_provider_turn(
-                    dispatch_snapshot,
-                    execution,
-                    dispatch.request,
-                    provider_name=dispatch.provider_name,
-                    dispatch_id=dispatch.dispatch_id,
-                    dispatch_sequence=intent_seq,
-                    first_token_ms=first_token_ms,
-                )
-            else:
-                turn = dispatch_snapshot.plugin_runtime.propose_turn(dispatch.request, provider=dispatch.provider_name)
-            elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
-        except Exception as exc:
-            # A join observing the first interrupted checkpoint must already
-            # know why the run stopped. Commit the dispatch and run together.
-            interrupted = EventDraft(
-                EventType.PROVIDER_INTERRUPTED,
-                "core",
-                "core",
-                {
-                    "error": str(exc),
-                    "unknown_usage": True,
-                    "dispatch_sequence": intent_seq,
-                    **dispatch.identity,
-                    "elapsed_ms": max(0, int((time.monotonic() - t0) * 1000)),
-                },
-            )
-            if isinstance(exc, ProviderExecutionError) and dispatch.effective_abort.cancelled:
-                return self.stop(execution, str(exc), interrupted, stop_cause=dispatch.effective_abort.stop_cause)
-            detail = str(exc) if isinstance(exc, ProviderExecutionError) else f"{type(exc).__name__}: {exc}"
-            return self.fail(execution, f"provider failed: {detail}", interrupted)
-
-        return self._settle_model_turn(
-            execution,
-            turn,
+        return execute_provider_call(
+            self._host,
             dispatch_snapshot,
+            execution,
             dispatch,
-            intent_seq=intent_seq,
-            elapsed_ms=elapsed_ms,
-            ttft_ms=first_token_ms[0] if first_token_ms else None,
+            intent_seq,
+            stream_fn=self.stream_provider_turn,
+            stop_fn=self.stop,
+            fail_fn=self.fail,
+            result_fn=self.result,
         )
-
-    def _settle_model_turn(
-        self,
-        execution: _Execution,
-        turn: ProviderTurnResult,
-        dispatch_snapshot: TurnExecutionSnapshot,
-        dispatch: _ProviderDispatch,
-        *,
-        intent_seq: int,
-        elapsed_ms: int,
-        ttft_ms: int | None,
-    ) -> CoreResult | Literal["continue"] | None:
-        cursor = execution.cursor
-        cursor.step += 1
-
-        ids = [call.tool_call_id for call in turn.tool_calls]
-        has_duplicate_or_missing_ids = any(not identity for identity in ids) or len(ids) != len(set(ids))
-        invalid_done_reason = turn.done_reason not in {"stop", "tool_calls", "completed", "pause_turn"}
-
-        model_turn_payload: dict[str, object] = {
-            "result": encode_provider_result(turn),
-            "dispatch_sequence": intent_seq,
-            **dispatch.identity,
-            "elapsed_ms": elapsed_ms,
-            "tool_catalog_digest": dispatch.catalog_digest,
-        }
-        if ttft_ms is not None:
-            model_turn_payload["ttft_ms"] = ttft_ms
-        model_turn = EventDraft(EventType.MODEL_TURN, "provider", "model", model_turn_payload)
-        if dispatch.effective_abort.cancelled and turn.done_reason == "cancelled":
-            return self.stop(
-                execution, dispatch.effective_abort.reason or "run cancelled", model_turn, stop_cause=dispatch.effective_abort.stop_cause
-            )
-
-        if has_duplicate_or_missing_ids:
-            return self.fail(execution, "provider returned missing/duplicate native call identities", model_turn)
-
-        if invalid_done_reason:
-            return self.fail(execution, f"provider did not complete its turn: {turn.done_reason}", model_turn)
-
-        if turn.tool_calls:
-            # A native batch starts at its first member, and the checkpoint
-            # references this exact appended turn in the same transaction:
-            # a crash can never leave a batch event without its checkpoint ref.
-            execution.paused_turn_continuations = 0
-            cursor.next_call = 0
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.RUNNING,
-                CheckpointKind.READY,
-                model_turn,
-                checkpoint_bindings=(CheckpointBinding("batch_sequence", EventType.MODEL_TURN),),
-            )
-        elif turn.done_reason == "pause_turn":
-            execution.paused_turn_continuations += 1
-            if execution.paused_turn_continuations > MAX_PAUSED_TURN_CONTINUATIONS:
-                return self.fail(execution, "provider exceeded pause_turn continuation limit", model_turn)
-            self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
-            return "continue"
-        else:
-            execution.paused_turn_continuations = 0
-            if (cursor.max_steps is None or cursor.step < cursor.max_steps) and self._host.delegation.remind_parent(execution):
-                self._host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
-                return "continue"
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.COMPLETED,
-                CheckpointKind.TERMINAL,
-                model_turn,
-                EventDraft(
-                    EventType.RUN_COMPLETED,
-                    "core",
-                    "core",
-                    {
-                        "logical_turn": execution.cursor.logical_turn,
-                        **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
-                    },
-                ),
-                *self._host.governance.lifecycle_events(execution, dispatch_snapshot, "session_end", status="completed"),
-                completed_continuation_id=execution.cursor.continuation_id,
-                completed_continuation_status=ContinuationStatus.COMPLETED,
-            )
-            return self.result(execution, output=turn.output, stop_cause="completed")
-
-        return None
 
     def _drive_one_tool_call(
         self,
@@ -1338,7 +688,12 @@ __all__ = (
     "CoreResult",
     "CoreRunStatus",
     "MODEL_CONFIGURATION_GUIDANCE",
+    "TerminalStopDecision",
+    "ToolApprovalAction",
+    "ToolApprovalState",
     "TurnDriver",
     "TurnExecutionHost",
     "TurnExecutionSnapshot",
+    "decide_terminal_stop",
+    "decide_tool_approval",
 )
