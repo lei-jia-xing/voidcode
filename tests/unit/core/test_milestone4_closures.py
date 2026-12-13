@@ -50,13 +50,14 @@ def test_eval_and_mcp_declare_prepare_deactivate_and_validate_cleanly() -> None:
 
 
 def test_optional_bundled_archive_and_sqlite_plugins_default_disabled_and_opt_in(tmp_path: Path) -> None:
-    assert OPTIONAL_BUNDLED_PLUGIN_IDS == ("archive", "sqlite")
+    assert OPTIONAL_BUNDLED_PLUGIN_IDS == ("archive", "sqlite", "ssh")
     sources = bundled_sources()
     assert set(sources) == set(BUNDLED_PLUGIN_IDS) | set(OPTIONAL_BUNDLED_PLUGIN_IDS)
 
     defaults = merged_entries(Config(), sources)
     assert defaults["archive"].enabled is False
     assert defaults["sqlite"].enabled is False
+    assert defaults["ssh"].enabled is False
     assert defaults["files"].enabled is True
 
     # Default open_core does NOT admit archive:// or sqlite:// readers.

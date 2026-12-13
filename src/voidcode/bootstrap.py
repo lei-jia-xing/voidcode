@@ -79,6 +79,7 @@ BUNDLED_PLUGIN_IDS = (
 OPTIONAL_BUNDLED_PLUGIN_IDS = (
     "archive",
     "sqlite",
+    "ssh",
 )
 
 #: One ``Requires-Dist`` entry's distribution name (specifier/extras/marker stripped).
