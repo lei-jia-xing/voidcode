@@ -88,13 +88,16 @@ class FactDelivery:
         return getattr(self._local, "depth", 0) > 0 and getattr(self._local, "session_id", None) == session_id
 
     def settlement_candidates(self, session_id: str) -> list[StoredEvent]:
-        """Events needing observer delivery: terminal facts plus unsettled dispatches.
+        """Events needing observer delivery: undelivered terminal facts plus unsettled dispatches.
 
         A dispatch intent with no completion event means the process died after
         requesting a turn; it must settle as an unknown-cost usage fact exactly
         once (receipts dedupe it) instead of leaving consumers with stale totals.
         """
-        events = self._host.store.events(session_id)
+        events = self._host.store.events_by_types(session_id, (EventType.PROVIDER_INTENT, *FACT_EVENT_TYPES))
+        if not events:
+            return []
+        receipts = self._host.store.observer_receipts_for_session(session_id)
         completed_dispatches: set[int] = set()
         for event in events:
             if event.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
@@ -111,6 +114,10 @@ class FactDelivery:
                     # Model-query usage predates this fact contract: its recipients
                     # were never frozen, so there is no honest owner list to replay to.
                     continue
+                owners = event.payload.get("eligible_owners")
+                if isinstance(owners, (list, tuple)) and all(isinstance(owner, str) for owner in owners):
+                    if all((event.sequence, owner) in receipts for owner in owners):
+                        continue
                 pending.append(event)
         return pending
 
@@ -231,8 +238,11 @@ class FactDelivery:
         session_id = ev.session_id
         with self._host.dispatch(f"observer:{fact_type}", session_id=session_id) as snapshot:
             eligible = self.eligible_observers(ev)
+            undelivered = [owner for owner in eligible if not self._host.store.has_observer_receipt(session_id, ev.sequence, owner)]
+            if not undelivered:
+                return
             registered = snapshot.plugin_runtime.observer_owners.get(fact_type, ())
-            missing = [owner for owner in eligible if owner not in registered and owner not in defer_to_candidate]
+            missing = [owner for owner in undelivered if owner not in registered and owner not in defer_to_candidate]
             if missing:
                 if require_complete:
                     missing_list = ", ".join(missing)
@@ -243,7 +253,7 @@ class FactDelivery:
                     execution,
                     StagedTurnBatch(execution.session.status, None, events=(self._observer_gap_event(ev, missing),)),
                 )
-            active = [o for o in eligible if o in registered and not self._host.store.has_observer_receipt(session_id, ev.sequence, o)]
+            active = [owner for owner in undelivered if owner in registered]
             if not active:
                 return
             logical_turn = str(fact_payload.get("logical_turn", ""))

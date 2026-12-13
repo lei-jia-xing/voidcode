@@ -363,3 +363,65 @@ def test_reload_carries_resumable_sessions_and_state_only_in_its_workspace(tmp_p
             assert checkpoint is not None and checkpoint.revision_id == revision
         assert store.session("foreign").active_revision_id == store.workspace_current(other) == revision
         assert store.session("done").active_revision_id == core.revision_id
+
+
+def test_deactivated_observer_already_delivered_facts_never_block_reload_or_emit_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _write(workspace / "observer_plugin", OBSERVER.format(facts=("run_finished", "usage")))
+    replies = [openai_response(message={"role": "assistant", "content": "ok"}, finish="stop")]
+    server = OpenAILoopbackServer(replies)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+
+    def write_cfg(*, include_observer: bool) -> None:
+        plugins: dict[str, object] = {
+            **{plugin_id: {"enabled": False} for plugin_id in bundled_sources()},
+            "providers": {"enabled": True},
+        }
+        if include_observer:
+            plugins["observer"] = {"path": "observer_plugin", "enabled": True}
+        (workspace / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "schema_version": 1,
+                    "model": {"model": "endpoint/exact-model"},
+                    "policy": {"approval_mode": "yolo"},
+                    "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                    "plugins": plugins,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    try:
+        write_cfg(include_observer=True)
+        with open_core(workspace, state_dir=tmp_path / "state") as core:
+            core.create_session("s")
+            assert core.run("hello", session_id="s").status == "completed"
+            # Disable the observer via reload #1: receipts are already committed.
+            write_cfg(include_observer=False)
+            first_reload = core.invoke_command("s", "reload", {}, expected_revision=core.revision_id)
+            assert first_reload.status == "ok", first_reload.error
+            assert [ev for ev in core.events_after("s") if ev.event_type == "core.observer_error"] == []
+
+            # A subsequent reload #2 must NOT reject already-delivered facts of the deactivated observer.
+            second_reload = core.invoke_command("s", "reload", {}, expected_revision=core.revision_id)
+            assert second_reload.status == "ok", second_reload.error
+            assert [ev for ev in core.events_after("s") if ev.event_type == "core.observer_error"] == []
+
+            # Settled replay must not fall back to full store.events scans.
+            full_reads: list[str] = []
+            orig_events = core.store.events
+
+            def spy_events(session_id: str, *args: object, **kwargs: object):
+                full_reads.append(session_id)
+                return orig_events(session_id, *args, **kwargs)  # type: ignore[arg-type]
+
+            monkeypatch.setattr(core.store, "events", spy_events)
+            core.fact_delivery.replay_pending(require_complete=True)
+            assert full_reads == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)

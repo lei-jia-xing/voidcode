@@ -1,6 +1,6 @@
 """One decoder for committed SDK facts, shared by live delivery and history."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import get_args
 
 from voidcode.sdk.codec import decode_provider_result
@@ -77,10 +77,16 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
         disp_seq_val = int(d_seq) if isinstance(d_seq, (int, float)) else None
         if disp_seq_val is None:
             raise ValueError(f"usage fact at sequence {ev.sequence} has no dispatch sequence")
-        intent_ev = next(
-            (e for e in events if e.sequence == disp_seq_val and e.event_type == EventType.PROVIDER_INTENT),
-            None,
-        )
+        intent_ev: StoredEvent | None = None
+        if isinstance(events, Sequence) and 1 <= disp_seq_val <= len(events):
+            candidate = events[disp_seq_val - 1]
+            if candidate.sequence == disp_seq_val and candidate.event_type == EventType.PROVIDER_INTENT:
+                intent_ev = candidate
+        if intent_ev is None:
+            intent_ev = next(
+                (e for e in events if e.sequence == disp_seq_val and e.event_type == EventType.PROVIDER_INTENT),
+                None,
+            )
         if intent_ev is None:
             raise ValueError(f"usage fact at sequence {ev.sequence} has no provider intent at {disp_seq_val}")
         provider_name = intent_ev.payload.get("provider")
