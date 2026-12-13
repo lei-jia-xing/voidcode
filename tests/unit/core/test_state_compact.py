@@ -35,7 +35,7 @@ def test_shared_state_writers_exclude_compaction_across_processes(tmp_path: Path
     state = tmp_path / "state"
     first = _workspace(tmp_path / "first")
     second = _workspace(tmp_path / "second")
-    command = [sys.executable, "-m", "voidcode", "--workspace", str(first), "--state-dir", str(state), "state-compact"]
+    command = [sys.executable, "-m", "voidcode", "--workspace", str(first), "--state-dir", str(state), "state", "compact"]
 
     with open_core(first, state_dir=state) as first_core, open_core(second, state_dir=state) as second_core:
         first_core.create_session("first")
@@ -62,7 +62,7 @@ def test_maintenance_refuses_startup_and_offline_mutations(tmp_path: Path, capsy
     with state_directory_lease(state, exclusive=True):
         with pytest.raises(StateDirectoryBusy, match="maintenance is in progress"):
             adopt_generation(workspace=workspace, state_dir=state, session_id="branch")
-        assert main(["--workspace", str(workspace), "--state-dir", str(state), "archive", "branch"]) == 1
+        assert main(["--workspace", str(workspace), "--state-dir", str(state), "session", "archive", "branch"]) == 1
         assert "maintenance is in progress" in json.loads(capsys.readouterr().out)["error"]
     with SqliteStore(state / DATABASE_FILENAME, create=False) as store:
         assert store.session("branch").archived_at is None
@@ -104,7 +104,7 @@ def test_state_compact_reclaims_pages_and_preserves_history_and_order(tmp_path: 
         assert connection.execute("PRAGMA freelist_count").fetchone()[0] > 0
     physical_bytes = database.stat().st_size
 
-    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state-compact"]) == 0
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state", "compact"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["sqlite_bytes_before"] == physical_bytes
     assert report["sqlite_bytes_after"] == database.stat().st_size < physical_bytes
@@ -126,7 +126,7 @@ def test_state_compact_reclaims_pages_and_preserves_history_and_order(tmp_path: 
 def test_state_compact_requires_existing_database(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     workspace = _workspace(tmp_path / "workspace")
     state = tmp_path / "state"
-    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state-compact"]) == 1
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state", "compact"]) == 1
     assert "database does not exist" in json.loads(capsys.readouterr().out)["error"]
     assert not state.exists()
 

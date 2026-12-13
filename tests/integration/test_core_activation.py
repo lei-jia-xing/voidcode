@@ -288,7 +288,7 @@ def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
-        first = _cli(workspace, state, "run", "write v1", "--session-id", "crash-session")
+        first = _cli(workspace, state, "run", "write v1", "--session", "crash-session")
         assert first["status"] == "completed"
         before = first["revision_id"]
 
@@ -321,7 +321,7 @@ def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(
 
         # Restart restores the committed generation without spending another provider turn.
         requests = len(server.requests)
-        _cli(workspace, state, "catalog")
+        _cli(workspace, state, "rpc", "catalog")
         assert len(server.requests) == requests
         assert _session_status(state, "crash-session") == "running"
         resumed = _cli(workspace, state, "resume", "crash-session")
@@ -330,7 +330,7 @@ def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(
         assert _activation_commits(state, "crash-session") == 1
         _version, payload = _state_row(state, "crash-session")
         assert json.loads(payload) == {"note": "v2"}
-        shown = _cli(workspace, state, "show", "crash-session")
+        shown = _cli(workspace, state, "session", "show", "crash-session")
         assert shown["revision_id"] == committed_revision
 
 
@@ -350,7 +350,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
-        first = _cli(workspace, state, "run", "write v1", "--session-id", "crash-pre")
+        first = _cli(workspace, state, "run", "write v1", "--session", "crash-pre")
         assert first["status"] == "completed"
 
         trigger = tmp_path / "reload.trigger"
@@ -375,14 +375,14 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
         assert json.loads(payload) == {"note": "v1"}
 
         # A plain start against the edited source refuses to reinterpret the old row.
-        refused = _cli(workspace, state, "catalog", code=1)
+        refused = _cli(workspace, state, "rpc", "catalog", code=1)
         assert "state schema mismatch" in refused["error"]
 
         # The explicit same-image adoption recovers the dead run: the held workspace lease
         # proves no core owns it, so the orphan settles as interrupted in the SAME transaction
         # that publishes a compatible revision. Its cursor is preserved for an explicit resume.
         write_reload_plugin(source, tool_output="v2", state_schema_version=2)
-        still_refused = _cli(workspace, state, "catalog", code=1)
+        still_refused = _cli(workspace, state, "rpc", "catalog", code=1)
         assert "state schema mismatch" in still_refused["error"]
         from voidcode.bootstrap import adopt_generation
 
@@ -401,7 +401,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
         assert recovery[-1]["stop_cause"] == "shutdown"
         assert isinstance(recovery[-1]["eligible_owners"], list), "fact eligibility is frozen, never guessed"
         assert _activation_commits(state, "crash-pre") == 0
-        catalog = _cli(workspace, state, "catalog")
+        catalog = _cli(workspace, state, "rpc", "catalog")
         assert catalog["revision_id"] == report["to_revision_id"]
 
         # Safe continuation: the durable activation request is retried exactly once on the
@@ -425,7 +425,7 @@ def test_adoption_recovers_a_non_acting_orphaned_run(tmp_path: Path) -> None:
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
-        first = _cli(workspace, state, "run", "write v1", "--session-id", "crash-pre")
+        first = _cli(workspace, state, "run", "write v1", "--session", "crash-pre")
         assert first["status"] == "completed"
 
         trigger = tmp_path / "reload.trigger"
@@ -470,7 +470,7 @@ def test_core_crash_inside_the_factory_commits_nothing_and_keeps_the_previous_ge
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
-        first = _cli(workspace, state, "run", "write v1", "--session-id", "crash-host")
+        first = _cli(workspace, state, "run", "write v1", "--session", "crash-host")
         assert first["status"] == "completed"
 
         # In-process, a crashing factory takes the core down with it: the holder
@@ -489,12 +489,12 @@ def test_core_crash_inside_the_factory_commits_nothing_and_keeps_the_previous_ge
 
         # The crashed source still declares v2, so a plain start refuses; restoring a
         # compatible plugin and adopting explicitly recovers the new generation.
-        refused = _cli(workspace, state, "catalog", code=1)
+        refused = _cli(workspace, state, "rpc", "catalog", code=1)
         assert "state schema mismatch" in refused["error"]
         write_reload_plugin(source, tool_output="v2")
         from voidcode.bootstrap import adopt_generation
 
         report = adopt_generation(workspace=workspace, state_dir=state, session_id="crash-host")
         assert "migrated_owners" not in report
-        catalog = _cli(workspace, state, "catalog")
+        catalog = _cli(workspace, state, "rpc", "catalog")
         assert catalog["revision_id"] == report["to_revision_id"]

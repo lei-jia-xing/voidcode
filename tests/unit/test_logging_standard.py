@@ -289,7 +289,7 @@ def test_cli_show_skips_log_file_and_resets_handlers(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     state_dir = tmp_path / "state"
-    rc = cli.main(["--workspace", str(workspace), "--state-dir", str(state_dir), "show", "missing-session"])
+    rc = cli.main(["--workspace", str(workspace), "--state-dir", str(state_dir), "session", "show", "missing-session"])
     assert rc != 0
     assert not (state_dir / "logs").exists()
     pkg_logger = logging.getLogger("voidcode")

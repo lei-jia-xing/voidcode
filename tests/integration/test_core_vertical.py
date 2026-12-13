@@ -87,7 +87,7 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
     ]
     with _server(replies) as server:
         config = _configure(workspace, server, approval_mode="ask")
-        first = _cli(workspace, state, "run", "read and write", "--session-id", "approval-session")
+        first = _cli(workspace, state, "run", "read and write", "--session", "approval-session")
         assert first["status"] == "waiting"
         assert not (workspace / "derived.txt").exists()
         pending = first["pending_approval"]
@@ -98,11 +98,12 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
         # the activation barrier keeps a config-driven swap from happening underneath it.
         config["policy"] = {"approval_mode": "yolo", "read_only": True}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
-        unchanged = _cli(workspace, state, "show", first["session_id"])
+        unchanged = _cli(workspace, state, "session", "show", first["session_id"])
         assert unchanged["revision_id"] == first["revision_id"]
         blocked = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             first["session_id"],
             "reload",
@@ -276,7 +277,7 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
         as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
-            _command(workspace, state, "run", "exercise real effects", "--session-id", "crash-session"),
+            _command(workspace, state, "run", "exercise real effects", "--session", "crash-session"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -310,7 +311,7 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
             if stop == "signal":
                 # A deliberate user stop is terminal for that run: the session admits a NEW
                 # user action directly and never replays the abandoned batch.
-                recovered = _cli(workspace, state, "run", "continue after user stop", "--session-id", "crash-session")
+                recovered = _cli(workspace, state, "run", "continue after user stop", "--session", "crash-session")
             else:
                 recovered = _cli(workspace, state, "resume", "crash-session")
             assert recovered["status"] == "completed"
@@ -338,7 +339,7 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
         as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
-            _command(workspace, state, "run", "read input", "--session-id", "safe-session"),
+            _command(workspace, state, "run", "read input", "--session", "safe-session"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

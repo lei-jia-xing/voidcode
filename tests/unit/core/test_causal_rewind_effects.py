@@ -526,6 +526,7 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
                     str(workspace),
                     "--state-dir",
                     str(state_dir),
+                    "session",
                     "rewind",
                     sid,
                     "--before-sequence",
@@ -540,7 +541,7 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
         assert cli_payload["session_id"] == sid
 
         capsys.readouterr()
-        assert cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "sessions"]) == 0
+        assert cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "session", "list"]) == 0
         sessions_payload = json.loads(capsys.readouterr().out)["sessions"]
         by_sid = {item["session_id"]: item for item in sessions_payload}
         assert "forked_from_session_id" not in by_sid[sid]

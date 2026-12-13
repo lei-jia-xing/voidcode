@@ -512,7 +512,6 @@ def _auth_check(workspace: Path, provider: str) -> int:
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
-
     if args.command == "run":
         prompt = _resolve_run_prompt(args.prompt)
         if getattr(args, "stream_jsonl", False):
@@ -522,7 +521,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 session_id=args.session_id,
                 max_steps=args.max_steps,
                 root_action_budget=args.root_action_budget,
-                interaction=args.interaction,
+                interaction=None,
             )
         else:
             result = core.await_foreground_composition(
@@ -531,7 +530,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                     session_id=args.session_id,
                     max_steps=args.max_steps,
                     root_action_budget=args.root_action_budget,
-                    interaction=args.interaction,
+                    interaction=None,
                 )
             )
             print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
@@ -540,40 +539,19 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         result = core.await_foreground_composition(core.resume(args.session_id, args.resume_request.spec))
         print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
-    if args.command == "answer-ask":
-        result = core.await_foreground_composition(
-            core.answer_ask(
-                args.session_id,
-                args.request_id,
-                args.parsed_values,
-                expected_revision=args.expected_revision,
-            )
-        )
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
-    if args.command == "cancel-ask":
-        result = core.await_foreground_composition(
-            core.cancel_ask(
-                args.session_id,
-                args.request_id,
-                expected_revision=args.expected_revision,
-            )
-        )
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
-    if args.command == "approval-policies":
-        if args.revoke:
-            revoked = core.revoke_approval_policy(args.session_id, args.revoke)
-            print(json.dumps({"revoked": revoked}))
-            return 0 if revoked else 1
-        policies = core.list_approval_policies(args.session_id)
-        print(json.dumps([p.as_payload() for p in policies], ensure_ascii=False))
-        return 0
-    if args.command == "create-session":
+    if args.command == "session":
+        return _dispatch_session(core, args)
+    if args.command == "rpc":
+        return _dispatch_rpc(core, args)
+    raise AssertionError(f"unhandled command: {args.command}")
+
+
+def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
+    if args.session_command == "new":
         record = core.create_session(args.session_id)
         print(json.dumps(core.session_row(record.session_id).as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
-    if args.command == "rewind":
+    if args.session_command == "rewind":
         if args.points:
             points = core.rewind_points(args.session_id)
             print(json.dumps({"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}, ensure_ascii=False, allow_nan=False))
@@ -614,11 +592,57 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             )
         print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
         return 0
-    if args.command == "catalog":
+    if args.session_command == "usage":
+        report = core.reports.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
+        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
+        return 0
+    if args.session_command == "trace":
+        report = core.reports.trace(
+            args.session_id,
+            since_sequence=args.since_sequence,
+            until_sequence=args.until_sequence,
+            include_children=not args.no_children,
+        )
+        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
+        return 0
+    raise AssertionError(f"unhandled session command: {args.session_command}")
+
+
+def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
+    if args.rpc_command == "answer-ask":
+        result = core.await_foreground_composition(
+            core.answer_ask(
+                args.session_id,
+                args.request_id,
+                args.parsed_values,
+                expected_revision=args.expected_revision,
+            )
+        )
+        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+    if args.rpc_command == "cancel-ask":
+        result = core.await_foreground_composition(
+            core.cancel_ask(
+                args.session_id,
+                args.request_id,
+                expected_revision=args.expected_revision,
+            )
+        )
+        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+    if args.rpc_command == "approval-policies":
+        if args.revoke:
+            revoked = core.revoke_approval_policy(args.session_id, args.revoke)
+            print(json.dumps({"revoked": revoked}))
+            return 0 if revoked else 1
+        policies = core.list_approval_policies(args.session_id)
+        print(json.dumps([p.as_payload() for p in policies], ensure_ascii=False))
+        return 0
+    if args.rpc_command == "catalog":
         catalog = core.command_catalog()
         print(json.dumps(catalog.as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
-    if args.command in ("invoke", "confirm"):
+    if args.rpc_command in ("invoke", "confirm"):
         result = (
             core.invoke_command(
                 args.session_id,
@@ -626,7 +650,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 args.parsed_arguments,
                 expected_revision=args.expected_revision,
             )
-            if args.command == "invoke"
+            if args.rpc_command == "invoke"
             else core.confirm_action(
                 args.session_id,
                 args.request_id,
@@ -642,25 +666,12 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         if settled is not None and any(item.get("status") in ("failed", "interrupted", "pending", "running", "claimed") for item in settled):
             return 1
         return 0 if result.status == "ok" else 2 if result.status == "pending_confirmation" else 1
-    if args.command == "views":
+    if args.rpc_command == "views":
         snapshot = core.plugin_views(args.session_id)
         print(json.dumps(snapshot.as_payload(), ensure_ascii=False, allow_nan=False))
         return 0
-    if args.command == "drain":
+    if args.rpc_command == "drain":
         results = core.drain_continuations(args.session_id, limit=args.limit)
         print(json.dumps({"continuations": [item.as_payload() for item in results]}, ensure_ascii=False, allow_nan=False))
         return 0
-    if args.command == "usage":
-        report = core.reports.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
-        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
-        return 0
-    if args.command == "trace":
-        report = core.reports.trace(
-            args.session_id,
-            since_sequence=args.since_sequence,
-            until_sequence=args.until_sequence,
-            include_children=not args.no_children,
-        )
-        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
-        return 0
-    raise AssertionError(f"unhandled command: {args.command}")
+    raise AssertionError(f"unhandled rpc command: {args.rpc_command}")

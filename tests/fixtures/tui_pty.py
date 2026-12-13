@@ -143,7 +143,7 @@ class TuiPty:
         env.update({"TERM": "ansi", "COLORFGBG": "15;0", "PYTHONPATH": str(_ROOT / "src")})
         args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
         if session_id:
-            args.extend(["--session-id", session_id])
+            args.extend(["--session", session_id])
         try:
             self.process = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, cwd=workspace)
         finally:

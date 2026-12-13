@@ -163,7 +163,7 @@ def test_cli_adopt_exposes_adopt_generation_cleanly(tmp_path: Path, capsys: pyte
         initial_rev = core.revision_id
 
     capsys.readouterr()
-    rc = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "adopt", "--session-id", sess.session_id])
+    rc = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "state", "adopt", "--session", sess.session_id])
     captured = capsys.readouterr()
     assert rc == 0
     report = json.loads(captured.out)

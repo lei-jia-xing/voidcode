@@ -37,7 +37,7 @@ def test_state_usage_counts_live_files_and_historical_artifact_mentions(tmp_path
         (artifacts.root / ("a" * 64)).symlink_to(state / "extra")
         (spool / "linked-dir").symlink_to(artifacts.root, target_is_directory=True)
 
-    args = ["--workspace", str(workspace), "--state-dir", str(state), "state-usage"]
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "state", "usage"]
     with SqliteStore(state / DATABASE_FILENAME) as store:
         revision = store.put_revision({"probe": True})
         other_workspace = str(tmp_path / "other-workspace")
@@ -86,7 +86,7 @@ def test_state_usage_fresh_workspace_leaves_state_absent(tmp_path: Path, capsys:
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state-usage", "--artifact-references"]) == 0
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state", "usage", "--artifact-references"]) == 0
     report = json.loads(capsys.readouterr().out)
     empty = {"files": 0, "bytes": 0}
     assert report["total"] == empty
@@ -102,6 +102,6 @@ def test_state_usage_refuses_foreign_database(tmp_path: Path, capsys: pytest.Cap
     database.write_bytes(b"foreign database bytes")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state-usage"]) == 1
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "state", "usage"]) == 1
     assert "ForeignDatabaseError" in json.loads(capsys.readouterr().out)["error"]
     assert database.read_bytes() == b"foreign database bytes"

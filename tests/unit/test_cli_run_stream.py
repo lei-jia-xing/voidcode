@@ -114,7 +114,7 @@ def test_run_stream_jsonl_streams_events_and_continues_without_replaying_old_eve
 
         # Second turn continuing the same session via `- --stream-jsonl`
         monkeypatch.setattr(sys, "stdin", StringIO("hello two via stdin"))
-        status2, stdout2, _ = run_cli(workspace, state_dir, "run", "-", "--session-id", session_id, "--stream-jsonl")
+        status2, stdout2, _ = run_cli(workspace, state_dir, "run", "-", "--session", session_id, "--stream-jsonl")
         assert status2 == 0
         lines2 = [json.loads(line) for line in stdout2.splitlines() if line.strip()]
         assert lines2[-1]["type"] == "run_result"

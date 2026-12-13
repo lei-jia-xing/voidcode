@@ -46,7 +46,7 @@ def test_prune_removes_only_the_archived_branch_and_reserves_its_ids(tmp_path: P
         store.set_session_archived("branch", workspace=str(workspace), archived=True)
         retained_events = store.events("retained")
 
-    args = ["--workspace", str(workspace), "--state-dir", str(state), "prune", "branch"]
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "session", "prune", "branch"]
     with pytest.raises(SystemExit) as failure:
         main(args)
     assert failure.value.code == 2

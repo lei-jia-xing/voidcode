@@ -228,9 +228,9 @@ def test_cli_reports_nonzero_exit_and_timeout_as_failure(tmp_path: Path) -> None
         raise RuntimeError("POSIX shell command expected")
     workspace, state_dir = _write_config(tmp_path)
     root_args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state_dir)]
-    created = subprocess.run([*root_args, "create-session", "--session-id", "cli-shell"], capture_output=True, text=True, timeout=60)
+    created = subprocess.run([*root_args, "session", "new", "--session", "cli-shell"], capture_output=True, text=True, timeout=60)
     assert created.returncode == 0, created.stdout + created.stderr
-    catalog = subprocess.run([*root_args, "catalog"], capture_output=True, text=True, timeout=60)
+    catalog = subprocess.run([*root_args, "rpc", "catalog"], capture_output=True, text=True, timeout=60)
     assert catalog.returncode == 0, catalog.stdout + catalog.stderr
     revision = json.loads(catalog.stdout)["revision_id"]
 
@@ -238,6 +238,7 @@ def test_cli_reports_nonzero_exit_and_timeout_as_failure(tmp_path: Path) -> None
         invoked = subprocess.run(
             [
                 *root_args,
+                "rpc",
                 "invoke",
                 "cli-shell",
                 "shell",

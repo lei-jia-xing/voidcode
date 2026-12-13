@@ -111,7 +111,7 @@ class KittyPty:
         if browser is not None:
             env["BROWSER"] = browser
         self.process = subprocess.Popen(
-            [str(_ROOT / ".venv/bin/voidcode"), "--server", base, "--token", _TOKEN, "--session-id", session_id, "--footer", "off"],
+            [str(_ROOT / ".venv/bin/voidcode"), "--server", base, "--token", _TOKEN, "--session", session_id],
             cwd=_ROOT,
             env=env,
             stdin=slave,

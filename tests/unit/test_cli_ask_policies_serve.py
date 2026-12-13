@@ -108,6 +108,7 @@ def test_cli_answer_ask_continues_the_run(tmp_path: Path) -> None:
         status, stdout, stderr = run_cli(
             workspace,
             state,
+            "rpc",
             "answer-ask",
             "s",
             request_id,
@@ -130,7 +131,7 @@ def test_cli_cancel_ask_continues_the_run(tmp_path: Path) -> None:
     with loopback_server(replies) as server:
         _configure(tmp_path, server)
         workspace, state, request_id, revision = _park_ask(tmp_path, server)
-        status, stdout, stderr = run_cli(workspace, state, "cancel-ask", "s", request_id, "--expected-revision", revision)
+        status, stdout, stderr = run_cli(workspace, state, "rpc", "cancel-ask", "s", request_id, "--expected-revision", revision)
         assert status == 0, stderr
         assert json.loads(stdout)["status"] == "completed"
         with open_core(workspace, state_dir=state) as core:
@@ -158,17 +159,17 @@ def test_cli_approval_policies_list_and_revoke(tmp_path: Path) -> None:
             assert resumed.status == "completed", resumed
 
         workspace = tmp_path / "workspace"
-        status, stdout, stderr = run_cli(workspace, state, "approval-policies", "s")
+        status, stdout, stderr = run_cli(workspace, state, "rpc", "approval-policies", "s")
         assert status == 0, stderr
         policies = json.loads(stdout)
         assert len(policies) == 1 and policies[0]["tool_name"] == "write_probe", policies
         rule_id = policies[0]["rule_id"]
 
-        status, stdout, stderr = run_cli(workspace, state, "approval-policies", "s", "--revoke", rule_id)
+        status, stdout, stderr = run_cli(workspace, state, "rpc", "approval-policies", "s", "--revoke", rule_id)
         assert status == 0, stderr
         assert json.loads(stdout) == {"revoked": True}
 
-        status, stdout, stderr = run_cli(workspace, state, "approval-policies", "s")
+        status, stdout, stderr = run_cli(workspace, state, "rpc", "approval-policies", "s")
         assert status == 0, stderr
         assert json.loads(stdout) == []
 

@@ -92,6 +92,7 @@ raise SystemExit(status)
             str(workspace),
             "--state-dir",
             str(state),
+            "rpc",
             "catalog",
         ],
         capture_output=True,

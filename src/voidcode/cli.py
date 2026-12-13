@@ -1,8 +1,9 @@
 """The VoidCode CLI: one product process, its plugins, and its clients.
 
-``run/resume`` drive work and ``show/sessions`` read durable session state without a core;
-``create-session/catalog/invoke/confirm/views/drain/usage`` are client surfaces,
-bare ``voidcode`` attaches the terminal client, and ``serve`` serves the WebSocket/HTTP RPC API.
+``run/resume`` drive work, ``session`` manages durable sessions and reports,
+``state`` inspects and maintains the offline state directory, ``rpc`` exposes
+the low-level Core RPC surface, bare ``voidcode`` attaches the terminal client,
+and ``serve`` runs the WebSocket/HTTP RPC API.
 """
 
 from __future__ import annotations
@@ -88,29 +89,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     root_args, remaining = _root_parser().parse_known_args(argv if argv is not None else sys.argv[1:])
     parser = build_cli_parser()
     args = parser.parse_args(remaining)
-    bare_client = (
-        args.server is not None
-        or args.token is not None
-        or args.tui_session_id is not None
-        or args.theme is not None
-        or args.style is not None
-        or args.no_border
-        or args.footer is not None
-        or args.show_session
-    )
+    bare_client = args.server is not None or args.token is not None or args.tui_session_id is not None
     if args.command is not None and bare_client:
-        parser.error(
-            "--server/--token/--session-id/--theme/--style/--no-border/--footer/--show-session are bare-client options, not subcommand flags"
-        )
+        parser.error("--server/--token/--session are bare-client options, not subcommand flags")
     try:
         workspace_option = root_args.workspace if root_args.workspace is not None else getattr(args, "workspace", None)
         state_dir_option = root_args.state_dir if root_args.state_dir is not None else getattr(args, "state_dir", None)
         workspace = (workspace_option or Path.cwd()).resolve(strict=True)
         bare_directory = state_dir_option if state_dir_option is not None else state_directory(workspace)
         prefs = _tui_prefs(args, workspace=workspace) if args.command is None else None
-        if args.command == "invoke":
+        if args.command == "rpc" and args.rpc_command == "invoke":
             args.parsed_arguments = _parse_arguments(args.arguments)
-        elif args.command == "answer-ask":
+        elif args.command == "rpc" and args.rpc_command == "answer-ask":
             args.parsed_values = _parse_arguments(args.values, field_name="values")
         elif args.command == "resume":
             from .sdk._client_run_models import ResumeRequest
@@ -124,27 +114,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 root_action_grant_id=uuid4().hex if args.extend_root_actions is not None else None,
                 reason=args.reason,
                 grant_session_policy=args.grant_policy,
-                interaction=args.interaction,
+                interaction=None,
             )
-        if args.command in ("invoke", "confirm") and getattr(args, "wait_background", False):
+        if args.command == "rpc" and args.rpc_command in ("invoke", "confirm") and getattr(args, "wait_background", False):
             _check_wait_timeout(args.wait_timeout)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
-        offline_commands = {
-            "show",
-            "sessions",
-            "archive",
-            "unarchive",
-            "prune-plan",
-            "prune",
-            "state-usage",
-            "state-compact",
-            "state-gc",
-            "adopt",
-            "auth",
-        }
+        is_offline = args.command in ("auth", "state") or (
+            args.command == "session" and args.session_command in ("show", "list", "archive", "unarchive", "prune-plan", "prune")
+        )
         configure_logging(
-            state_dir=None if args.command in offline_commands else bare_directory,
+            state_dir=None if is_offline else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -189,23 +169,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tui_config=prefs.tui_config,
                 tui_config_dir=prefs.config_dir,
             )
-        if args.command == "show":
-            return _show(workspace, bare_directory, args.session_id, events=args.events)
-        if args.command == "sessions":
-            return _list_sessions(workspace, bare_directory, limit=args.limit, include_archived=args.include_archived)
-        if args.command in ("archive", "unarchive"):
-            return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.command == "archive")
-        if args.command == "prune-plan":
-            return _prune_plan(workspace, bare_directory, args.session_id)
-        if args.command == "prune":
-            return _prune_branch(workspace, bare_directory, args.session_id)
-        if args.command == "state-usage":
-            return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
-        if args.command == "state-compact":
-            return _state_compact(workspace, bare_directory)
-        if args.command == "state-gc":
-            return _state_gc(workspace, bare_directory, spool_age_days=args.spool_age_days, apply=args.confirm)
-        if args.command == "adopt":
+        if args.command == "session":
+            if args.session_command == "show":
+                return _show(workspace, bare_directory, args.session_id, events=args.events)
+            if args.session_command == "list":
+                return _list_sessions(workspace, bare_directory, limit=args.limit, include_archived=args.include_archived)
+            if args.session_command in ("archive", "unarchive"):
+                return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.session_command == "archive")
+            if args.session_command == "prune-plan":
+                return _prune_plan(workspace, bare_directory, args.session_id)
+            if args.session_command == "prune":
+                return _prune_branch(workspace, bare_directory, args.session_id)
+        if args.command == "state":
+            if args.state_command == "usage":
+                return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
+            if args.state_command == "compact":
+                return _state_compact(workspace, bare_directory)
+            if args.state_command == "gc":
+                return _state_gc(workspace, bare_directory, spool_age_days=args.spool_age_days, apply=args.confirm)
             from .bootstrap import adopt_generation
 
             report = adopt_generation(workspace=workspace, state_dir=bare_directory, session_id=args.session_id)

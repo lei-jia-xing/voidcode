@@ -54,7 +54,7 @@ def test_state_gc_traces_retained_roots_and_cas_edges_before_sweeping(tmp_path: 
                 staged_state=(StagedStateUpdate("probe", "session", "retained", payload, version, 1),),
             )
 
-    args = ["--workspace", str(workspace), "--state-dir", str(state), "state-gc"]
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "state", "gc"]
     assert main(args) == 0
     plan = json.loads(capsys.readouterr().out)
     assert not plan["applied"]
@@ -151,7 +151,7 @@ def test_state_gc_only_reclaims_expired_unreferenced_spools_without_live_writers
         assert preview.artifacts == ()
         assert [(item.process_id, item.files) for item in preview.process_spool] == [("busy", 3), ("expired", 4)]
         assert (spool / "expired.spool").exists()
-        assert main(["--workspace", workspace, "--state-dir", str(state), "state-gc", "--spool-age-days", "7", "--confirm"]) == 0
+        assert main(["--workspace", workspace, "--state-dir", str(state), "state", "gc", "--spool-age-days", "7", "--confirm"]) == 0
         applied = json.loads(capsys.readouterr().out)
         assert applied["applied"] is True
         assert [item["sha256"] for item in applied["artifacts"]] == [digest]

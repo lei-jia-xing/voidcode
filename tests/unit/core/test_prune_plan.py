@@ -24,7 +24,7 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
     (workspace / "voidcode.toml").write_text("[invalid", encoding="utf-8")
     state = tmp_path / "state"
     database = state / DATABASE_FILENAME
-    args = ["--workspace", str(workspace), "--state-dir", str(state), "prune-plan"]
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "session", "prune-plan"]
     with SqliteStore(database) as store:
         revision = store.put_revision({})
         store.record_workspace_revision(str(workspace), revision)
@@ -119,9 +119,9 @@ def test_prune_plan_scopes_the_target_to_the_workspace(tmp_path: Path, capsys: p
     before = database.read_bytes()
 
     args = ["--state-dir", str(state), "--workspace"]
-    assert main([*args, str(other_workspace), "prune-plan", "archived"]) == 1
+    assert main([*args, str(other_workspace), "session", "prune-plan", "archived"]) == 1
     assert "belongs to another workspace" in json.loads(capsys.readouterr().out)["error"]
-    assert main([*args, str(workspace), "prune-plan", "archived"]) == 0
+    assert main([*args, str(workspace), "session", "prune-plan", "archived"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["known_blockers"] == []
     assert report["session_count"] == report["event_count"] == 1

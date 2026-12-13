@@ -147,9 +147,9 @@ def test_session_trace_end_to_end_rpc_local_and_cli(tmp_path: Path, capsys) -> N
         uvicorn_server.should_exit = True
         worker.join(timeout=15)
 
-    # Verify CLI `voidcode trace s-trace-e2e`
+    # Verify CLI `voidcode session trace s-trace-e2e`
     capsys.readouterr()
-    exit_code = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "trace", "s-trace-e2e"])
+    exit_code = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "session", "trace", "s-trace-e2e"])
     assert exit_code == 0
     cli_payload = json.loads(capsys.readouterr().out)
     assert SessionTraceReport.from_payload(cli_payload) == trace_with_children

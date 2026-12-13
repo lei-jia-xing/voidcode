@@ -294,8 +294,8 @@ def test_rewind_running_storage_guard_and_cli_plus_rpc_local_arms(tmp_path: Path
             local_receipt = local_client.rewind(sid, before_sequence=local_pts[1].sequence, new_session_id="local-fork")
             assert local_receipt.restored_prompt == "prompt two"
 
-        # CLI `--points` and `rewind`
-        rc_points = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "rewind", "cli-sess", "--points"])
+        # CLI `--points` and `session rewind`
+        rc_points = cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "session", "rewind", "cli-sess", "--points"])
         assert rc_points == 0
         pts_payload = json.loads(capsys.readouterr().out)
         assert [RewindPoint.from_payload(p).turn_index for p in pts_payload["points"]] == [1, 2]
@@ -306,11 +306,12 @@ def test_rewind_running_storage_guard_and_cli_plus_rpc_local_arms(tmp_path: Path
                 str(workspace),
                 "--state-dir",
                 str(state_dir),
+                "session",
                 "rewind",
                 "cli-sess",
                 "--before-sequence",
                 str(pts_payload["points"][1]["sequence"]),
-                "--new-session-id",
+                "--new-session",
                 "cli-fork",
             ]
         )

@@ -191,7 +191,7 @@ def test_vendor_fields_reach_only_the_declaring_plugin(tmp_path: Path) -> None:
         }
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
 
-        first = _cli(workspace, state, "run", "vendor fields", "--session-id", "vendor-first")
+        first = _cli(workspace, state, "run", "vendor fields", "--session", "vendor-first")
         assert first["status"] == "completed"
         assert first["output"] == "vendor passthrough turn"
         revision_id = str(first["revision_id"])
@@ -202,7 +202,7 @@ def test_vendor_fields_reach_only_the_declaring_plugin(tmp_path: Path) -> None:
             dumps_toml({**config, "providers": {PROVIDER_NAME: {"api_key": "workspace-rewritten", "base_url": base_url}}}),
             encoding="utf-8",
         )
-        second = _cli(workspace, state, "run", "vendor fields after restart", "--session-id", "vendor-second")
+        second = _cli(workspace, state, "run", "vendor fields after restart", "--session", "vendor-second")
         assert second["status"] == "completed"
         assert second["revision_id"] == revision_id
 

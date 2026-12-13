@@ -1,7 +1,7 @@
 """CLI boundaries: root values are never commands, client-only flags stay bare.
 
-The read-only `show` and `sessions` surfaces exercise the real `main` argv path against an owned
-SQLite fixture: no core, no config, no runtime, no provider.
+The read-only ``session show``, ``session list``, and ``state usage`` surfaces exercise the real ``main``
+argv path against an owned SQLite fixture: no core, no config, no runtime, no provider.
 """
 
 from __future__ import annotations
@@ -34,7 +34,10 @@ def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
     return revision_id
 
 
-@pytest.mark.parametrize("command", [("--help",), ("show", "boundary-session", "--events"), ("sessions",), ("state-usage",)])
+@pytest.mark.parametrize(
+    "command",
+    [("--help",), ("session", "show", "boundary-session", "--events"), ("session", "list"), ("state", "usage")],
+)
 def test_light_cli_commands_skip_runtime_imports(tmp_path: Path, command: tuple[str, ...]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "boundary-session")
@@ -49,7 +52,7 @@ try:
 except SystemExit as exit:
     assert exit.code == 0, exit.code
 modules = ["voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk._client_protocol", "voidcode.sdk.ui"]
-if sys.argv[-1] != "sessions":
+if sys.argv[-2:] != ["session", "list"]:
     modules.extend(("pydantic", "jsonschema"))
 for module in modules:
     assert module not in sys.modules, module
@@ -65,11 +68,11 @@ for module in modules:
     assert result.returncode == 0, result.stdout + result.stderr
     if command == ("--help",):
         assert "usage: voidcode" in result.stdout
-    elif command == ("sessions",):
+    elif command == ("session", "list"):
         (session,) = json.loads(result.stdout)["sessions"]
         assert session["active_revision_id"] == revision_id
         assert session["session_id"] == "boundary-session"
-    elif command == ("state-usage",):
+    elif command == ("state", "usage"):
         assert json.loads(result.stdout)["database"]["bytes"] > 0
     else:
         payload = json.loads(result.stdout)
@@ -81,7 +84,7 @@ def test_sessions_reads_committed_metadata_with_an_open_writer(tmp_path: Path, c
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "original")
     (workspace / "voidcode.toml").write_text("invalid [ config", encoding="utf-8")
-    args = ["--workspace", str(workspace), "--state-dir", str(state), "sessions"]
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "session", "list"]
     with SqliteStore(state / "voidcode.db") as store:
         other = str(tmp_path / "other")
         store.record_workspace_revision(other, revision_id)
@@ -114,7 +117,7 @@ def test_sessions_without_database_leaves_state_absent(tmp_path: Path, capsys: p
     state = tmp_path / "state"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    assert main(["--workspace", str(workspace), "--state-dir", str(state), "sessions"]) == 0
+    assert main(["--workspace", str(workspace), "--state-dir", str(state), "session", "list"]) == 0
     assert json.loads(capsys.readouterr().out) == {"sessions": []}
     assert not state.exists()
 
@@ -122,7 +125,7 @@ def test_sessions_without_database_leaves_state_absent(tmp_path: Path, capsys: p
 def test_show_accepts_root_options_after_the_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "boundary-session")
-    assert main(["show", "boundary-session", "--workspace", str(workspace.resolve()), "--state-dir", str(state)]) == 0
+    assert main(["session", "show", "boundary-session", "--workspace", str(workspace.resolve()), "--state-dir", str(state)]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["session_id"] == "boundary-session" and payload["revision_id"] == revision_id
 
@@ -132,7 +135,7 @@ def test_root_value_named_like_a_command_is_never_the_command(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     revision_id = _show_fixture(tmp_path / "run", tmp_path / "state", "boundary-session")
-    assert main(["--workspace", "run", "show", "boundary-session", "--state-dir", str(tmp_path / "state")]) == 0
+    assert main(["--workspace", "run", "session", "show", "boundary-session", "--state-dir", str(tmp_path / "state")]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["session_id"] == "boundary-session" and payload["revision_id"] == revision_id
 
@@ -141,14 +144,14 @@ def test_bare_client_flag_before_a_command_is_rejected(tmp_path: Path) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     _show_fixture(workspace, state, "other")
     with pytest.raises(SystemExit) as refused:
-        main(["--session-id", "bare-client-session", "show", "other", "--workspace", str(workspace.resolve()), "--state-dir", str(state)])
+        main(["--session", "bare-client-session", "session", "show", "other", "--workspace", str(workspace.resolve()), "--state-dir", str(state)])
     assert refused.value.code == 2
 
 
 def test_show_accepts_inline_root_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     revision_id = _show_fixture(workspace, state, "boundary-session")
-    assert main(["show", "boundary-session", f"--workspace={workspace.resolve()}", f"--state-dir={state}"]) == 0
+    assert main(["session", "show", "boundary-session", f"--workspace={workspace.resolve()}", f"--state-dir={state}"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["session_id"] == "boundary-session" and payload["revision_id"] == revision_id
 
@@ -158,7 +161,7 @@ def test_root_value_after_the_command_named_like_a_command_is_never_the_command(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     revision_id = _show_fixture(tmp_path / "serve", tmp_path / "state", "boundary-session")
-    assert main(["show", "boundary-session", "--state-dir", str(tmp_path / "state"), "--workspace", "serve"]) == 0
+    assert main(["session", "show", "boundary-session", "--state-dir", str(tmp_path / "state"), "--workspace", "serve"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["session_id"] == "boundary-session" and payload["revision_id"] == revision_id
 
@@ -218,6 +221,7 @@ def test_bad_wait_timeout_rejected_before_any_state_exists(tmp_path: Path, raw: 
     assert (
         main(
             [
+                "rpc",
                 "invoke",
                 "s1",
                 "workflow.run",
@@ -239,15 +243,6 @@ def test_bad_wait_timeout_rejected_before_any_state_exists(tmp_path: Path, raw: 
     assert not state_dir.exists(), "a rejected timeout must not create state or run anything"
 
 
-def test_tui_style_choices_match_config_literal() -> None:
-    from typing import get_args
-
-    from voidcode._cli_parser import _TUI_STYLE_CHOICES
-    from voidcode.config import TuiStyleName
-
-    assert _TUI_STYLE_CHOICES == get_args(TuiStyleName)
-
-
 def test_tui_prefs_read_the_workspace_file(tmp_path: Path) -> None:
     from argparse import Namespace
 
@@ -259,7 +254,7 @@ def test_tui_prefs_read_the_workspace_file(tmp_path: Path) -> None:
         'schema_version = 1\n\n[tui]\nborder = "box"\nfooter = "compact"\nshow_session = true\n',
         encoding="utf-8",
     )
-    prefs = _tui_prefs(Namespace(server=None, no_border=False, footer=None, show_session=False), workspace=workspace)
+    prefs = _tui_prefs(Namespace(server=None), workspace=workspace)
     assert (prefs.border, prefs.footer, prefs.show_session) == ("box", "compact", True)
 
 
@@ -272,7 +267,7 @@ def test_tui_prefs_fail_visibly_on_a_malformed_file(tmp_path: Path) -> None:
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text("[not toml", encoding="utf-8")
     with pytest.raises(ValueError, match="cannot read TUI preferences"):
-        _tui_prefs(Namespace(server=None, no_border=False, footer=None, show_session=False), workspace=workspace)
+        _tui_prefs(Namespace(server=None), workspace=workspace)
 
 
 class _CatalogCore(Core):

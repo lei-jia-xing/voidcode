@@ -193,12 +193,12 @@ def _with_displayed_revision(workspace: Path, state: Path, arguments: tuple[str,
     Invoke/confirm require the revision the client saw; these tests act as that
     client, so they read the catalog first and echo its revision verbatim.
     """
-    if not arguments or arguments[0] not in {"invoke", "confirm"} or "--expected-revision" in arguments:
+    if arguments[:2] not in (("rpc", "invoke"), ("rpc", "confirm")) or "--expected-revision" in arguments:
         return arguments
     key = (workspace, state)
     revision = _CLI_REVISION_CACHE.get(key)
     if revision is None:
-        catalog_status, catalog_stdout, catalog_stderr = run_cli(workspace, state, "catalog")
+        catalog_status, catalog_stdout, catalog_stderr = run_cli(workspace, state, "rpc", "catalog")
         assert catalog_status == 0, catalog_stdout + catalog_stderr
         revision = str(json.loads(catalog_stdout)["revision_id"])
         _CLI_REVISION_CACHE[key] = revision
@@ -267,13 +267,13 @@ def test_cli_show_rescues_history_with_broken_config_and_broken_plugin(tmp_path:
     state = tmp_path / "state"
     with _provider([_turn(output="done")]) as server:
         _configure(workspace, server, source)
-        ran = _cli(workspace, state, "run", "hello", "--session-id", "rescue-1")
+        ran = _cli(workspace, state, "run", "hello", "--session", "rescue-1")
         assert ran["status"] == "completed"
     # Break both the config and the plugin source after history exists.
     (workspace / "voidcode.toml").write_text("[not valid toml", encoding="utf-8")
     (source / "hello_plugin.py").write_text("raise RuntimeError('broken plugin')\n", encoding="utf-8")
     assert (state / "voidcode.db").is_file()
-    shown = _cli(workspace, state, "show", "rescue-1", "--events")
+    shown = _cli(workspace, state, "session", "show", "rescue-1", "--events")
     assert shown["session_id"] == "rescue-1"
     assert shown["status"] == "completed"
     assert any(as_mapping(event)["type"] == "core.user_message" for event in as_sequence(shown["events"]))
@@ -288,14 +288,14 @@ def test_cli_rejects_malformed_arguments_before_opening_core(tmp_path: Path) -> 
     state = tmp_path / "state"
     with _provider([_turn(output="done")]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "args-1")
-        bad = _cli(workspace, state, "invoke", "args-1", "hello_set", "--arguments", "{oops", code=1)
+        _cli(workspace, state, "session", "new", "--session", "args-1")
+        bad = _cli(workspace, state, "rpc", "invoke", "args-1", "hello_set", "--arguments", "{oops", code=1)
         assert "JSON object" in str(bad["error"])
         # owner/actor/policy as *business* argument keys reach the admitted
         # command schema — the client carries no coincidental-name blacklist.
         # The strict hello_get schema rejects the unknown key, and the command
         # reports status=error (exit 1) rather than a client-side block.
-        schema_rejected = _cli(workspace, state, "invoke", "args-1", "hello_get", "--arguments", '{"owner": "x"}', code=1)
+        schema_rejected = _cli(workspace, state, "rpc", "invoke", "args-1", "hello_get", "--arguments", '{"owner": "x"}', code=1)
         assert schema_rejected["status"] == "error"
         assert "owner" in str(schema_rejected["error"])
 
@@ -309,7 +309,7 @@ def test_revision_bound_actions_refuse_missing_empty_and_stale_revisions(tmp_pat
     state = tmp_path / "state"
     with _provider([]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "rev-1")
+        _cli(workspace, state, "session", "new", "--session", "rev-1")
         token = "revision-bound-token"
         with _listening_http(workspace, state, token) as base:
             status, body = _request(base, "command.catalog", {}, token=token)
@@ -376,7 +376,7 @@ def test_revision_bound_actions_refuse_missing_empty_and_stale_revisions(tmp_pat
             assert json.loads(body)["data"]["greeting"] == "none"
 
         # The CLI is the same boundary: a stale revision is refused, not defaulted.
-        stale = _cli(workspace, state, "invoke", "rev-1", "hello_set", "--expected-revision", "rev-never-displayed", code=1)
+        stale = _cli(workspace, state, "rpc", "invoke", "rev-1", "hello_set", "--expected-revision", "rev-never-displayed", code=1)
         assert "stale" in str(stale["error"])
 
 
@@ -391,8 +391,8 @@ def test_cli_and_http_share_generic_command_route_with_restart(tmp_path: Path) -
     # rewriting voidcode.toml with a new endpoint would orphan the session.
     with _provider([]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "shared-1")
-        set_result = _cli(workspace, state, "invoke", "shared-1", "hello_set", "--arguments", '{"greeting": "persist-me"}')
+        _cli(workspace, state, "session", "new", "--session", "shared-1")
+        set_result = _cli(workspace, state, "rpc", "invoke", "shared-1", "hello_set", "--arguments", '{"greeting": "persist-me"}')
         assert set_result["status"] == "ok"
         token = "shared-route-token"
         with _listening_http(workspace, state, token) as base:
@@ -413,12 +413,12 @@ def test_cli_and_http_share_generic_command_route_with_restart(tmp_path: Path) -
             assert hello["data"]["value"] == "persist-me"
         # Cross-restart within the same revision: fresh CLI process reads the
         # same durable state without touching voidcode.toml.
-        again = _cli(workspace, state, "invoke", "shared-1", "hello_get")
+        again = _cli(workspace, state, "rpc", "invoke", "shared-1", "hello_get")
         assert at_path(again, "data", "greeting") == "persist-me"
         # The same admitted command answers to its canonical ID and public path.
-        canonical = _cli(workspace, state, "invoke", "shared-1", "hello.detail")
+        canonical = _cli(workspace, state, "rpc", "invoke", "shared-1", "hello.detail")
         assert at_path(canonical, "data", "greeting") == "persist-me"
-        aliased = _cli(workspace, state, "invoke", "shared-1", "hello detail")
+        aliased = _cli(workspace, state, "rpc", "invoke", "shared-1", "hello detail")
         assert aliased["data"] == canonical["data"]
 
 
@@ -436,12 +436,12 @@ def test_busy_gate_matrix_over_real_cli(tmp_path: Path) -> None:
     }
     with _provider([_turn(call, output=None), _turn(output="resumed")]) as server:
         _configure(workspace, server, source, approval_mode="ask")
-        started = _cli(workspace, state, "run", "write a file", "--session-id", "busy-1")
+        started = _cli(workspace, state, "run", "write a file", "--session", "busy-1")
         assert started["status"] == "waiting", started
         # Non-gated command still executes and preserves the waiting checkpoint.
-        ok = _cli(workspace, state, "invoke", "busy-1", "hello_set", "--arguments", '{"greeting": "during-wait"}')
+        ok = _cli(workspace, state, "rpc", "invoke", "busy-1", "hello_set", "--arguments", '{"greeting": "during-wait"}')
         assert ok["status"] == "ok"
-        gated = _cli(workspace, state, "invoke", "busy-1", "gated_action", code=1)
+        gated = _cli(workspace, state, "rpc", "invoke", "busy-1", "gated_action", code=1)
         assert "busy" in str(gated["error"]).lower() or "idle" in str(gated["error"]).lower()
         resumed = _cli(
             workspace,
@@ -469,12 +469,12 @@ def test_plugin_context_contribution_reaches_the_provider_turn(tmp_path: Path) -
     state = tmp_path / "state"
     with _provider([_turn(output="ack")]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "ctx-1")
-        set_result = _cli(workspace, state, "invoke", "ctx-1", "hello_set", "--arguments", '{"greeting": "ctx-marker-42"}')
+        _cli(workspace, state, "session", "new", "--session", "ctx-1")
+        set_result = _cli(workspace, state, "rpc", "invoke", "ctx-1", "hello_set", "--arguments", '{"greeting": "ctx-marker-42"}')
         assert set_result["status"] == "ok"
 
         # The plugin's durable state is the consumer-visible truth for this flow.
-        stored = _cli(workspace, state, "invoke", "ctx-1", "hello_get")
+        stored = _cli(workspace, state, "rpc", "invoke", "ctx-1", "hello_get")
         assert at_path(stored, "data", "greeting") == "ctx-marker-42", stored
 
         # A real provider turn happened and the contributed context travelled
@@ -499,16 +499,16 @@ def test_observer_counts_real_provider_usage_facts(tmp_path: Path) -> None:
     state = tmp_path / "state"
     with _provider([_turn(output="one"), _turn(output="two")]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "obs-1")
-        first = _cli(workspace, state, "run", "first turn", "--session-id", "obs-1")
+        _cli(workspace, state, "session", "new", "--session", "obs-1")
+        first = _cli(workspace, state, "run", "first turn", "--session", "obs-1")
         assert first["status"] == "completed", first
-        second = _cli(workspace, state, "run", "second turn", "--session-id", "obs-1")
+        second = _cli(workspace, state, "run", "second turn", "--session", "obs-1")
         assert second["status"] == "completed", second
         assert len(server.requests) == 2
-        stored = _cli(workspace, state, "invoke", "obs-1", "hello_get")
+        stored = _cli(workspace, state, "rpc", "invoke", "obs-1", "hello_get")
         assert at_path(stored, "data", "usage_facts_seen") == 2, stored
         # Loud-failure proof: no observer error was swallowed along the way.
-        shown = _cli(workspace, state, "show", "obs-1", "--events")
+        shown = _cli(workspace, state, "session", "show", "obs-1", "--events")
         assert not [event for event in as_sequence(shown["events"]) if as_mapping(event)["type"] == "core.observer_error"], shown["events"]
 
 
@@ -521,20 +521,20 @@ def test_continuation_runs_automatically_as_real_followup_work(tmp_path: Path) -
     state = tmp_path / "state"
     with _provider([_turn(output="followup done")]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "cont-1")
-        set_result = _cli(workspace, state, "invoke", "cont-1", "hello_set", "--arguments", '{"greeting": "queued"}')
+        _cli(workspace, state, "session", "new", "--session", "cont-1")
+        set_result = _cli(workspace, state, "rpc", "invoke", "cont-1", "hello_set", "--arguments", '{"greeting": "queued"}')
         assert set_result["status"] == "ok"
 
         # The enqueued continuation is driven by the core itself: a real
         # provider turn ran without any explicit drain request.
         assert len(server.requests) == 1, server.requests
-        shown = _cli(workspace, state, "show", "cont-1", "--events")
+        shown = _cli(workspace, state, "session", "show", "cont-1", "--events")
         types = [as_mapping(event)["type"] for event in as_sequence(shown["events"])]
         assert "core.continuation_started" in types, types
         assert "core.run_completed" in types, types
 
         # Claim-once: nothing is left to drain afterwards.
-        drained_again = _cli(workspace, state, "drain", "cont-1")
+        drained_again = _cli(workspace, state, "rpc", "drain", "cont-1")
         assert drained_again["continuations"] == []
 
 
@@ -547,10 +547,10 @@ def test_basicchat_optional_usage_multi_turn_success(tmp_path: Path) -> None:
     state = tmp_path / "state"
     with _provider([_turn(output="first turn output", usage=None), _turn(output="second turn output", usage=None)]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "optional-usage-1")
-        first = _cli(workspace, state, "run", "first turn", "--session-id", "optional-usage-1")
+        _cli(workspace, state, "session", "new", "--session", "optional-usage-1")
+        first = _cli(workspace, state, "run", "first turn", "--session", "optional-usage-1")
         assert first["status"] == "completed", first
-        second = _cli(workspace, state, "run", "second turn", "--session-id", "optional-usage-1")
+        second = _cli(workspace, state, "run", "second turn", "--session", "optional-usage-1")
         assert second["status"] == "completed", second
         assert len(server.requests) == 2
 
@@ -564,8 +564,8 @@ def test_targeted_cancel_requests_one_session_only(tmp_path: Path) -> None:
     state = tmp_path / "state"
     with _provider([]) as server:
         _configure(workspace, server, source)
-        _cli(workspace, state, "create-session", "--session-id", "cancel-a")
-        _cli(workspace, state, "create-session", "--session-id", "cancel-b")
+        _cli(workspace, state, "session", "new", "--session", "cancel-a")
+        _cli(workspace, state, "session", "new", "--session", "cancel-b")
         token = "cancel-scope-token"
         with _listening_http(workspace, state, token) as base:
             status, body = _request(base, "session.cancel", {"session_id": "cancel-b"}, token=token)
@@ -592,13 +592,13 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
     state = tmp_path / "state"
     with _provider([_turn(output="done")]) as server:
         _configure(workspace, server, source)
-        ran = _cli(workspace, state, "run", "hello", "--session-id", "malformed-1")
+        ran = _cli(workspace, state, "run", "hello", "--session", "malformed-1")
         assert ran["status"] == "completed"
-        shown = _cli(workspace, state, "show", "malformed-1", "--events")
+        shown = _cli(workspace, state, "session", "show", "malformed-1", "--events")
         tip_value = shown["last_event_sequence"]
         assert isinstance(tip_value, int), tip_value
         tip = tip_value
-        catalog = _cli(workspace, state, "catalog")
+        catalog = _cli(workspace, state, "rpc", "catalog")
         sentinel = "SENTINEL-CREDENTIAL-malformed-probe"
         connection = sqlite3.connect(state / "voidcode.db")
         try:

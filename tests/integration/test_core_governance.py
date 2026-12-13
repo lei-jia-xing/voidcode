@@ -721,7 +721,7 @@ def _gated_provider(replies: list[dict[str, object]]) -> Generator[_GatedLoopbac
 
 
 def _command(workspace: Path, state: Path, *arguments: str) -> list[str]:
-    if arguments and arguments[0] in {"invoke", "confirm"} and "--expected-revision" not in arguments:
+    if arguments[:2] in (("rpc", "invoke"), ("rpc", "confirm")) and "--expected-revision" not in arguments:
         arguments = (*arguments, "--expected-revision", _cli_catalog_revision(workspace, state))
     return [
         sys.executable,
@@ -742,7 +742,7 @@ def _cli_catalog_revision(workspace: Path, state: Path) -> str:
     key = (workspace, state)
     cached = _CLI_REVISION_CACHE.get(key)
     if cached is None:
-        status, stdout, stderr = run_cli(workspace, state, "catalog")
+        status, stdout, stderr = run_cli(workspace, state, "rpc", "catalog")
         assert status == 0, stdout + stderr
         cached = str(json.loads(stdout)["revision_id"])
         _CLI_REVISION_CACHE[key] = cached
@@ -750,7 +750,7 @@ def _cli_catalog_revision(workspace: Path, state: Path) -> str:
 
 
 def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict[str, Any]:
-    if arguments and arguments[0] in {"invoke", "confirm"} and "--expected-revision" not in arguments:
+    if arguments[:2] in (("rpc", "invoke"), ("rpc", "confirm")) and "--expected-revision" not in arguments:
         arguments = (*arguments, "--expected-revision", _cli_catalog_revision(workspace, state))
     status, stdout, stderr = run_cli(workspace, state, *arguments)
     assert status == code, f"CLI exited with {status} (expected {code}): stdout={stdout} stderr={stderr}"
@@ -982,7 +982,7 @@ def test_active_run_blocked_in_real_provider_survives_midrun_control(tmp_path: P
     assert len(server.requests) == 2, server.requests
     assert len(server.arrivals) == 2, server.arrivals
     assert (workspace / "provider_mut.txt").read_text(encoding="utf-8") == "mutated\n"
-    usage_report = _cli(workspace, state, "usage", "provider-blocked")
+    usage_report = _cli(workspace, state, "session", "usage", "provider-blocked")
     assert usage_report["turn_count"] == 2, usage_report
     assert usage_report["has_unknown_usage"] is False, usage_report
     with SqliteStore(state / "voidcode.db") as store:
@@ -1119,12 +1119,13 @@ def test_lease_identity_and_workspace_isolation(tmp_path: Path) -> None:
 
     with _provider([]) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "auth-session")
+        _cli(workspace, state, "session", "new", "--session", "auth-session")
 
         # 1. Business args 'owner' and 'actor' do not forge identity
         cmd_res = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "auth-session",
             "gov_write_cmd",
@@ -1146,9 +1147,9 @@ def test_lease_identity_and_workspace_isolation(tmp_path: Path) -> None:
     ws2.mkdir()
     with _provider([]) as server:
         _configure(ws2, server, source, approval_mode="yolo")
-        _cli(workspace, state, "invoke", "auth-session", "gov_write_cmd", "--arguments", '{"value": "ws1_data", "scope": "workspace"}')
-        _cli(ws2, state, "create-session", "--session-id", "ws2-session")
-        _cli(ws2, state, "invoke", "ws2-session", "gov_write_cmd", "--arguments", '{"value": "ws2_data", "scope": "workspace"}')
+        _cli(workspace, state, "rpc", "invoke", "auth-session", "gov_write_cmd", "--arguments", '{"value": "ws1_data", "scope": "workspace"}')
+        _cli(ws2, state, "session", "new", "--session", "ws2-session")
+        _cli(ws2, state, "rpc", "invoke", "ws2-session", "gov_write_cmd", "--arguments", '{"value": "ws2_data", "scope": "workspace"}')
 
     with SqliteStore(state / "voidcode.db") as store:
         ws1_state, _ = store.plugin_state(_GOV_PLUGIN_ID, "workspace", str(workspace.resolve()))
@@ -1170,9 +1171,9 @@ def test_root_read_only_denies_internal_staging_without_side_effects(tmp_path: P
 
     with _provider([]) as server:
         _configure(workspace, server, source, approval_mode="yolo", read_only=True)
-        _cli(workspace, state, "create-session", "--session-id", "ro-session")
+        _cli(workspace, state, "session", "new", "--session", "ro-session")
 
-        res = _cli(workspace, state, "invoke", "ro-session", "gov_read_cmd", "--arguments", '{"test_mutation": true}')
+        res = _cli(workspace, state, "rpc", "invoke", "ro-session", "gov_read_cmd", "--arguments", '{"test_mutation": true}')
         assert res["status"] == "ok"
         rejections = res["data"]["rejections"]
         assert len(rejections) == 5, rejections
@@ -1273,14 +1274,14 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "budget-session")
+        _cli(workspace, state, "session", "new", "--session", "budget-session")
 
         # Turn 1: usage=None across dispatch
-        res1 = _cli(workspace, state, "run", "first prompt", "--session-id", "budget-session")
+        res1 = _cli(workspace, state, "run", "first prompt", "--session", "budget-session")
         assert res1["status"] == "completed"
 
         # Check truthful usage report: has_unknown_usage=True, tokens None, elapsed > 0
-        rep1 = _cli(workspace, state, "usage", "budget-session")
+        rep1 = _cli(workspace, state, "session", "usage", "budget-session")
         assert rep1["has_unknown_usage"] is True
         assert rep1["input_tokens"] is None
         assert rep1["elapsed_seconds"] is not None and rep1["elapsed_seconds"] >= 0.0
@@ -1293,6 +1294,7 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
         b_res = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "budget-session",
             "gov_budget_cmd",
@@ -1301,11 +1303,11 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
         )
         assert b_res["status"] == "ok"
 
-        res2 = _cli(workspace, state, "run", "second prompt", "--session-id", "budget-session")
+        res2 = _cli(workspace, state, "run", "second prompt", "--session", "budget-session")
         assert res2["status"] == "completed"
 
         # Partial usage: known tokens, no cache detail -> cache stays unknown, never 0.
-        rep2 = _cli(workspace, state, "usage", "budget-session", "--since-sequence", str(baseline))
+        rep2 = _cli(workspace, state, "session", "usage", "budget-session", "--since-sequence", str(baseline))
         assert rep2["input_tokens"] == 100, rep2
         assert rep2["output_tokens"] == 50, rep2
         assert rep2["cache_read_tokens"] is None, rep2
@@ -1314,6 +1316,7 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
         b_res2 = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "budget-session",
             "gov_budget_cmd",
@@ -1322,7 +1325,7 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
         )
         assert b_res2["status"] == "ok"
 
-        res3 = _cli(workspace, state, "run", "third prompt", "--session-id", "budget-session", code=130)
+        res3 = _cli(workspace, state, "run", "third prompt", "--session", "budget-session", code=130)
         assert res3["status"] == "interrupted"
         assert res3["stop_cause"] == "limit_reached"
         assert "budget limit exceeded" in res3["error"]
@@ -1346,13 +1349,13 @@ def test_invalid_provider_finish_fails_loudly_but_keeps_the_bill(tmp_path: Path)
     replies = [openai_response(message={"role": "assistant", "content": "partial answer"}, finish="length")]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "finish-session")
+        _cli(workspace, state, "session", "new", "--session", "finish-session")
 
-        failed = _cli(workspace, state, "run", "ask", "--session-id", "finish-session", code=1)
+        failed = _cli(workspace, state, "run", "ask", "--session", "finish-session", code=1)
         assert failed["status"] == "failed", failed
         assert "did not complete its turn" in failed["error"], failed
 
-        usage_report = _cli(workspace, state, "usage", "finish-session")
+        usage_report = _cli(workspace, state, "session", "usage", "finish-session")
         assert usage_report["turn_count"] == 1, usage_report
         assert usage_report["has_unknown_usage"] is False, usage_report
         assert usage_report["input_tokens"] == 120, usage_report
@@ -1401,7 +1404,7 @@ def test_durable_claim_crash_recovery_and_prefix_preservation(tmp_path: Path) ->
 
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "cont-crash-session")
+        _cli(workspace, state, "session", "new", "--session", "cont-crash-session")
 
         # Test idempotency key deduplication
         with SqliteStore(state / "voidcode.db") as store:
@@ -1433,7 +1436,7 @@ def test_durable_claim_crash_recovery_and_prefix_preservation(tmp_path: Path) ->
 
         # Start drain in subprocess
         proc = subprocess.Popen(
-            _command(workspace, state, "drain", "cont-crash-session"),
+            _command(workspace, state, "rpc", "drain", "cont-crash-session"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1461,7 +1464,7 @@ def test_durable_claim_crash_recovery_and_prefix_preservation(tmp_path: Path) ->
             assert not (workspace / "cont_tail.txt").exists()
 
             # Claim-once: second drain is empty
-            drained_again = _cli(workspace, state, "drain", "cont-crash-session")
+            drained_again = _cli(workspace, state, "rpc", "drain", "cont-crash-session")
             assert drained_again["continuations"] == []
 
             # Terminal commit finalized the claim atomically: no row stays
@@ -1493,11 +1496,12 @@ def test_idle_command_enqueue_drives_continuation_automatically(tmp_path: Path) 
     replies = [_turn(output="automatic follow-up completed")]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "auto-drive-session")
+        _cli(workspace, state, "session", "new", "--session", "auto-drive-session")
 
         queued = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "auto-drive-session",
             "gov_queue_cmd",
@@ -1516,7 +1520,7 @@ def test_idle_command_enqueue_drives_continuation_automatically(tmp_path: Path) 
             assert store.claimed_continuations("auto-drive-session") == ()
 
         # Nothing was left for a later explicit drain.
-        drained = _cli(workspace, state, "drain", "auto-drive-session")
+        drained = _cli(workspace, state, "rpc", "drain", "auto-drive-session")
         assert drained["continuations"] == []
 
 
@@ -1538,7 +1542,7 @@ def test_default_continuation_runs_more_than_32_provider_turns(tmp_path: Path) -
     replies.append(_turn(output="unbounded continuation completed"))
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "chain-session")
+        _cli(workspace, state, "session", "new", "--session", "chain-session")
         with SqliteStore(state / "voidcode.db") as store:
             store.enqueue_continuation(
                 "chain-cont",
@@ -1551,7 +1555,7 @@ def test_default_continuation_runs_more_than_32_provider_turns(tmp_path: Path) -
                 root_id="chain-root",
             )
 
-        completed = _cli(workspace, state, "drain", "chain-session")
+        completed = _cli(workspace, state, "rpc", "drain", "chain-session")
         assert [item["status"] for item in completed["continuations"]] == ["completed"], completed
         assert completed["continuations"][0]["run_status"] == "completed", completed
         assert len(server.requests) == 34, completed
@@ -1578,9 +1582,9 @@ def test_ordered_cancel_and_enqueue_keep_the_right_rows(tmp_path: Path) -> None:
 
     with _provider([_turn(output="kept continuation ran")]) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "order-session")
+        _cli(workspace, state, "session", "new", "--session", "order-session")
 
-        kept = _cli(workspace, state, "invoke", "order-session", "gov_cancel_then_queue_cmd")
+        kept = _cli(workspace, state, "rpc", "invoke", "order-session", "gov_cancel_then_queue_cmd")
         assert kept["status"] == "ok", kept
         kept_id = kept["data"]["continuation_id"]
         assert len(server.requests) == 1, server.requests
@@ -1589,7 +1593,7 @@ def test_ordered_cancel_and_enqueue_keep_the_right_rows(tmp_path: Path) -> None:
             assert store.pending_continuations("order-session") == ()
             assert store.claimed_continuations("order-session") == ()
 
-        dropped = _cli(workspace, state, "invoke", "order-session", "gov_queue_then_cancel_cmd")
+        dropped = _cli(workspace, state, "rpc", "invoke", "order-session", "gov_queue_then_cancel_cmd")
         assert dropped["status"] == "ok", dropped
         dropped_id = dropped["data"]["continuation_id"]
         assert len(server.requests) == 1, server.requests
@@ -1617,7 +1621,7 @@ def test_owner_cancel_stops_own_claimed_run_without_next_turn(tmp_path: Path) ->
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, observer_source=observer_source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "owner-cancel-session")
+        _cli(workspace, state, "session", "new", "--session", "owner-cancel-session")
         with SqliteStore(state / "voidcode.db") as store:
             store.enqueue_continuation(
                 "owner-claim",
@@ -1706,20 +1710,20 @@ def test_root_action_budget_shares_main_and_child_dispatches(tmp_path: Path) -> 
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "fanout-session")
+        _cli(workspace, state, "session", "new", "--session", "fanout-session")
 
-        started = _cli(workspace, state, "run", "start fanout", "--session-id", "fanout-session", "--root-action-budget", "3")
+        started = _cli(workspace, state, "run", "start fanout", "--session", "fanout-session", "--root-action-budget", "3")
         # The caller gets the main run's own output, never a drained child's result.
         assert started["status"] == "completed", started
         assert started["output"] == "main finished after fanout", started
         assert len(server.requests) == 3, (len(server.requests), started)
 
         # Later drains and a reopen must not extend the exhausted root budget.
-        drained = _cli(workspace, state, "drain", "fanout-session")
+        drained = _cli(workspace, state, "rpc", "drain", "fanout-session")
         assert len(server.requests) == 3, (len(server.requests), drained)
         assert [item["status"] for item in drained["continuations"]] == ["claimed"], drained
         assert drained["continuations"][0]["stop_cause"] == "limit_reached", drained
-        shown = _cli(workspace, state, "show", "fanout-session")
+        shown = _cli(workspace, state, "session", "show", "fanout-session")
         assert shown["status"] == "interrupted", shown
         assert len(server.requests) == 3, (len(server.requests), shown)
 
@@ -1770,7 +1774,7 @@ def test_user_stop_cancels_claim_without_auto_resume(tmp_path: Path) -> None:
     replies = [_turn(_call("u1", "gov_mutate", marker="claim_mut.txt", block=True))]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "user-stop-session")
+        _cli(workspace, state, "session", "new", "--session", "user-stop-session")
 
         with SqliteStore(state / "voidcode.db") as store:
             store.enqueue_continuation(
@@ -1844,23 +1848,23 @@ def test_observer_counts_each_turn_fact_once_across_restarts(tmp_path: Path) -> 
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "obs-crash-session")
+        _cli(workspace, state, "session", "new", "--session", "obs-crash-session")
 
-        res1 = _cli(workspace, state, "run", "first", "--session-id", "obs-crash-session")
+        res1 = _cli(workspace, state, "run", "first", "--session", "obs-crash-session")
         assert res1["status"] == "completed"
 
-        res2 = _cli(workspace, state, "run", "second", "--session-id", "obs-crash-session")
+        res2 = _cli(workspace, state, "run", "second", "--session", "obs-crash-session")
         assert res2["status"] == "completed"
 
         # Check observer counted exactly 2 usage facts
-        cmd_res = _cli(workspace, state, "invoke", "obs-crash-session", "gov_read_cmd")
+        cmd_res = _cli(workspace, state, "rpc", "invoke", "obs-crash-session", "gov_read_cmd")
         assert cmd_res["data"]["state"]["usage_facts_seen"] == 2
 
         # Rescue/show path: does not re-invoke observers or mutate state
-        shown = _cli(workspace, state, "show", "obs-crash-session", "--events")
+        shown = _cli(workspace, state, "session", "show", "obs-crash-session", "--events")
         assert shown["status"] == "completed"
 
-        cmd_res_again = _cli(workspace, state, "invoke", "obs-crash-session", "gov_read_cmd")
+        cmd_res_again = _cli(workspace, state, "rpc", "invoke", "obs-crash-session", "gov_read_cmd")
         assert cmd_res_again["data"]["state"]["usage_facts_seen"] == 2
 
 
@@ -1882,16 +1886,16 @@ def test_two_same_owner_facts_in_one_commit_do_not_cas_conflict(tmp_path: Path) 
     (workspace / "input.txt").write_text("observed by both calls\n", encoding="utf-8")
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        result = _cli(workspace, state, "run", "read twice", "--session-id", "two-fact-session")
+        result = _cli(workspace, state, "run", "read twice", "--session", "two-fact-session")
         assert result["status"] == "completed"
 
-        snapshot = _cli(workspace, state, "invoke", "two-fact-session", "gov_read_cmd")
+        snapshot = _cli(workspace, state, "rpc", "invoke", "two-fact-session", "gov_read_cmd")
         stored = snapshot["data"]["state"]
         # Both contributions of the same owner survived the single commit.
         assert stored.get("invocations_seen", 0) == 2, snapshot
         assert stored.get("usage_facts_seen", 0) == 2, snapshot
 
-        shown = _cli(workspace, state, "show", "two-fact-session", "--events")
+        shown = _cli(workspace, state, "session", "show", "two-fact-session", "--events")
         diagnostics = [event for event in shown["events"] if event["type"] == "core.observer_error"]
         assert diagnostics == [], diagnostics
 
@@ -1924,11 +1928,11 @@ def test_observer_receipt_survives_core_kill_exactly_once(tmp_path: Path) -> Non
     replies = [_turn(output="billed turn")]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "obs-kill-session")
+        _cli(workspace, state, "session", "new", "--session", "obs-kill-session")
 
         (workspace / "observer.block").touch()
         proc = subprocess.Popen(
-            _command(workspace, state, "run", "billed prompt", "--session-id", "obs-kill-session"),
+            _command(workspace, state, "run", "billed prompt", "--session", "obs-kill-session"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1956,7 +1960,7 @@ def test_observer_receipt_survives_core_kill_exactly_once(tmp_path: Path) -> Non
         # Reopen the same revision (a fresh real process). The bill must not be
         # charged again, and the paused fact must be delivered exactly once.
         (workspace / "observer.block").unlink()
-        first = _cli(workspace, state, "invoke", "obs-kill-session", "gov_read_cmd")
+        first = _cli(workspace, state, "rpc", "invoke", "obs-kill-session", "gov_read_cmd")
         assert first["data"]["state"].get("usage_facts_seen", 0) == 1, first
         assert len(server.requests) == 1, "recovery must finalize the stored turn, not bill again"
 
@@ -1966,7 +1970,7 @@ def test_observer_receipt_survives_core_kill_exactly_once(tmp_path: Path) -> Non
             assert store.has_observer_receipt("obs-kill-session", model_turn.sequence, _GOV_PLUGIN_ID)
 
         # A second reopen of the same committed fact must not increment again.
-        second = _cli(workspace, state, "invoke", "obs-kill-session", "gov_read_cmd")
+        second = _cli(workspace, state, "rpc", "invoke", "obs-kill-session", "gov_read_cmd")
         assert second["data"]["state"].get("usage_facts_seen", 0) == 1, second
         assert len(server.requests) == 1
 
@@ -2098,11 +2102,12 @@ def test_confirmed_effect_crash_never_replays_and_stays_diagnosable(tmp_path: Pa
 
     with _provider([]) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "confirm-crash")
+        _cli(workspace, state, "session", "new", "--session", "confirm-crash")
 
         asked = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "confirm-crash",
             "gov_confirm_cmd",
@@ -2115,7 +2120,7 @@ def test_confirmed_effect_crash_never_replays_and_stays_diagnosable(tmp_path: Pa
 
         (workspace / "confirm.block").touch()
         proc = subprocess.Popen(
-            _command(workspace, state, "confirm", "confirm-crash", request_id, "--decision", "allow"),
+            _command(workspace, state, "rpc", "confirm", "confirm-crash", request_id, "--decision", "allow"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -2142,7 +2147,7 @@ def test_confirmed_effect_crash_never_replays_and_stays_diagnosable(tmp_path: Pa
         # Reconciling must not blindly repeat the never-replay effect and must not
         # pretend the action completed; the operator sees the unresolved truth.
         (workspace / "confirm.block").unlink()
-        retry = _cli(workspace, state, "confirm", "confirm-crash", request_id, "--decision", "allow", code=1)
+        retry = _cli(workspace, state, "rpc", "confirm", "confirm-crash", request_id, "--decision", "allow", code=1)
         assert "not pending" in retry["error"], retry
         assert (workspace / "crash_effect.txt").read_text(encoding="utf-8") == "confirmed_effect\n"
 
@@ -2200,9 +2205,9 @@ def test_crash_after_turn_append_resumes_the_authentic_native_batch(tmp_path: Pa
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "crash-batch")
+        _cli(workspace, state, "session", "new", "--session", "crash-batch")
 
-        _kill_between_first_append_and_caller(workspace, state, "run", "billed prompt", "--session-id", "crash-batch")
+        _kill_between_first_append_and_caller(workspace, state, "run", "billed prompt", "--session", "crash-batch")
 
         # Durable truth: the turn and its member list are billed and referenced by
         # one checkpoint, and the effect did not happen yet.
@@ -2252,10 +2257,10 @@ def test_crash_after_approval_append_keeps_the_native_ask(tmp_path: Path) -> Non
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="ask")
-        _cli(workspace, state, "create-session", "--session-id", "crash-ask")
+        _cli(workspace, state, "session", "new", "--session", "crash-ask")
 
         proc = subprocess.Popen(
-            _command(workspace, state, "run", "ask then die", "--session-id", "crash-ask"),
+            _command(workspace, state, "run", "ask then die", "--session", "crash-ask"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -2333,7 +2338,7 @@ def test_two_concurrent_keyed_leases_return_one_durable_continuation(tmp_path: P
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "keyed-session")
+        _cli(workspace, state, "session", "new", "--session", "keyed-session")
 
         token = "keyed-token"
         with _listening_http(workspace, state, token) as base:
@@ -2423,9 +2428,9 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "root-cancel")
+        _cli(workspace, state, "session", "new", "--session", "root-cancel")
 
-        burned = _cli(workspace, state, "run", "burn the root", "--session-id", "root-cancel", "--root-action-budget", "2", code=130)
+        burned = _cli(workspace, state, "run", "burn the root", "--session", "root-cancel", "--root-action-budget", "2", code=130)
         assert burned["stop_cause"] == "limit_reached", burned
         assert len(server.requests) == 2, server.requests
 
@@ -2437,7 +2442,7 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
             assert store.root_budget_state(old_root) == (2, 2), store.root_budget_state(old_root)
 
         # Parked work: a fresh turn on the same session is refused before the cancel.
-        refused = _cli(workspace, state, "run", "fresh", "--session-id", "root-cancel", code=1)
+        refused = _cli(workspace, state, "run", "fresh", "--session", "root-cancel", code=1)
         assert "unfinished session requires explicit resume" in refused["error"], refused
 
         token = "root-cancel-token"
@@ -2455,10 +2460,10 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
             assert store.pending_continuations("root-cancel") == ()
             assert store.claimed_continuations("root-cancel") == ()
 
-        drained = _cli(workspace, state, "drain", "root-cancel")
+        drained = _cli(workspace, state, "rpc", "drain", "root-cancel")
         assert drained["continuations"] == [], drained
 
-        fresh = _cli(workspace, state, "run", "fresh authorized root", "--session-id", "root-cancel", "--root-action-budget", "4")
+        fresh = _cli(workspace, state, "run", "fresh authorized root", "--session", "root-cancel", "--root-action-budget", "4")
         assert fresh["status"] == "completed", fresh
         assert fresh["output"] == "fresh root turn", fresh
 
@@ -2490,9 +2495,9 @@ def test_terminal_interruption_auto_drives_queued_continuation(tmp_path: Path) -
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "terminal-cancel")
+        _cli(workspace, state, "session", "new", "--session", "terminal-cancel")
 
-        burned = _cli(workspace, state, "run", "burn one step", "--session-id", "terminal-cancel", "--max-steps", "1", code=130)
+        burned = _cli(workspace, state, "run", "burn one step", "--session", "terminal-cancel", "--max-steps", "1", code=130)
         assert burned["stop_cause"] == "limit_reached", burned
 
         token = "terminal-cancel-token"
@@ -2547,8 +2552,8 @@ def test_two_owner_partial_receipt_delivers_only_the_missing_owner(tmp_path: Pat
     replies = [_turn(output="observed once by both owners")]
     with _provider(replies) as server:
         _configure(workspace, server, source, observer_source=observer_source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "two-owner")
-        first = _cli(workspace, state, "run", "observe me", "--session-id", "two-owner")
+        _cli(workspace, state, "session", "new", "--session", "two-owner")
+        first = _cli(workspace, state, "run", "observe me", "--session", "two-owner")
         assert first["status"] == "completed", first
 
         with SqliteStore(state / "voidcode.db") as store:
@@ -2572,7 +2577,7 @@ def test_two_owner_partial_receipt_delivers_only_the_missing_owner(tmp_path: Pat
         # Two fresh processes: the missing owner is delivered the fact once, the
         # receipted owner is not called again, and the receipt prevents a repeat.
         for _ in range(2):
-            snapshot = _cli(workspace, state, "invoke", "two-owner", "gov_read_cmd")
+            snapshot = _cli(workspace, state, "rpc", "invoke", "two-owner", "gov_read_cmd")
             assert snapshot["status"] == "ok", snapshot
 
         with SqliteStore(state / "voidcode.db") as store:
@@ -2614,7 +2619,7 @@ def test_confirmed_owner_cancel_stops_claimed_run(tmp_path: Path) -> None:
     ]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "confirm-cancel-session")
+        _cli(workspace, state, "session", "new", "--session", "confirm-cancel-session")
         with SqliteStore(state / "voidcode.db") as store:
             store.enqueue_continuation(
                 "confirm-claim",
@@ -2698,15 +2703,15 @@ def test_internal_session_effects_need_no_read_only_waiver_or_approval(tmp_path:
             },
         }
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
-        _cli(workspace, state, "create-session", "--session-id", "session-effects-goal")
-        _cli(workspace, state, "create-session", "--session-id", "session-effects-write")
+        _cli(workspace, state, "session", "new", "--session", "session-effects-goal")
+        _cli(workspace, state, "session", "new", "--session", "session-effects-write")
 
-        goal_run = _cli(workspace, state, "run", "pursue the explicit goal", "--session-id", "session-effects-goal")
+        goal_run = _cli(workspace, state, "run", "pursue the explicit goal", "--session", "session-effects-goal")
         assert goal_run["status"] == "completed", goal_run
         assert goal_run["pending_approval"] is None, goal_run
         assert goal_run["output"] == "goal completed", goal_run
 
-        write_run = _cli(workspace, state, "run", "write a file", "--session-id", "session-effects-write")
+        write_run = _cli(workspace, state, "run", "write a file", "--session", "session-effects-write")
 
     with SqliteStore(state / "voidcode.db") as store:
         goal_state, _ = store.plugin_state("goal", "session", "session-effects-goal")
@@ -2775,7 +2780,7 @@ def test_native_tool_cancellation_is_scoped_to_its_owner(tmp_path: Path, case: s
     with _provider(replies) as server:
         _configure(workspace, server, source, observer_source=observer_source, approval_mode="yolo")
         session_id = f"native-scope-{case}"
-        _cli(workspace, state, "create-session", "--session-id", session_id)
+        _cli(workspace, state, "session", "new", "--session", session_id)
         with SqliteStore(state / "voidcode.db") as store:
             store.enqueue_continuation(
                 claim_id,
@@ -2838,10 +2843,10 @@ def test_context_failure_finishes_the_run_failed_without_a_dispatch(tmp_path: Pa
     replies = [_turn(output="context recovered")]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "context-fail")
+        _cli(workspace, state, "session", "new", "--session", "context-fail")
 
         (workspace / "context.fail").touch()
-        failed = _cli(workspace, state, "run", "context must fail", "--session-id", "context-fail", code=1)
+        failed = _cli(workspace, state, "run", "context must fail", "--session", "context-fail", code=1)
         assert failed["status"] == "failed", failed
         assert failed["stop_cause"] == "error", failed
         assert failed["error"], failed
@@ -2856,7 +2861,7 @@ def test_context_failure_finishes_the_run_failed_without_a_dispatch(tmp_path: Pa
             assert "core.provider_intent" not in events, events
 
         (workspace / "context.fail").unlink()
-        fresh = _cli(workspace, state, "run", "context works now", "--session-id", "context-fail")
+        fresh = _cli(workspace, state, "run", "context works now", "--session", "context-fail")
         assert fresh["status"] == "completed", fresh
         assert fresh["output"] == "context recovered", fresh
 
@@ -2878,8 +2883,8 @@ def test_replayed_run_finished_fact_keeps_its_measured_elapsed(tmp_path: Path) -
     replies = [_turn(output="timed turn")]
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "timing-session")
-        first = _cli(workspace, state, "run", "time this run", "--session-id", "timing-session")
+        _cli(workspace, state, "session", "new", "--session", "timing-session")
+        first = _cli(workspace, state, "run", "time this run", "--session", "timing-session")
         assert first["status"] == "completed", first
 
         with SqliteStore(state / "voidcode.db") as store:
@@ -2903,7 +2908,7 @@ def test_replayed_run_finished_fact_keeps_its_measured_elapsed(tmp_path: Path) -
             )
             conn.commit()
         time.sleep(0.05)
-        _cli(workspace, state, "invoke", "timing-session", "gov_read_cmd")
+        _cli(workspace, state, "rpc", "invoke", "timing-session", "gov_read_cmd")
 
         with SqliteStore(state / "voidcode.db") as store:
             replayed, _ = store.plugin_state(_GOV_PLUGIN_ID, "session", "timing-session")
@@ -2923,7 +2928,7 @@ def _die_with_unsettled_dispatch(workspace: Path, state: Path, session_id: str, 
     provider request itself really happened.
     """
     proc = subprocess.Popen(
-        _command(workspace, state, "run", "dispatch then die", "--session-id", session_id),
+        _command(workspace, state, "run", "dispatch then die", "--session", session_id),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -2956,7 +2961,7 @@ def test_observer_budget_is_settled_before_the_next_dispatch(tmp_path: Path) -> 
     replies = [_turn(output="must never be dispatched")]
     with _gated_provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "settled-budget")
+        _cli(workspace, state, "session", "new", "--session", "settled-budget")
 
         _die_with_unsettled_dispatch(workspace, state, "settled-budget", server)
 
@@ -2969,7 +2974,7 @@ def test_observer_budget_is_settled_before_the_next_dispatch(tmp_path: Path) -> 
         # The observer caps its owner on the fact it observes while that dead
         # process dispatch is settled.
         (workspace / "observer.zerobudget").touch()
-        report = _cli(workspace, state, "usage", "settled-budget")
+        report = _cli(workspace, state, "session", "usage", "settled-budget")
         assert report["elapsed_seconds"] is None, report
         assert report["has_unknown_usage"] is True, report
 
@@ -3003,13 +3008,14 @@ def test_unknown_elapsed_budget_stops_before_any_provider_dispatch(tmp_path: Pat
     replies = [_turn(output="must never be dispatched")]
     with _gated_provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        _cli(workspace, state, "create-session", "--session-id", "unknown-elapsed")
+        _cli(workspace, state, "session", "new", "--session", "unknown-elapsed")
 
         _die_with_unsettled_dispatch(workspace, state, "unknown-elapsed", server)
 
         capped = _cli(
             workspace,
             state,
+            "rpc",
             "invoke",
             "unknown-elapsed",
             "gov_budget_cmd",

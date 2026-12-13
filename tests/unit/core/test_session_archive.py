@@ -176,22 +176,22 @@ def test_cli_archive_visibility_survives_core_restart(tmp_path: Path, capsys: py
         assert main([*args, *command]) == 0
         return json.loads(capsys.readouterr().out)
 
-    assert run("create-session", "--session-id", "branch")["session_id"] == "branch"
-    archived_at = run("archive", "branch")["archived_at"]
+    assert run("session", "new", "--session", "branch")["session_id"] == "branch"
+    archived_at = run("session", "archive", "branch")["archived_at"]
     assert type(archived_at) is int
-    assert run("sessions") == {"sessions": []}
-    visible = run("sessions", "--include-archived")["sessions"]
+    assert run("session", "list") == {"sessions": []}
+    visible = run("session", "list", "--include-archived")["sessions"]
     assert isinstance(visible, list) and [row["archived_at"] for row in visible] == [archived_at]
-    shown = run("show", "branch", "--events")
+    shown = run("session", "show", "branch", "--events")
     assert shown["archived_at"] == archived_at
     events = shown["events"]
     assert isinstance(events, list) and [event["type"] for event in events] == [EventType.SESSION_ARCHIVED]
-    assert main([*args, "run", "try an archived branch", "--session-id", "branch"]) == 1
+    assert main([*args, "run", "try an archived branch", "--session", "branch"]) == 1
     assert "session branch 'branch' is archived" in json.loads(capsys.readouterr().out)["error"]
-    assert main([*args, "adopt", "--session-id", "branch"]) == 1
+    assert main([*args, "state", "adopt", "--session", "branch"]) == 1
     assert "session branch 'branch' is archived" in json.loads(capsys.readouterr().out)["error"]
-    assert run("unarchive", "branch")["session_id"] == "branch"
-    visible = run("sessions")["sessions"]
+    assert run("session", "unarchive", "branch")["session_id"] == "branch"
+    visible = run("session", "list")["sessions"]
     assert isinstance(visible, list) and [row["session_id"] for row in visible] == ["branch"]
 
 
