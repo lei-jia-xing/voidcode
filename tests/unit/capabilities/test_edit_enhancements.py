@@ -1,9 +1,8 @@
-"""Unit tests for whole-line range edits, .ipynb cell round-tripping, and optional tree-sitter warnings."""
+"""Unit tests for whole-line range edits and optional tree-sitter warnings."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -84,60 +83,6 @@ def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_pa
         services=_NoopServices(),
     )
     assert isinstance(bad, ToolFailure)
-
-
-def test_notebook_cell_roundtrip_replace_insert_delete_preserves_metadata(tmp_path: Path) -> None:
-    nb_path = tmp_path / "analysis.ipynb"
-    notebook = {
-        "cells": [
-            {
-                "cell_type": "markdown",
-                "metadata": {"tags": ["intro"]},
-                "source": ["# Title\n", "Details"],
-            },
-            {
-                "cell_type": "code",
-                "execution_count": 7,
-                "metadata": {"collapsed": False},
-                "outputs": [{"output_type": "stream", "name": "stdout", "text": ["42\n"]}],
-                "source": ["x = 1\n", "print(x)"],
-            },
-        ],
-        "metadata": {"kernelspec": {"language": "python", "name": "python3"}},
-        "nbformat": 4,
-        "nbformat_minor": 5,
-    }
-    nb_path.write_text(json.dumps(notebook, indent=1) + "\n", encoding="utf-8")
-    tool = EditTool()
-
-    res = tool.invoke(
-        ToolCall(
-            tool_name="edit",
-            arguments={
-                "mode": "notebook",
-                "path": "analysis.ipynb",
-                "expectedHash": _sha256(nb_path),
-                "edits": [
-                    {"cellIndex": 1, "action": "replace", "source": "x = 99\nprint(x)"},
-                    {"cellIndex": 2, "action": "insert", "cellType": "markdown", "source": "## Summary\nDone."},
-                    {"cellIndex": 0, "action": "delete"},
-                ],
-            },
-        ),
-        context=_context(tmp_path),
-        services=_NoopServices(),
-    )
-    assert isinstance(res, ToolSuccess)
-    saved = json.loads(nb_path.read_text(encoding="utf-8"))
-    assert len(saved["cells"]) == 2
-    code_cell, inserted_md = saved["cells"]
-    assert code_cell["execution_count"] == 7
-    assert code_cell["outputs"] == [{"output_type": "stream", "name": "stdout", "text": ["42\n"]}]
-    assert code_cell["metadata"] == {"collapsed": False}
-    assert code_cell["source"] == ["x = 99\n", "print(x)"]
-    assert inserted_md["cell_type"] == "markdown"
-    assert inserted_md["source"] == ["## Summary\n", "Done."]
-    assert saved["nbformat"] == 4
 
 
 def test_tree_sitter_parse_warning_warns_without_blocking_or_rewriting(

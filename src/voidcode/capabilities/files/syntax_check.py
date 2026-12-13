@@ -38,7 +38,7 @@ _EXTENSION_LANGUAGES: Mapping[str, str] = {
     ".bash": "bash",
 }
 
-#: Normalize kernel / notebook metadata language names to tree-sitter identifiers.
+#: Normalize explicit language names to tree-sitter grammar identifiers.
 _LANGUAGE_ALIASES: Mapping[str, str] = {
     "python": "python",
     "python3": "python",

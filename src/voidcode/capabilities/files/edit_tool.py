@@ -42,7 +42,7 @@ from .paths import (
     resolve_workspace_path,
     summarize_diff,
 )
-from .range_edit import NotebookEditResultBody, RangeEditResultBody, _NotebookEditArgs, _RangeEditArgs, apply_notebook_edits, apply_range_edits
+from .range_edit import RangeEditResultBody, _RangeEditArgs, apply_range_edits
 from .syntax_check import tree_sitter_warnings
 
 
@@ -132,24 +132,22 @@ class _BatchEdit(Arguments):
     edits: list[_Replacement] = Field(min_length=1)
 
 
-_EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs)
+_EDIT_ARGS = TypeAdapter(_SingleEdit | _BatchEdit | _RangeEditArgs)
 
 _EDIT_DESCRIPTION = (
-    "Edit files. Pass ONLY the keys for one mutually exclusive mode (do not combine keys from different modes): "
-    "(1) text single replacement: {path, expectedHash, oldString, newString, replaceAll?}; "
-    "(2) text batch replacements: {path, expectedHash, edits: [{oldString, newString, replaceAll?}]}; "
+    "Edit files. Pass ONLY the keys for one mode (do not combine keys across modes): "
+    "(1) single text replacement: {path, expectedHash, oldString, newString, replaceAll?}; "
+    "(2) batch text replacements: {path, expectedHash, edits: [{oldString, newString, replaceAll?}]}; "
     "(3) range mode: {mode: 'range', edits: [{path, expectedHash, startLine, endLine, newText, "
-    "startCharacter?, endCharacter?, version?}], positionEncoding?}; "
-    "(4) notebook mode: {mode: 'notebook', path, expectedHash, edits: [{cellIndex, action?, source?, cellType?}]}. "
+    "startCharacter?, endCharacter?, version?}], positionEncoding?}. "
     "Text modes check only expectedHash. Range mode asks any active document-state provider and refuses stale hashes or versions. "
-    "Notebook mode edits .ipynb cells while round-tripping cell and notebook metadata. "
     "One call may supply at most 64 KiB of replacement text in total. Symlinks are refused. "
     "When constructing oldString from read output, omit any leading line-number prefix such as '42: ' and pass only the file's actual text. "
     "Line endings are matched EOL-insensitively; mixed-ending files are refused."
 )
 
 
-class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs]):
+class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs]):
     args_adapter = _EDIT_ARGS
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
@@ -170,15 +168,13 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
     @expected_failures
     def invoke_args(
         self,
-        args: _SingleEdit | _BatchEdit | _RangeEditArgs | _NotebookEditArgs,
+        args: _SingleEdit | _BatchEdit | _RangeEditArgs,
         *,
         context: ToolContext,
         services: PluginServices,
     ) -> ToolResult:
         if isinstance(args, _RangeEditArgs):
             return apply_range_edits(args, context=context, services=services)
-        if isinstance(args, _NotebookEditArgs):
-            return apply_notebook_edits(args, context=context, services=services)
         return self._invoke_replacements(args, context=context)
 
     def _invoke_replacements(self, args: _SingleEdit | _BatchEdit, *, context: ToolContext) -> ToolResult:
@@ -319,4 +315,4 @@ class EditTool(PydanticTool[_SingleEdit | _BatchEdit | _RangeEditArgs | _Noteboo
         )
 
 
-__all__ = ["EditResultBody", "EditTool", "NotebookEditResultBody", "RangeEditResultBody", "summarize_diff"]
+__all__ = ["EditResultBody", "EditTool", "RangeEditResultBody", "summarize_diff"]

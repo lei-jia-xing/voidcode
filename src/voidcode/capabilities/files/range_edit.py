@@ -44,7 +44,6 @@ from .mutation import (
     raise_symlink_target,
     uniform_line_ending,
 )
-from .notebook import NotebookEditResultBody, _NotebookCellEdit, _NotebookEditArgs, apply_notebook_edits
 from .paths import (
     PathEscapesWorkspaceError,
     encode_line_endings,
@@ -519,13 +518,9 @@ _position_to_offset = position_to_offset
 
 
 __all__ = [
-    "NotebookEditResultBody",
     "RangeEditFileResult",
     "RangeEditResultBody",
-    "_NotebookCellEdit",
-    "_NotebookEditArgs",
     "_RangeEditArgs",
-    "apply_notebook_edits",
     "apply_range_edits",
     "position_to_offset",
 ]
