@@ -314,14 +314,15 @@ def recover_pending_work(host: RunCoordinatorHost) -> None:
                 continue
             if host.closed:
                 return
-            host.background_reconcile_lost(session.session_id)
-            if not host.admits_fresh_work(session) or host.store.latest_event(session.session_id, EventType.TOOL_DEFERRED) is None:
+            events = host.store.deferred_tool_events(session.session_id)
+            if not events:
                 continue
+            reconciled = host.background_reconcile_lost(session.session_id, events=events)
+            if not host.admits_fresh_work(session):
+                continue
+            if reconciled:
+                events = host.store.deferred_tool_events(session.session_id)
             # Check before taking a session lock. The driver rechecks under the lock before dispatching.
-            events = host.store.events_by_types(
-                session.session_id,
-                (EventType.TOOL_DEFERRED, EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED, EventType.TOOL_DEFERRED_CANCELLED),
-            )
             if find_pending_deferred_request(events) is not None:
                 host.drain_deferred_requests(session.session_id)
     except Exception:

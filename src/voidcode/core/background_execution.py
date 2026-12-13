@@ -66,8 +66,8 @@ class BackgroundExecution:
     def terminal_request_ids(events: Sequence[StoredEvent]) -> set[str]:
         return _terminal_request_ids(events)
 
-    def reconcile_lost(self, session_id: str) -> None:
-        reconcile_lost_requests(self._host, self._background, session_id)
+    def reconcile_lost(self, session_id: str, *, events: Sequence[StoredEvent] | None = None) -> bool:
+        return reconcile_lost_requests(self._host, self._background, session_id, events=events)
 
     def drain_pending(self, session_id: str) -> None:
         drain_pending_requests(self._host, self._background, session_id)

@@ -246,8 +246,8 @@ class Core(
     def background_drain_pending(self, session_id: str) -> None:
         self._background_execution.drain_pending(session_id)
 
-    def background_reconcile_lost(self, session_id: str) -> None:
-        self._background_execution.reconcile_lost(session_id)
+    def background_reconcile_lost(self, session_id: str, *, events: Sequence[StoredEvent] | None = None) -> bool:
+        return self._background_execution.reconcile_lost(session_id, events=events)
 
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
         self._run_coordinator.drive_pending(session_id, limit=limit)

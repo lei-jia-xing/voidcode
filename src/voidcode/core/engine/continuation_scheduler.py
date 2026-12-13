@@ -434,14 +434,15 @@ class ContinuationScheduler:
                 )
                 if not self._host.admits_fresh_work(session) and not foreground_parked:
                     return
-                events = bound_session_events(self._host.store, session)
+                deferred_events = self._host.store.deferred_tool_events(session_id, until_sequence=session.last_event_sequence)
                 decoded = find_pending_deferred_request(
-                    events,
+                    deferred_events,
                     background_action_id=background_action_id,
                     foreground_composition_id=foreground_composition_id,
                 )
                 if decoded is None:
                     return
+                events = bound_session_events(self._host.store, session)
                 request_action_id = decoded.background_action_id
                 request_foreground_id = decoded.foreground_composition_id
                 action_id = decoded.action_id

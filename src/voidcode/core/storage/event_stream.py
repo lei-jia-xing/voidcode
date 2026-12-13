@@ -216,6 +216,62 @@ class _EventStreamMixin(_ConnectionStore):
             cursor = self._connection.execute(sql, tuple(params))
             return tuple(_decode_event(row) for row in cursor.fetchall())
 
+    def deferred_tool_events(
+        self,
+        session_id: str,
+        *,
+        until_sequence: int | None = None,
+    ) -> tuple[StoredEvent, ...]:
+        """Read only events relevant to deferred tool reconciliation and pending checks."""
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            if until_sequence is not None and until_sequence <= 0:
+                return ()
+            first_sql = "SELECT sequence FROM session_events WHERE session_id = ? AND event_type = ?"
+            first_params: list[object] = [session_id, EventType.TOOL_DEFERRED.value]
+            if until_sequence is not None:
+                first_sql += " AND sequence <= ?"
+                first_params.append(until_sequence)
+            first_sql += " ORDER BY sequence ASC LIMIT 1"
+            first_row = self._connection.execute(first_sql, tuple(first_params)).fetchone()
+            if first_row is None:
+                return ()
+            min_seq = int(first_row[0])
+            sql = """
+                SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
+                FROM session_events
+                WHERE session_id = ?
+                  AND event_type IN (?, ?, ?, ?, ?)
+                  AND sequence >= ?
+                  AND (
+                      event_type IN (?, ?)
+                      OR (event_type IN (?, ?) AND json_type(payload_json, '$.deferred') = 'true')
+                      OR (event_type = ? AND json_type(payload_json, '$.deferred_request_id') = 'text')
+                  )
+            """
+            params: list[object] = [
+                session_id,
+                EventType.TOOL_DEFERRED.value,
+                EventType.TOOL_DEFERRED_CANCELLED.value,
+                EventType.TOOL_COMPLETED.value,
+                EventType.TOOL_INTERRUPTED.value,
+                EventType.RUN_INTERRUPTED.value,
+                min_seq,
+                EventType.TOOL_DEFERRED.value,
+                EventType.TOOL_DEFERRED_CANCELLED.value,
+                EventType.TOOL_COMPLETED.value,
+                EventType.TOOL_INTERRUPTED.value,
+                EventType.RUN_INTERRUPTED.value,
+            ]
+            if until_sequence is not None:
+                sql += " AND sequence <= ?"
+                params.append(until_sequence)
+            rows = self._connection.execute(sql, tuple(params)).fetchall()
+            decoded = [_decode_event(row) for row in rows]
+            decoded.sort(key=lambda event: event.sequence)
+            return tuple(decoded)
+
     def provider_usage_rows(
         self,
         session_id: str,

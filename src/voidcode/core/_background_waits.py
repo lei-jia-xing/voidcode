@@ -59,12 +59,19 @@ def reconcile_lost_requests(
     host: BackgroundExecutionHost,
     background: BackgroundActionRegistry,
     session_id: str,
-) -> None:
-    """Cancel deferred tool requests whose owning background or foreground driver is lost or settled."""
-    events = list(host.store.events(session_id))
-    terminal_ids = terminal_request_ids(events)
+    *,
+    events: Sequence[StoredEvent] | None = None,
+) -> bool:
+    """Cancel deferred tool requests whose owning background or foreground driver is lost or settled.
+
+    Returns True when at least one lost-driver cancellation sweep ran.
+    """
+    snapshot = host.store.deferred_tool_events(session_id) if events is None else events
+    if not snapshot:
+        return False
+    terminal_ids = terminal_request_ids(snapshot)
     action_ids: set[tuple[Literal["background_action_id", "foreground_composition_id"], str]] = set()
-    for event in events:
+    for event in snapshot:
         if (
             event.event_type != EventType.TOOL_DEFERRED
             or event.payload.get("result_delivery") != "requester"
@@ -77,6 +84,7 @@ def reconcile_lost_requests(
             action_ids.add(("background_action_id", background_id))
         if isinstance(foreground_id, str):
             action_ids.add(("foreground_composition_id", foreground_id))
+    reconciled = False
     for action_key, action_id in action_ids:
         record = host.store.background_action(action_id)
         if action_key == "foreground_composition_id":
@@ -101,6 +109,7 @@ def reconcile_lost_requests(
                 stop_cause=stop_cause,
                 reason=reason,
             )
+            reconciled = True
             continue
         if record is not None and record.status is ContinuationStatus.PENDING:
             continue
@@ -127,6 +136,8 @@ def reconcile_lost_requests(
             stop_cause=stop_cause,
             reason=reason,
         )
+        reconciled = True
+    return reconciled
 
 
 def drain_pending_requests(
@@ -135,9 +146,18 @@ def drain_pending_requests(
     session_id: str,
 ) -> None:
     """Drain queued requester-delivered deferred tool requests while live background drivers remain."""
-    reconcile_lost_requests(host, background, session_id)
+    events = host.store.deferred_tool_events(session_id)
+    if not events:
+        return
+    reconciled = reconcile_lost_requests(host, background, session_id, events=events)
+    first_pass = not reconciled
     while host.admits_fresh_work(host.store.session(session_id)):
-        events = list(host.store.events(session_id))
+        if first_pass:
+            first_pass = False
+        else:
+            events = host.store.deferred_tool_events(session_id)
+        if not events:
+            return
         terminal_ids = terminal_request_ids(events)
         request = next(
             (
@@ -156,7 +176,7 @@ def drain_pending_requests(
         record = host.store.background_action(action_id)
         action_abort = background.abort_event(action_id)
         if record is None or record.status is not ContinuationStatus.CLAIMED or action_abort is None:
-            reconcile_lost_requests(host, background, session_id)
+            reconcile_lost_requests(host, background, session_id, events=events)
             record = host.store.background_action(action_id)
             action_abort = background.abort_event(action_id)
             if record is None or record.status is not ContinuationStatus.CLAIMED or action_abort is None:
