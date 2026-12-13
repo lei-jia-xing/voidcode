@@ -154,11 +154,12 @@ class _EvalTool(PydanticTool[_EvalArguments]):
         return ToolDefinition(
             name=_TOOL_NAME,
             input_schema=self.argument_schema(),
-            description=(
-                "Run a Python cell in a session worker (unconfined unless a sandbox is configured). "
-                "Cells with the same namespace_key share globals. Functions and other volatile values last only "
-                "until the worker exits. Only JSON data is restored after restart or reload. "
-                "Call tool(name, arguments) for governed tools. tool_allowlist can narrow access."
+            description="Run a Python cell in a stateful session worker. Call tool(name, arguments) for governed tools.",
+            manual=(
+                "- Cells with the same namespace_key share globals inside the live worker.\n"
+                "- Functions and other non-JSON objects vanish when the worker exits/restarts/reloads; only JSON state persists.\n"
+                "- Use tool(name, arguments) to batch read/transform steps with visible tools; pass tool_allowlist to narrow child calls.\n"
+                "- Prefer ordinary Python helpers inside eval for single-task repetition; promote to skills or plugins only when reusable."
             ),
             effects=frozenset({ToolEffect.EXECUTE}),
             replay_policy="never",

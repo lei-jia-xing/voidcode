@@ -149,11 +149,12 @@ class GrepTool(PydanticTool[GrepArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="grep",
         icon=Icon(glyph="⌕"),
-        description=(
-            "Search files or URIs such as info:// and tool://. Pass a hit's URI and byte_offset or line offset to read. "
-            "Patterns are literal by default. "
-            "set regex=true for regular expressions and ignore_case=true for case-insensitive matching. Use offset to "
-            "continue a matching-line result page. Filesystem-only context and filters are unavailable for resource URIs."
+        description="Search workspace files or URIs (info://, tool://). Literal unless regex=true.",
+        manual=(
+            "- Pass path as a file, directory (default '.'), or searchable URI (info://, tool://, artifact://<sha256>).\n"
+            "- Set regex=true for regular expressions, ignore_case=true for case-insensitive search, context for surrounding file lines.\n"
+            "- Standard ignored directories (.git, node_modules, tmp, logs, ...) are skipped unless named explicitly in path.\n"
+            "- Pass a hit's URI and line offset or byte_offset directly to read; use offset=next_offset to page results."
         ),
         input_schema=GrepArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),

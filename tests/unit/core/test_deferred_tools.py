@@ -39,9 +39,16 @@ def test_deferred_codec_round_trip_and_default_absent() -> None:
     plain = ToolDefinition(name="plain", description="Plain.")
     assert "deferred" not in encode_tool_definition(plain)
     assert "reads_resources" not in encode_tool_definition(plain)
+    assert "manual" not in encode_tool_definition(plain)
     decoded_plain = decode_tool_definition(encode_tool_definition(plain))
     assert decoded_plain.deferred is False
     assert decoded_plain.reads_resources is False
+    assert decoded_plain.manual is None
+
+    with_manual = ToolDefinition(name="manual_tool", description="Short.", manual="Line 1\nLine 2")
+    encoded_manual = encode_tool_definition(with_manual)
+    assert encoded_manual["manual"] == "Line 1\nLine 2"
+    assert decode_tool_definition(encoded_manual).manual == "Line 1\nLine 2"
 
     encoded = encode_tool_definition(_DEFERRED)
     assert encoded["deferred"] is True

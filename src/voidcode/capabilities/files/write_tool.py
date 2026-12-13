@@ -146,9 +146,11 @@ class WriteTool(PydanticTool[_WriteArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="write",
         icon=Icon(glyph="✚"),
-        description=(
-            "Write a UTF-8 text file inside the current workspace. Creating a file needs no hash; "
-            "overwriting needs the current SHA-256 as expectedHash."
+        description="Write a UTF-8 file in the workspace (max 64 KiB). Overwriting requires expectedHash from read.",
+        manual=(
+            "- Creating a new file requires path and content only (expectedHash is optional).\n"
+            "- Overwriting an existing file requires expectedHash equal to the current SHA-256 from read.\n"
+            "- Prefer edit when modifying a bounded region of an existing file."
         ),
         input_schema=_WriteArgs.model_json_schema(),
         effects=frozenset({ToolEffect.WRITE}),

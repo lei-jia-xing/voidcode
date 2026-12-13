@@ -1252,6 +1252,7 @@ def test_read_tool_documentation_renders_visible_definition_and_refuses_hidden(t
     definition = ToolDefinition(
         name="read",
         description="Read a file.",
+        manual="Detailed help for read.",
         input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
         effects=frozenset({ToolEffect.READ}),
     )
@@ -1262,9 +1263,11 @@ def test_read_tool_documentation_renders_visible_definition_and_refuses_hidden(t
     )
     assert isinstance(visible, ToolSuccess)
     assert "Read a file." in visible.output.text  # type: ignore[union-attr]
+    assert "Detailed help for read." in visible.output.text  # type: ignore[union-attr]
     assert "owner: files" in visible.output.text  # type: ignore[union-attr]
     assert visible.body.as_payload()["tool_name"] == "read"  # type: ignore[union-attr]
     assert visible.body.as_payload()["owner"] == "files"  # type: ignore[union-attr]
+    assert visible.body.as_payload()["manual"] == "Detailed help for read."  # type: ignore[union-attr]
 
     hidden = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tool://write"}),
@@ -1415,6 +1418,13 @@ def test_tool_resource_enumerate_and_search_scopes() -> None:
     assert by_name is not None and by_name.matches[0].uri == "tool://write"
     by_regex = search_handler(ResourceSearchRequest("tool://", pattern="wr.te", regex=True), caller, services)
     assert by_regex is not None and {match.uri for match in by_regex.matches} == {"tool://write"}
+
+    manual_services = _UriServices(
+        definitions={"custom": ToolDefinition(name="custom", description="Brief.", manual="Advanced help_topic.")},
+        owners={"custom": "files"},
+    )
+    by_manual = search_handler(ResourceSearchRequest("tool://", pattern="help_topic"), caller, manual_services)
+    assert by_manual is not None and [match.uri for match in by_manual.matches] == ["tool://custom"]
 
     named = search_handler(ResourceSearchRequest("tool://read", pattern="input_schema"), caller, services)
     assert named is not None and named.matches and named.matches[0].uri == "tool://read"

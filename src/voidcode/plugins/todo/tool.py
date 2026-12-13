@@ -43,16 +43,14 @@ class TodoResultBody:
         }
 
 
-TODO_DESCRIPTION = (
-    "Apply one operation to the runtime-owned todo list. The operation is one of "
-    "init, start, done, drop, block, unblock, append, rm, or view. Use init with "
-    "list=[{phase, items}] (or items plus optional phase) to create a plan. Use "
-    "exact task content and phase names for targeting. start requires a task; "
-    "done, drop, block, unblock, and rm require an explicit task or phase target "
-    "(there is no implicit all-task operation). Start a task before starting "
-    "implementation and mark it done immediately after finishing. Only one task can "
-    "be in_progress; the runtime normalizes that invariant. block accepts an optional "
-    "reason, and view never mutates state. This tool does not write workspace files."
+TODO_DESCRIPTION = "Manage the runtime todo list (init, start, done, drop, block, unblock, append, rm, view)."
+TODO_MANUAL = (
+    "- Operations: init, start, done, drop, block, unblock, append, rm, view.\n"
+    "- init creates the plan with list=[{phase, items}] or items (+ optional phase), never both.\n"
+    "- Use exact task content (or task_id if shown) and exact phase names for targeting.\n"
+    "- start requires task; done, drop, block, unblock, and rm require task or phase (there is no implicit all-task op).\n"
+    "- Only one task can be in_progress at once; start before implementing and mark done right after.\n"
+    "- block accepts optional reason; view reads without mutating state."
 )
 
 
@@ -75,6 +73,7 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
         name="todo",
         icon=Icon(glyph="☑"),
         description=TODO_DESCRIPTION,
+        manual=TODO_MANUAL,
         input_schema={
             "type": "object",
             "properties": {

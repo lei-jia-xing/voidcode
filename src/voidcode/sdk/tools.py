@@ -217,6 +217,9 @@ class ToolDefinition:
     #: resource URIs (such as ``tool://<name>``). Lets Core decide whether a caller's
     #: visible tool set can load deferred tool documentation without hardcoding tool names.
     reads_resources: bool = False
+    #: Rich on-demand help page rendered by ``tool://<name>`` (never placed on
+    #: the provider tool-calling wire alongside ``description``).
+    manual: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_schema", own_json_object(self.input_schema))
@@ -234,6 +237,8 @@ class ToolDefinition:
             raise ValueError("tool definition deferred must be a boolean")
         if type(self.reads_resources) is not bool:
             raise ValueError("tool definition reads_resources must be a boolean")
+        if self.manual is not None and not isinstance(self.manual, str):
+            raise ValueError("tool definition manual must be a string")
 
     @property
     def effective_replay_policy(self) -> ToolReplayPolicy:

@@ -109,9 +109,11 @@ def _tool_documentation_content(definition: ToolDefinition, owner: str | None) -
     parts = [f"# Tool: {definition.name}"]
     if owner is not None:
         parts.append(f"owner: {owner}")
+    parts.append(guidance)
+    if definition.manual:
+        parts.extend(("Manual:", definition.manual))
     parts.extend(
         (
-            guidance,
             "JSON input schema (input_schema):",
             json.dumps(schema, indent=2),
             "effects: " + ", ".join(effects),
@@ -140,20 +142,23 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
         return None
     owner = services.tool_owner(name)
     content, guidance, schema, effects, read_only = _tool_documentation_content(definition, owner)
+    extra_body: dict[str, object] = {
+        "tool_name": definition.name,
+        "owner": owner,
+        "effects": effects,
+        "read_only": read_only,
+        "guidance": guidance,
+        "input_schema": schema,
+    }
+    if definition.manual is not None:
+        extra_body["manual"] = definition.manual
     return render_text_resource_page(
         uri=request.uri,
         text=content,
         resource_type=TOOL_DOCUMENTATION_BODY_TYPE,
         offset=request.offset,
         limit=request.limit,
-        extra_body={
-            "tool_name": definition.name,
-            "owner": owner,
-            "effects": effects,
-            "read_only": read_only,
-            "guidance": guidance,
-            "input_schema": schema,
-        },
+        extra_body=extra_body,
     )
 
 
@@ -199,7 +204,8 @@ def search_tool_resource(request: ResourceSearchRequest, caller: ResourceReadCal
             raise_if_cancelled(caller)
             uri = f"tool://{definition.name}"
             owner = services.tool_owner(definition.name)
-            lines = (definition.name, *definition.description.splitlines(), *((owner,) if owner is not None else ()))
+            manual_lines = definition.manual.splitlines() if definition.manual else ()
+            lines = (definition.name, *definition.description.splitlines(), *manual_lines, *((owner,) if owner is not None else ()))
             for text in lines:
                 if expression.search(text):
                     yield ResourceSearchMatch(uri, text)

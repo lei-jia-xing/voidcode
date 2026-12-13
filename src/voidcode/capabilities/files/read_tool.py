@@ -117,10 +117,16 @@ class ReadTool(PydanticTool[ReadArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="read",
         icon=Icon(glyph="⛁"),
-        description=(
-            "Read a file or a resource URI. Start at info:// for the manual or tool:// for visible tools. "
-            "Whole-file pages report a SHA-256 content hash; partial pages do not. "
-            "Use hash_only=true to stream a whole regular file and obtain only its SHA-256 for an edit."
+        description="Read a file or resource URI (info://, tool://, etc.). Whole-file reads report sha256.",
+        manual=(
+            "Regular files:\n"
+            "- Whole-file pages report sha256; partial pages omit it.\n"
+            "- Use hash_only=true to stream a file and return only sha256 + bytes (useful before edit/write).\n"
+            "- Page with offset (1-based line) + limit, or read the end with tail.\n"
+            "\n"
+            "Resource URIs:\n"
+            "- Start with info:// for runtime help and tool:// for visible tools.\n"
+            "- For long lines in resource pages, continue with byte_offset and byte_limit."
         ),
         input_schema=ReadArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),

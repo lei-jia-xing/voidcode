@@ -104,13 +104,13 @@ class GlobTool(PydanticTool[GlobArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="glob",
         icon=Icon(glyph="❋"),
-        description=(
-            "List matching URIs or find files, newest modified first. For URI scopes, filter one page at a time "
-            "and follow next_offset even on an empty page. Pass a returned URI directly to read. "
-            "Standard dependency, VCS, temp, log, and build directories "
-            "(.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...) are skipped "
-            "at any depth; pass one explicitly as path to search inside it. Hidden entries are included and "
-            ".gitignore is not applied unless you ask for it, matching grep's defaults."
+        description="Find workspace files by glob (newest first) or enumerate URIs such as tool://.",
+        manual=(
+            "- Pattern is relative to path (default '.').\n"
+            "- Default-ignored directories (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...)\n"
+            "  are skipped unless entered via explicit path or explicit leading literal segment (e.g. 'logs/*.jsonl').\n"
+            "- Hidden files are included by default; set respect_gitignore=true to honor .gitignore.\n"
+            "- For URI scopes, follow next_offset even when matches is empty, and pass returned URIs to read."
         ),
         input_schema=GlobArgs.model_json_schema(),
         effects=frozenset({ToolEffect.READ}),
