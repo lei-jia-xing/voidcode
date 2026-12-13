@@ -21,10 +21,8 @@ from voidcode.sdk.views import (
 from ._diff_render import _append_unified_diff, _render_diff_body, _styles_arg, render_diff  # noqa: F401
 from ._tool_render import (  # noqa: F401
     _content_part_has_reference,
-    _content_part_text,
     _format_compact_args,
     _format_scalar_arg,
-    _render_execution_body,
     render_active_tool,
     render_active_tools_summary,
     render_tool_call,

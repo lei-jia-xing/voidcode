@@ -278,8 +278,9 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
 
 def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     from tests.fixtures.tui_stubs import StubTerminal
-    from voidcode.capabilities.exec.shell_exec import ShellExecResultBody
+    from voidcode.capabilities.exec.shell_exec import ShellExecResultBody, build_shell_exec_display
     from voidcode.core.events import EventType
+    from voidcode.plugins.eval import build_eval_display
     from voidcode.sdk._client_common import StreamEvent
     from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput
     from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
@@ -290,39 +291,43 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     stdout_ref = ArtifactReference(hashlib.sha256(b"hello\n").hexdigest(), 6, "text/plain; charset=utf-8")
     empty_ref = ArtifactReference(hashlib.sha256(b"").hexdigest(), 0, "text/plain; charset=utf-8")
 
-    # 1) shell_exec renders crisp exit badge + duration + byte size instead of raw artifact URIs
+    # 1) shell_exec renders crisp declarative exit badge + duration + byte size instead of raw artifact URIs
+    shell_ok_body = ShellExecResultBody(
+        command="echo hello",
+        exit_code=0,
+        stdout=stdout_ref,
+        stderr=empty_ref,
+        timeout=120,
+        duration_ms=42,
+    )
     shell_ok = ToolSuccess(
         "shell_exec",
         EmptyOutput(
             presentation=f"Captured raw stdout: {stdout_ref.uri}; stderr: {empty_ref.uri}.",
             bounds=OutputBounds(reference=stdout_ref),
         ),
-        body=ShellExecResultBody(
-            command="echo hello",
-            exit_code=0,
-            stdout=stdout_ref,
-            stderr=empty_ref,
-            timeout=120,
-            duration_ms=42,
-        ),
+        body=shell_ok_body,
+        display=build_shell_exec_display(shell_ok_body),
     )
     ok_rows = _plain(render_tool_result(shell_ok, 90, styles))
     assert "▎ exit 0 · 42ms · stdout 6 B" in ok_rows
     assert "Captured raw stdout" not in ok_rows
     assert "Artifacts: Ctrl+O" in ok_rows
 
+    shell_fail_body = ShellExecResultBody(
+        command="exit 7",
+        exit_code=7,
+        stdout=empty_ref,
+        stderr=stdout_ref,
+        timeout=120,
+        duration_ms=1500,
+    )
     shell_fail = ToolFailure(
         "shell_exec",
         error="Command exited with code 7",
         output=EmptyOutput(presentation=f"Captured raw stdout: {empty_ref.uri}; stderr: {stdout_ref.uri}."),
-        body=ShellExecResultBody(
-            command="exit 7",
-            exit_code=7,
-            stdout=empty_ref,
-            stderr=stdout_ref,
-            timeout=120,
-            duration_ms=1500,
-        ),
+        body=shell_fail_body,
+        display=build_shell_exec_display(shell_fail_body),
     )
     fail_rows = _plain(render_tool_result(shell_fail, 90, styles))
     assert "▎ exit 7 · 1.5s · stderr 6 B" in fail_rows
@@ -348,7 +353,7 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     bg_rows = _plain(render_tool_result(shell_bg, 90, styles))
     assert "proc://proc-1" in bg_rows
 
-    # 2) eval body renders namespace/tool/duration badge + rail-guided output lines
+    # 2) eval renders declarative namespace/tool/duration badge + rail-guided output lines
     eval_res = ToolSuccess(
         "eval",
         TextOutput("42\ndone"),
@@ -360,6 +365,13 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
                 "duration_ms": 85,
                 "status": "ok",
             }
+        ),
+        display=build_eval_display(
+            namespace_key="scratch",
+            tool_calls=2,
+            duration_ms=85,
+            success=True,
+            preview_text="42\ndone",
         ),
     )
     eval_rows = _plain(render_tool_result(eval_res, 90, styles))

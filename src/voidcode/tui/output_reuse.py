@@ -23,6 +23,7 @@ from voidcode.sdk.tools import (
     EmptyOutput,
     TextOutput,
     ToolFailure,
+    content_part_text,
     extract_diff_preview,
 )
 from voidcode.sdk.transcript import (
@@ -40,7 +41,6 @@ from .term_clipboard import OSC52_MAX_RAW_BYTES
 from .ui_layout import render_ui_node
 from .view_outcomes import CopySnippetSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel, move_list_index
-from .view_renderers import _content_part_text
 
 __all__ = [
     "CopyableKind",
@@ -167,7 +167,7 @@ def _tool_plain_output(tool: TranscriptTool) -> str:
             bodies.append(output.presentation)
     elif isinstance(output, CompositeOutput):
         for part in output.parts:
-            text = _content_part_text(part)
+            text = content_part_text(part)
             if text:
                 bodies.append(text)
     if isinstance(result, ToolFailure) and result.error:

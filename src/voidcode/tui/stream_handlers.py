@@ -88,11 +88,28 @@ class _ToolIntent:
         return _ToolIntent(invocation_id, decode_tool_call(raw_call), _tool_icon(payload.get("icon")))
 
 
+def _notice_tone(raw: object) -> NoticeTone | None:
+    if raw == "info":
+        return "info"
+    if raw == "success":
+        return "success"
+    if raw == "warning":
+        return "warning"
+    if raw == "error":
+        return "error"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _ToolProgressPayload:
     invocation_id: str
     stream_name: str
-    text: str
+    text: str | None
+    phase: str | None = None
+    current: int | None = None
+    total: int | None = None
+    tone: NoticeTone | None = None
+    label: str | None = None
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> _ToolProgressPayload | None:
@@ -101,12 +118,24 @@ class _ToolProgressPayload:
         if invocation_id is None or not isinstance(raw_progress, Mapping):
             return None
         text = _nonempty_str(raw_progress.get("text"))
-        if text is None:
+        phase = _nonempty_str(raw_progress.get("phase"))
+        raw_current = raw_progress.get("current")
+        raw_total = raw_progress.get("total")
+        current = raw_current if type(raw_current) is int and raw_current >= 0 else None
+        total = raw_total if type(raw_total) is int and raw_total >= 1 else None
+        tone = _notice_tone(raw_progress.get("tone"))
+        label = _nonempty_str(raw_progress.get("label"))
+        if text is None and phase is None and current is None and total is None:
             return None
         return _ToolProgressPayload(
             invocation_id=invocation_id,
             stream_name=str(raw_progress.get("stream", "stdout")),
             text=text,
+            phase=phase,
+            current=current,
+            total=total,
+            tone=tone,
+            label=label,
         )
 
 
@@ -189,6 +218,7 @@ class _ProviderProgressPayload:
 class _CommandCompletedPayload:
     name: str
     result: CommandResult | None
+    invocation_id: str | None = None
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> _CommandCompletedPayload:
@@ -196,6 +226,7 @@ class _CommandCompletedPayload:
         return _CommandCompletedPayload(
             name=str(payload.get("name") or "command"),
             result=CommandResult.from_payload(raw_result) if isinstance(raw_result, Mapping) else None,
+            invocation_id=_nonempty_str(payload.get("invocation_id")),
         )
 
 
@@ -516,10 +547,31 @@ def _tool_intent(app: CoreTuiApp, event: StreamEvent, intent: _ToolIntent) -> No
 
 def _tool_progress(app: CoreTuiApp, event: StreamEvent, progress: _ToolProgressPayload) -> None:
     active = app.state.working.active_tools.get(progress.invocation_id)
+    if active is None and progress.label is not None:
+        active = ActiveToolProgress(
+            invocation_id=progress.invocation_id,
+            tool_name=safe(progress.label),
+            icon=None,
+            start_time=time.monotonic(),
+            session_id=event.session_id,
+            run_id=event.run_id,
+            revision_id=event.revision_id,
+            generation=app._generation,
+        )
+        app.state.working.active_tools[progress.invocation_id] = active
     if active is not None and _active_tool_matches(app, event, active):
-        cols = max(1, app.terminal.width)
-        rows_budget = max(1, app.terminal.height)
-        active.append_chunk(progress.stream_name, progress.text, cols=cols, rows=rows_budget)
+        if progress.phase is not None:
+            active.phase = progress.phase
+        if progress.current is not None:
+            active.current = progress.current
+        if progress.total is not None:
+            active.total = progress.total
+        if progress.tone is not None:
+            active.tone = progress.tone
+        if progress.text is not None:
+            cols = max(1, app.terminal.width)
+            rows_budget = max(1, app.terminal.height)
+            active.append_chunk(progress.stream_name, progress.text, cols=cols, rows=rows_budget)
 
 
 def _tool_terminal(app: CoreTuiApp, event: StreamEvent, terminal: _ToolTerminalPayload) -> None:
@@ -536,6 +588,8 @@ def _provider_progress(app: CoreTuiApp, progress: _ProviderProgressPayload) -> N
 
 
 def _command_completed(app: CoreTuiApp, completed: _CommandCompletedPayload, rows: list[str]) -> None:
+    if completed.invocation_id is not None:
+        app.state.working.active_tools.pop(completed.invocation_id, None)
     if completed.result is not None:
         rows.extend(command_result_rows(completed.name, completed.result, app.styles, app.terminal.width))
 

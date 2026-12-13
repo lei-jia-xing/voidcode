@@ -9,6 +9,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from ..sdk.hooks import ObservedFactKind
+from ..sdk.invocation import ToolProgress
 from ..sdk.json_values import json_wire_object
 from .events import EventType
 from .execution import _Cursor, _Execution, bound_session_events, is_parked_intervening
@@ -522,8 +523,9 @@ class CommitPipeline:
             EventDraft(EventType.PROVIDER_PROGRESS, "provider", "model", payload),
         )
 
-    def report_progress(self, lease: LeaseContext, payload: Mapping[str, object]) -> None:
-        if len(canonical_json(payload).encode("utf-8")) > 16 * 1024:
+    def report_progress(self, lease: LeaseContext, payload: ToolProgress | Mapping[str, object]) -> None:
+        raw_payload = payload.as_payload() if isinstance(payload, ToolProgress) else payload
+        if len(canonical_json(raw_payload).encode("utf-8")) > 16 * 1024:
             raise ValueError("progress report exceeds the 16 KiB bound")
         self.commit_control_event(
             lease.identity.session_id,
@@ -536,7 +538,7 @@ class CommitPipeline:
                     "owner": lease.identity.owner,
                     "run_id": lease.identity.progress_run_id or lease.identity.run_id,
                     "revision_id": lease.identity.revision_id,
-                    "progress": json_wire_object(payload),
+                    "progress": json_wire_object(raw_payload),
                 },
             ),
         )

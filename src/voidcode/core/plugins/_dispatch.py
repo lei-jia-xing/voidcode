@@ -13,7 +13,7 @@ import jsonschema
 
 from voidcode.core.retry import run_with_retry
 from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
-from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.invocation import ToolContext, ToolProgress
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.provider import (
@@ -161,7 +161,13 @@ class PluginDispatch(PluginLeases):
         cancel_event = self.cancel_event_for(lease)
         progress = self.progress_callback
         if context.emit_tool_progress is None and progress is not None:
-            context = replace(context, emit_tool_progress=lambda payload: progress(lease, own_json_object(payload)))
+            context = replace(
+                context,
+                emit_tool_progress=lambda payload: progress(
+                    lease,
+                    own_json_object(payload.as_payload() if isinstance(payload, ToolProgress) else payload),
+                ),
+            )
         tool_threw = False
         try:
             result = tool_instance.invoke(call, context=context, services=services)
@@ -320,6 +326,17 @@ class PluginDispatch(PluginLeases):
             abort_signal=context.abort_signal,
         )
         services = RuntimeServices(self, lease)
+        progress = self.progress_callback
+        if context.emit_tool_progress is None and progress is not None:
+            cmd_label = f"/{name}"
+
+            def _emit_command_progress(payload: ToolProgress | Mapping[str, object]) -> None:
+                raw = payload.as_payload() if isinstance(payload, ToolProgress) else dict(payload)
+                if "label" not in raw:
+                    raw["label"] = cmd_label
+                progress(lease, own_json_object(raw))
+
+            context = replace(context, emit_tool_progress=_emit_command_progress)
         invocation = CommandInvocation(context=context, name=name, arguments=args)
         cancel_event = self.cancel_event_for(lease)
         cmd_threw = False

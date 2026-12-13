@@ -24,6 +24,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
+from voidcode.sdk import ui
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -48,6 +49,7 @@ from voidcode.sdk.tools import (
     ToolResult,
     ToolSuccess,
 )
+from voidcode.sdk.ui import HighlightGroup, UiViewData
 
 from .args import NonEmptyCommand, OptionalDescription
 from .background_state import _identity_record, _read_records, _write_records
@@ -150,6 +152,65 @@ SHELL_EXEC_RESULT_SCHEMA: Mapping[str, object] = {
     },
     "additionalProperties": False,
 }
+
+
+def _format_duration_ms(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms}ms"
+    if ms < 60_000:
+        return f"{ms / 1000:.1f}s"
+    secs = ms // 1000
+    mins, rem = divmod(secs, 60)
+    return f"{mins}m{rem:02d}s"
+
+
+def _format_byte_size(num: int) -> str:
+    if num < 1024:
+        return f"{num} B"
+    if num < 1024 * 1024:
+        return f"{num / 1024:.1f} KiB"
+    return f"{num / (1024 * 1024):.1f} MiB"
+
+
+def build_shell_exec_display(body: ShellExecResultBody) -> UiViewData:
+    """Build a compact declarative status badge for one foreground ``shell_exec`` result."""
+    if body.cancelled:
+        badge_text, badge_highlight, badge_bold = "interrupted", "dim", False
+    elif body.timed_out:
+        badge_text, badge_highlight, badge_bold = "timed out", "error", True
+    elif body.exit_code == 0:
+        badge_text, badge_highlight, badge_bold = "exit 0", "success", True
+    elif type(body.exit_code) is int:
+        badge_text, badge_highlight, badge_bold = f"exit {body.exit_code}", "error", True
+    else:
+        badge_text, badge_highlight, badge_bold = "failed", "error", True
+
+    meta_parts: list[str] = []
+    if body.duration_ms is not None and body.duration_ms >= 0:
+        meta_parts.append(_format_duration_ms(body.duration_ms))
+    stdout_bytes = body.stdout.bytes if body.stdout is not None else None
+    stderr_bytes = body.stderr.bytes if body.stderr is not None else None
+    stream_bits: list[str] = []
+    if stdout_bytes is not None and stdout_bytes > 0:
+        stream_bits.append(f"stdout {_format_byte_size(stdout_bytes)}")
+    if stderr_bytes is not None and stderr_bytes > 0:
+        stream_bits.append(f"stderr {_format_byte_size(stderr_bytes)}")
+    if stream_bits:
+        meta_parts.extend(stream_bits)
+    elif stdout_bytes == 0 and stderr_bytes == 0:
+        meta_parts.append("empty")
+    if body.output_limit_exceeded:
+        meta_parts.append("truncated")
+
+    rail_highlight: HighlightGroup = "accent" if body.exit_code == 0 and not body.cancelled else "dim"
+    badge_hl: HighlightGroup = badge_highlight
+    spans = [
+        ui.span("▎ ", highlight=rail_highlight),
+        ui.span(badge_text, highlight=badge_hl, bold=badge_bold or None),
+    ]
+    if meta_parts:
+        spans.append(ui.span(" · " + " · ".join(meta_parts), highlight="dim"))
+    return UiViewData(root=ui.text(*spans))
 
 
 class _ShellExecServices(ProcessServices, StateServices, ArtifactServices, Protocol):
@@ -417,6 +478,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     output=EmptyOutput(presentation=refs_text, bounds=partial_bounds),
                     body=stopped_body,
                     timeout_seconds=timeout_seconds,
+                    display=build_shell_exec_display(stopped_body),
                 )
             reason = context.abort_signal.reason if context.abort_signal is not None else None
             stopped_body = ShellExecResultBody(
@@ -439,6 +501,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 body=stopped_body,
                 execution=CONFIRMED_CANCELLED_STOP if confirmed else None,
                 timeout_seconds=timeout_seconds,
+                display=build_shell_exec_display(stopped_body),
             )
 
         if not timed_out and not cancelled:
@@ -456,12 +519,14 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 output_limit_exceeded=truncated,
                 duration_ms=duration_ms,
             )
+            badge = build_shell_exec_display(body)
             if truncated:
                 return ToolFailure(
                     tool_name=self.definition.name,
                     error="shell_exec output exceeded the 128 MiB capture limit; partial output is attached.",
                     output=EmptyOutput(presentation=output, bounds=bounds),
                     body=body,
+                    display=badge,
                 )
             if current.exit_code != 0:
                 return ToolFailure(
@@ -469,11 +534,13 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     error=f"Command exited with code {current.exit_code}; captured stderr: {stderr.uri}.",
                     output=EmptyOutput(presentation=output, bounds=bounds),
                     body=body,
+                    display=badge,
                 )
             return ToolSuccess(
                 tool_name=self.definition.name,
                 output=EmptyOutput(presentation=output, bounds=bounds),
                 body=body,
+                display=badge,
             )
 
         # Smooth background transition: register identity and keep group alive under Core ProcessHost.

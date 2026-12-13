@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from voidcode.sdk import ui
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -34,6 +35,7 @@ from voidcode.sdk.tools import (
     ToolResult,
     ToolSuccess,
 )
+from voidcode.sdk.ui import UiNode, UiViewData
 
 _TOOL_NAME = "eval"
 _PROTOCOL = "voidcode.eval/1"
@@ -341,7 +343,55 @@ def _exchange(
             raise RuntimeError("eval process returned unexpected frame type 'ready'")
 
 
-def _text(frame: EvalResultFrame, *, success: bool) -> str:
+def _format_duration_ms(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms}ms"
+    if ms < 60_000:
+        return f"{ms / 1000:.1f}s"
+    secs = ms // 1000
+    mins, rem = divmod(secs, 60)
+    return f"{mins}m{rem:02d}s"
+
+
+def build_eval_display(
+    *,
+    namespace_key: str,
+    tool_calls: int,
+    duration_ms: int,
+    success: bool,
+    preview_text: str = "",
+) -> UiViewData:
+    """Build a declarative card for one ``eval`` cell execution."""
+    spans = [
+        ui.span("▎ ", highlight="accent"),
+        ui.span(f"ns={namespace_key}", highlight="text", bold=True),
+    ]
+    if tool_calls > 0:
+        noun = "tool" if tool_calls == 1 else "tools"
+        spans.append(ui.span(f" · {tool_calls} {noun}", highlight="dim"))
+    if duration_ms >= 0:
+        spans.append(ui.span(f" · {_format_duration_ms(duration_ms)}", highlight="dim"))
+    spans.append(ui.span(" · ", highlight="dim"))
+    if success:
+        spans.append(ui.span("ok", highlight="success", bold=True))
+    else:
+        spans.append(ui.span("error", highlight="error", bold=True))
+
+    nodes: list[UiNode] = [ui.text(*spans)]
+    trimmed = preview_text.strip()
+    if trimmed and success:
+        max_lines = 24
+        lines = trimmed.splitlines()
+        shown = lines[:max_lines]
+        for line in shown:
+            clipped = line[:512] + "…" if len(line) > 512 else line
+            nodes.append(ui.text(ui.span("│ ", highlight="border", dim=True), ui.span(clipped, highlight="dim")))
+        if len(lines) > max_lines:
+            nodes.append(ui.text(ui.span(f"│ … ({len(lines) - max_lines} more lines)", highlight="dim")))
+    return UiViewData(root=ui.col(*nodes) if len(nodes) > 1 else nodes[0])
+
+
+def _text(frame: EvalResultFrame, *, success: bool) -> tuple[str, str]:
     parts: list[str] = []
     if frame.stdout:
         parts.append(frame.stdout)
@@ -354,9 +404,10 @@ def _text(frame: EvalResultFrame, *, success: bool) -> str:
     if frame.volatile_names:
         names = ", ".join(frame.volatile_names)
         parts.append(f"[Not persisted across Core restart because values are not JSON-serializable: {names}]")
-    if not parts:
-        parts.append("Python cell completed successfully." if success else "Python cell failed.")
-    return "\n".join(parts)
+    if parts:
+        joined = "\n".join(parts)
+        return joined, joined
+    return ("Python cell completed successfully." if success else "Python cell failed."), ""
 
 
 def _foreground_driver(context: ForegroundContext) -> None:
@@ -395,7 +446,8 @@ def _foreground_driver(context: ForegroundContext) -> None:
         frame = step.frame
         success = frame.kind == "done"
         duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
-        output = TextOutput(_text(frame, success=success))
+        model_text, preview_text = _text(frame, success=success)
+        output = TextOutput(model_text)
         body = OpaqueToolBody(
             {
                 "namespace_key": namespace_key,
@@ -405,10 +457,17 @@ def _foreground_driver(context: ForegroundContext) -> None:
                 "status": "ok" if success else "error",
             }
         )
+        display = build_eval_display(
+            namespace_key=namespace_key,
+            tool_calls=calls,
+            duration_ms=duration_ms,
+            success=success,
+            preview_text=preview_text,
+        )
         if success:
-            result: ToolResult = ToolSuccess(_TOOL_NAME, output, body=body)
+            result: ToolResult = ToolSuccess(_TOOL_NAME, output, body=body, display=display)
         else:
-            result = ToolFailure(_TOOL_NAME, frame.error or "Python cell failed", output=output, body=body)
+            result = ToolFailure(_TOOL_NAME, frame.error or "Python cell failed", output=output, body=body, display=display)
         context.stage_terminal(result, for_tool=_TOOL_NAME)
     except InterruptedError:
         context.cancel_service_process(process_id)

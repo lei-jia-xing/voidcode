@@ -11,7 +11,7 @@ from uuid import uuid4
 from ..sdk.codec import decode_tool_call, encode_tool_call, encode_tool_result
 from ..sdk.foreground import CompositionDraft
 from ..sdk.hooks import StopCause
-from ..sdk.invocation import ToolContext
+from ..sdk.invocation import ToolContext, ToolProgress
 from ..sdk.json_values import own_json_object
 from ..sdk.services import PluginServices
 from ..sdk.tools import ToolFailure
@@ -389,7 +389,10 @@ def invoke_driver_callback[T](
                 if progress is not None:
                     tool_context = replace(
                         tool_context,
-                        emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(_lease, own_json_object(payload)),
+                        emit_tool_progress=lambda payload, _lease=lease, _progress=progress: _progress(
+                            _lease,
+                            own_json_object(payload.as_payload() if isinstance(payload, ToolProgress) else payload),
+                        ),
                     )
                 services = RuntimeServices(runtime, lease)
                 result = callback(tool_context, services)

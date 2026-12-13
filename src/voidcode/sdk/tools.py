@@ -5,10 +5,11 @@ Definitions for tool inputs and results live here. Output, effect, and diagnosti
 
 from __future__ import annotations
 
+import json
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
@@ -56,6 +57,19 @@ from .invocation import ToolContext
 from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices, ToolSourceServices
 from .services.common import SHA256_PATTERN
+from .ui import UiViewData
+
+MAX_TOOL_DISPLAY_BYTES: Final[int] = 16 * 1024
+
+
+def _validate_tool_display(display: UiViewData | None) -> None:
+    if display is None:
+        return
+    if not isinstance(display, UiViewData):
+        raise ValueError("tool result display must be a UiViewData or null")
+    if len(json.dumps(asdict(display), allow_nan=False).encode("utf-8")) > MAX_TOOL_DISPLAY_BYTES:
+        raise ValueError(f"tool result display exceeds {MAX_TOOL_DISPLAY_BYTES} bytes limit")
+
 
 type ToolReplayPolicy = Literal["safe", "never"]
 
@@ -413,11 +427,14 @@ class ToolSuccess[Body: ToolBody]:
     changes: tuple[Change, ...] = ()
     steering_context: str | None = None
     result_reference: ArtifactReference | None = None
+    #: Optional bounded declarative card for client transcript rendering (never sent to the model).
+    display: UiViewData | None = None
     status: ClassVar[Literal["ok"]] = "ok"
 
     def __post_init__(self) -> None:
         if not isinstance(self.coverage, tuple):
             object.__setattr__(self, "coverage", tuple(self.coverage))
+        _validate_tool_display(self.display)
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,7 +450,12 @@ class ToolFailure[Body: ToolBody]:
     changes: tuple[Change, ...] = ()
     steering_context: str | None = None
     result_reference: ArtifactReference | None = None
+    #: Optional bounded declarative card for client transcript rendering (never sent to the model).
+    display: UiViewData | None = None
     status: ClassVar[Literal["error"]] = "error"
+
+    def __post_init__(self) -> None:
+        _validate_tool_display(self.display)
 
 
 type ToolResult = ToolSuccess[Any] | ToolFailure[Any]

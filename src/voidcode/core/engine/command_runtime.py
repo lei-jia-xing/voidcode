@@ -233,7 +233,13 @@ def command_completion_event(
         EventType.COMMAND_COMPLETED,
         f"plugin.{owner}",
         context.actor,
-        {"name": name, "result": outcome.result.as_payload(), "observed_changes": changes, "cancelled": outcome.cancelled},
+        {
+            "name": name,
+            "invocation_id": context.invocation_id,
+            "result": outcome.result.as_payload(),
+            "observed_changes": changes,
+            "cancelled": outcome.cancelled,
+        },
     )
 
 

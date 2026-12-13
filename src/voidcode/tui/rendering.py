@@ -30,7 +30,7 @@ from voidcode.sdk.views import (
 
 from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import MAX_PENDING_IMAGES, PendingImage, format_bytes
-from .formatting import json_safe, prefixed_rows, safe
+from .formatting import NoticeTone, json_safe, prefixed_rows, safe
 from .region import TuiFrame
 from .statusline import StatuslineSnapshot, render_statusline_row
 from .styles import SPINNER_FRAMES, Styles
@@ -85,6 +85,10 @@ class ActiveToolProgress:
     lines: list[str] = field(default_factory=list)
     pending_fragment: str = ""
     last_stream: str | None = None
+    phase: str | None = None
+    current: int | None = None
+    total: int | None = None
+    tone: NoticeTone | None = None
 
     def append_chunk(self, stream_name: str, chunk: str, *, cols: int, rows: int) -> None:
         """Incrementally append a text chunk, respecting stream changes and viewport capacity."""
@@ -120,12 +124,16 @@ class ActiveToolProgress:
 
 @dataclass(frozen=True, slots=True)
 class LiveToolSnapshot:
-    """One active tool frozen for the pure live-band layout."""
+    """One active tool or command frozen for the pure live-band layout."""
 
     tool_name: str
     elapsed_seconds: float
     icon: Icon | None
     tail: tuple[str, ...]
+    phase: str | None = None
+    current: int | None = None
+    total: int | None = None
+    tone: NoticeTone | None = None
 
     @classmethod
     def from_progress(cls, tool: ActiveToolProgress, *, now: float) -> LiveToolSnapshot:
@@ -134,6 +142,10 @@ class LiveToolSnapshot:
             elapsed_seconds=max(0.0, now - tool.start_time),
             icon=tool.icon,
             tail=tuple(tool.visible_tail(len(tool.lines) + 1)),
+            phase=tool.phase,
+            current=tool.current,
+            total=tool.total,
+            tone=tool.tone,
         )
 
 
@@ -241,6 +253,10 @@ def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tup
                             icon=tool.icon,
                             spinner=region.spinner,
                             max_tail_rows=0,
+                            phase=tool.phase,
+                            current=tool.current,
+                            total=tool.total,
+                            tone=tool.tone,
                         )
                     )
             else:
@@ -258,6 +274,10 @@ def layout_live_region(region: LiveRegion, *, width: int, styles: Styles) -> tup
                             icon=tool.icon,
                             spinner=region.spinner,
                             max_tail_rows=tail_budget,
+                            phase=tool.phase,
+                            current=tool.current,
+                            total=tool.total,
+                            tone=tool.tone,
                         )
                     )
         elif region.stream_rows:

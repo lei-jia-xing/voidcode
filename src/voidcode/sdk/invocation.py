@@ -10,10 +10,60 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .services.common import SQLITE_INT_MAX
+from .services.common import SQLITE_INT_MAX, VALID_NOTICE_LEVELS, NoticeLevel
 
 if TYPE_CHECKING:
     from .provider import ProviderAbortSignal
+
+
+@dataclass(frozen=True, slots=True)
+class ToolProgress:
+    """Structured mid-invocation progress for tools and commands."""
+
+    text: str | None = None
+    stream: str = "stdout"
+    phase: str | None = None
+    current: int | None = None
+    total: int | None = None
+    tone: NoticeLevel | None = None
+    label: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.text is not None and not isinstance(self.text, str):
+            raise ValueError("tool progress text must be a string or null")
+        if not isinstance(self.stream, str) or not self.stream:
+            raise ValueError("tool progress stream must be a non-empty string")
+        if self.phase is not None and (not isinstance(self.phase, str) or not self.phase.strip()):
+            raise ValueError("tool progress phase must be a non-empty string or null")
+        if self.current is not None and (type(self.current) is not int or self.current < 0):
+            raise ValueError("tool progress current must be a non-negative integer or null")
+        if self.total is not None and (type(self.total) is not int or self.total < 1):
+            raise ValueError("tool progress total must be a positive integer or null")
+        if self.current is not None and self.total is not None and self.current > self.total:
+            raise ValueError("tool progress current cannot exceed total")
+        if self.tone is not None and self.tone not in VALID_NOTICE_LEVELS:
+            raise ValueError(f"tool progress tone must be one of {sorted(VALID_NOTICE_LEVELS)}")
+        if self.label is not None and (not isinstance(self.label, str) or not self.label.strip()):
+            raise ValueError("tool progress label must be a non-empty string or null")
+        if self.text is None and self.phase is None and self.current is None and self.total is None:
+            raise ValueError("tool progress requires at least one of text, phase, current, or total")
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {}
+        if self.text is not None:
+            payload["text"] = self.text
+            payload["stream"] = self.stream
+        if self.phase is not None:
+            payload["phase"] = self.phase
+        if self.current is not None:
+            payload["current"] = self.current
+        if self.total is not None:
+            payload["total"] = self.total
+        if self.tone is not None:
+            payload["tone"] = self.tone
+        if self.label is not None:
+            payload["label"] = self.label
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +93,9 @@ class ToolContext:
     invocation_depth: int = 0
     interactive: bool = True
     abort_signal: ProviderAbortSignal | None = None
-    #: Mid-invocation progress for the surface that called this tool; observational only, and
-    #: absent for callbacks that have no calling surface (hooks, lifecycle, observers).
-    emit_tool_progress: Callable[[Mapping[str, object]], None] | None = field(default=None, compare=False, repr=False)
+    #: Mid-invocation progress for the surface that called this tool or command; observational
+    #: only, and absent for callbacks that have no calling surface (hooks, lifecycle, observers).
+    emit_tool_progress: Callable[[ToolProgress | Mapping[str, object]], None] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if isinstance(self.workspace, str):

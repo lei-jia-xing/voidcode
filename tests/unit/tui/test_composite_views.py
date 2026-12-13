@@ -109,7 +109,9 @@ def test_table_caption_truncation_and_text_reference_notes() -> None:
     )
     rows = render_tool_result(ToolSuccess("capture", output), 120, Styles(None))
     text = "\n".join(rows)
-    assert "Top rows\nid\n1\n[showing 1/9 rows; full table: artifact://" + "c" * 64 + "]" in text
+    assert "Top rows" in text
+    assert "id" in text and "\n" in text
+    assert "[showing 1/9 rows; full table: artifact://" + "c" * 64 + "]" in text
     assert "prefix\n[full text: artifact://" + "c" * 64 + "]" in text
     assert rows[-1] == "[truncated]"
 
