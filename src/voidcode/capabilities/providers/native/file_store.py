@@ -1,0 +1,201 @@
+"""File-backed provider credential store with cross-process locking.
+
+Pure capability implementation: uses only the standard library, SDK JSON
+helpers, and ``capabilities.providers.native.credentials``. The machine-global
+path resolution (``auth_path()``) stays in the outer product layer
+(``voidcode.auth_store``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+
+from voidcode.sdk.json_values import own_json_object
+
+from .credentials import (
+    ApiKeyCredential,
+    AuthStoreError,
+    Credential,
+    CredentialInfo,
+    OAuthCredential,
+    canonical_provider_id,
+    credential_type,
+)
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms fall back to the thread lock
+    fcntl = None  # type: ignore[assignment]
+
+_LOCK_FILENAME = "auth.json.lock"
+_MAX_STORE_BYTES = 1024 * 1024
+
+
+def _parse_credential(provider_id: str, raw: object) -> Credential:
+    if not isinstance(raw, dict):
+        raise AuthStoreError(f"auth store entry {provider_id!r} must be an object")
+    kind = raw.get("type")
+    if kind == "api_key":
+        unknown = set(raw) - {"type", "key", "env"}
+        if unknown:
+            raise AuthStoreError(f"auth store entry {provider_id!r} has unsupported fields: {sorted(unknown)}")
+        env_raw = raw.get("env", {})
+        if not isinstance(env_raw, dict) or any(not isinstance(v, str) for v in env_raw.values()):
+            raise AuthStoreError(f"auth store entry {provider_id!r} 'env' must map names to strings")
+        return ApiKeyCredential(key=raw.get("key"), env=dict(env_raw))
+    if kind == "oauth":
+        access = raw.get("access")
+        refresh = raw.get("refresh")
+        expires = raw.get("expires")
+        if not isinstance(access, str) or not access:
+            raise AuthStoreError(f"auth store entry {provider_id!r} oauth 'access' must be a non-empty string")
+        if not isinstance(refresh, str):
+            raise AuthStoreError(f"auth store entry {provider_id!r} oauth 'refresh' must be a string")
+        if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+            raise AuthStoreError(f"auth store entry {provider_id!r} oauth 'expires' must be a number")
+        extra = {name: value for name, value in raw.items() if name not in {"type", "access", "refresh", "expires"}}
+        return OAuthCredential(access=access, refresh=refresh, expires=expires, extra=extra)
+    raise AuthStoreError(f"auth store entry {provider_id!r} has unknown credential type {kind!r}")
+
+
+def _credential_payload(credential: Credential) -> dict[str, object]:
+    if isinstance(credential, ApiKeyCredential):
+        payload: dict[str, object] = {"type": "api_key"}
+        if credential.key is not None:
+            payload["key"] = credential.key
+        if credential.env:
+            payload["env"] = dict(credential.env)
+        return payload
+    return {
+        "type": "oauth",
+        "access": credential.access,
+        "refresh": credential.refresh,
+        "expires": credential.expires,
+        **own_json_object(credential.extra),
+    }
+
+
+class FileCredentialStore:
+    """File-backed credential store with serialized read-modify-write."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._thread_lock = threading.RLock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @contextmanager
+    def _locked(self) -> Generator[None]:
+        fcntl_module = fcntl
+        with self._thread_lock:
+            lock_descriptor: int | None = None
+            try:
+                if fcntl_module is not None:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    lock_descriptor = os.open(self._path.parent / _LOCK_FILENAME, os.O_CREAT | os.O_RDWR, 0o600)
+                    fcntl_module.flock(lock_descriptor, fcntl_module.LOCK_EX)
+                yield
+            finally:
+                if lock_descriptor is not None and fcntl_module is not None:
+                    try:
+                        fcntl_module.flock(lock_descriptor, fcntl_module.LOCK_UN)
+                    finally:
+                        os.close(lock_descriptor)
+
+    def _load(self) -> dict[str, Credential]:
+        if not self._path.exists():
+            return {}
+        if self._path.stat().st_size > _MAX_STORE_BYTES:
+            raise AuthStoreError(f"auth store {self._path} is too large")
+        try:
+            text = self._path.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise AuthStoreError(f"auth store {self._path} is not valid UTF-8: {exc}") from exc
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise AuthStoreError(f"auth store {self._path} is not valid JSON: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise AuthStoreError(f"auth store {self._path} must hold a JSON object")
+        credentials: dict[str, Credential] = {}
+        for provider_id, entry in raw.items():
+            canonical = canonical_provider_id(provider_id)
+            if canonical in credentials:
+                raise AuthStoreError(f"auth store {self._path} duplicates provider {canonical!r}")
+            credentials[canonical] = _parse_credential(canonical, entry)
+        return credentials
+
+    def _save(self, credentials: Mapping[str, Credential]) -> None:
+        directory = self._path.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(directory, 0o700)
+        payload = {provider_id: _credential_payload(credentials[provider_id]) for provider_id in sorted(credentials)}
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+        temporary = directory / f".auth.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def read_all(self) -> dict[str, Credential]:
+        with self._locked():
+            return self._load()
+
+    def read(self, provider_id: str) -> Credential | None:
+        return self.read_all().get(canonical_provider_id(provider_id))
+
+    def list(self) -> tuple[CredentialInfo, ...]:
+        """Stored credential metadata, without exposing secret values."""
+        return tuple(
+            CredentialInfo(provider_id=provider_id, type=credential_type(credential)) for provider_id, credential in sorted(self.read_all().items())
+        )
+
+    def modify(
+        self,
+        provider_id: str,
+        fn: Callable[[Credential | None], Credential | None],
+    ) -> Credential | None:
+        """Serialized read-modify-write; ``fn`` returning ``None`` leaves the entry unchanged."""
+        canonical = canonical_provider_id(provider_id)
+        with self._locked():
+            credentials = self._load()
+            current = credentials.get(canonical)
+            result = fn(current)
+            if result is not None:
+                credentials[canonical] = result
+                self._save(credentials)
+                return result
+            return current
+
+    def put(self, provider_id: str, credential: Credential) -> Credential:
+        """Store ``credential`` for one provider, replacing any previous entry."""
+        stored = self.modify(provider_id, lambda _current: credential)
+        assert stored is not None
+        return stored
+
+    def delete(self, provider_id: str) -> bool:
+        """Remove one stored credential; ``False`` when nothing was stored."""
+        canonical = canonical_provider_id(provider_id)
+        with self._locked():
+            credentials = self._load()
+            if canonical not in credentials:
+                return False
+            del credentials[canonical]
+            self._save(credentials)
+            return True
+
+
+__all__ = ["FileCredentialStore"]

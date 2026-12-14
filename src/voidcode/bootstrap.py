@@ -253,11 +253,30 @@ def _plugin_inputs(
     # a failed refresh fails admission visibly instead of dispatching on a
     # dead token.
     stored_credentials = None
+    oauth_refresh_payload: dict[str, object] | None = None
     if use_environment:
-        from .capabilities.providers.native.oauth_flows import refresh_stored_credentials
+        from .capabilities.providers.native.credentials import OAuthCredential
+        from .capabilities.providers.native.oauth_flows import FLOWS, refresh_stored_credentials
 
-        store = AuthStore(auth_path())
+        auth_file = auth_path()
+        store = AuthStore(auth_file)
         stored_credentials = refresh_stored_credentials(store, store.read_all())
+        oauth_tracks: dict[str, dict[str, object]] = {}
+        for name, credential in stored_credentials.items():
+            if not isinstance(credential, OAuthCredential) or name not in FLOWS:
+                continue
+            cfg_entry = config.providers.get(name)
+            if cfg_entry is not None and ("api_key" in cfg_entry.model_fields_set or "auth" in cfg_entry.extra):
+                continue
+            oauth_tracks[name] = {
+                "expires": credential.expires,
+                "explicit_base_url": cfg_entry is not None and cfg_entry.base_url is not None,
+            }
+        if oauth_tracks:
+            oauth_refresh_payload = {
+                "auth_store_path": str(auth_file),
+                "providers": oauth_tracks,
+            }
     providers = resolve_providers(
         config,
         use_environment=use_environment,
@@ -284,9 +303,13 @@ def _plugin_inputs(
             raise ValueError(f"plugin {plugin_id} must configure provider credentials in the root providers section")
         if "model_roles" in entry.config:
             raise ValueError(f"plugin {plugin_id} must configure model roles in [model.roles]")
+        if "oauth_refresh" in entry.config:
+            raise ValueError(f"plugin {plugin_id} must not declare reserved oauth_refresh configuration")
         plugin_cfg = _factory_config(entry.config, providers)
         if plugin_id == "providers" and model_roles:
             plugin_cfg["model_roles"] = dict(model_roles)
+        if plugin_id == "providers" and oauth_refresh_payload is not None:
+            plugin_cfg["oauth_refresh"] = oauth_refresh_payload
         plugins.append(PluginSource(root=root, plugin_id=plugin_id, config=plugin_cfg))
     return _PluginInputs(
         providers=providers,

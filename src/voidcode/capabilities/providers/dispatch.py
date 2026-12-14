@@ -8,8 +8,11 @@ per-model wire routing, and the catalog cost of the reported usage.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
 
 from voidcode.sdk.provider import (
@@ -38,6 +41,8 @@ from .native.config import (
     openai_compatible_endpoint_config,
     parse_provider_configs_payload,
 )
+from .native.credentials import CredentialStore, OAuthCredential
+from .native.file_store import FileCredentialStore
 from .native.model_catalog import catalog_model_limits
 from .native.naming import UnknownProviderIdError, canonical_provider_id
 from .native.provider_config import copilot_provider_config, endpoint_provider_config, vendor_endpoint_config
@@ -222,12 +227,224 @@ def _redacted_execution_error(error: ProviderExecutionError, secrets: tuple[str,
     return error
 
 
+#: Refresh margin before token expiry (kept in sync with ``oauth_flows.REFRESH_MARGIN_MS``).
+_OAUTH_REFRESH_MARGIN_MS = 5 * 60 * 1000
+
+
+@dataclass(slots=True)
+class _OAuthProviderTrack:
+    expires: int | float
+    explicit_base_url: bool = False
+
+
+def _extract_raw_access_token(provider_name: str, entry: Mapping[str, object]) -> str | None:
+    if provider_name in ("google", "google-vertex"):
+        auth = entry.get("auth")
+        if isinstance(auth, Mapping):
+            token = auth.get("access_token")
+            return token if isinstance(token, str) and token else None
+        return None
+    if provider_name == "github-copilot":
+        auth = entry.get("auth")
+        if isinstance(auth, Mapping):
+            token = auth.get("token")
+            return token if isinstance(token, str) and token else None
+        return None
+    key = entry.get("api_key")
+    return key if isinstance(key, str) and key else None
+
+
+def _apply_refreshed_oauth_token(
+    provider_name: str,
+    entry: Mapping[str, object],
+    credential: OAuthCredential,
+    *,
+    explicit_base_url: bool,
+) -> dict[str, object]:
+    """Update one raw provider config dict with a newly refreshed OAuth access token."""
+    updated = dict(entry)
+    if provider_name in ("google", "google-vertex"):
+        updated["api_key"] = None
+        updated["auth"] = {"method": "oauth", "access_token": credential.access}
+        return updated
+    if provider_name == "github-copilot":
+        updated["api_key"] = None
+        updated["auth"] = {"method": "oauth", "token": credential.access}
+        if not explicit_base_url:
+            from .native.oauth_copilot import copilot_base_url
+
+            enterprise_raw = credential.extra.get("enterpriseUrl")
+            derived = copilot_base_url(credential.access, enterprise_raw if isinstance(enterprise_raw, str) else None)
+            updated["base_url"] = derived
+        return updated
+    updated["api_key"] = credential.access
+    return updated
+
+
+class OAuthSessionRefresher:
+    """Thread-safe mid-session OAuth token refresher shared across a generation's providers."""
+
+    def __init__(
+        self,
+        *,
+        store: CredentialStore,
+        tracks: Mapping[str, _OAuthProviderTrack],
+        raw_providers: Mapping[str, Mapping[str, object]],
+        initial_configs: ProviderConfigs,
+        clock_ms: Callable[[], int] | None = None,
+    ) -> None:
+        self._store = store
+        self._tracks: dict[str, _OAuthProviderTrack] = {
+            canonical_provider_id(name): _OAuthProviderTrack(expires=meta.expires, explicit_base_url=meta.explicit_base_url)
+            for name, meta in tracks.items()
+        }
+        self._raw_providers: dict[str, dict[str, object]] = {canonical_provider_id(name): dict(val) for name, val in raw_providers.items()}
+        self._configs = initial_configs
+        self._known_secrets: set[str] = set(initial_configs.credential_values())
+        self._clock_ms = clock_ms if clock_ms is not None else (lambda: int(time.time() * 1000))
+        self._lock = Lock()
+
+    def tracks(self, provider_name: str) -> bool:
+        return canonical_provider_id(provider_name) in self._tracks
+
+    @property
+    def configs(self) -> ProviderConfigs:
+        with self._lock:
+            return self._configs
+
+    def secret_values(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._known_secrets)
+
+    def current_access(self, provider_name: str) -> str | None:
+        canonical = canonical_provider_id(provider_name)
+        with self._lock:
+            raw = self._raw_providers.get(canonical)
+            return None if raw is None else _extract_raw_access_token(canonical, raw)
+
+    def refresh_if_needed(
+        self,
+        provider_name: str,
+        *,
+        force: bool = False,
+        stale_access: str | None = None,
+    ) -> tuple[ProviderConfigs, bool]:
+        """Refresh ``provider_name`` when nearing expiry or forced after 401.
+
+        Returns ``(latest_configs, rotated)`` where ``rotated`` is ``True`` only
+        when the active access token actually changed and cached adapters must be
+        rebuilt. Raises ``ProviderExecutionError(kind="missing_auth")`` if the
+        OAuth refresh request itself fails.
+        """
+        canonical = canonical_provider_id(provider_name)
+        track = self._tracks.get(canonical)
+        if track is None:
+            return self.configs, False
+        now_ms = self._clock_ms()
+        if not force and now_ms + _OAUTH_REFRESH_MARGIN_MS < track.expires:
+            return self.configs, False
+
+        with self._lock:
+            track = self._tracks.get(canonical)
+            if track is None:
+                return self._configs, False
+            now_ms = self._clock_ms()
+            if not force and now_ms + _OAUTH_REFRESH_MARGIN_MS < track.expires:
+                return self._configs, False
+            raw_entry = self._raw_providers.get(canonical)
+            if raw_entry is None:
+                return self._configs, False
+            before_access = stale_access if stale_access is not None else _extract_raw_access_token(canonical, raw_entry)
+            try:
+                from .native.oauth_flows import refresh_credential
+
+                refreshed = refresh_credential(
+                    self._store,
+                    canonical,
+                    now_ms=now_ms,
+                    force=force,
+                    stale_access=before_access if force else None,
+                )
+            except Exception as exc:
+                raise _redacted_execution_error(
+                    ProviderExecutionError(
+                        kind="missing_auth",
+                        provider_name=canonical,
+                        model_name="",
+                        message=f"mid-session OAuth refresh failed for '{canonical}': {exc}. Run `voidcode auth login {canonical}` to sign in again.",
+                        retryable=False,
+                    ),
+                    tuple(self._known_secrets),
+                ) from None
+            if not isinstance(refreshed, OAuthCredential):
+                return self._configs, False
+            track.expires = refreshed.expires
+            if refreshed.access == before_access:
+                return self._configs, False
+            self._known_secrets.add(refreshed.access)
+            updated_entry = _apply_refreshed_oauth_token(
+                canonical,
+                raw_entry,
+                refreshed,
+                explicit_base_url=track.explicit_base_url,
+            )
+            self._raw_providers[canonical] = updated_entry
+            self._configs = provider_configs({"providers": self._raw_providers})
+            self._known_secrets.update(self._configs.credential_values())
+            return self._configs, True
+
+
+def _build_oauth_refresher(
+    config: Mapping[str, object],
+    initial_configs: ProviderConfigs,
+) -> OAuthSessionRefresher | None:
+    raw_oauth = config.get("oauth_refresh")
+    if not isinstance(raw_oauth, Mapping):
+        return None
+    raw_path = raw_oauth.get("auth_store_path")
+    raw_tracks = raw_oauth.get("providers")
+    if not isinstance(raw_path, str) or not raw_path or not isinstance(raw_tracks, Mapping) or not raw_tracks:
+        return None
+    raw_providers_obj = config.get("providers")
+    if not isinstance(raw_providers_obj, Mapping):
+        return None
+    raw_providers: dict[str, Mapping[str, object]] = {
+        str(k): v for k, v in raw_providers_obj.items() if isinstance(k, str) and isinstance(v, Mapping)
+    }
+    tracks: dict[str, _OAuthProviderTrack] = {}
+    for raw_name, meta in raw_tracks.items():
+        if not isinstance(raw_name, str) or not isinstance(meta, Mapping):
+            continue
+        expires = meta.get("expires")
+        if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+            continue
+        tracks[canonical_provider_id(raw_name)] = _OAuthProviderTrack(
+            expires=expires,
+            explicit_base_url=bool(meta.get("explicit_base_url", False)),
+        )
+    if not tracks:
+        return None
+    return OAuthSessionRefresher(
+        store=FileCredentialStore(Path(raw_path)),
+        tracks=tracks,
+        raw_providers=raw_providers,
+        initial_configs=initial_configs,
+    )
+
+
 class RegisteredProvider:
     """One provider name the core can select; requests route by their own provider id."""
 
-    def __init__(self, name: str, configs: ProviderConfigs) -> None:
+    def __init__(
+        self,
+        name: str,
+        configs: ProviderConfigs,
+        *,
+        oauth_refresher: OAuthSessionRefresher | None = None,
+    ) -> None:
         self._name = name
         self._configs = configs
+        self._oauth = oauth_refresher
         self._providers: dict[str, TurnProvider] = {}
         self._lock = Lock()
 
@@ -235,9 +452,42 @@ class RegisteredProvider:
     def name(self) -> str:
         return self._name
 
+    def _current_configs(self) -> ProviderConfigs:
+        return self._oauth.configs if self._oauth is not None else self._configs
+
+    def _secrets(self) -> tuple[str, ...]:
+        if self._oauth is not None:
+            return self._oauth.secret_values()
+        return self._configs.credential_values()
+
+    def _evict_provider(self, canonical: str) -> None:
+        with self._lock:
+            stale = self._providers.pop(canonical, None)
+        if stale is not None:
+            closer = getattr(stale, "close", None)
+            if callable(closer):
+                closer()
+
+    def _sync_oauth(self, canonical: str, *, force: bool = False, stale_access: str | None = None) -> bool:
+        if self._oauth is None or not self._oauth.tracks(canonical):
+            return False
+        configs, rotated = self._oauth.refresh_if_needed(canonical, force=force, stale_access=stale_access)
+        self._configs = configs
+        if rotated:
+            self._evict_provider(canonical)
+        return rotated
+
     def _provider_for(self, provider_name: str) -> TurnProvider:
         canonical = canonical_provider_id(provider_name)
+        configs = self._current_configs()
         with self._lock:
+            if configs is not self._configs:
+                stale = self._providers.pop(canonical, None)
+                self._configs = configs
+                if stale is not None:
+                    closer = getattr(stale, "close", None)
+                    if callable(closer):
+                        closer()
             provider = self._providers.get(canonical)
             if provider is None:
                 try:
@@ -264,7 +514,7 @@ class RegisteredProvider:
         return self._provider_for(provider_name)
 
     def list_models(self) -> tuple[str, ...] | None:
-        if _entry_for(self._configs, self._name) is None:
+        if _entry_for(self._current_configs(), self._name) is None:
             return None
         from .native.openai_native import OpenAIChatCompletionsProvider
 
@@ -290,7 +540,7 @@ class RegisteredProvider:
             except Exception:
                 return None
             return limits if isinstance(limits, ModelContextLimits) or limits is None else None
-        entry = _entry_for(self._configs, canonical)
+        entry = _entry_for(self._current_configs(), canonical)
         if canonical not in PROVIDER_TABLE_BY_ID and entry is None:
             return None
         raw_map = getattr(entry, "model_map", None)
@@ -299,31 +549,61 @@ class RegisteredProvider:
         return catalog_model_limits(canonical, target_model)
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
+        raw_provider = request.provider_name
+        canonical = canonical_provider_id(raw_provider) if isinstance(raw_provider, str) and raw_provider.strip() else None
         try:
-            return price_result(request, self._selected(request).propose_turn(request))
+            if canonical is not None:
+                self._sync_oauth(canonical)
+            used_access = self._oauth.current_access(canonical) if (canonical is not None and self._oauth is not None) else None
+            try:
+                return price_result(request, self._selected(request).propose_turn(request))
+            except ProviderExecutionError as exc:
+                if exc.kind == "missing_auth" and canonical is not None and self._sync_oauth(canonical, force=True, stale_access=used_access):
+                    return price_result(request, self._selected(request).propose_turn(request))
+                raise
         except ProviderExecutionError as exc:
-            raise _redacted_execution_error(exc, self._configs.credential_values()) from None
+            raise _redacted_execution_error(exc, self._secrets()) from None
 
     def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
+        raw_provider = request.provider_name
+        canonical = canonical_provider_id(raw_provider) if isinstance(raw_provider, str) and raw_provider.strip() else None
         try:
-            provider = self._selected(request)
-            if not isinstance(provider, StreamableTurnProvider):
-                raise ProviderExecutionError(
-                    kind="unsupported_feature",
-                    provider_name=request.provider_name or self._name,
-                    model_name=request.model_name or "",
-                    message=f"provider '{request.provider_name or self._name}' does not support streaming",
-                    retryable=False,
-                )
-            for event in provider.stream_turn(request):
-                yield price_event(request, event)
+            if canonical is not None:
+                self._sync_oauth(canonical)
+            for attempt in range(2):
+                used_access = self._oauth.current_access(canonical) if (canonical is not None and self._oauth is not None) else None
+                provider = self._selected(request)
+                if not isinstance(provider, StreamableTurnProvider):
+                    raise ProviderExecutionError(
+                        kind="unsupported_feature",
+                        provider_name=request.provider_name or self._name,
+                        model_name=request.model_name or "",
+                        message=f"provider '{request.provider_name or self._name}' does not support streaming",
+                        retryable=False,
+                    )
+                yielded_any = False
+                try:
+                    for event in provider.stream_turn(request):
+                        yielded_any = True
+                        yield price_event(request, event)
+                    return
+                except ProviderExecutionError as exc:
+                    if (
+                        attempt == 0
+                        and not yielded_any
+                        and exc.kind == "missing_auth"
+                        and canonical is not None
+                        and self._sync_oauth(canonical, force=True, stale_access=used_access)
+                    ):
+                        continue
+                    raise
         except ProviderExecutionError as exc:
             # An abort while the transport is blocked has the same terminal
             # events as one observed between chunks.
             if exc.kind == "cancelled":
                 yield from cancelled_events()
                 return
-            raise _redacted_execution_error(exc, self._configs.credential_values()) from None
+            raise _redacted_execution_error(exc, self._secrets()) from None
 
     def close(self) -> None:
         with self._lock:
@@ -339,4 +619,5 @@ class RegisteredProvider:
 def build_registered_providers(config: Mapping[str, object]) -> tuple[RegisteredProvider, ...]:
     """One registered entry point per declared provider name."""
     configs = provider_configs(config)
-    return tuple(RegisteredProvider(name, configs) for name in DECLARED_PROVIDER_NAMES)
+    refresher = _build_oauth_refresher(config, configs)
+    return tuple(RegisteredProvider(name, configs, oauth_refresher=refresher) for name in DECLARED_PROVIDER_NAMES)

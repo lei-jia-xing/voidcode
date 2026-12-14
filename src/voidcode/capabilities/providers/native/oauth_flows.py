@@ -38,19 +38,33 @@ def oauth_expired(credential: OAuthCredential, *, now_ms: int | None = None, mar
     return current + margin_ms >= credential.expires
 
 
-def refresh_credential(store: CredentialStore, provider_id: str, *, now_ms: int | None = None) -> Credential | None:
-    """Refresh one expired stored OAuth credential under the store lock.
+def refresh_credential(
+    store: CredentialStore,
+    provider_id: str,
+    *,
+    now_ms: int | None = None,
+    force: bool = False,
+    stale_access: str | None = None,
+) -> Credential | None:
+    """Refresh one stored OAuth credential under the store lock.
 
     Returns the post-refresh credential, the unchanged credential when it was
-    not (or no longer) expired, or ``None`` when nothing is stored. Providers
-    without a flow, and non-OAuth credentials, are left untouched.
+    not (or no longer) expired, or ``None`` when nothing is stored. When
+    ``force=True`` (e.g. after a mid-session HTTP 401), checks ``stale_access``
+    under the lock first: if another process already rotated the access token
+    in the store, adopts that newer credential without double-spending the
+    refresh token.
     """
     flow = FLOWS.get(provider_id)
     if flow is None:
         return store.read(provider_id)
 
     def _maybe_refresh(current: Credential | None) -> Credential | None:
-        if not isinstance(current, OAuthCredential) or not oauth_expired(current, now_ms=now_ms):
+        if not isinstance(current, OAuthCredential):
+            return None
+        if stale_access is not None and current.access != stale_access:
+            return None
+        if not force and not oauth_expired(current, now_ms=now_ms):
             return None
         return flow.refresh(current)
 

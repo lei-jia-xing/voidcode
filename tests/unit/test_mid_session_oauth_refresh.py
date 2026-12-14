@@ -1,0 +1,202 @@
+"""Unit tests for mid-session OAuth token refresh (proactive expiry + reactive 401 + rotation safety)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from voidcode.auth_store import AuthStore, auth_path
+from voidcode.bootstrap import admit_live, bundled_sources
+from voidcode.capabilities.providers import dispatch as dispatch_mod
+from voidcode.capabilities.providers.dispatch import (
+    OAuthSessionRefresher,
+    RegisteredProvider,
+    _OAuthProviderTrack,
+    provider_configs,
+)
+from voidcode.capabilities.providers.native import oauth_flows
+from voidcode.capabilities.providers.native.credentials import OAuthCredential
+from voidcode.capabilities.providers.native.file_store import FileCredentialStore
+from voidcode.config import parse_config
+from voidcode.sdk.provider import (
+    ProviderExecutionError,
+    ProviderMessage,
+    ProviderStreamEvent,
+    ProviderTurnRequest,
+    ProviderTurnResult,
+    StreamableTurnProvider,
+)
+
+
+def _request(provider: str = "anthropic", model: str = "claude-sonnet-4") -> ProviderTurnRequest:
+    return ProviderTurnRequest(
+        messages=(ProviderMessage(role="user", content="hi"),),
+        available_tools=(),
+        raw_model=f"{provider}/{model}",
+        provider_name=provider,
+        model_name=model,
+    )
+
+
+def test_proactive_oauth_refresh_rotates_token_and_rebuilds_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FileCredentialStore(tmp_path / "auth.json")
+    now = [1_000_000]
+    store.put("anthropic", OAuthCredential(access="tok-old-secret", refresh="ref-1", expires=now[0] + 600_000))
+
+    refresh_calls: list[str] = []
+
+    def _fake_refresh(cred: OAuthCredential) -> OAuthCredential:
+        refresh_calls.append(cred.refresh)
+        return OAuthCredential(access="tok-new-secret", refresh="ref-2", expires=now[0] + 3_600_000)
+
+    monkeypatch.setitem(oauth_flows.FLOWS, "anthropic", SimpleNamespace(provider_id="anthropic", refresh=_fake_refresh))
+
+    seen_keys: list[str | None] = []
+    closed_keys: list[str | None] = []
+
+    class _StubAdapter:
+        def __init__(self, key: str | None) -> None:
+            self._key = key
+
+        def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
+            del request
+            seen_keys.append(self._key)
+            return ProviderTurnResult(output=f"used:{self._key}")
+
+        def close(self) -> None:
+            closed_keys.append(self._key)
+
+    monkeypatch.setattr(dispatch_mod, "_materialize", lambda name, entry: _StubAdapter(getattr(entry, "api_key", None)))
+
+    raw = {"anthropic": {"api_key": "tok-old-secret", "base_url": "https://api.anthropic.com", "auth_header": "Authorization"}}
+    initial_configs = provider_configs({"providers": raw})
+    refresher = OAuthSessionRefresher(
+        store=store,
+        tracks={"anthropic": _OAuthProviderTrack(expires=now[0] + 600_000)},
+        raw_providers=raw,
+        initial_configs=initial_configs,
+        clock_ms=lambda: now[0],
+    )
+    reg = RegisteredProvider("anthropic", initial_configs, oauth_refresher=refresher)
+
+    # Turn 1: well before expiry -> zero refresh calls, uses initial token.
+    res1 = reg.propose_turn(_request())
+    assert res1.output == "used:tok-old-secret"
+    assert refresh_calls == []
+
+    # Advance clock inside the 5-minute refresh margin -> refreshes proactively, closes stale adapter, rebuilds with new token.
+    now[0] += 400_000
+    res2 = reg.propose_turn(_request())
+    assert res2.output == "used:tok-new-secret"
+    assert refresh_calls == ["ref-1"]
+    assert closed_keys == ["tok-old-secret"]
+    assert store.read("anthropic") == OAuthCredential(access="tok-new-secret", refresh="ref-2", expires=now[0] + 3_600_000)
+
+    # Turn 3: fresh expiry far ahead -> no redundant refresh.
+    res3 = reg.propose_turn(_request())
+    assert res3.output == "used:tok-new-secret"
+    assert refresh_calls == ["ref-1"]
+
+
+def test_reactive_401_refreshes_once_and_adopts_peer_rotation_without_double_spend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FileCredentialStore(tmp_path / "auth.json")
+    now_ms = 1_000_000
+    # Simulate another VoidCode process ALREADY rotated auth.json to tok-peer-rotated!
+    store.put("anthropic", OAuthCredential(access="tok-peer-rotated", refresh="ref-peer", expires=now_ms + 3_600_000))
+
+    refresh_calls = 0
+
+    def _should_not_double_spend(cred: OAuthCredential) -> OAuthCredential:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return cred
+
+    monkeypatch.setitem(oauth_flows.FLOWS, "anthropic", SimpleNamespace(provider_id="anthropic", refresh=_should_not_double_spend))
+
+    class _StubStreamAdapter(StreamableTurnProvider):
+        name = "anthropic"
+
+        def __init__(self, key: str | None) -> None:
+            self._key = key
+
+        def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
+            del request
+            if self._key == "tok-stale":
+                raise ProviderExecutionError(kind="missing_auth", provider_name="anthropic", model_name="m", message="401 expired")
+            return ProviderTurnResult(output=f"ok:{self._key}")
+
+        def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
+            del request
+            if self._key == "tok-stale":
+                raise ProviderExecutionError(kind="missing_auth", provider_name="anthropic", model_name="m", message="401 expired")
+            yield ProviderStreamEvent(kind="delta", channel="text", text=f"stream:{self._key}")
+            yield ProviderStreamEvent(kind="done", done_reason="stop")
+
+    monkeypatch.setattr(dispatch_mod, "_materialize", lambda name, entry: _StubStreamAdapter(getattr(entry, "api_key", None)))
+
+    raw = {"anthropic": {"api_key": "tok-stale", "base_url": "https://api.anthropic.com", "auth_header": "Authorization"}}
+    initial_configs = provider_configs({"providers": raw})
+    refresher = OAuthSessionRefresher(
+        store=store,
+        tracks={"anthropic": _OAuthProviderTrack(expires=now_ms + 3_600_000)},
+        raw_providers=raw,
+        initial_configs=initial_configs,
+        clock_ms=lambda: now_ms,
+    )
+    reg = RegisteredProvider("anthropic", initial_configs, oauth_refresher=refresher)
+
+    events = list(reg.stream_turn(_request()))
+    assert any(ev.kind == "delta" and ev.text == "stream:tok-peer-rotated" for ev in events)
+    assert refresh_calls == 0  # Adopted peer's rotated token directly without calling flow.refresh!
+
+
+def test_failed_mid_session_refresh_redacts_secrets_and_fails_visibly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FileCredentialStore(tmp_path / "auth.json")
+    now_ms = 2_000_000
+    store.put("anthropic", OAuthCredential(access="super-secret-access-token", refresh="ref-dead", expires=now_ms - 10))
+
+    def _boom(cred: OAuthCredential) -> OAuthCredential:
+        raise RuntimeError(f"invalid_grant while refreshing {cred.access}")
+
+    monkeypatch.setitem(oauth_flows.FLOWS, "anthropic", SimpleNamespace(provider_id="anthropic", refresh=_boom))
+
+    raw = {"anthropic": {"api_key": "super-secret-access-token", "base_url": "https://api.anthropic.com"}}
+    initial_configs = provider_configs({"providers": raw})
+    refresher = OAuthSessionRefresher(
+        store=store,
+        tracks={"anthropic": _OAuthProviderTrack(expires=now_ms - 10)},
+        raw_providers=raw,
+        initial_configs=initial_configs,
+        clock_ms=lambda: now_ms,
+    )
+    reg = RegisteredProvider("anthropic", initial_configs, oauth_refresher=refresher)
+
+    with pytest.raises(ProviderExecutionError) as exc_info:
+        reg.propose_turn(_request())
+    assert exc_info.value.kind == "missing_auth"
+    assert "super-secret-access-token" not in exc_info.value.message
+    assert "voidcode auth login anthropic" in exc_info.value.message
+
+
+def test_admit_live_injects_oauth_refresh_only_when_live_and_never_into_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg_state"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    future_ms = 9_999_999_999_999
+    AuthStore(auth_path()).put("anthropic", OAuthCredential(access="tok-live", refresh="ref-live", expires=future_ms))
+
+    cfg = parse_config({"providers": {"anthropic": {}}})
+    live = admit_live(cfg, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-live", use_environment=True)
+    providers_plugin = next(p for p in live.plugins if p.plugin_id == "providers")
+    assert "oauth_refresh" in providers_plugin.config
+    assert "anthropic" in providers_plugin.config["oauth_refresh"]["providers"]  # type: ignore[index]
+    # Never leaked into revision payload or snapshot plugins record!
+    assert "oauth_refresh" not in str(live.revision_payload)
+    assert "oauth_refresh" not in str(live.private_snapshot["plugins"])  # type: ignore[index]
+
+    # Recorded admission (use_environment=False) never touches auth.json or injects oauth_refresh.
+    recorded = admit_live(cfg, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-rec", use_environment=False)
+    rec_providers = next(p for p in recorded.plugins if p.plugin_id == "providers")
+    assert "oauth_refresh" not in rec_providers.config
