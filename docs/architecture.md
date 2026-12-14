@@ -115,25 +115,28 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | Plugin | Contributes |
 |---|---|
 | `files` | `read`, `write`, `edit`, `range_edit`, `glob`, `grep`; `info://`, `tool://`, `artifact://`, `transcript://`, `local://` resource readers |
-| `ast_grep` | `ast_grep` structural search |
-| `exec` | `shell_exec`, `background_process` |
+| `eval` | persistent session-scoped Python `eval` bridge (`EXECUTE`-governed, nested `tool(...)` bridge) |
+| `ast_grep` | `ast_grep` and `ast_grep_replace` structural search/replace |
+| `exec` | `shell_exec`, `background_process`, `proc://` reader |
 | `web` | `web_search` (multi-backend), `web_fetch` (`local://web/` + `artifact://`) |
-| `lsp` | `lsp` tool and `/lsp` command |
+| `lsp` | `lsp`, `lsp_apply`, and `/lsp` command |
 | `mcp` | `mcp_discover`, native `mcp__<server>__<tool>` projections, resource list/read/template tools, and `/mcp` prompt/inventory commands |
-| `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `/providers` and `/providers models` panels |
-| `todo` | `todo` tool, `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
+| `providers` | turn providers for OpenAI-compatible, Anthropic, and Google families, plus `providers` / `providers.models` panels |
+| `todo` | `todo` tool and `/todo` overlay (`todo.add`/`edit`/`clear` via panel actions or canonical ID) |
 | `plan` | `/plan [focus]`, `/plan list`, `/plan use`, `/plan approve [note]`, `/plan off`; role-routed overlay, `local://plans/` & handoff |
-| `skills` | `skill://` reader (loaded through the `read` tool), `/skills`, `/skills show`, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
-| `snapshots` | pre-change CAS file snapshot ledger, `/snapshots` overview, and conflict-checked `snapshots.preview` / `snapshots.restore` undo paired with `/rewind` |
-| `review` | `/review` |
-| `subagents` | `task`, `task_batch` (agent-facing delegation) plus `alt+a` subagent monitor |
+| `skills` | `skill://` reader (loaded through `read`), `/skills`, `.voidcode/commands/*.md` prompt templates, and workspace rule context (`AGENTS.md` hierarchy + `.voidcode/rules`) |
+| `snapshots` | pre-change CAS file snapshot ledger (`snapshots` overview, `snapshots.preview`, `snapshots.restore`) paired with `/rewind` |
+| `review` | `/review` and read-only `git://` resource reader |
+| `subagents` | `task`, `task_batch`, `wait` (agent-facing delegation), `agent://` reader, plus `Alt+A` subagent monitor |
+| `loop_guard` | configurable repeated-tool-failure guard (`before_turn` hook) |
 | `btw` | `/btw` side question |
 | `compaction` | `/compact` compaction, `/context` inspection command & view, `/handoff` session handoff |
-| `hooks` | lifecycle hook execution |
+| `hooks` | lifecycle and pre/post-tool hook execution |
 | `user_shell` | `!` user shell escape (command id `shell`, not a slash command) |
-| `goal` | thread goal tools and `/goal*` commands |
+| `goal` | thread goal tools and `/goal` panel (`goal.set`/`edit`/`pause`/`resume`/`clear` via panel actions or canonical ID) |
 | `archive` | *(optional bundled, disabled by default)* read-only `archive://` zip/tar reader |
 | `sqlite` | *(optional bundled, disabled by default)* read-only `sqlite://` DB inspector |
+| `ssh` | *(optional bundled, disabled by default)* explicit-allowlist `ssh://` reader and `ssh_exec` tool |
 
 Which ids are admitted by default is decided in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`, plus opt-in `OPTIONAL_BUNDLED_PLUGIN_IDS`); any additional id needs an explicit `plugins.<id>.path`.
 

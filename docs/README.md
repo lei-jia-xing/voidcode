@@ -19,10 +19,11 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 
 | Plugin | Entry doc |
 |---|---|
-| `ast_grep` | [README](../src/voidcode/plugins/ast_grep/README.md) |
 | `ask` | [README](../src/voidcode/plugins/ask/README.md) |
+| `ast_grep` | [README](../src/voidcode/plugins/ast_grep/README.md) |
 | `btw` | [README](../src/voidcode/plugins/btw/README.md) |
 | `compaction` | [README](../src/voidcode/plugins/compaction/README.md) |
+| `eval` | [README](../src/voidcode/plugins/eval/README.md) |
 | `exec` | [README](../src/voidcode/plugins/exec/README.md) |
 | `files` | [README](../src/voidcode/plugins/files/README.md) |
 | `find` | [README](../src/voidcode/plugins/find/README.md) |
@@ -39,6 +40,8 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 | `todo` | [README](../src/voidcode/plugins/todo/README.md) |
 | `user_shell` | [README](../src/voidcode/plugins/user_shell/README.md) |
 | `web` | [README](../src/voidcode/plugins/web/README.md) |
+
+Additional bundled plugins without standalone READMEs: `loop_guard` (default-enabled turn failure guard) and opt-in `archive` (`archive://`), `sqlite` (`sqlite://`), and `ssh` (`ssh://` + `ssh_exec`).
 
 ## Open work
 

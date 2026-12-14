@@ -16,7 +16,7 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 - **Two client surfaces, one contract**: the product CLI executes commands directly, and the inline terminal UI implements one typed client contract — direct locally via `CoreLocalClient`, or over WebSocket/JSON-RPC remotely via `CoreRpcClient` — with one command catalog, one set of declarative views, and one event stream.
 - **Agent-facing delegation**: the primary agent delegates focused work through the `task`/`task_batch` tools; there is no separate human task console.
 - **Explicit execution budgets**: fresh runs have no implicit 32-turn lifetime. Optional provider-turn caps and operator-granted root-action budgets are separate; finite root authorization is shared by descendants and survives restart without refilling.
-- **Immutable result recovery**: selected tool text is projected once; complete machine results and captured resources remain byte-page readable through local or authenticated RPC clients. Viewer/image-terminal presentation is a separate surface; current limits and SDK gaps are tracked in the [TUI](./src/voidcode/tui/TODO.md) and [SDK](./src/voidcode/sdk/TODO.md) TODOs.
+- **Immutable result recovery**: selected tool text is projected once; complete machine results and captured resources remain byte-page readable through local or authenticated RPC clients. Viewer/image-terminal presentation is a separate surface; current open work is tracked in the [project](./src/voidcode/TODO.md), [plugins](./src/voidcode/plugins/TODO.md), and [TUI](./src/voidcode/tui/TODO.md) TODOs.
 
 ## Quickstart
 
@@ -79,52 +79,43 @@ In a source checkout without the console script installed, use `uv run python -m
 
 | Command | Purpose |
 |---|---|
-| `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`--session-id`, optional `--max-steps`, optional `--root-action-budget`). |
-| `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`), replacing its total `--max-steps` cap, or explicitly `--extend-root-actions N`. |
-| `voidcode create-session` | Create an empty session (`--session-id` to choose the id). |
-| `voidcode sessions` | List this workspace's sessions (`--limit`, `--include-archived`). |
-| `voidcode show <session_id>` | Inspect durable state; `--events` adds the raw event history. Works even when configuration is broken. |
-| `voidcode archive <session_id>` / `voidcode unarchive <session_id>` | Archive or restore a session branch while the workspace is offline. |
-| `voidcode prune-plan <session_id>` | Inspect an archived branch's event counts and known prune blockers. |
-| `voidcode prune <session_id> --confirm` | Permanently remove an unreferenced archived branch while the state directory is offline. |
-| `voidcode state-usage` | Report state-directory file sizes and SQLite free pages. `--artifact-references` also checks for digest mentions in SQLite. |
-| `voidcode state-compact` | Reclaim SQLite pages while the entire state directory is offline. |
-| `voidcode state-gc` | Preview unreachable artifacts and optionally expired process output with `--spool-age-days`. Add `--confirm` to reclaim offline. |
-| `voidcode adopt` | Adopt the current build as the workspace's new generation (`--session-id` optionally checks/recovers a session). |
-| `voidcode catalog` | Print the admitted command catalog and its revision. |
-| `voidcode invoke <session_id> <name>` | Invoke an admitted command (`--arguments JSON`, `--expected-revision`). |
-| `voidcode confirm <session_id> <request_id>` | Resolve a plugin confirmation (`--decision allow\|deny`, `--expected-revision`). |
-| `voidcode views <session_id>` | Render the current plugin views. |
-| `voidcode drain <session_id>` | Execute pending durable continuations. |
-| `voidcode usage <session_id>` | Report session token usage. |
-| `voidcode` | Start the inline TUI (in-process local server, or `--server`/`--token` for a remote one). |
-| `voidcode serve` | Start the loopback WebSocket/HTTP RPC server. |
+| `voidcode` | Start the inline TUI (in-process local server, or `--server`/`--token`, `--session`/`--new-session`). |
+| `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`-c`/`--continue`, `-s`/`--session`, `-i`/`--image`, `--stream-jsonl`, optional `--max-steps`, optional `--root-action-budget`). |
+| `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`, `--reason`, `--grant-session-policy`, `--grant-policy-pattern`), replacing `--max-steps`, or `--extend-root-actions N`. |
+| `voidcode auth <login\|logout\|check\|status\|list>` | Manage machine-global provider credentials offline (API key or OAuth PKCE / device-code login, status, readiness check). |
+| `voidcode session list` / `search <query>` / `new` | List workspace sessions, full-text search across session events, or create an empty session (`--session`). |
+| `voidcode session show <session_id>` / `export <session_id>` | Inspect or export (`md`/`jsonl`) durable session state directly from SQLite, even when configuration is broken (`latest` / prefix lookup supported). |
+| `voidcode session archive` / `unarchive` / `prune-plan` / `prune` | Archive or restore a branch, inspect prune blockers, or permanently remove an unreferenced archived branch offline (`--confirm`). |
+| `voidcode session usage` / `trace` / `rewind` | Report session token/cost usage, execution trace spans, or preview/fork a causal `/rewind` branch (`--plan`, `--carry-summary`, `--restore-files`). |
+| `voidcode state usage` / `compact` / `gc` / `adopt` | Inspect state-dir sizes, compact SQLite pages offline, preview/reclaim unreachable artifacts and expired process spools (`--confirm`), or adopt the current configuration generation. |
+| `voidcode rpc <catalog\|invoke\|confirm\|views\|drain\|answer-ask\|cancel-ask\|approval-policies>` | Inspect the admitted catalog, invoke commands, resolve confirmations/asks, render views, drain continuations, or inspect session approval policies. |
+| `voidcode serve` | Start the loopback WebSocket/HTTP RPC server (`--host`, `--port`, `--bearer-token`). |
+| `voidcode doctor` | Diagnose workspace configuration, state directory, credentials, and sandbox availability offline. |
+| `voidcode completions <bash\|zsh\|fish>` | Generate shell completion scripts from the declarative CLI schema. |
 
 ### In-session commands
 
-Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route; empty slash paths derive tokens by splitting dots, so `goal.set` appears as `/goal set`. RPC invocation keeps the canonical command ID. CLI `invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path such as `voidcode invoke <session_id> "goal set" --expected-revision <revision>`; ambiguous aliases are refused.
+Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route (`entry=None`); empty slash paths derive tokens by splitting dots, so `mcp.prompts` appears as `/mcp prompts`. RPC invocation keeps the canonical command ID. CLI `voidcode rpc invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path; ambiguous aliases are refused.
 
-| Plugin | Commands |
+| Plugin | Public Commands / Entries |
 |---|---|
-| `plan` | `/plan [focus]`, `/plan approve [note]`, `/plan off` |
-| `todo` | `/todo`, `/todo add`, `/todo edit`, `/todo clear` |
-| `goal` | `/goal` (Enter opens the panel; Tab shows actions and their usage) |
-| `skills` | `/skills`, `/skills show` |
-| `snapshots` | `/snapshots` (`snapshots.preview`, `snapshots.restore` canonical IDs) |
-| `providers` | `/providers`, `/providers models [provider]` |
-| `subagents` | alt+a (subagent monitor) |
-| `review` | `/review` |
-| `btw` | `/btw` |
-| `cron` | `/loop`, `/loop list`, `/loop delete` |
-| `compaction` | `/compact`, `/context` |
-| `lsp` | `/lsp` |
-| `mcp` | `/mcp` |
-| `workflows` | `/workflow run`, `/workflow status` (`workflow.pause`, `workflow.resume`, `workflow.cancel` via canonical IDs / panel actions) |
+| `plan` | `/plan [focus]`, `/plan list`, `/plan use <target>`, `/plan approve [note]`, `/plan off` |
+| `todo` | `/todo` (overlay with Add / Edit / Clear actions) |
+| `goal` | `/goal` (unified panel; `goal.set`/`edit`/`pause`/`resume`/`clear` via panel actions or canonical ID) |
+| `skills` | `/skills` (`skills.show` via panel / canonical ID) |
+| `snapshots` | `/snapshots` via `Alt+P` / canonical ID (`snapshots.preview`, `snapshots.restore`) |
+| `providers` | `providers` / `providers.models` via canonical ID (TUI uses `/model`) |
+| `subagents` | `Alt+A` subagent monitor (`subagents.monitor`, `subagents.monitor.cancel`) |
+| `review` | `/review [focus]` |
+| `btw` | `/btw <question>` |
+| `compaction` | `/compact`, `/context`, `/handoff [next goal]` |
+| `lsp` | `/lsp [server]` |
+| `mcp` | `/mcp [server]`, `/mcp prompts`, `/mcp prompt <prompt>` |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
-In the TUI, the local slash controls are `/session`, `/new`, `/model`, `/effort`, and `/quit`. `/session <id>` switches sessions; `/model` opens the configured-model catalog and `/model <provider/model>` selects a custom ID; `/effort` shows or sets reasoning effort; `/quit` exits. `/thinking` is not an alias. Type `/` for suggestions, or type a plugin command such as `/goal` and press Tab to see its subcommands and usage.
+In the TUI, local slash controls include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model [provider/model]`, `/effort [level|off]`, `/theme [name]`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit` (`/views`, `/permissions`, `/hotkeys`, and `/edit` live in the `Alt+P` palette and keybindings). `/thinking` is not an alias. Type `/` for suggestions, or type `@path` for workspace completion.
 
-Keyboard controls remain available: `Ctrl+O` opens the latest tool output, `Alt+I` attaches local images, `Alt+V` attaches a clipboard image, and `Alt+R` removes pending images; Esc dismisses completion or cancels an active run. Live status views may render inline instead; forms and choices do not auto-mount. `voidcode views` and RPC `session.views` remain explicit client operations. The status line shows progress, errors, and gates without full session hashes; use `/status` or `/show` for diagnostics.
+Keyboard controls remain available: `Alt+P` opens the command palette, `Ctrl+G` opens `$EDITOR` on the draft, `Ctrl+O` browses session tool artifacts, `Alt+I` attaches local images, `Alt+V` attaches a clipboard image, and `Alt+R` removes pending images; Esc dismisses completion or cancels an active run. Live status views may render inline instead; forms and choices do not auto-mount. `voidcode rpc views` remains an explicit client operation. The status line shows progress, cost/speed, errors, and gates without full session hashes.
 
 ## Architecture
 

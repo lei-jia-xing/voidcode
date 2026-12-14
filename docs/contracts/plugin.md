@@ -362,7 +362,7 @@ Conventions that keep state debuggable:
 
 Loaded plugin Python runs with the application's full authority — not a sandbox.
 `PluginServices` is the scoped API surface the core passes into each callback:
-state, events, continuations, wakeups, delegation (`spawn_child`/`join_child`),
+state, events, continuations, delegation (`spawn_child`/`join_child`),
 window projection, scoped restrictive overlays (an owner-scoped active read plus
 tighten/revoke), reads,
 budgets, usage, `model_query` (one tool-free turn), processes, and
