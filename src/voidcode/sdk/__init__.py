@@ -62,6 +62,7 @@ _EXPORTS = {
     "SessionFrame": "_client_frames",
     "SessionId": "_client_common",
     "SessionRow": "_client_common",
+    "SessionSearchHit": "_client_common",
     "StreamCancellation": "_client_stream",
     "StreamEvent": "_client_common",
     "parse_session_frame": "_client_frames",

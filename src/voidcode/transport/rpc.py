@@ -80,6 +80,11 @@ METHODS: dict[str, RpcMethod] = {
         m.SessionsBody,
         lambda c, p: {"sessions": [row.as_payload() for row in c.sessions(limit=p.limit, include_archived=p.include_archived)]},
     ),
+    "session.search": RpcMethod(
+        m.SearchSessionsParams,
+        m.SessionSearchBody,
+        lambda c, p: {"hits": [hit.as_payload() for hit in c.search_sessions(p.query, limit=p.limit, include_archived=p.include_archived)]},
+    ),
     "session.set_archived": RpcMethod(
         m.SessionArchiveParams,
         SessionRow,
@@ -113,6 +118,8 @@ METHODS: dict[str, RpcMethod] = {
             through_sequence=p.through_sequence,
             new_session_id=p.new_session_id,
             cancel_active=p.cancel_active,
+            carry_summary=p.carry_summary,
+            branch_summary=p.branch_summary,
         ).as_payload(),
     ),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: c.session_row(p.session_id).as_payload()),

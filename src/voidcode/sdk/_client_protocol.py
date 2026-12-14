@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol, runtime_checkable
 
-from ._client_common import HealthStatus, SessionRow
+from ._client_common import HealthStatus, SessionRow, SessionSearchHit
 from ._client_frames import SessionFrame
 from ._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ._client_run_models import (
@@ -72,6 +72,8 @@ class SessionClient(Protocol):
 
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]: ...
 
+    def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> list[SessionSearchHit]: ...
+
     def create_session(self, session_id: str | None = None) -> SessionRow: ...
 
     def get_session(self, session_id: str) -> SessionRow: ...
@@ -100,6 +102,8 @@ class SessionClient(Protocol):
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt: ...
 
     def show(self, session_id: str, events: bool = False) -> Mapping[str, object]: ...

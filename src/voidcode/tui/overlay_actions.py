@@ -364,8 +364,10 @@ class OverlayCoordinator:
         if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.REWIND_SESSION:
             app.state.overlays.clear_active()
             raw_seq = str(arguments.get("sequence", "")).strip()
-            if raw_seq.isdigit() and int(raw_seq) >= 1:
-                app._sessions.execute_rewind(before_sequence=int(raw_seq))
+            carry_summary = raw_seq.endswith(":summary")
+            seq_part = raw_seq.removesuffix(":summary")
+            if seq_part.isdigit() and int(seq_part) >= 1:
+                app._sessions.execute_rewind(before_sequence=int(seq_part), carry_summary=carry_summary)
             else:
                 app.terminal.commit_rows([app.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
             return
@@ -381,7 +383,8 @@ class OverlayCoordinator:
                 restore_mode = "force"
             else:
                 restore_mode = "none"
-            app._sessions.execute_rewind_confirmed(before_sequence=before_seq, restore_mode=restore_mode)
+            carry_summary = bool(arguments.get("carry_summary", False))
+            app._sessions.execute_rewind_confirmed(before_sequence=before_seq, restore_mode=restore_mode, carry_summary=carry_summary)
             return
         if isinstance(overlay, InteractiveUiOverlay) and action == TuiOverlayAction.REVOKE_APPROVAL_POLICY:
             app.state.overlays.clear_active()

@@ -48,6 +48,7 @@ _SESSION_OWNED = (
     "window_projections",
     "observer_receipts",
     "session_state_history",
+    "session_search_fts",
     "session_events",
 )
 _MEMBERS = "SELECT session_id FROM sessions WHERE root_session_id = ?"

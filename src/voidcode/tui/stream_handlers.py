@@ -708,7 +708,8 @@ def _session_rewound(app: CoreTuiApp, payload: Mapping[str, object], rows: list[
     through_seq = payload.get("through_sequence")
     kept = through_seq if type(through_seq) is int and through_seq >= 0 else 0
     origin = source_sid[:8] if source_sid is not None else "session"
-    rows.append(app.styles.fg("dim", f"↺ Forked from {safe(origin)} (kept {kept} events)"))
+    summary_suffix = " · carried abandoned-branch summary" if _nonempty_str(payload.get("branch_summary")) else ""
+    rows.append(app.styles.fg("dim", f"↺ Forked from {safe(origin)} (kept {kept} events{summary_suffix})"))
 
 
 def _gate_changes(event: StreamEvent, event_type: EventType) -> tuple[list[GateChange], bool]:

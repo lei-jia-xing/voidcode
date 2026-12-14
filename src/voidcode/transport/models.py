@@ -10,6 +10,7 @@ from voidcode.core.artifacts import MAX_PAGE_BYTES
 from voidcode.sdk._client_common import (
     SessionId,
     SessionRow,
+    SessionSearchHit,
 )
 from voidcode.sdk._client_frames import SessionFrame
 from voidcode.sdk._client_rewind_models import RewindPoint
@@ -89,6 +90,16 @@ class ListSessionsParams(RpcModel):
     include_archived: bool = False
 
 
+class SearchSessionsParams(RpcModel):
+    query: str = Field(min_length=1, max_length=512)
+    limit: int = Field(default=20, ge=1, le=200)
+    include_archived: bool = False
+
+
+class SessionSearchBody(RpcModel):
+    hits: list[SessionSearchHit]
+
+
 class SessionArchiveParams(SessionParams):
     archived: bool
 
@@ -107,6 +118,8 @@ class RewindRequest(SessionParams):
     through_sequence: int | None = Field(default=None, ge=0)
     new_session_id: SessionId | None = None
     cancel_active: bool = True
+    carry_summary: bool = False
+    branch_summary: str | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class RewindPointsBody(RpcModel):

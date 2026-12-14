@@ -164,6 +164,10 @@ class CommandCoordinator:
                 sessions.change_session_archive(target.strip() or app.state.session_id, archived=verb == "archive")
             elif verb == "prune-plan":
                 sessions.show_prune_plan(target.strip() or app.state.session_id)
+            elif verb == "search" and target.strip():
+                sessions.search_sessions(target.strip())
+            elif arg_str.startswith("?") and arg_str[1:].strip():
+                sessions.search_sessions(arg_str[1:].strip())
             elif arg_str == "--include-archived":
                 app._show_sessions(include_archived=True)
             elif arg_str:

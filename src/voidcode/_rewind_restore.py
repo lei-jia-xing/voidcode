@@ -42,6 +42,8 @@ class _RewindRestoreClient(Protocol):
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt: ...
 
     def invoke_command(
@@ -83,6 +85,8 @@ def rewind_with_file_restore(
     through_sequence: int | None = None,
     new_session_id: str | None = None,
     cancel_active: bool = True,
+    carry_summary: bool = False,
+    branch_summary: str | None = None,
     restore_files: bool = False,
     include_conflicts: bool = False,
     on_confirmation_preview: Callable[[ConfirmationRequest], None] | None = None,
@@ -102,6 +106,8 @@ def rewind_with_file_restore(
         through_sequence=through_sequence,
         new_session_id=new_session_id,
         cancel_active=cancel_active,
+        carry_summary=carry_summary,
+        branch_summary=branch_summary,
     )
     if not restore_files:
         return RewindRestoreOutcome(receipt=receipt)
@@ -149,6 +155,8 @@ class _CoreRewindClient:
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
         return self._core.rewind_session(
             session_id,
@@ -156,6 +164,8 @@ class _CoreRewindClient:
             through_sequence=through_sequence,
             new_session_id=new_session_id,
             cancel_active=cancel_active,
+            carry_summary=carry_summary,
+            branch_summary=branch_summary,
         )
 
     def invoke_command(

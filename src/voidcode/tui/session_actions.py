@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk import ui
-from voidcode.sdk._client_common import SessionRow
+from voidcode.sdk._client_common import SessionRow, SessionSearchHit
 from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_rewind_models import RewindPoint
 from voidcode.sdk._client_run_models import ApprovalPolicyRule
@@ -140,6 +140,20 @@ class SessionCoordinator:
             "CoreSessions",
             lambda: app.event_queue.put(
                 operations.list_sessions(client, session_id=session_id, generation=generation, include_archived=include_archived)
+            ),
+        )
+
+    def search_sessions(self, query: str, *, include_archived: bool = False) -> None:
+        """Run full-text FTS5 session search off the UI thread."""
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status(f"Searching sessions for {query!r}...")
+        client = app.client
+
+        app._work.submit(
+            "CoreSessionSearch",
+            lambda: app.event_queue.put(
+                operations.search_sessions(client, query, session_id=session_id, generation=generation, include_archived=include_archived)
             ),
         )
 
@@ -339,8 +353,38 @@ class SessionCoordinator:
         view_data = UiViewData(root=ui.col(*nodes), actions=actions)
         app.state.overlays.show(InteractiveUiOverlay(view_data, revision_id=revision, title="Permissions & Capabilities"))
 
-    def present_sessions(self, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
+    def present_sessions(
+        self,
+        sessions: list[SessionRow],
+        *,
+        include_archived: bool = False,
+        search_query: str | None = None,
+        search_hits: Sequence[SessionSearchHit] = (),
+    ) -> None:
         app = self._app
+        if search_query is not None:
+            if not search_hits:
+                app.terminal.commit_rows([app.styles.fg("warning", f"No sessions matching {_safe(search_query)!r}.")])
+                return
+            options = tuple(
+                ChoiceOption(
+                    id=hit.session.session_id,
+                    label=(
+                        f"{hit.session.session_id[:8]} · turn {hit.session.turn} · "
+                        f"[{hit.match_role}@seq{hit.match_sequence}] {hit.snippet[:90]}"
+                        + (" [current]" if hit.session.session_id == app.state.session_id else "")
+                    ),
+                )
+                for hit in search_hits
+            )
+            data = ChoicesViewData(options=options, action=TuiOverlayAction.SWITCH_SESSION, argument_name="session_id")
+            overlay = InteractiveChoices(
+                data,
+                revision_id=catalog.displayed_revision(app),
+                title=f"Session Search: {_safe(search_query)}",
+            )
+            app.state.overlays.show(overlay)
+            return
         if not sessions:
             app.terminal.commit_rows([app.styles.fg("warning", "No sessions." if include_archived else "No active sessions.")])
             return
@@ -373,19 +417,27 @@ class SessionCoordinator:
         )
 
     def show_rewind(self, arg: str = "") -> None:
-        """Load rewind points or fork back directly for ``/rewind [turn|last]``."""
+        """Load rewind points or fork back directly for ``/rewind [turn|last] [--summary]``."""
         app = self._app
         if app.state.working.run_active:
             app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
             return
-        trimmed = arg.strip()
+        tokens = arg.strip().split()
+        carry_summary = False
+        remaining: list[str] = []
+        for token in tokens:
+            if token in ("--summary", "--carry-summary"):
+                carry_summary = True
+            else:
+                remaining.append(token)
+        trimmed = " ".join(remaining)
         if trimmed.lower() == "last":
-            self.execute_rewind(before_sequence=None)
+            self.execute_rewind(before_sequence=None, carry_summary=carry_summary)
             return
         turn_index: int | None = None
         if trimmed:
             if not trimmed.isdigit() or int(trimmed) < 1:
-                app.terminal.commit_rows([app.styles.fg("warning", "Usage: /rewind [turn_index|last]")])
+                app.terminal.commit_rows([app.styles.fg("warning", "Usage: /rewind [turn_index|last] [--summary]")])
                 return
             turn_index = int(trimmed)
         session_id, generation = app.state.session_id, app._generation
@@ -393,10 +445,24 @@ class SessionCoordinator:
         client = app.client
         app._work.submit(
             "CoreRewindPoints",
-            lambda: app.event_queue.put(operations.load_rewind_points(client, session_id=session_id, generation=generation, turn_index=turn_index)),
+            lambda: app.event_queue.put(
+                operations.load_rewind_points(
+                    client,
+                    session_id=session_id,
+                    generation=generation,
+                    turn_index=turn_index,
+                    carry_summary=carry_summary,
+                )
+            ),
         )
 
-    def present_rewind_picker(self, points: Sequence[RewindPoint], *, turn_index: int | None = None) -> None:
+    def present_rewind_picker(
+        self,
+        points: Sequence[RewindPoint],
+        *,
+        turn_index: int | None = None,
+        carry_summary: bool = False,
+    ) -> None:
         app = self._app
         if not points:
             app.terminal.commit_rows([app.styles.fg("dim", "No user messages to rewind in this session yet.")])
@@ -406,7 +472,7 @@ class SessionCoordinator:
             if matched is None:
                 app.terminal.commit_rows([app.styles.fg("warning", f"Turn {turn_index} not found; session has {len(points)} user prompt(s).")])
                 return
-            self.execute_rewind(before_sequence=matched.sequence)
+            self.execute_rewind(before_sequence=matched.sequence, carry_summary=carry_summary)
             return
         options: list[ChoiceOption] = []
         for point in reversed(points):
@@ -414,16 +480,18 @@ class SessionCoordinator:
             if len(first_line) > 56:
                 first_line = f"{first_line[:53]}..."
             img_suffix = f" (+{len(point.images)} image{'s' if len(point.images) != 1 else ''})" if point.images else ""
+            seq_val = f"{point.sequence}:summary" if carry_summary else str(point.sequence)
             options.append(
                 ChoiceOption(
-                    id=str(point.sequence),
+                    id=seq_val,
                     label=f"Turn {point.turn_index} (seq {point.sequence}) · {first_line or '(empty)'}{img_suffix}",
                 )
             )
         data = ChoicesViewData(options=tuple(options), action=TuiOverlayAction.REWIND_SESSION, argument_name="sequence")
-        app.state.overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(app), title="Rewind Session — Fork Before Prompt"))
+        title = "Rewind Session (+ Carry Summary)" if carry_summary else "Rewind Session — Fork Before Prompt"
+        app.state.overlays.show(InteractiveChoices(data, revision_id=catalog.displayed_revision(app), title=title))
 
-    def execute_rewind(self, *, before_sequence: int | None) -> None:
+    def execute_rewind(self, *, before_sequence: int | None, carry_summary: bool = False) -> None:
         app = self._app
         if app.state.working.run_active:
             app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
@@ -444,6 +512,7 @@ class SessionCoordinator:
                     before_sequence=before_sequence,
                     check_snapshots=has_snapshots,
                     expected_revision=revision,
+                    carry_summary=carry_summary,
                 )
             ),
         )
@@ -511,7 +580,7 @@ class SessionCoordinator:
                 ViewAction(
                     label=f"Rewind conversation & restore {restorable} file(s)",
                     action=TuiOverlayAction.REWIND_CONFIRM,
-                    arguments={"before_sequence": event.before_sequence, "restore": "safe"},
+                    arguments={"before_sequence": event.before_sequence, "restore": "safe", "carry_summary": event.carry_summary},
                 )
             )
         if type(conflicts) is int and conflicts > 0:
@@ -519,7 +588,7 @@ class SessionCoordinator:
                 ViewAction(
                     label=f"Rewind & force-overwrite {conflicts} conflict(s)",
                     action=TuiOverlayAction.REWIND_CONFIRM,
-                    arguments={"before_sequence": event.before_sequence, "restore": "force"},
+                    arguments={"before_sequence": event.before_sequence, "restore": "force", "carry_summary": event.carry_summary},
                 )
             )
         keep_label = "Rewind conversation only (keep workspace files)" if actions else "Confirm rewind & apply managed side-effect rollback"
@@ -527,7 +596,7 @@ class SessionCoordinator:
             ViewAction(
                 label=keep_label,
                 action=TuiOverlayAction.REWIND_CONFIRM,
-                arguments={"before_sequence": event.before_sequence, "restore": "none"},
+                arguments={"before_sequence": event.before_sequence, "restore": "none", "carry_summary": event.carry_summary},
             )
         )
         overlay_title = (
@@ -545,7 +614,13 @@ class SessionCoordinator:
             )
         )
 
-    def execute_rewind_confirmed(self, *, before_sequence: int | None, restore_mode: Literal["none", "safe", "force"]) -> None:
+    def execute_rewind_confirmed(
+        self,
+        *,
+        before_sequence: int | None,
+        restore_mode: Literal["none", "safe", "force"],
+        carry_summary: bool = False,
+    ) -> None:
         app = self._app
         if app.state.working.run_active:
             app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
@@ -562,6 +637,7 @@ class SessionCoordinator:
                     generation=generation,
                     before_sequence=before_sequence,
                     restore_mode=restore_mode,
+                    carry_summary=carry_summary,
                 )
             ),
         )

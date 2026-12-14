@@ -1,7 +1,7 @@
--- Core schema v11. Identity lives in the SQLite file header itself
+-- Core schema v12. Identity lives in the SQLite file header itself
 -- (PRAGMA application_id + user_version), checked on the single connection
 -- before any write pragma; foreign files are never changed.
--- This build opens exactly version 11; anything else is refused.
+-- This build opens exactly version 12; anything else is refused.
 -- This file is the whole schema: tables are added here together with the owner that uses them.
 
 CREATE TABLE revisions (
@@ -351,3 +351,12 @@ WHEN NOT EXISTS (
     WHERE p.session_id = OLD.session_id AND s.archived_at IS NOT NULL
 )
 BEGIN SELECT RAISE(ABORT, 'session state history is immutable'); END;
+
+-- Cross-session full-text search index over committed conversation text.
+CREATE VIRTUAL TABLE session_search_fts USING fts5(
+    session_id UNINDEXED,
+    sequence UNINDEXED,
+    role UNINDEXED,
+    body,
+    tokenize = 'unicode61'
+);

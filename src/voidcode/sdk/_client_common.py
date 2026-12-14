@@ -21,6 +21,9 @@ from ._session_row import (
     SessionRow as SessionRow,
 )
 from ._session_row import (
+    SessionSearchHit as SessionSearchHit,
+)
+from ._session_row import (
     validated_session_id as validated_session_id,
 )
 from .codec import decode_payload as _decode

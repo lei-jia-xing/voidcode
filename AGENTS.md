@@ -51,7 +51,7 @@ scope. See `docs/contracts/optional-queries.md`.
 | Governed turns, approvals, budgets, continuations | `src/voidcode/core/` | `engine/` (`Core`) |
 | Core generation & activation state | `src/voidcode/core/` | `activation.py` (`Admission`, `ExecutionConfig`) |
 | In-process plugin runtime, invocation leases | `src/voidcode/core/` | `plugins.py` (`PluginRuntime`), `services.py` |
-| Append-only session persistence (schema v11) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
+| Append-only session persistence (schema v12) | `src/voidcode/core/storage/` | `store.py` (`SqliteStore`), `schema.sql` |
 | Product config & voidcode.toml parser | `src/voidcode/` | `config.py` (`Config`, `parse_config`) |
 | Product wiring, admission, adoption | `src/voidcode/` | `bootstrap.py` (`open_core`, `adopt_generation`) |
 | CLI entry point and subcommands | `src/voidcode/` | `cli.py` (`main`) |
@@ -66,7 +66,7 @@ scope. See `docs/contracts/optional-queries.md`.
 One CLI serves every operation: `voidcode [OPTIONS] [COMMAND]` (or `python -m voidcode`). The bare command opens the terminal client against an in-process local server.
 
 - **Agent runs**: `run "<prompt>" [--session ID] [--max-steps N]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps N]`.
-- **Session management**: `session list [--limit]`, `session new [--session ID]`, `session show <session_id> [--events]` (rescue read directly from SQLite without starting a core), `session archive|unarchive|prune-plan|prune|usage|trace|rewind`.
+- **Session management**: `session list [--limit]`, `session search <query> [--limit]`, `session new [--session ID]`, `session show <session_id> [--events]` (rescue read directly from SQLite without starting a core), `session archive|unarchive|prune-plan|prune|usage|trace|rewind`.
 - **State maintenance**: `state usage`, `state compact`, `state gc [--spool-age-days] [--confirm]`, `state adopt [--session]`.
 - **RPC & Auth**: `rpc catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies`, `auth login|logout|check <provider> [--api-key] [--no-browser]` (machine-global stored provider credentials; offline, never opens a core).
 - **Clients**: bare `[--server URL --token TOKEN --session ID | --new-session]` (visual appearance lives in `voidcode.toml [tui]` and `/theme`), `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
@@ -85,7 +85,7 @@ A plugin is a Python package directory whose `__init__.py` exports `create_plugi
 ## Configuration & State
 
 - **Configuration**: `voidcode.toml` at the workspace root, and only that file. Only `voidcode.toml` is ever read; any other filename is ignored, not detected or converted. See [`docs/configuration.md`](./docs/configuration.md).
-- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v11), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace. `--state-dir` overrides it.
+- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/`, containing `voidcode.db` (schema v12), `artifacts/` (tool-output artifacts), and `private/` (the 0600 configuration snapshot carrying credentials). The state directory must live outside the workspace. `--state-dir` overrides it.
 - **Persistence**: session history is an append-only SQLite event stream. Rewind creates a derived branch from an earlier prefix. Archive and restore update branch availability and append an audit event on the root session.
 - **Credentials**: provider `api_key` values live only in the private snapshot; revisions and events carry digests, never secrets.
 

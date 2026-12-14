@@ -15,7 +15,7 @@ from ._rows import _decode_event, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
-    from ...sdk._session_row import SessionRow
+    from ...sdk._session_row import SessionRow, SessionSearchHit
     from ...sdk.services import SessionInfo
 
 _SESSION_COLUMNS = """
@@ -118,6 +118,70 @@ def _session_rows(connection: sqlite3.Connection, workspace: str, *, limit: int,
     return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, max(1, limit))))
 
 
+def _build_fts5_query(raw: str) -> str | None:
+    """Escape arbitrary user text into a safe SQLite FTS5 prefix-AND query."""
+    tokens = [tok.replace('"', "") for tok in raw.strip().split()]
+    cleaned = [tok for tok in tokens if tok]
+    if not cleaned:
+        return None
+    return " ".join(f'"{tok}"*' for tok in cleaned)
+
+
+def _search_sessions(
+    connection: sqlite3.Connection,
+    workspace: str,
+    query: str,
+    *,
+    limit: int,
+    include_archived: bool,
+) -> tuple[SessionSearchHit, ...]:
+    from ...sdk._session_row import SessionSearchHit
+
+    fts_query = _build_fts5_query(query)
+    if fts_query is None:
+        return ()
+    capped_limit = max(1, min(limit, 200))
+    scan_limit = max(capped_limit * 10, 200)
+    raw_hits = connection.execute(
+        """
+        SELECT session_id, sequence, role, snippet(session_search_fts, 3, '[', ']', '...', 20)
+        FROM session_search_fts
+        WHERE session_search_fts MATCH ?
+        ORDER BY bm25(session_search_fts), sequence DESC
+        LIMIT ?
+        """,
+        (fts_query, scan_limit),
+    ).fetchall()
+    if not raw_hits:
+        return ()
+
+    # Deduplicate to the highest-ranked match per session while preserving BM25 order.
+    best_by_session: dict[str, tuple[int, str, str]] = {}
+    ordered_ids: list[str] = []
+    for raw_sid, raw_seq, raw_role, raw_snippet in raw_hits:
+        sid = str(raw_sid)
+        if sid in best_by_session:
+            continue
+        best_by_session[sid] = (int(raw_seq), str(raw_role), " ".join(str(raw_snippet or "").split()))
+        ordered_ids.append(sid)
+
+    placeholders = ",".join("?" for _ in ordered_ids)
+    sql = _SESSION_ROWS + f" WHERE workspace = ? AND session_id IN ({placeholders})"
+    if not include_archived:
+        sql += " AND archived_at IS NULL"
+    rows_by_id = {row.session_id: row for row in (_decode_session_row(r) for r in connection.execute(sql, (*_ROW_EVENTS, workspace, *ordered_ids)))}
+    hits: list[SessionSearchHit] = []
+    for sid in ordered_ids:
+        session_row = rows_by_id.get(sid)
+        if session_row is None:
+            continue
+        seq, role, snippet = best_by_session[sid]
+        hits.append(SessionSearchHit(session=session_row, match_sequence=seq, match_role=role, snippet=snippet))
+        if len(hits) >= capped_limit:
+            break
+    return tuple(hits)
+
+
 def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
     """Read the workspace list and its metadata from one committed SQLite snapshot."""
     try:
@@ -128,6 +192,23 @@ def inspect_session_list(database: Path, workspace: str, *, limit: int, include_
         return _session_rows(connection, workspace, limit=limit, include_archived=include_archived)
 
 
+def inspect_session_search(
+    database: Path,
+    workspace: str,
+    query: str,
+    *,
+    limit: int = 20,
+    include_archived: bool = False,
+) -> tuple[SessionSearchHit, ...]:
+    """Run an offline FTS5 full-text search across committed workspace sessions."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return ()
+    with closing(open_read_only(database)) as connection:
+        return _search_sessions(connection, workspace, query, limit=limit, include_archived=include_archived)
+
+
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
 
@@ -135,6 +216,19 @@ class _SessionQueriesMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             return _session_rows(self._connection, workspace, limit=limit, include_archived=include_archived)
+
+    def search_sessions(
+        self,
+        workspace: str,
+        query: str,
+        *,
+        limit: int = 20,
+        include_archived: bool = False,
+    ) -> tuple[SessionSearchHit, ...]:
+        """Full-text search across this workspace's session history via SQLite FTS5."""
+        with self._lock:
+            self._check_open()
+            return _search_sessions(self._connection, workspace, query, limit=limit, include_archived=include_archived)
 
     def session_row(self, session_id: str) -> SessionRow:
         with self._lock:

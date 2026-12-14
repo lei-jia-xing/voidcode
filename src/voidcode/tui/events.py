@@ -11,6 +11,7 @@ from voidcode.capabilities.files.path_queries import PathCompletionResult
 from voidcode.sdk._client_common import (
     HealthStatus,
     SessionRow,
+    SessionSearchHit,
 )
 from voidcode.sdk._client_frames import (
     EventFrame,
@@ -333,6 +334,8 @@ class FormLoadEvent(TuiEvent):
 class SessionsLoadedEvent(TuiEvent):
     sessions: tuple[SessionRow, ...]
     include_archived: bool = False
+    search_query: str | None = None
+    search_hits: tuple[SessionSearchHit, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -373,6 +376,7 @@ class SessionCreateFailedEvent(TuiEvent):
 class RewindPointsLoadedEvent(TuiEvent):
     points: tuple[RewindPoint, ...]
     turn_index: int | None = None
+    carry_summary: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -387,6 +391,7 @@ class RewindFilePreviewEvent(TuiEvent):
     preview_data: Mapping[str, object]
     presentation: CommandPresentation | None = None
     plan: RewindPlanReceipt | None = None
+    carry_summary: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

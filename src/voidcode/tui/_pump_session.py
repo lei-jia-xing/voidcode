@@ -114,7 +114,15 @@ def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFai
 
 def _handle_sessions_loaded(app: CoreTuiApp, frame: SessionsLoadedEvent, _rows: list[str]) -> None:
     app.status_line = ""
-    app._present_sessions(list(frame.sessions), include_archived=frame.include_archived)
+    if frame.search_query is not None:
+        app._sessions.present_sessions(
+            list(frame.sessions),
+            include_archived=frame.include_archived,
+            search_query=frame.search_query,
+            search_hits=frame.search_hits,
+        )
+    else:
+        app._present_sessions(list(frame.sessions), include_archived=frame.include_archived)
 
 
 def _handle_sessions_failed(app: CoreTuiApp, frame: SessionsFailedEvent, rows: list[str]) -> None:
@@ -199,7 +207,7 @@ def _handle_session_create_failed(app: CoreTuiApp, frame: SessionCreateFailedEve
 
 def _handle_rewind_points_loaded(app: CoreTuiApp, frame: RewindPointsLoadedEvent) -> None:
     app.clear_loading_status()
-    app._present_rewind_picker(frame.points, turn_index=frame.turn_index)
+    app._sessions.present_rewind_picker(frame.points, turn_index=frame.turn_index, carry_summary=frame.carry_summary)
 
 
 def _handle_rewind_file_preview(app: CoreTuiApp, frame: RewindFilePreviewEvent) -> None:

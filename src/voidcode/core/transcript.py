@@ -91,6 +91,16 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
                 raw_cause = payload.get("stop_cause")
                 stop_cause = raw_cause if is_stop_cause(raw_cause) else None
                 content = TranscriptRun("interrupted", reason=reason, stop_cause=stop_cause)
+        case EventType.SESSION_REWOUND:
+            raw_summary = payload.get("branch_summary")
+            if not isinstance(raw_summary, str) or not raw_summary.strip():
+                return None
+            source_id = str(payload.get("source_session_id", ""))[:8] or "source"
+            content = ProviderMessage(
+                "system",
+                f"[Context carried over from abandoned branch {source_id}]\n{raw_summary.strip()}",
+                cache_scope="dynamic",
+            )
         case _:
             return None
     dispatch = _sequence(payload["dispatch_sequence"]) if event.event_type in {EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED} else None

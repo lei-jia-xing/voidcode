@@ -392,6 +392,7 @@ class _SessionsMixin(_ConnectionStore):
         run_id: str | None,
         prepared_states: Sequence[ForkPreparedStateSpec],
         now: int,
+        branch_summary: str | None = None,
     ) -> SessionRecord:
         """Validate and copy one session prefix plus prepared states inside an open transaction."""
         source_row = read_session(self._connection, source_session_id)
@@ -467,10 +468,16 @@ class _SessionsMixin(_ConnectionStore):
                 decoded_birth = json.loads(payload_json)
                 if isinstance(decoded_birth, Mapping) and isinstance(decoded_birth.get("root_id"), str):
                     birth_root_id = str(decoded_birth["root_id"])
-            if ev_type in (EventType.ASK_ANSWERED, EventType.CONTINUATION_STARTED):
+            if ev_type in (
+                EventType.ASK_ANSWERED,
+                EventType.CONTINUATION_STARTED,
+                EventType.USER_MESSAGE,
+                EventType.MODEL_TURN,
+                EventType.SESSION_REWOUND,
+            ):
                 decoded = json.loads(payload_json)
                 if isinstance(decoded, Mapping):
-                    record_event_indexes(self._connection, new_session_id, ev_type, decoded, now)
+                    record_event_indexes(self._connection, new_session_id, ev_type, decoded, now, sequence=expected_seq)
         if through_sequence > 0:
             self._connection.execute(
                 """
@@ -481,6 +488,13 @@ class _SessionsMixin(_ConnectionStore):
                 """,
                 (new_session_id, source_session_id, through_sequence),
             )
+        rewound_payload: dict[str, object] = {
+            "source_session_id": source_session_id,
+            "through_sequence": through_sequence,
+            "rewound_user_sequence": rewound_user_sequence,
+        }
+        if isinstance(branch_summary, str) and branch_summary.strip():
+            rewound_payload["branch_summary"] = branch_summary.strip()
         insert_session_event_locked(
             self._connection,
             new_session_id,
@@ -491,11 +505,7 @@ class _SessionsMixin(_ConnectionStore):
                 EventType.SESSION_REWOUND,
                 "core",
                 "user" if parent_session_id is None else "plugin",
-                {
-                    "source_session_id": source_session_id,
-                    "through_sequence": through_sequence,
-                    "rewound_user_sequence": rewound_user_sequence,
-                },
+                rewound_payload,
             ),
             now=now,
         )
@@ -606,6 +616,7 @@ class _SessionsMixin(_ConnectionStore):
         expected_last_event_sequence: int,
         root_prepared_states: Sequence[ForkPreparedStateSpec] = (),
         children: Sequence[ForkChildSpec] = (),
+        branch_summary: str | None = None,
     ) -> SessionRecord:
         """Atomically fork a root session prefix together with all surviving child prefixes and states."""
         if not new_session_id or new_session_id == source_session_id:
@@ -643,6 +654,7 @@ class _SessionsMixin(_ConnectionStore):
                     run_id=None,
                     prepared_states=root_prepared_states,
                     now=now,
+                    branch_summary=branch_summary,
                 )
                 for child_spec in children:
                     self._fork_single_session_locked(

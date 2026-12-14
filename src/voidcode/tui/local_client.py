@@ -25,6 +25,7 @@ from voidcode.sdk._client_common import (
     HealthModel,
     HealthStatus,
     SessionRow,
+    SessionSearchHit,
     StreamEvent,
     validated_session_id,
 )
@@ -188,6 +189,9 @@ class CoreLocalClient(SessionClient):
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         return list(self._call(lambda: self._core.sessions(limit=limit, include_archived=include_archived)))
 
+    def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> list[SessionSearchHit]:
+        return list(self._call(lambda: self._core.search_sessions(query, limit=limit, include_archived=include_archived)))
+
     def create_session(self, session_id: str | None = None) -> SessionRow:
         if session_id is not None:
             if not session_id:
@@ -236,6 +240,8 @@ class CoreLocalClient(SessionClient):
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
         self._validated(session_id)
         if new_session_id is not None:
@@ -249,6 +255,8 @@ class CoreLocalClient(SessionClient):
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
                 cancel_active=cancel_active,
+                carry_summary=carry_summary,
+                branch_summary=branch_summary,
             )
         )
 

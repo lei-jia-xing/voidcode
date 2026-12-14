@@ -202,6 +202,19 @@ class ContextProjector:
                 else:
                     owner_label = str(event.payload.get("owner", event.source))
                     messages.append(ProviderMessage("system", f"[Durable wakeup from {owner_label}]\n{payload_str}", cache_scope="dynamic"))
+            elif event.event_type == EventType.SESSION_REWOUND:
+                raw_summary = event.payload.get("branch_summary")
+                if isinstance(raw_summary, str) and raw_summary.strip():
+                    if pending_calls:
+                        raise ValueError("session rewind summary crossed an unfinished native batch")
+                    source_id = str(event.payload.get("source_session_id", ""))[:8] or "source"
+                    messages.append(
+                        ProviderMessage(
+                            "system",
+                            f"[Context carried over from abandoned branch {source_id}]\n{raw_summary.strip()}",
+                            cache_scope="dynamic",
+                        )
+                    )
             elif event.event_type == EventType.MODEL_TURN:
                 if pending_calls:
                     raise ValueError("provider turn crossed an unfinished native batch")

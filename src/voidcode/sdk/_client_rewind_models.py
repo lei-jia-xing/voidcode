@@ -222,6 +222,7 @@ class RewindReceipt:
     restored_prompt: str | None = None
     restored_images: tuple[ImageAttachment, ...] = ()
     effects: RewindEffectSummary | None = None
+    branch_summary: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_session_id, str) or not self.source_session_id:
@@ -232,6 +233,8 @@ class RewindReceipt:
             raise ValueError("rewind receipt rewound_user_sequence must be an integer >= 1 or null")
         if self.restored_prompt is not None and not isinstance(self.restored_prompt, str):
             raise ValueError("rewind receipt restored_prompt must be a string or null")
+        if self.branch_summary is not None and not isinstance(self.branch_summary, str):
+            raise ValueError("rewind receipt branch_summary must be a string or null")
         object.__setattr__(self, "restored_images", tuple(self.restored_images))
 
     def as_payload(self) -> dict[str, object]:
@@ -246,6 +249,8 @@ class RewindReceipt:
             payload["restored_images"] = [image.as_payload() for image in self.restored_images]
         if self.effects is not None:
             payload["effects"] = self.effects.as_payload()
+        if self.branch_summary is not None:
+            payload["branch_summary"] = self.branch_summary
         return payload
 
     @staticmethod

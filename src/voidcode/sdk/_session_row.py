@@ -87,3 +87,36 @@ class SessionRow:
 
 
 _SESSION_ROW_ADAPTER: TypeAdapter[SessionRow] = TypeAdapter(SessionRow)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSearchHit:
+    """One full-text search hit across workspace session history."""
+
+    session: SessionRow
+    match_sequence: int
+    match_role: str
+    snippet: str
+
+    def __post_init__(self) -> None:
+        if type(self.match_sequence) is not int or self.match_sequence < 1:
+            raise ValueError("session search hit match_sequence must be an integer >= 1")
+        if not isinstance(self.match_role, str) or not self.match_role:
+            raise ValueError("session search hit match_role must be a non-empty string")
+        if not isinstance(self.snippet, str):
+            raise ValueError("session search hit snippet must be a string")
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> SessionSearchHit:
+        return decode_payload(_SESSION_SEARCH_HIT_ADAPTER, payload, "session search hit")
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "session": self.session.as_payload(),
+            "match_sequence": self.match_sequence,
+            "match_role": self.match_role,
+            "snippet": self.snippet,
+        }
+
+
+_SESSION_SEARCH_HIT_ADAPTER: TypeAdapter[SessionSearchHit] = TypeAdapter(SessionSearchHit)

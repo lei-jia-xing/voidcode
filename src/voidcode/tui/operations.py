@@ -132,6 +132,28 @@ def list_sessions(
     return SessionsLoadedEvent(sessions=sessions, include_archived=include_archived, session_id=session_id, generation=generation)
 
 
+def search_sessions(
+    client: SessionClient,
+    query: str,
+    *,
+    session_id: str,
+    generation: int,
+    include_archived: bool = False,
+) -> SessionsLoadedEvent | SessionsFailedEvent:
+    try:
+        hits = tuple(client.search_sessions(query, include_archived=include_archived))
+    except Exception as exc:
+        return SessionsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    return SessionsLoadedEvent(
+        sessions=tuple(hit.session for hit in hits),
+        include_archived=include_archived,
+        search_query=query,
+        search_hits=hits,
+        session_id=session_id,
+        generation=generation,
+    )
+
+
 def change_session_archive(client: SessionClient, target: str, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
     try:
         row = client.set_session_archived(target, archived=archived)
@@ -201,12 +223,19 @@ def load_rewind_points(
     session_id: str,
     generation: int,
     turn_index: int | None = None,
+    carry_summary: bool = False,
 ) -> RewindPointsLoadedEvent | RewindPointsFailedEvent:
     try:
         points = tuple(client.rewind_points(session_id))
     except Exception as exc:
         return RewindPointsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
-    return RewindPointsLoadedEvent(points=points, turn_index=turn_index, session_id=session_id, generation=generation)
+    return RewindPointsLoadedEvent(
+        points=points,
+        turn_index=turn_index,
+        carry_summary=carry_summary,
+        session_id=session_id,
+        generation=generation,
+    )
 
 
 def rewind_session(
@@ -215,9 +244,10 @@ def rewind_session(
     session_id: str,
     generation: int,
     before_sequence: int | None = None,
+    carry_summary: bool = False,
 ) -> SessionRewoundEvent | SessionRewindFailedEvent:
     try:
-        receipt = client.rewind(session_id, before_sequence=before_sequence)
+        receipt = client.rewind(session_id, before_sequence=before_sequence, carry_summary=carry_summary)
     except Exception as exc:
         return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return SessionRewoundEvent(receipt=receipt, session_id=session_id, generation=generation)
@@ -231,6 +261,7 @@ def prepare_rewind(
     before_sequence: int | None = None,
     check_snapshots: bool = False,
     expected_revision: str = "",
+    carry_summary: bool = False,
 ) -> RewindFilePreviewEvent | SessionRewoundEvent | SessionRewindFailedEvent:
     """Preview causal cascade effects and workspace file changes before forking when present."""
     try:
@@ -290,10 +321,17 @@ def prepare_rewind(
             preview_data=preview_data,
             presentation=presentation,
             plan=plan if has_cascade_or_risks else None,
+            carry_summary=carry_summary,
             session_id=session_id,
             generation=generation,
         )
-    return rewind_session(client, session_id=session_id, generation=generation, before_sequence=before_sequence)
+    return rewind_session(
+        client,
+        session_id=session_id,
+        generation=generation,
+        before_sequence=before_sequence,
+        carry_summary=carry_summary,
+    )
 
 
 def rewind_with_file_restore(
@@ -303,6 +341,7 @@ def rewind_with_file_restore(
     generation: int,
     before_sequence: int | None = None,
     restore_mode: Literal["none", "safe", "force"] = "none",
+    carry_summary: bool = False,
 ) -> SessionRewoundEvent | SessionRewindFailedEvent:
     """Fork the session and optionally apply tracked workspace file restore."""
     try:
@@ -310,6 +349,7 @@ def rewind_with_file_restore(
             client,
             session_id=session_id,
             before_sequence=before_sequence,
+            carry_summary=carry_summary,
             restore_files=restore_mode in ("safe", "force"),
             include_conflicts=restore_mode == "force",
         )

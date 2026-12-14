@@ -171,6 +171,14 @@ def build_cli_parser() -> argparse.ArgumentParser:
     session_list = session_sub.add_parser("list", help="List sessions, newest first", description="List this workspace's sessions, newest first.")
     session_list.add_argument("--limit", type=int, default=100, metavar="N", help="Maximum sessions to list (default: 100)")
     session_list.add_argument("--include-archived", action="store_true", help="Include archived branches")
+    session_search = session_sub.add_parser(
+        "search",
+        help="Full-text search across durable session history",
+        description="Search committed user/assistant messages across workspace sessions via SQLite FTS5 without starting a core.",
+    )
+    session_search.add_argument("query", metavar="QUERY", help="Search keywords")
+    session_search.add_argument("--limit", type=int, default=20, metavar="N", help="Maximum matching sessions (default: 20)")
+    session_search.add_argument("--include-archived", action="store_true", help="Include archived branches")
     session_new = session_sub.add_parser(
         "new", help="Create a session and print it as JSON", description="Create an empty session and print it as JSON."
     )
@@ -239,6 +247,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--include-conflicts",
         action="store_true",
         help="With --restore-files, overwrite files modified outside tracked tools",
+    )
+    session_rewind.add_argument(
+        "--carry-summary",
+        action="store_true",
+        help="Carry a concise summary of the abandoned branch's dead ends and findings into the forked session",
     )
     session_sub.required = True
 

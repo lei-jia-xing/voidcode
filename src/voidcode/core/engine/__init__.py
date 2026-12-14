@@ -11,7 +11,7 @@ from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk._client_common import SessionRow, validated_session_id
+from ...sdk._client_common import SessionRow, SessionSearchHit, validated_session_id
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
@@ -432,6 +432,11 @@ class Core(
         self.ensure_open()
         return self.store.session_rows(str(self.workspace), limit=limit, include_archived=include_archived)
 
+    def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> tuple[SessionSearchHit, ...]:
+        """Full-text search across this workspace's durable session history via SQLite FTS5."""
+        self.ensure_open()
+        return self.store.search_sessions(str(self.workspace), query, limit=limit, include_archived=include_archived)
+
     def session_row(self, session_id: str) -> SessionRow:
         self.ensure_open()
         row = self.store.session_row(session_id)
@@ -600,6 +605,8 @@ class Core(
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
         """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
         return self._session_rewind.rewind_session(
@@ -608,6 +615,8 @@ class Core(
             through_sequence=through_sequence,
             new_session_id=new_session_id,
             cancel_active=cancel_active,
+            carry_summary=carry_summary,
+            branch_summary=branch_summary,
         )
 
     # Wakeup facade: claiming/driving/ticker state lives in WakeupManager.

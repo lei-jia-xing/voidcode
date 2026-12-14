@@ -390,7 +390,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, and confirmation records (schema v11);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v12);
 - `.state-lock` — shared Core and exclusive maintenance leases;
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
@@ -418,7 +418,7 @@ Add `--artifact-references` to check whether filenames of stored CAS blobs appea
 
 ## Legacy State
 
-This build opens schema v11. Earlier databases, including v10, are refused without changes.
+This build opens schema v12. Earlier databases, including v11, are refused without changes.
 
 ## Plugin-only architecture
 

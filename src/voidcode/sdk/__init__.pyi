@@ -33,6 +33,7 @@ from ._client_common import (
     HealthStatus as HealthStatus,
     SessionId as SessionId,
     SessionRow as SessionRow,
+    SessionSearchHit as SessionSearchHit,
     StreamEvent as StreamEvent,
     validated_session_id as validated_session_id,
 )

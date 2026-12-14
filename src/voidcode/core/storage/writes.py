@@ -135,8 +135,45 @@ def apply_state_updates_locked(
             )
 
 
-def record_event_indexes(connection: sqlite3.Connection, session_id: str, event_type: str, payload: Mapping[str, object], now: int) -> None:
-    """Mirror indexable event keys into side tables; callers hold the lock and a transaction."""
+_MAX_SEARCH_INDEX_BYTES = 16 * 1024
+
+
+def _extract_searchable_text(event_type: str, payload: Mapping[str, object]) -> tuple[str, str] | None:
+    """Return ``(role, bounded_text)`` for high-signal conversation events, else ``None``."""
+    raw_text: str | None = None
+    role = ""
+    if event_type == EventType.USER_MESSAGE:
+        content = payload.get("content")
+        if isinstance(content, str) and content.strip():
+            role, raw_text = "user", content.strip()
+    elif event_type == EventType.MODEL_TURN:
+        result = payload.get("result")
+        if isinstance(result, Mapping):
+            output = result.get("output")
+            if isinstance(output, str) and output.strip():
+                role, raw_text = "assistant", output.strip()
+    elif event_type == EventType.SESSION_REWOUND:
+        summary = payload.get("branch_summary")
+        if isinstance(summary, str) and summary.strip():
+            role, raw_text = "system", summary.strip()
+    if raw_text is None:
+        return None
+    encoded = raw_text.encode("utf-8")
+    if len(encoded) > _MAX_SEARCH_INDEX_BYTES:
+        raw_text = encoded[:_MAX_SEARCH_INDEX_BYTES].decode("utf-8", errors="ignore")
+    return role, raw_text
+
+
+def record_event_indexes(
+    connection: sqlite3.Connection,
+    session_id: str,
+    event_type: str,
+    payload: Mapping[str, object],
+    now: int,
+    *,
+    sequence: int | None = None,
+) -> None:
+    """Mirror indexable event keys and FTS5 conversation text into side tables."""
     if event_type == EventType.ASK_ANSWERED:
         request_id = payload.get("request_id")
         if isinstance(request_id, str) and request_id:
@@ -150,6 +187,14 @@ def record_event_indexes(connection: sqlite3.Connection, session_id: str, event_
             connection.execute(
                 "INSERT OR IGNORE INTO continuation_starts (session_id, continuation_id, created_at) VALUES (?, ?, ?)",
                 (session_id, continuation_id, now),
+            )
+    if sequence is not None:
+        searchable = _extract_searchable_text(event_type, payload)
+        if searchable is not None:
+            role, body = searchable
+            connection.execute(
+                "INSERT INTO session_search_fts (session_id, sequence, role, body) VALUES (?, ?, ?, ?)",
+                (session_id, sequence, role, body),
             )
 
 
@@ -223,7 +268,7 @@ def insert_session_event_locked(
             payload_size,
         ),
     )
-    record_event_indexes(connection, session_id, draft.event_type, draft.payload, now)
+    record_event_indexes(connection, session_id, draft.event_type, draft.payload, now, sequence=sequence)
     return StoredEvent(
         session_id=session_id,
         sequence=sequence,

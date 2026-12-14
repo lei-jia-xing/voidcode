@@ -26,6 +26,7 @@ from ._cli_commands import (  # noqa: F401
     _prune_branch,
     _prune_plan,
     _resolve_run_prompt,
+    _search_sessions,
     _show,
     _state_compact,
     _state_gc,
@@ -121,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
         is_offline = args.command in ("auth", "state") or (
-            args.command == "session" and args.session_command in ("show", "list", "archive", "unarchive", "prune-plan", "prune")
+            args.command == "session" and args.session_command in ("show", "list", "search", "archive", "unarchive", "prune-plan", "prune")
         )
         configure_logging(
             state_dir=None if is_offline else bare_directory,
@@ -174,6 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _show(workspace, bare_directory, args.session_id, events=args.events)
             if args.session_command == "list":
                 return _list_sessions(workspace, bare_directory, limit=args.limit, include_archived=args.include_archived)
+            if args.session_command == "search":
+                return _search_sessions(workspace, bare_directory, args.query, limit=args.limit, include_archived=args.include_archived)
             if args.session_command in ("archive", "unarchive"):
                 return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.session_command == "archive")
             if args.session_command == "prune-plan":

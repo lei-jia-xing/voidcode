@@ -76,6 +76,16 @@ def _list_sessions(workspace: Path, directory: Path, *, limit: int, include_arch
     return 0
 
 
+def _search_sessions(workspace: Path, directory: Path, query: str, *, limit: int, include_archived: bool) -> int:
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_search
+
+    directory = _inspection_directory(workspace, directory)
+    hits = inspect_session_search(directory / DATABASE_FILENAME, str(workspace), query, limit=limit, include_archived=include_archived)
+    print(json.dumps({"query": query, "hits": [hit.as_payload() for hit in hits]}, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool) -> int:
     from .core.state_usage import inspect_state_usage
 
@@ -575,6 +585,7 @@ def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
             through_sequence=args.through_sequence,
             new_session_id=args.new_session_id,
             cancel_active=not args.no_cancel_active,
+            carry_summary=bool(getattr(args, "carry_summary", False)),
             restore_files=args.restore_files,
             include_conflicts=args.include_conflicts,
             # --restore-files is the consent; still surface what is about to happen.

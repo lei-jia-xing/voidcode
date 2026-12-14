@@ -23,6 +23,7 @@ from voidcode.sdk._client_common import (
     CoreClientError,
     HealthStatus,
     SessionRow,
+    SessionSearchHit,
 )
 from voidcode.sdk._client_frames import (
     ErrorFrame,
@@ -261,6 +262,13 @@ class CoreRpcClient(SessionClient):
             raise CoreClientError("malformed session.list response", status_code=502, code="protocol_error")
         return [SessionRow.from_payload(row) for row in rows]
 
+    def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> list[SessionSearchHit]:
+        payload = self._call("session.search", {"query": query, "limit": limit, "include_archived": include_archived})
+        hits = payload.get("hits")
+        if not isinstance(hits, list) or not all(isinstance(hit, Mapping) for hit in hits):
+            raise CoreClientError("malformed session.search response", status_code=502, code="protocol_error")
+        return [SessionSearchHit.from_payload(hit) for hit in hits]
+
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
         return SessionRow.from_payload(self._call("session.set_archived", {"session_id": session_id, "archived": archived}))
 
@@ -306,19 +314,21 @@ class CoreRpcClient(SessionClient):
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
-        return RewindReceipt.from_payload(
-            self._call(
-                "session.rewind",
-                {
-                    "session_id": session_id,
-                    "before_sequence": before_sequence,
-                    "through_sequence": through_sequence,
-                    "new_session_id": new_session_id,
-                    "cancel_active": cancel_active,
-                },
-            )
-        )
+        params: dict[str, object] = {
+            "session_id": session_id,
+            "before_sequence": before_sequence,
+            "through_sequence": through_sequence,
+            "new_session_id": new_session_id,
+            "cancel_active": cancel_active,
+        }
+        if carry_summary:
+            params["carry_summary"] = True
+        if branch_summary is not None:
+            params["branch_summary"] = branch_summary
+        return RewindReceipt.from_payload(self._call("session.rewind", params))
 
     def get_session(self, session_id: str) -> SessionRow:
         return SessionRow.from_payload(self._call("session.get", {"session_id": session_id}))
