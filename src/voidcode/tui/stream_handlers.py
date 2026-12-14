@@ -196,6 +196,33 @@ class _CompositionSettledPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class _ProviderRetryPayload:
+    provider: str
+    model: str
+    attempt: int
+    max_attempts: int
+    delay_ms: int
+    error_kind: str
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> _ProviderRetryPayload | None:
+        raw_attempt = payload.get("attempt")
+        raw_max = payload.get("max_attempts")
+        if type(raw_attempt) is not int or type(raw_max) is not int or raw_attempt < 1 or raw_max < 1:
+            return None
+        raw_delay = payload.get("delay_ms")
+        delay_ms = raw_delay if type(raw_delay) is int and raw_delay >= 0 else 0
+        return _ProviderRetryPayload(
+            provider=_nonempty_str(payload.get("provider")) or "provider",
+            model=_nonempty_str(payload.get("model")) or "model",
+            attempt=raw_attempt,
+            max_attempts=raw_max,
+            delay_ms=delay_ms,
+            error_kind=_nonempty_str(payload.get("error_kind")) or "provider_error",
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class _ProviderProgressPayload:
     dispatch_id: str
     text_delta: str
@@ -425,6 +452,9 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
         case EventType.PROVIDER_PROGRESS:
             if chunk := _ProviderProgressPayload.from_payload(payload):
                 _provider_progress(app, chunk)
+        case EventType.PROVIDER_RETRY:
+            if retry := _ProviderRetryPayload.from_payload(payload):
+                _provider_retry(app, retry)
         case EventType.COMMAND_COMPLETED:
             _command_completed(app, _CommandCompletedPayload.from_payload(payload), rows)
         case EventType.ACTIVATION_COMMITTED:
@@ -584,6 +614,15 @@ def _provider_progress(app: CoreTuiApp, progress: _ProviderProgressPayload) -> N
     target = app.state.working.stream_reasoning if progress.channel == "reasoning" else app.state.working.stream_buffers
     target.setdefault(progress.dispatch_id, []).append(progress.text_delta)
     app.state.working.stream_dispatch = progress.dispatch_id
+    app._mark_run_active()
+
+
+def _provider_retry(app: CoreTuiApp, retry: _ProviderRetryPayload) -> None:
+    delay_s = retry.delay_ms / 1000.0
+    wait_label = f"{delay_s:.1f}s" if delay_s >= 0.1 else f"{retry.delay_ms}ms"
+    app.status_line = (
+        f"retrying {safe(retry.provider)}/{safe(retry.model)} ({retry.attempt}/{retry.max_attempts}, wait {wait_label}: {safe(retry.error_kind)})"
+    )
     app._mark_run_active()
 
 

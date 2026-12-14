@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import jsonschema
 
-from voidcode.core.retry import run_with_retry
+from voidcode.core.retry import RetryNotice, run_with_retry
 from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext, ToolProgress
 from voidcode.sdk.json_values import json_wire_object, own_json_object
@@ -225,7 +225,13 @@ class PluginDispatch(PluginLeases):
         self._revoke_lease(lease)
         return outcome
 
-    def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
+    def propose_turn(
+        self,
+        request: ProviderTurnRequest,
+        *,
+        provider: str,
+        on_retry: Callable[[RetryNotice], None] | None = None,
+    ) -> ProviderTurnResult:
         """Request a model turn, retrying adapter-approved transient failures in this runtime."""
         provider_instance = self._provider_instance(request, provider=provider)
         model_name = request.model_name or "unknown"
@@ -244,7 +250,7 @@ class PluginDispatch(PluginLeases):
                     message=f"Provider {provider} turn failed: {exc}",
                 ) from exc
 
-        return run_with_retry(_call, request.abort_signal, provider=provider, model=model_name)
+        return run_with_retry(_call, request.abort_signal, provider=provider, model=model_name, on_retry=on_retry)
 
     def stream_turn(self, request: ProviderTurnRequest, *, provider: str) -> Iterator[ProviderStreamEvent]:
         """Stream one model turn as adapter events, without runtime retry.

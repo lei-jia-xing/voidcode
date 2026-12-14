@@ -42,6 +42,7 @@ _PARKED_INTERVENING_TYPES = frozenset(
         EventType.TOOL_DEFERRED,
         EventType.TOOL_PROGRESS,
         EventType.PROVIDER_PROGRESS,
+        EventType.PROVIDER_RETRY,
         EventType.OBSERVER_ERROR,
         EventType.PLUGIN_NOTICE,
         EventType.WINDOW_PROJECTED,
@@ -193,6 +194,8 @@ class _Execution:
     hook_transforms: tuple[HookTransform, ...] = ()
     #: Child await request ids already reminded once in this drive to prevent turn loops.
     reminded_parent_awaits: set[str] = field(default_factory=set)
+    #: Ephemeral guard capping automatic ``context_limit`` recovery to one retry per logical turn.
+    overflow_recovered: bool = False
 
 
 def committed_event(execution: _Execution, sequence: int, kind: str) -> StoredEvent:

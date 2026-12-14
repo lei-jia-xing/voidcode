@@ -13,7 +13,7 @@ from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
-from voidcode.sdk.hooks import PluginFact, RunFinishedFact, UsageFact
+from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext, parse_plugin_config
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
@@ -60,7 +60,7 @@ _PROJECTION_KEYS: frozenset[str] = frozenset(
     }
 )
 
-ProjectionReason = Literal["threshold", "manual"]
+ProjectionReason = Literal["threshold", "manual", "overflow"]
 ProjectionOutcomeReason = ProjectionReason | Literal["nothing_new_to_cover"]
 CompactReceiptReason = ProjectionOutcomeReason | Literal["no_events"]
 
@@ -153,7 +153,9 @@ def _projection_reason(value: object) -> ProjectionReason:
         return "threshold"
     if value == "manual":
         return "manual"
-    raise ValueError("compaction last_projection reason must be 'threshold' or 'manual'")
+    if value == "overflow":
+        return "overflow"
+    raise ValueError("compaction last_projection reason must be 'threshold', 'manual', or 'overflow'")
 
 
 def _projection_from_payload(raw: object) -> LastProjection | None:
@@ -314,6 +316,7 @@ def apply_projection(
     events: Sequence[ContextRecord],
     reached_end: bool,
     measured_input_tokens: int | None,
+    keep_recent_tokens_override: int | None = None,
 ) -> ProjectionOutcome:
     """Plan, guard, summarize, declare and record one projection.
 
@@ -321,10 +324,11 @@ def apply_projection(
     instead of being sent for the core to reject, and the core's measured numbers -- not
     this plugin's plan -- are what the staged event and the state record.
     """
+    keep_recent = config.keep_recent_tokens if keep_recent_tokens_override is None else keep_recent_tokens_override
     plan = plan_projection(
         events,
         previous_covered_to_sequence=None if state.last_projection is None else state.last_projection.covered_to_sequence,
-        keep_recent_tokens=config.keep_recent_tokens,
+        keep_recent_tokens=keep_recent,
         reached_end=reached_end,
     )
     if plan is None:
@@ -355,7 +359,7 @@ def apply_projection(
     next_cumulative = CompactionTotals(
         compaction_count=prev_total.compaction_count + 1,
         manual_count=prev_total.manual_count + (1 if reason == "manual" else 0),
-        threshold_count=prev_total.threshold_count + (1 if reason == "threshold" else 0),
+        threshold_count=prev_total.threshold_count + (1 if reason in ("threshold", "overflow") else 0),
         covered_bytes=prev_total.covered_bytes + covered_bytes,
         dropped_bytes=prev_total.dropped_bytes + dropped_bytes,
         replacement_bytes=prev_total.replacement_bytes + replacement_bytes,
@@ -403,6 +407,48 @@ def apply_projection(
         ephemeral=False,
     )
     return outcome
+
+
+def compaction_overflow_handler(
+    overflow: ContextOverflowContext,
+    context: ToolContext,
+    services: PluginServices,
+    *,
+    config: CompactionConfig,
+    on_update: Callable[[str], None] | None = None,
+) -> bool:
+    """Emergency context-overflow recovery: shrink the covered prefix so Core can retry once."""
+    _ = (overflow, context)
+    if not config.enabled:
+        return False
+    state, version = _store(services).load()
+    events, reached_end = _read_window(services)
+    if not events:
+        return False
+    previous_covered = None if state.last_projection is None else state.last_projection.covered_to_sequence
+    measured_input = effective_trigger_input_tokens(
+        wire_tokens=measured_dispatch_input_tokens(events),
+        stored_estimate=estimate_stored_context_tokens(events, previous_covered_to_sequence=previous_covered),
+    )
+    emergency_tail = min(config.keep_recent_tokens, max(2_000, config.keep_recent_tokens // 4))
+    candidates = (emergency_tail, 0) if emergency_tail > 0 else (0,)
+    for keep_recent in candidates:
+        outcome = apply_projection(
+            services,
+            state=state,
+            version=version,
+            config=config,
+            reason="overflow",
+            events=events,
+            reached_end=reached_end,
+            measured_input_tokens=measured_input,
+            keep_recent_tokens_override=keep_recent,
+        )
+        if outcome.status == "projected":
+            if on_update is not None:
+                on_update(services.session_info().session_id)
+            return True
+    return False
 
 
 # --- Observation ---
@@ -671,6 +717,7 @@ __all__ = [
     "ProjectionOutcome",
     "apply_projection",
     "compaction_observer",
+    "compaction_overflow_handler",
     "parse_compaction_config",
     "pre_prune_stats",
     "prepare_compaction_deactivation",

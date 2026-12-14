@@ -16,6 +16,7 @@ class EventType(StrEnum):
     TOOL_DEFERRED_CANCELLED = "core.tool_deferred_cancelled"
     TOOL_PROGRESS = "core.tool_progress"
     PROVIDER_PROGRESS = "core.provider_progress"
+    PROVIDER_RETRY = "core.provider_retry"
     RUN_RESUMED = "core.run_resumed"
     RUN_COMPLETED = "core.run_completed"
     RUN_FAILED = "core.run_failed"

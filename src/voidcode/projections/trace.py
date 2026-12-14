@@ -43,6 +43,8 @@ class _MutableSpan:
     truncated: bool = False
     reread: bool = False
     error_kind: str | None = None
+    retry_count: int = 0
+    retry_backoff_ms: int = 0
     child_session_id: str | None = None
     degraded: bool = False
     children: list[_MutableSpan] = field(default_factory=list)
@@ -192,6 +194,8 @@ def _freeze_span(node: _MutableSpan) -> TraceSpan:
         truncated=node.truncated,
         reread=node.reread,
         error_kind=node.error_kind,
+        retry_count=node.retry_count,
+        retry_backoff_ms=node.retry_backoff_ms,
         child_session_id=node.child_session_id,
         degraded=node.degraded,
         children=frozen_children,
@@ -342,6 +346,16 @@ class TraceProjector:
                 )
                 turn_by_dispatch_seq[ev.sequence] = node
                 attach_under_run(run_id, node)
+                continue
+
+            if et == EventType.PROVIDER_RETRY:
+                disp_seq = _int_or_none(payload.get("dispatch_sequence"))
+                turn_node = turn_by_dispatch_seq.get(disp_seq) if disp_seq is not None else None
+                if turn_node is not None:
+                    turn_node.retry_count += 1
+                    delay_ms = _int_or_none(payload.get("delay_ms"))
+                    if delay_ms is not None and delay_ms > 0:
+                        turn_node.retry_backoff_ms += delay_ms
                 continue
 
             if et in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):

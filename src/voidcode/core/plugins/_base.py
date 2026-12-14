@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from voidcode.sdk.commands import Command, CommandDescriptor
     from voidcode.sdk.hooks import (
         ContextContribution,
+        ContextOverflowContext,
         DynamicContextSegment,
         ObservedFactKind,
         PluginFact,
@@ -152,6 +153,7 @@ class PluginRuntimeState:
     _context_transform_callbacks: dict[
         str, Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None]
     ]
+    _context_overflow_callbacks: dict[str, Callable[[ContextOverflowContext, ToolContext, PluginServices], bool]]
     _post_tool_hooks: list[PostToolHookEntry]
     _pre_tool_hooks: list[PreToolHookEntry]
     _tool_policy: ToolPolicyEntry | None

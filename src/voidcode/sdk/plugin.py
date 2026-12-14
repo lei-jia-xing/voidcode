@@ -24,6 +24,7 @@ from .commands import Command
 from .foreground import ForegroundContext
 from .hooks import (
     ContextContribution,
+    ContextOverflowContext,
     DynamicContextSegment,
     ObservedFactKind,
     PluginFact,
@@ -208,6 +209,10 @@ class Plugin:
     context_transform: Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None] | None = (
         None
     )
+    #: Context-overflow recovery hook: called once per logical turn when a provider rejects
+    #: a prompt with ``context_limit``. Return ``True`` after projecting a smaller context
+    #: window so the core rebuilds messages and retries once; ``False`` declines recovery.
+    context_overflow: Callable[[ContextOverflowContext, ToolContext, PluginServices], bool] | None = None
     observer: Callable[[PluginFact, ToolContext, PluginServices], None] | None = None
     #: Fact kinds this plugin's observer wants delivered.
     observed_facts: tuple[ObservedFactKind, ...] = ()

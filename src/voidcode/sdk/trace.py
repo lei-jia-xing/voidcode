@@ -37,6 +37,8 @@ class TraceSpan:
     truncated: bool = False
     reread: bool = False
     error_kind: str | None = None
+    retry_count: int = 0
+    retry_backoff_ms: int = 0
     child_session_id: str | None = None
     #: One of this span's source payloads failed strict decoding and a field was
     #: projected without it (usage/bounds/name), so the span is visibly incomplete
@@ -65,6 +67,8 @@ class TraceSpan:
             "truncated": self.truncated,
             "reread": self.reread,
             "error_kind": self.error_kind,
+            "retry_count": self.retry_count,
+            "retry_backoff_ms": self.retry_backoff_ms,
             "child_session_id": self.child_session_id,
             "degraded": self.degraded,
             "children": [child.as_payload() for child in self.children],

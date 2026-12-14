@@ -180,6 +180,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._views = {}
         self._context_callbacks = {}
         self._context_transform_callbacks = {}
+        self._context_overflow_callbacks = {}
         self._post_tool_hooks = []
         self._pre_tool_hooks = []
         self._tool_policy = None

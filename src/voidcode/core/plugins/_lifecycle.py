@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from voidcode.sdk.hooks import (
     ContextContribution,
+    ContextOverflowContext,
     DynamicContextSegment,
     PostToolDecision,
     PreToolDecision,
@@ -39,6 +40,7 @@ from ..storage.store import (
     ContinuationRecord,
     ContinuationStatus,
 )
+from ._contracts import CallbackChanges
 from ._facts import PluginFacts
 
 if TYPE_CHECKING:
@@ -414,6 +416,79 @@ class PluginLifecycle(PluginFacts):
                 )
             current = result
         return current
+
+    @property
+    def has_context_overflow_handlers(self) -> bool:
+        """Whether any admitted plugin registered a ``context_overflow`` recovery hook."""
+        return bool(self._context_overflow_callbacks)
+
+    def handle_context_overflow(
+        self: PluginRuntime,
+        *,
+        session_id: str,
+        run_id: str,
+        provider: str,
+        model: str,
+        error: str,
+        attempt: int = 1,
+        logical_turn: str = "",
+        root_action_id: str | None = None,
+        initial_root_budget: int | None = None,
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[bool, str | None, CallbackChanges]:
+        """Run admitted ``context_overflow`` handlers in sorted owner order until one recovers."""
+        overflow = ContextOverflowContext(provider=provider, model=model, error=error, attempt=attempt)
+        errors: list[dict[str, str]] = []
+        for plugin_id in sorted(self._context_overflow_callbacks):
+            callback = self._context_overflow_callbacks[plugin_id]
+            lease = self._open_lease(
+                owner=plugin_id,
+                session_id=session_id,
+                run_id=run_id,
+                invocation_id=uuid4().hex,
+                readonly=False,
+                actor="plugin",
+                internal_work=True,
+                root_action_id=root_action_id,
+                initial_root_budget=initial_root_budget,
+                abort_signal=abort_signal,
+            )
+            context = ToolContext(
+                workspace=self.workspace,
+                session_id=session_id,
+                run_id=run_id,
+                invocation_id=lease.identity.invocation_id,
+                revision_id=self.revision_id,
+                actor="plugin",
+                logical_turn=logical_turn,
+                abort_signal=abort_signal,
+            )
+            services = RuntimeServices(self, lease)
+            try:
+                recovered = callback(overflow, context, services)
+                if type(recovered) is not bool:
+                    raise ValueError(f"context_overflow hook of {plugin_id} must return bool")
+                if recovered:
+                    frozen = self.freeze_staged(lease)
+                    return (
+                        True,
+                        plugin_id,
+                        CallbackChanges(
+                            staged_state=frozen.state,
+                            staged_events=frozen.events,
+                            staged_continuations=frozen.continuations,
+                            staged_cancellations=frozen.cancellations,
+                            staged_wakeups=frozen.wakeups,
+                            staged_wakeup_cancels=frozen.wakeup_cancels,
+                            staged_budgets=frozen.budget_updates(default_owner=lease.identity.owner),
+                            errors=tuple(errors),
+                        ),
+                    )
+            except Exception as exc:
+                errors.append({"owner": plugin_id, "error": f"context_overflow failed: {type(exc).__name__}: {exc}"})
+            finally:
+                self._revoke_lease(lease)
+        return (False, None, CallbackChanges(errors=tuple(errors)))
 
     def _forget_module(self, name: str) -> None:
         sys.modules.pop(name, None)

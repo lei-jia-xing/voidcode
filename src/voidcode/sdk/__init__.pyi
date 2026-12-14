@@ -123,6 +123,7 @@ from .hooks import (
     ApprovalRequestedFact as ApprovalRequestedFact,
     ChildSpawnedFact as ChildSpawnedFact,
     ContextContribution as ContextContribution,
+    ContextOverflowContext as ContextOverflowContext,
     DynamicContextSegment as DynamicContextSegment,
     ContextProjectedFact as ContextProjectedFact,
     ContributionCacheScope as ContributionCacheScope,

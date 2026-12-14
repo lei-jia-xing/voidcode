@@ -6,7 +6,7 @@ provider dispatch/streaming (``_turn_provider``) over ``TurnExecutionHost``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
 
@@ -27,6 +27,7 @@ from ..execution import (
     pending_tool_call,
     wire_object,
 )
+from ..retry import RetryNotice
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
@@ -204,6 +205,7 @@ class TurnDriver:
         dispatch_id: str,
         dispatch_sequence: int,
         first_token_ms: list[int] | None = None,
+        on_retry: Callable[[RetryNotice], None] | None = None,
     ) -> ProviderTurnResult:
         """Aggregate one provider stream into propose_turn's turn shape, with progress."""
         return stream_provider_turn(
@@ -215,6 +217,7 @@ class TurnDriver:
             dispatch_id=dispatch_id,
             dispatch_sequence=dispatch_sequence,
             first_token_ms=first_token_ms,
+            on_retry=on_retry,
         )
 
     def _claim_deferred(self, execution: _Execution) -> CoreResult | Literal["continue"] | None:

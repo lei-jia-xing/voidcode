@@ -121,7 +121,7 @@
 
 ### 生产治理、容错与会话体验加固（Batch C）
 
-- [ ] **Provider 重试可见性与 `context_limit` 自动恢复**：[`core/retry.py`](core/retry.py) / [`_turn_provider.py`](core/engine/_turn_provider.py) 透出重试通知与 `/trace` 记录；遇到 `context_limit` 时支持触发紧急压缩并重试一次。
+- [x] **Provider 重试可见性与 `context_limit` 自动恢复**：新增 `EventType.PROVIDER_RETRY` 控制事件，[`core/retry.py`](core/retry.py) / [`_turn_provider.py`](core/engine/_turn_provider.py) 透出重试状态至 TUI 状态栏与 `/trace` span（`retry_count` / `retry_backoff_ms`）；SDK 新增通用 [`Plugin.context_overflow`](sdk/plugin.py)（[`ContextOverflowContext`](sdk/hooks.py)）钩子，[`compaction`](plugins/compaction/compaction_plugin.py) 接入后遇到 `context_limit` 可自动触发紧急压缩并重试一次（每逻辑回合严格上限 1 次，无插件时保持零隐式兜底）。
 - [ ] **OAuth 会话中自动刷新**：长运行 TUI / `serve` 遇短有效期 OAuth 过期时通过 `CredentialStore.modify` 安全刷新，不再硬失败 401。
 - [ ] **审批策略与 Loop Guard 加固**：收紧 [`governance.py`](core/engine/governance.py) `pattern` 匹配边界（拒绝 shell 连接符注入与跨参数误匹配），TUI `[s]` 支持按安全前缀范围授权；[`_loop_guard.py`](core/engine/_loop_guard.py) 不因同批混有成功 `read` 而归零重复失败计数。
 - [ ] **SQLite FTS5 跨会话全文搜索与 `/rewind` 可选死胡同摘要**：零外置依赖支持 `/session` 按历史内容检索，`/rewind` 可选将放弃分支的试错结论带入新分支。

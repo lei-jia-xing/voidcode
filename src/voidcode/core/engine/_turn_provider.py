@@ -22,7 +22,7 @@ from ..cancellation import Cancellation
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import _Execution
-from ..retry import MAX_ATTEMPTS, _backoff_or_raise, _retry_delay_seconds, should_retry
+from ..retry import MAX_ATTEMPTS, RetryNotice, _backoff_or_raise, _retry_delay_seconds, should_retry
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
@@ -83,6 +83,7 @@ def stream_provider_turn(
     dispatch_id: str,
     dispatch_sequence: int,
     first_token_ms: list[int] | None = None,
+    on_retry: Callable[[RetryNotice], None] | None = None,
 ) -> ProviderTurnResult:
     """Aggregate one provider stream into propose_turn's turn shape, with progress.
 
@@ -199,9 +200,20 @@ def stream_provider_turn(
         except ProviderExecutionError as exc:
             if bytes_flowed or not should_retry(exc) or attempt >= MAX_ATTEMPTS:
                 raise
+            delay = _retry_delay_seconds(exc, attempt)
+            if on_retry is not None:
+                on_retry(
+                    RetryNotice(
+                        attempt=attempt,
+                        max_attempts=MAX_ATTEMPTS,
+                        delay_seconds=delay,
+                        error_kind=exc.kind,
+                        message=str(exc),
+                    )
+                )
             _backoff_or_raise(
                 request.abort_signal,
-                _retry_delay_seconds(exc, attempt),
+                delay,
                 provider=provider_name,
                 model=request.model_name or "unknown",
             )
@@ -339,6 +351,22 @@ def execute_provider_call(
     """Call the admitted provider (streaming or unary) and settle its turn."""
     first_token_ms: list[int] = []
     t0 = time.monotonic()
+
+    def _on_retry(notice: RetryNotice) -> None:
+        host.commit_pipeline.report_provider_retry(
+            execution.session.session_id,
+            run_id=execution.run_id,
+            dispatch_id=dispatch.dispatch_id,
+            dispatch_sequence=intent_seq,
+            provider=dispatch.provider_name,
+            model=dispatch.model_name,
+            attempt=notice.attempt,
+            max_attempts=notice.max_attempts,
+            delay_ms=max(0, int(round(notice.delay_seconds * 1000.0))),
+            error_kind=notice.error_kind,
+            message=notice.message,
+        )
+
     try:
         if dispatch_snapshot.plugin_runtime.provider_supports_streaming(dispatch.provider_name):
             turn = stream_fn(
@@ -349,9 +377,14 @@ def execute_provider_call(
                 dispatch_id=dispatch.dispatch_id,
                 dispatch_sequence=intent_seq,
                 first_token_ms=first_token_ms,
+                on_retry=_on_retry,
             )
         else:
-            turn = dispatch_snapshot.plugin_runtime.propose_turn(dispatch.request, provider=dispatch.provider_name)
+            turn = dispatch_snapshot.plugin_runtime.propose_turn(
+                dispatch.request,
+                provider=dispatch.provider_name,
+                on_retry=_on_retry,
+            )
         elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
     except Exception as exc:
         # A join observing the first interrupted checkpoint must already
@@ -370,6 +403,56 @@ def execute_provider_call(
         )
         if isinstance(exc, ProviderExecutionError) and dispatch.effective_abort.cancelled:
             return stop_fn(execution, str(exc), interrupted, stop_cause=dispatch.effective_abort.stop_cause)
+        if (
+            isinstance(exc, ProviderExecutionError)
+            and exc.kind == "context_limit"
+            and not execution.overflow_recovered
+            and dispatch_snapshot.plugin_runtime.has_context_overflow_handlers
+        ):
+            host.commit_pipeline.commit(
+                execution,
+                SessionStatus.RUNNING,
+                CheckpointKind.READY,
+                interrupted,
+            )
+            recovered, _owner, changes = dispatch_snapshot.plugin_runtime.handle_context_overflow(
+                session_id=execution.session.session_id,
+                run_id=execution.run_id,
+                provider=dispatch.provider_name,
+                model=dispatch.model_name,
+                error=str(exc),
+                attempt=1,
+                logical_turn=execution.cursor.logical_turn,
+                root_action_id=execution.cursor.root_id or None,
+                initial_root_budget=execution.cursor.initial_root_budget,
+                abort_signal=dispatch.effective_abort,
+            )
+            error_events = tuple(
+                EventDraft(
+                    EventType.OBSERVER_ERROR,
+                    "core",
+                    "core",
+                    {"owner": err["owner"], "error": err["error"]},
+                )
+                for err in changes.errors
+            )
+            if recovered:
+                execution.overflow_recovered = True
+                host.commit_pipeline.commit(
+                    execution,
+                    SessionStatus.RUNNING,
+                    CheckpointKind.READY,
+                    *error_events,
+                    *changes.staged_events,
+                    staged_state=changes.staged_state,
+                    staged_continuations=changes.staged_continuations,
+                    staged_cancellations=changes.staged_cancellations,
+                    staged_wakeups=changes.staged_wakeups,
+                    staged_wakeup_cancels=changes.staged_wakeup_cancels,
+                    staged_budgets=changes.staged_budgets,
+                )
+                return "continue"
+            return fail_fn(execution, f"provider failed: {exc}", *error_events)
         detail = str(exc) if isinstance(exc, ProviderExecutionError) else f"{type(exc).__name__}: {exc}"
         return fail_fn(execution, f"provider failed: {detail}", interrupted)
 
@@ -403,6 +486,7 @@ def settle_model_turn(
     result_fn: Callable[..., CoreResult],
 ) -> CoreResult | Literal["continue"] | None:
     """Validate and commit a completed provider turn."""
+    execution.overflow_recovered = False
     cursor = execution.cursor
     cursor.step += 1
 

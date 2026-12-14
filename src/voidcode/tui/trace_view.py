@@ -165,6 +165,12 @@ def _span_detail(span: TraceSpan) -> str:
             parts.append(f"cache {_format_count(span.cache_read_tokens)}")
         if span.cost_usd is not None:
             parts.append(format_cost_usd(span.cost_usd))
+        if span.retry_count > 0:
+            retry_word = "retry" if span.retry_count == 1 else "retries"
+            if span.retry_backoff_ms > 0:
+                parts.append(f"{span.retry_count} {retry_word} ({_format_duration_ms(span.retry_backoff_ms)})")
+            else:
+                parts.append(f"{span.retry_count} {retry_word}")
     elif span.kind == "tool":
         flags: list[str] = []
         if span.truncated and span.reread:

@@ -72,6 +72,16 @@ class ContextContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ContextOverflowContext:
+    """Typed context handed to ``Plugin.context_overflow`` when a provider rejects a prompt as too large."""
+
+    provider: str
+    model: str
+    error: str
+    attempt: int = 1
+
+
+@dataclass(frozen=True, slots=True)
 class DynamicContextSegment:
     """One dynamic-scope segment offered to a context transform (never static/history)."""
 

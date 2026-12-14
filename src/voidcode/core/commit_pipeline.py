@@ -523,6 +523,39 @@ class CommitPipeline:
             EventDraft(EventType.PROVIDER_PROGRESS, "provider", "model", payload),
         )
 
+    def report_provider_retry(
+        self,
+        session_id: str,
+        *,
+        run_id: str,
+        dispatch_id: str,
+        dispatch_sequence: int,
+        provider: str,
+        model: str,
+        attempt: int,
+        max_attempts: int,
+        delay_ms: int,
+        error_kind: str,
+        message: str,
+    ) -> None:
+        """Observational provider-retry notice on the control-event lane; never raises."""
+        payload: dict[str, object] = {
+            "run_id": run_id,
+            "dispatch_id": dispatch_id,
+            "dispatch_sequence": dispatch_sequence,
+            "provider": provider,
+            "model": model,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+            "delay_ms": max(0, delay_ms),
+            "error_kind": error_kind,
+            "message": message[:500],
+        }
+        self.commit_control_event(
+            session_id,
+            EventDraft(EventType.PROVIDER_RETRY, "provider", "model", payload),
+        )
+
     def report_progress(self, lease: LeaseContext, payload: ToolProgress | Mapping[str, object]) -> None:
         raw_payload = payload.as_payload() if isinstance(payload, ToolProgress) else payload
         if len(canonical_json(raw_payload).encode("utf-8")) > 16 * 1024:

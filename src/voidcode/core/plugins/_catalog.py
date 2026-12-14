@@ -158,6 +158,9 @@ class PluginCatalog(PluginState):
         if plugin_instance.context_transform is not None:
             _check_arity(plugin_instance.context_transform, 3, f"Plugin {plugin_id} context transform callback")
             self._context_transform_callbacks[plugin_id] = plugin_instance.context_transform
+        if plugin_instance.context_overflow is not None:
+            _check_arity(plugin_instance.context_overflow, 3, f"Plugin {plugin_id} context overflow callback")
+            self._context_overflow_callbacks[plugin_id] = plugin_instance.context_overflow
         if plugin_instance.observer is not None:
             _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
             self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))

@@ -28,7 +28,7 @@ type ContextSegmentCategory = Literal[
     "tool_results",
     "images",
 ]
-type CompactionReasonLiteral = Literal["threshold", "manual"]
+type CompactionReasonLiteral = Literal["threshold", "manual", "overflow"]
 
 _SEGMENT_CATEGORIES: Final[frozenset[str]] = frozenset(value for value in get_args(ContextSegmentCategory.__value__) if isinstance(value, str))
 

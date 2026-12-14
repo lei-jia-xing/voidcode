@@ -6,8 +6,21 @@ import random
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
+
+
+@dataclass(frozen=True, slots=True)
+class RetryNotice:
+    """Structured notice emitted immediately before a provider retry backoff wait."""
+
+    attempt: int
+    max_attempts: int
+    delay_seconds: float
+    error_kind: str
+    message: str
+
 
 #: Total provider calls per turn (the first call plus this many minus one retries).
 MAX_ATTEMPTS: int = 4
@@ -102,7 +115,14 @@ def _backoff_or_raise(abort_signal: ProviderAbortSignal | None, delay: float, *,
         unregister()
 
 
-def run_with_retry[T](call: Callable[[int], T], abort_signal: ProviderAbortSignal | None, *, provider: str, model: str) -> T:
+def run_with_retry[T](
+    call: Callable[[int], T],
+    abort_signal: ProviderAbortSignal | None,
+    *,
+    provider: str,
+    model: str,
+    on_retry: Callable[[RetryNotice], None] | None = None,
+) -> T:
     """Run one provider turn, retrying adapter-approved failures with abort-aware backoff."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -110,5 +130,16 @@ def run_with_retry[T](call: Callable[[int], T], abort_signal: ProviderAbortSigna
         except ProviderExecutionError as exc:
             if not should_retry(exc) or attempt >= MAX_ATTEMPTS:
                 raise
-            _backoff_or_raise(abort_signal, _retry_delay_seconds(exc, attempt), provider=provider, model=model)
+            delay = _retry_delay_seconds(exc, attempt)
+            if on_retry is not None:
+                on_retry(
+                    RetryNotice(
+                        attempt=attempt,
+                        max_attempts=MAX_ATTEMPTS,
+                        delay_seconds=delay,
+                        error_kind=exc.kind,
+                        message=str(exc),
+                    )
+                )
+            _backoff_or_raise(abort_signal, delay, provider=provider, model=model)
     raise AssertionError("unreachable: retry loop always returns or raises")
