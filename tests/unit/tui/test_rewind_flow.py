@@ -35,7 +35,10 @@ class _RewindStubClient(StubClient):
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
+        _ = (through_sequence, new_session_id, cancel_active, carry_summary, branch_summary)
         self.rewind_calls.append((session_id, before_sequence))
         if before_sequence is None:
             target = self._points[-1]
@@ -267,6 +270,8 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
             through_sequence: int | None = None,
             new_session_id: str | None = None,
             cancel_active: bool = True,
+            carry_summary: bool = False,
+            branch_summary: str | None = None,
         ) -> RewindReceipt:
             receipt = super().rewind(
                 session_id,
@@ -274,6 +279,8 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
                 cancel_active=cancel_active,
+                carry_summary=carry_summary,
+                branch_summary=branch_summary,
             )
             return RewindReceipt(
                 session=receipt.session,

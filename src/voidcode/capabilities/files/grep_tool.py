@@ -525,9 +525,12 @@ class GrepTool(PydanticTool[GrepArgs]):
         result_index = 0
         skipped_undecodable = 0
         skipped_long_lines = 0
+        files_scanned = 0
+        first_long_line: _LineTooLongError | None = None
         is_directory_search = candidate.is_dir()
         try:
             for target in targets:
+                files_scanned += 1
                 if is_local and resolved_local is not None:
                     file_display = f"{LOCAL_URI_PREFIX}{target.relative_to(resolved_local).as_posix()}"
                 elif is_external:
@@ -550,6 +553,8 @@ class GrepTool(PydanticTool[GrepArgs]):
                 except _LineTooLongError as exc:
                     if is_directory_search:
                         skipped_long_lines += 1
+                        if first_long_line is None:
+                            first_long_line = exc
                         continue
                     raise_tool_diagnostic(
                         message=(f"grep line {exc.line} in {exc.path} exceeds {_MAX_LINE_CHARS} characters; use a bounded file read to inspect it."),
@@ -565,6 +570,17 @@ class GrepTool(PydanticTool[GrepArgs]):
                 error_kind="tool_execution_error",
                 reason="search_io_error",
                 details={"path": target_path},
+            )
+
+        if not matches and files_scanned > 0 and skipped_long_lines == files_scanned and first_long_line is not None:
+            raise_tool_diagnostic(
+                message=(
+                    f"grep line {first_long_line.line} in {first_long_line.path} exceeds {_MAX_LINE_CHARS} characters; "
+                    "use a bounded file read to inspect it."
+                ),
+                error_kind="tool_execution_error",
+                reason="line_too_long",
+                details={"path": first_long_line.path, "line": first_long_line.line},
             )
 
         if context.abort_signal is not None and context.abort_signal.cancelled:

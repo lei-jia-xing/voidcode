@@ -77,7 +77,7 @@ def strict_plugin_config(
     """
     if config is None:
         return {}
-    injected = {"providers", "model_roles"}
+    injected = {"providers", "model_roles", "oauth_refresh"}
     unknown = sorted(set(config) - injected - set(allowed))
     if unknown:
         raise ValueError(f"plugin {plugin_id} config has unsupported keys: {unknown}")
