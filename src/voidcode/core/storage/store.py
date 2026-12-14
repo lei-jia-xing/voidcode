@@ -10,12 +10,10 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
 from ..clock import SYSTEM_CLOCK, Clock
-from ..state_lock import state_directory_lease
 from . import _database
 from ._continuation_claims import _ContinuationClaimsMixin
 from ._database import (
@@ -86,7 +84,6 @@ from .commits import _CommitsMixin
 from .continuations import _ContinuationsMixin
 from .event_stream import _EventStreamMixin
 from .followups import _FollowupsMixin
-from .pruning import PruneReceipt, prune_branch
 from .recovery import _RecoveryMixin
 from .revisions import Adoption, Reload, _RevisionsMixin
 from .session_queries import _SessionQueriesMixin
@@ -110,7 +107,6 @@ __all__ = [
     "ContinuationRecord",
     "ContinuationStatus",
     "DATABASE_FILENAME",
-    "DatabaseCompaction",
     "EventDraft",
     "FencedSubtree",
     "ForeignDatabaseError",
@@ -157,8 +153,6 @@ __all__ = [
     "WakeupSkip",
     "WindowProjectionRecord",
     "canonical_json",
-    "compact_state_database",
-    "prune_state_branch",
     "inspect_existing_workspace",
     "open_read_only",
 ]
@@ -270,8 +264,8 @@ class SqliteStore(
         if self._closed:
             raise StorageError("store is closed")
 
-    def _compact(self) -> DatabaseCompaction:
-        """Repack the database while the caller holds the maintenance lease."""
+    def compact_pages(self) -> tuple[int, int, bool]:
+        """Repack the database while the caller holds an exclusive maintenance lease."""
         with self._lock:
             self._check_open()
             page_size = self._connection.execute("PRAGMA page_size").fetchone()[0]
@@ -280,31 +274,4 @@ class SqliteStore(
             after = page_size * self._connection.execute("PRAGMA page_count").fetchone()[0]
             self._connection.execute("PRAGMA busy_timeout = 0")
             busy, _, _ = self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            return DatabaseCompaction(before, after, busy == 0)
-
-
-@dataclass(frozen=True, slots=True)
-class DatabaseCompaction:
-    sqlite_bytes_before: int
-    sqlite_bytes_after: int
-    wal_checkpointed: bool
-
-
-def compact_state_database(directory: Path) -> DatabaseCompaction:
-    """Reclaim SQLite pages while the state directory is offline."""
-    directory = directory.resolve()
-    database = directory / DATABASE_FILENAME
-    if not database.is_file():
-        raise FileNotFoundError("database does not exist")
-    with state_directory_lease(directory, exclusive=True), SqliteStore(database, create=False) as store:
-        return store._compact()
-
-
-def prune_state_branch(directory: Path, *, workspace: str, session_id: str) -> PruneReceipt:
-    """Remove a single archived branch while the state directory is offline."""
-    directory = directory.resolve()
-    database = directory / DATABASE_FILENAME
-    if not database.is_file():
-        raise FileNotFoundError("database does not exist")
-    with state_directory_lease(directory, exclusive=True), SqliteStore(database, create=False) as store:
-        return prune_branch(store._connection, directory=directory, workspace=workspace, session_id=session_id)
+            return int(before), int(after), busy == 0

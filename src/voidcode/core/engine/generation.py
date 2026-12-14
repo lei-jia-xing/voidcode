@@ -126,7 +126,9 @@ _RELOAD_TOOL = EffectiveTool(
 
 
 _FACT_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(ObservedFactKind))}
-_HOOK_ORDER = {hook: index for index, hook in enumerate(("pre_tool", "post_tool", "context", "context_transform", "session_start", "session_end"))}
+_HOOK_ORDER = {
+    hook: index for index, hook in enumerate(("before_turn", "pre_tool", "post_tool", "context", "context_transform", "session_start", "session_end"))
+}
 
 
 def _observer_entries(runtime: PluginRuntime) -> tuple[ObserverCatalogEntry, ...]:

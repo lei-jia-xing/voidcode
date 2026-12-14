@@ -19,10 +19,9 @@ from voidcode.core.storage.store import (
     DATABASE_FILENAME,
     ForeignDatabaseError,
     SqliteStore,
-    compact_state_database,
     open_read_only,
-    prune_state_branch,
 )
+from voidcode.maintenance.pruning import compact_state_database, prune_state_branch
 
 
 def _workspace(path: Path) -> Path:

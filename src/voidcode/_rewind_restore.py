@@ -158,14 +158,23 @@ class _CoreRewindClient:
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
+        from .projections.rewind import prepare_branch_summary
+
+        effective_summary = prepare_branch_summary(
+            self._core,
+            session_id,
+            before_sequence=before_sequence,
+            through_sequence=through_sequence,
+            carry_summary=carry_summary,
+            branch_summary=branch_summary,
+        )
         return self._core.rewind_session(
             session_id,
             before_sequence=before_sequence,
             through_sequence=through_sequence,
             new_session_id=new_session_id,
             cancel_active=cancel_active,
-            carry_summary=carry_summary,
-            branch_summary=branch_summary,
+            branch_summary=effective_summary,
         )
 
     def invoke_command(

@@ -19,6 +19,8 @@ from voidcode import __version__
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.storage.store import SessionStatus
 from voidcode.core.transcript import transcript_entry
+from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
+from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
 from voidcode.sdk._client_common import (
     CoreClientError,
@@ -207,10 +209,19 @@ class CoreLocalClient(SessionClient):
 
     def session_prune_plan(self, session_id: str) -> PrunePlan:
         session_id = self._validated(session_id)
-        return self._call(lambda: self._core.session_prune_plan(session_id))
+
+        def _inspect() -> PrunePlan:
+            self._core.ensure_open()
+            return inspect_prune_plan(self._core.store.path, workspace=str(self._core.workspace), session_id=session_id)
+
+        return self._call(_inspect)
 
     def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
-        return self._call(lambda: self._core.state_gc_plan(spool_age_days=spool_age_days))
+        def _inspect() -> StateGcPlan:
+            self._core.ensure_open()
+            return collect_state_garbage(self._core.state_dir, spool_age_days=spool_age_days)
+
+        return self._call(_inspect)
 
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
         self._validated(session_id)
@@ -248,17 +259,26 @@ class CoreLocalClient(SessionClient):
             if not new_session_id:
                 raise CoreClientError("new_session_id must be a non-empty string", status_code=400, code="invalid_params")
             self._validated(new_session_id)
-        return self._call(
-            lambda: self._core.rewind_session(
+
+        def _rewind() -> RewindReceipt:
+            effective_summary = prepare_branch_summary(
+                self._core,
+                session_id,
+                before_sequence=before_sequence,
+                through_sequence=through_sequence,
+                carry_summary=carry_summary,
+                branch_summary=branch_summary,
+            )
+            return self._core.rewind_session(
                 session_id,
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
                 cancel_active=cancel_active,
-                carry_summary=carry_summary,
-                branch_summary=branch_summary,
+                branch_summary=effective_summary,
             )
-        )
+
+        return self._call(_rewind)
 
     def get_session(self, session_id: str) -> SessionRow:
         self._validated(session_id)

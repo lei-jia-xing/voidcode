@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..core.processes._spool import SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX, spool_delete_lease
 from ..sdk.maintenance import SpoolGarbage
 from ._file_references import file_matches
-from .processes._spool import SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX, spool_delete_lease
-from .storage._references import DOCUMENTS
+from ._references import DOCUMENTS
 
 if TYPE_CHECKING:
     import sqlite3

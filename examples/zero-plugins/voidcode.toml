@@ -43,6 +43,9 @@ enabled = false
 [plugins.hooks]
 enabled = false
 
+[plugins.loop_guard]
+enabled = false
+
 [plugins.lsp]
 enabled = false
 

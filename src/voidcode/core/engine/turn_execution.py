@@ -6,7 +6,7 @@ provider dispatch/streaming (``_turn_provider``) over ``TurnExecutionHost``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
 
@@ -27,7 +27,6 @@ from ..execution import (
     pending_tool_call,
     wire_object,
 )
-from ..retry import RetryNotice
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
@@ -37,7 +36,6 @@ from ..storage.store import (
     SessionStatus,
     StoredEvent,
 )
-from ._loop_guard import ToolCallLoopGuard
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, CoreRunStatus, TurnExecutionHost, TurnExecutionSnapshot
 from ._turn_outcomes import (
     TerminalStopDecision,
@@ -206,7 +204,6 @@ class TurnDriver:
         dispatch_id: str,
         dispatch_sequence: int,
         first_token_ms: list[int] | None = None,
-        on_retry: Callable[[RetryNotice], None] | None = None,
     ) -> ProviderTurnResult:
         """Aggregate one provider stream into propose_turn's turn shape, with progress."""
         return stream_provider_turn(
@@ -218,7 +215,6 @@ class TurnDriver:
             dispatch_id=dispatch_id,
             dispatch_sequence=dispatch_sequence,
             first_token_ms=first_token_ms,
-            on_retry=on_retry,
         )
 
     def _claim_deferred(self, execution: _Execution) -> CoreResult | Literal["continue"] | None:
@@ -321,7 +317,6 @@ class TurnDriver:
         self,
         execution: _Execution,
         dispatch_snapshot: TurnExecutionSnapshot,
-        guard: ToolCallLoopGuard,
         session_abort: Cancellation | None,
         default_abort: Cancellation,
     ) -> _ProviderDispatch | CoreResult:
@@ -329,7 +324,6 @@ class TurnDriver:
             self._host,
             execution,
             dispatch_snapshot,
-            guard,
             session_abort,
             default_abort,
             fail_fn=self.fail,
@@ -598,7 +592,6 @@ class TurnDriver:
         return "continue"
 
     def drive(self, execution: _Execution) -> CoreResult:
-        guard = ToolCallLoopGuard()
         while True:
             # The process abort stays on self; the live run abort lives in the registry.
             session_abort = self._host.active_abort(execution.session.session_id)
@@ -628,7 +621,7 @@ class TurnDriver:
                 self._host.delegation.merge_child_messages(execution)
 
                 with self._host.dispatch("provider") as dispatch_snapshot:
-                    setup = self._dispatch_setup(execution, dispatch_snapshot, guard, session_abort=session_abort, default_abort=default_abort)
+                    setup = self._dispatch_setup(execution, dispatch_snapshot, session_abort=session_abort, default_abort=default_abort)
                     if isinstance(setup, CoreResult):
                         return setup
                     window = request_window(setup.request.messages, setup.request.available_tools)

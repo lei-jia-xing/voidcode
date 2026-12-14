@@ -1,4 +1,4 @@
-"""Atomic offline removal of one unreferenced archived branch."""
+"""Atomic offline removal of an unreferenced archived branch and database compaction."""
 
 from __future__ import annotations
 
@@ -6,10 +6,13 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ...sdk.maintenance import PrunePlan
-from ..local_store import LOCAL_DIRECTORY, delete_session_local_dir
-from ._database import atomic_transaction
-from ._values import StoreConflict
+from ..core.local_store import LOCAL_DIRECTORY, delete_session_local_dir
+from ..core.state_lock import state_directory_lease
+from ..core.storage import DATABASE_FILENAME
+from ..core.storage._database import atomic_transaction
+from ..core.storage._values import StoreConflict
+from ..core.storage.store import SqliteStore
+from ..sdk.maintenance import PrunePlan
 from .prune_plan import read_prune_plan
 
 if TYPE_CHECKING:
@@ -33,6 +36,13 @@ class PruneReceipt:
     session_count: int
     event_count: int
     event_payload_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseCompaction:
+    sqlite_bytes_before: int
+    sqlite_bytes_after: int
+    wal_checkpointed: bool
 
 
 _SESSION_OWNED = (
@@ -118,3 +128,23 @@ def _remove_branch(connection: sqlite3.Connection, workspace: str, plan: PrunePl
         connection.execute(f"DELETE FROM {name} WHERE session_id IN ({_MEMBERS})", args)
     connection.execute("DELETE FROM sessions WHERE root_session_id = ?", args)
     return receipt
+
+
+def compact_state_database(directory: Path) -> DatabaseCompaction:
+    """Reclaim SQLite pages while the state directory is offline."""
+    directory = directory.resolve()
+    database = directory / DATABASE_FILENAME
+    if not database.is_file():
+        raise FileNotFoundError("database does not exist")
+    with state_directory_lease(directory, exclusive=True), SqliteStore(database, create=False) as store:
+        return DatabaseCompaction(*store.compact_pages())
+
+
+def prune_state_branch(directory: Path, *, workspace: str, session_id: str) -> PruneReceipt:
+    """Remove a single archived branch while the state directory is offline."""
+    directory = directory.resolve()
+    database = directory / DATABASE_FILENAME
+    if not database.is_file():
+        raise FileNotFoundError("database does not exist")
+    with state_directory_lease(directory, exclusive=True), SqliteStore(database, create=False) as store:
+        return prune_branch(store._connection, directory=directory, workspace=workspace, session_id=session_id)

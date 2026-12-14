@@ -39,9 +39,11 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     # config-only callers (resolve_providers, catalog reads) must not pay it.
     from .dispatch import build_registered_providers
     from .panels import ModelCommand, ModelView, ProviderFacts, ProvidersCommand, ProvidersView
+    from .retry import RetryingTurnProvider
 
     config = strict_plugin_config(config, "providers", keep_injected=("providers", "model_roles", "oauth_refresh"))
-    providers = build_registered_providers(dict(config or {}))
+    registered = build_registered_providers(dict(config or {}))
+    providers = tuple(RetryingTurnProvider(provider) for provider in registered)
     facts = ProviderFacts.from_config(config)
     roles = _parse_model_roles(config)
 
@@ -52,13 +54,13 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
 
     def close() -> None:
         with ExitStack() as stack:
-            for provider in providers:
+            for provider in registered:
                 stack.callback(provider.close)
 
     return Plugin(
         commands=(
             ProvidersCommand(facts),
-            ModelCommand(facts, providers),
+            ModelCommand(facts, registered),
         ),
         providers=providers,
         views=(ProvidersView(facts), ModelView(facts)),

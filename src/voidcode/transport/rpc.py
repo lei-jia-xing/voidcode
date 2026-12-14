@@ -15,10 +15,13 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.engine import Core
 from voidcode.core.log_context import bind_log_context
+from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
+from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
     SessionRow,
+    validated_session_id,
 )
 from voidcode.sdk._client_frames import HeadHydration
 from voidcode.sdk._client_rewind_models import (
@@ -68,6 +71,35 @@ class RpcMethod:
     invoke: Callable[[Core, Any], object]
 
 
+def _rpc_session_prune_plan(core: Core, session_id: str) -> dict[str, object]:
+    core.ensure_open()
+    return inspect_prune_plan(core.store.path, workspace=str(core.workspace), session_id=validated_session_id(session_id)).as_payload()
+
+
+def _rpc_state_gc_plan(core: Core, *, spool_age_days: int | None = None) -> dict[str, object]:
+    core.ensure_open()
+    return collect_state_garbage(core.state_dir, spool_age_days=spool_age_days).as_payload()
+
+
+def _rpc_session_rewind(core: Core, params: m.RewindRequest) -> dict[str, object]:
+    summary = prepare_branch_summary(
+        core,
+        params.session_id,
+        before_sequence=params.before_sequence,
+        through_sequence=params.through_sequence,
+        carry_summary=params.carry_summary,
+        branch_summary=params.branch_summary,
+    )
+    return core.rewind_session(
+        params.session_id,
+        before_sequence=params.before_sequence,
+        through_sequence=params.through_sequence,
+        new_session_id=params.new_session_id,
+        cancel_active=params.cancel_active,
+        branch_summary=summary,
+    ).as_payload()
+
+
 METHODS: dict[str, RpcMethod] = {
     "artifact.read": RpcMethod(
         m.ArtifactReadParams,
@@ -90,8 +122,8 @@ METHODS: dict[str, RpcMethod] = {
         SessionRow,
         lambda c, p: c.session_row(c.set_session_archived(p.session_id, archived=p.archived).session_id).as_payload(),
     ),
-    "session.prune_plan": RpcMethod(m.SessionParams, PrunePlan, lambda c, p: c.session_prune_plan(p.session_id).as_payload()),
-    "state.gc_plan": RpcMethod(m.StateGcParams, StateGcPlan, lambda c, p: c.state_gc_plan(spool_age_days=p.spool_age_days).as_payload()),
+    "session.prune_plan": RpcMethod(m.SessionParams, PrunePlan, lambda c, p: _rpc_session_prune_plan(c, p.session_id)),
+    "state.gc_plan": RpcMethod(m.StateGcParams, StateGcPlan, lambda c, p: _rpc_state_gc_plan(c, spool_age_days=p.spool_age_days)),
     "session.create": RpcMethod(
         m.CreateSessionRequest, SessionRow, lambda c, p: c.session_row(c.create_session(p.session_id).session_id).as_payload()
     ),
@@ -112,15 +144,7 @@ METHODS: dict[str, RpcMethod] = {
     "session.rewind": RpcMethod(
         m.RewindRequest,
         RewindReceipt,
-        lambda c, p: c.rewind_session(
-            p.session_id,
-            before_sequence=p.before_sequence,
-            through_sequence=p.through_sequence,
-            new_session_id=p.new_session_id,
-            cancel_active=p.cancel_active,
-            carry_summary=p.carry_summary,
-            branch_summary=p.branch_summary,
-        ).as_payload(),
+        _rpc_session_rewind,
     ),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: c.session_row(p.session_id).as_payload()),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: show_session(c, p.session_id, events=p.events)),

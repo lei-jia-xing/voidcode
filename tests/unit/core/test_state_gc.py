@@ -11,9 +11,10 @@ import pytest
 from voidcode.cli import main
 from voidcode.core.artifacts import ArtifactStore
 from voidcode.core.processes import ProcessHost
-from voidcode.core.state_gc import collect_state_garbage
 from voidcode.core.state_lock import StateDirectoryBusy, state_directory_lease
-from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate, prune_state_branch
+from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate
+from voidcode.maintenance.pruning import prune_state_branch
+from voidcode.maintenance.state_gc import collect_state_garbage
 
 
 def _artifact(store: ArtifactStore, data: bytes) -> str:

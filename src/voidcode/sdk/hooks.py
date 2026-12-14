@@ -82,6 +82,20 @@ class ContextOverflowContext:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnAbort:
+    """Decision returned by ``Plugin.before_turn`` to halt a run before billing the next provider turn."""
+
+    reason: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.reason, str) or not self.reason.strip():
+            raise ValueError("turn abort reason must be a non-empty string")
+
+
+type TurnGuardDecision = ContextContribution | TurnAbort | None
+
+
+@dataclass(frozen=True, slots=True)
 class DynamicContextSegment:
     """One dynamic-scope segment offered to a context transform (never static/history)."""
 
@@ -161,6 +175,12 @@ class InvocationFinishedFact:
     reads: tuple[ReadObservation, ...] = ()
     changes: tuple[Change, ...] = ()
     resource_paths: tuple[str, ...] = ()
+    #: SHA-256 digest of the canonicalized JSON arguments for exact-repeat detection without exposing payload bytes.
+    arguments_digest: str | None = None
+    #: Committed ``MODEL_TURN`` sequence for native batch members; ``None`` for deferred/out-of-band calls.
+    batch_sequence: int | None = None
+    #: ``True`` when the invocation ended as ``core.tool_interrupted``.
+    interrupted: bool = False
 
 
 @dataclass(frozen=True, slots=True)

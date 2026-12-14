@@ -12,8 +12,9 @@ from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.storage import DATABASE_FILENAME
 from voidcode.core.storage.session_queries import inspect_session_search
-from voidcode.core.storage.store import prune_state_branch
 from voidcode.core.transcript import transcript_entry
+from voidcode.maintenance.pruning import prune_state_branch
+from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.sdk import ProviderMessage
 from voidcode.tui.local_client import CoreLocalClient
 
@@ -146,14 +147,15 @@ def test_rewind_carry_summary_projects_dynamic_system_note_without_perturbing_st
         static_before = [m.content for m in mod.REQUESTS[-1].messages if m.role == "system" and m.cache_scope == "static"]
 
         # Rewind before turn 2 WITHOUT carry_summary -> zero branch_summary key, zero extra system message.
-        plain_receipt = core.rewind_session(sess.session_id, carry_summary=False, new_session_id="fork-plain")
+        plain_receipt = core.rewind_session(sess.session_id, new_session_id="fork-plain")
         assert plain_receipt.branch_summary is None
         plain_rewound = core.store.events(plain_receipt.session.session_id)[-1]
         assert "branch_summary" not in plain_rewound.payload
         assert transcript_entry(plain_rewound) is None
 
-        # Rewind before turn 2 WITH carry_summary=True -> deterministic summary carried into forked branch!
-        summary_receipt = core.rewind_session(sess.session_id, carry_summary=True, new_session_id="fork-summary")
+        # Rewind before turn 2 WITH carry_summary=True via outer projection -> deterministic summary carried into forked branch!
+        branch_summary = prepare_branch_summary(core, sess.session_id, carry_summary=True)
+        summary_receipt = core.rewind_session(sess.session_id, branch_summary=branch_summary, new_session_id="fork-summary")
         assert summary_receipt.branch_summary is not None
         assert "nonexistent_legacy.yaml" in summary_receipt.branch_summary
         assert "Dead ends / tool failures:" in summary_receipt.branch_summary

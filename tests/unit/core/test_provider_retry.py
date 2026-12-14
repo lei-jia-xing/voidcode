@@ -9,8 +9,8 @@ from typing import Protocol, runtime_checkable
 
 import pytest
 
+from voidcode.capabilities.providers.retry import MAX_ATTEMPTS, should_retry
 from voidcode.core.plugins import PluginRuntime, PluginSource
-from voidcode.core.retry import MAX_ATTEMPTS
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
     ProviderErrorKind,
@@ -68,6 +68,7 @@ class _Abort(ProviderAbortSignal):
 
 
 _PROVIDER_MODULE = """
+from voidcode.capabilities.providers.retry import RetryingTurnProvider
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderTurnResult
 
@@ -87,22 +88,22 @@ class FlakyProvider:
 
 
 def create_plugin(config=None):
-    return Plugin(providers=(FlakyProvider(),))
+    return Plugin(providers=(RetryingTurnProvider(FlakyProvider()),))
 """
 
 
 @runtime_checkable
 class _FlakyProvider(TurnProvider, Protocol):
-    """The scripted fixture provider admitted from ``_PROVIDER_MODULE``: the ``TurnProvider`` surface plus the script and calls the tests drive."""
+    """The scripted fixture provider admitted from ``_PROVIDER_MODULE``: the ``TurnProvider`` surface plus the wrapped inner script and calls."""
 
-    script: list[ProviderExecutionError]
-    calls: list[int]
+    _inner: TurnProvider
 
 
-def _flaky_provider(runtime: PluginRuntime) -> _FlakyProvider:
+def _flaky_provider(runtime: PluginRuntime) -> object:
     provider, _owner = runtime._providers["flaky"]  # noqa: SLF001 — the fixture exposes its script
-    assert isinstance(provider, _FlakyProvider), "the flaky fixture must expose its script and calls"
-    return provider
+    inner = getattr(provider, "_inner", provider)
+    assert hasattr(inner, "script") and hasattr(inner, "calls")
+    return inner
 
 
 def _request(*, abort: ProviderAbortSignal | None = None) -> ProviderTurnRequest:
@@ -204,8 +205,6 @@ def test_retry_fallback_without_subscription_checks_cancel_around_the_wait(tmp_p
 
 
 def test_should_retry_respects_x_should_retry_header_and_blocks_payload_rejected() -> None:
-    from voidcode.core.retry import should_retry
-
     assert (
         should_retry(
             ProviderExecutionError(
@@ -245,3 +244,46 @@ def test_should_retry_respects_x_should_retry_header_and_blocks_payload_rejected
         )
         is False
     )
+
+
+def test_core_runtime_dispatches_single_attempt_without_builtin_retry(tmp_path: Path) -> None:
+    raw_module = """
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
+
+
+class UnwrappedProvider:
+    name = "raw"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def propose_turn(self, request):
+        del request
+        self.calls += 1
+        raise ProviderExecutionError(
+            kind="rate_limit",
+            provider_name="raw",
+            model_name="m",
+            message="429",
+            retryable=True,
+            retry_after=0.0,
+        )
+
+
+def create_plugin(config=None):
+    return Plugin(providers=(UnwrappedProvider(),))
+"""
+    source = tmp_path / "plugin-raw"
+    source.mkdir(parents=True, exist_ok=True)
+    (source / "__init__.py").write_text(raw_module, encoding="utf-8")
+    workspace = tmp_path / "workspace-raw"
+    workspace.mkdir()
+    with PluginRuntime((PluginSource(root=source, plugin_id="raw-fixture", config={}),), workspace=workspace, revision_id="rev-raw") as runtime:
+        provider, _owner = runtime._providers["raw"]  # noqa: SLF001
+        with pytest.raises(ProviderExecutionError, match="429"):
+            runtime.propose_turn(
+                ProviderTurnRequest(messages=(ProviderMessage("user", "hi"),), provider_name="raw", model_name="m"),
+                provider="raw",
+            )
+        assert getattr(provider, "calls", None) == 1

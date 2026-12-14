@@ -62,6 +62,7 @@ BUNDLED_PLUGIN_IDS = (
     "find",
     "goal",
     "hooks",
+    "loop_guard",
     "lsp",
     "mcp",
     "plan",

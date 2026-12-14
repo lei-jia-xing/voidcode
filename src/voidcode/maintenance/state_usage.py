@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from .artifacts import SHA256_PATTERN
-from .storage import DATABASE_FILENAME, open_read_only
-from .storage._database import ForeignDatabaseError
-from .storage._references import DOCUMENTS
+from ..core.artifacts import SHA256_PATTERN
+from ..core.storage import DATABASE_FILENAME, open_read_only
+from ..core.storage._database import ForeignDatabaseError
+from ._references import DOCUMENTS
 
 if TYPE_CHECKING:
     import sqlite3

@@ -87,7 +87,7 @@ def _search_sessions(workspace: Path, directory: Path, query: str, *, limit: int
 
 
 def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool) -> int:
-    from .core.state_usage import inspect_state_usage
+    from .maintenance.state_usage import inspect_state_usage
 
     report = inspect_state_usage(_inspection_directory(workspace, directory), include_artifact_mentions=artifact_references)
     print(json.dumps(asdict(report), allow_nan=False))
@@ -96,7 +96,7 @@ def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool)
 
 def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
     from .core.storage import DATABASE_FILENAME
-    from .core.storage.prune_plan import inspect_prune_plan
+    from .maintenance import inspect_prune_plan
     from .sdk._client_common import validated_session_id
 
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
@@ -106,8 +106,7 @@ def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
 
 
 def _prune_branch(workspace: Path, directory: Path, session_id: str) -> int:
-    from .core.storage.pruning import PruneBlocked
-    from .core.storage.store import prune_state_branch
+    from .maintenance import PruneBlocked, prune_state_branch
     from .sdk._client_common import validated_session_id
 
     state_dir = _inspection_directory(workspace, directory)
@@ -121,7 +120,7 @@ def _prune_branch(workspace: Path, directory: Path, session_id: str) -> int:
 
 
 def _state_compact(workspace: Path, directory: Path) -> int:
-    from .core.storage.store import compact_state_database
+    from .maintenance import compact_state_database
 
     report = compact_state_database(_inspection_directory(workspace, directory))
     print(json.dumps(asdict(report), allow_nan=False))
@@ -129,7 +128,7 @@ def _state_compact(workspace: Path, directory: Path) -> int:
 
 
 def _state_gc(workspace: Path, directory: Path, *, spool_age_days: int | None, apply: bool) -> int:
-    from .core.state_gc import collect_state_garbage
+    from .maintenance import collect_state_garbage
 
     plan = collect_state_garbage(_inspection_directory(workspace, directory), spool_age_days=spool_age_days, apply=apply)
     print(json.dumps(plan.as_payload(), ensure_ascii=False, allow_nan=False))

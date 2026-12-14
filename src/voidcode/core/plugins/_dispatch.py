@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import jsonschema
 
-from voidcode.core.retry import RetryNotice, run_with_retry
 from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext, ToolProgress
 from voidcode.sdk.json_values import json_wire_object, own_json_object
@@ -230,27 +229,22 @@ class PluginDispatch(PluginLeases):
         request: ProviderTurnRequest,
         *,
         provider: str,
-        on_retry: Callable[[RetryNotice], None] | None = None,
     ) -> ProviderTurnResult:
-        """Request a model turn, retrying adapter-approved transient failures in this runtime."""
+        """Dispatch a single model turn to an admitted provider adapter."""
         provider_instance = self._provider_instance(request, provider=provider)
         model_name = request.model_name or "unknown"
-
-        def _call(attempt_number: int) -> ProviderTurnResult:
-            numbered = replace(request, attempt=attempt_number)
-            try:
-                return provider_instance.propose_turn(numbered)
-            except ProviderExecutionError:
-                raise
-            except Exception as exc:
-                raise ProviderExecutionError(
-                    kind="provider_error",
-                    provider_name=provider,
-                    model_name=model_name,
-                    message=f"Provider {provider} turn failed: {exc}",
-                ) from exc
-
-        return run_with_retry(_call, request.abort_signal, provider=provider, model=model_name, on_retry=on_retry)
+        numbered = request if request.attempt > 0 else replace(request, attempt=1)
+        try:
+            return provider_instance.propose_turn(numbered)
+        except ProviderExecutionError:
+            raise
+        except Exception as exc:
+            raise ProviderExecutionError(
+                kind="provider_error",
+                provider_name=provider,
+                model_name=model_name,
+                message=f"Provider {provider} turn failed: {exc}",
+            ) from exc
 
     def stream_turn(self, request: ProviderTurnRequest, *, provider: str) -> Iterator[ProviderStreamEvent]:
         """Stream one model turn as adapter events, without runtime retry.

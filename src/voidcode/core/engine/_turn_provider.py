@@ -10,10 +10,12 @@ from typing import Literal
 from uuid import uuid4
 
 from ...sdk.codec import encode_provider_result
+from ...sdk.hooks import ContextContribution, TurnAbort
 from ...sdk.provider import (
     ProviderDoneReason,
     ProviderExecutionError,
     ProviderReasoningEffort,
+    ProviderRetryNotice,
     ProviderTurnRequest,
     ProviderTurnResult,
 )
@@ -22,7 +24,6 @@ from ..cancellation import Cancellation
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
 from ..execution import _Execution
-from ..retry import MAX_ATTEMPTS, RetryNotice, _backoff_or_raise, _retry_delay_seconds, should_retry
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
@@ -31,7 +32,6 @@ from ..storage.store import (
     SessionOverlayRecord,
     SessionStatus,
 )
-from ._loop_guard import ToolCallLoopGuard
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnExecutionHost, TurnExecutionSnapshot
 from .governance import tool_schema_characters
 
@@ -83,13 +83,8 @@ def stream_provider_turn(
     dispatch_id: str,
     dispatch_sequence: int,
     first_token_ms: list[int] | None = None,
-    on_retry: Callable[[RetryNotice], None] | None = None,
 ) -> ProviderTurnResult:
-    """Aggregate one provider stream into propose_turn's turn shape, with progress.
-
-    Pre-first-byte retries are supported when the adapter/network failure is retryable.
-    Once any bytes or tokens flow, retries are forbidden to prevent duplicate outputs.
-    """
+    """Aggregate one provider stream into propose_turn's turn shape, with progress."""
     session_id = execution.session.session_id
 
     def malformed(message: str) -> ProviderExecutionError:
@@ -97,134 +92,109 @@ def stream_provider_turn(
             kind="provider_error", provider_name=provider_name, model_name=request.model_name or "unknown", message=message, retryable=False
         )
 
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        numbered = replace(request, attempt=attempt)
-        text_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        calls: dict[int, ToolCall] = {}
-        pending: set[int] = set()
-        metadata: dict[str, object] = {}
-        usage = None
-        done_reason: ProviderDoneReason = "unknown"
-        finish_reason_reported = False
-        saw_done = False
-        bytes_flowed = False
-        stream_t0 = time.monotonic()
+    numbered = request if request.attempt > 0 else replace(request, attempt=1)
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    calls: dict[int, ToolCall] = {}
+    pending: set[int] = set()
+    metadata: dict[str, object] = {}
+    usage = None
+    done_reason: ProviderDoneReason = "unknown"
+    finish_reason_reported = False
+    saw_done = False
+    bytes_flowed = False
+    stream_t0 = time.monotonic()
 
-        def _mark_first_byte(started: float = stream_t0) -> None:
-            nonlocal bytes_flowed
-            if not bytes_flowed:
-                bytes_flowed = True
-                if first_token_ms is not None and not first_token_ms:
-                    first_token_ms.append(max(0, int((time.monotonic() - started) * 1000)))
+    def _mark_first_byte(started: float = stream_t0) -> None:
+        nonlocal bytes_flowed
+        if not bytes_flowed:
+            bytes_flowed = True
+            if first_token_ms is not None and not first_token_ms:
+                first_token_ms.append(max(0, int((time.monotonic() - started) * 1000)))
 
-        try:
-            for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
-                if saw_done:
-                    raise malformed("provider stream continued after its terminal event")
-                if event.kind == "delta":
-                    if event.channel not in ("text", "reasoning"):
-                        raise malformed("provider stream delta requires a text or reasoning channel")
-                    if not event.text:
-                        continue
+    for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
+        if saw_done:
+            raise malformed("provider stream continued after its terminal event")
+        if event.kind == "delta":
+            if event.channel not in ("text", "reasoning"):
+                raise malformed("provider stream delta requires a text or reasoning channel")
+            if not event.text:
+                continue
+            _mark_first_byte()
+            parts = reasoning_parts if event.channel == "reasoning" else text_parts
+            parts.append(event.text)
+            host.commit_pipeline.report_provider_progress(
+                session_id,
+                run_id=execution.run_id,
+                dispatch_id=dispatch_id,
+                dispatch_sequence=dispatch_sequence,
+                channel=event.channel,
+                text_delta=event.text,
+            )
+        elif event.kind in ("tool_call_start", "tool_call_delta", "tool_call_end"):
+            ordinal = event.tool_call_ordinal
+            if type(ordinal) is not int or ordinal < 0:
+                raise malformed("provider stream requires a non-negative tool call ordinal")
+            if ordinal in calls:
+                raise malformed("provider stream continued a completed tool call")
+            if event.kind != "tool_call_end":
+                pending.add(ordinal)
+                if event.arguments_delta:
                     _mark_first_byte()
-                    parts = reasoning_parts if event.channel == "reasoning" else text_parts
-                    parts.append(event.text)
-                    host.commit_pipeline.report_provider_progress(
-                        session_id,
-                        run_id=execution.run_id,
-                        dispatch_id=dispatch_id,
-                        dispatch_sequence=dispatch_sequence,
-                        channel=event.channel,
-                        text_delta=event.text,
-                    )
-                elif event.kind in ("tool_call_start", "tool_call_delta", "tool_call_end"):
-                    ordinal = event.tool_call_ordinal
-                    if type(ordinal) is not int or ordinal < 0:
-                        raise malformed("provider stream requires a non-negative tool call ordinal")
-                    if ordinal in calls:
-                        raise malformed("provider stream continued a completed tool call")
-                    if event.kind != "tool_call_end":
-                        # A bare start still permits a pre-first-byte retry.
-                        pending.add(ordinal)
-                        if event.arguments_delta:
-                            _mark_first_byte()
-                        continue
-                    _mark_first_byte()
-                    name, arguments, call_id = event.tool_name, event.parsed_arguments, event.tool_call_id
-                    if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
-                        raise malformed("provider stream ended with an incomplete tool call")
-                    if call_id is not None and (not isinstance(call_id, str) or not call_id):
-                        raise malformed("provider stream tool call id was malformed")
-                    calls[ordinal] = ToolCall(name, arguments, call_id)
-                    pending.discard(ordinal)
-                elif event.kind == "error":
-                    raise ProviderExecutionError(
-                        kind=event.error_kind or "provider_error",
-                        provider_name=provider_name,
-                        model_name=request.model_name or "unknown",
-                        message=event.error or "provider stream failed",
-                        retryable=event.retryable,
-                        retry_after=event.retry_after,
-                    )
-                elif event.kind == "done":
-                    saw_done = True
-                    if event.done_reason is not None:
-                        done_reason = event.done_reason
-                    if event.usage is not None:
-                        usage = event.usage
-                    if event.metadata:
-                        metadata.update(event.metadata)
-                        finish_reason_reported = bool(event.metadata.get("finish_reason_reported", finish_reason_reported))
-                else:
-                    raise malformed(f"unknown provider stream event: {event.kind!r}")
-            if not saw_done:
-                raise ProviderExecutionError(
-                    kind="provider_error",
-                    provider_name=provider_name,
-                    model_name=request.model_name or "unknown",
-                    message="provider stream ended without a terminal event",
-                    retryable=not bytes_flowed,
-                )
-            if pending:
+                continue
+            _mark_first_byte()
+            name, arguments, call_id = event.tool_name, event.parsed_arguments, event.tool_call_id
+            if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
                 raise malformed("provider stream ended with an incomplete tool call")
-            return ProviderTurnResult(
-                tool_calls=tuple(calls[index] for index in sorted(calls)),
-                output="".join(text_parts),
-                reasoning="".join(reasoning_parts) or None,
-                usage=usage,
-                done_reason=done_reason,
-                finish_reason_reported=finish_reason_reported,
-                metadata=metadata or None,
+            if call_id is not None and (not isinstance(call_id, str) or not call_id):
+                raise malformed("provider stream tool call id was malformed")
+            calls[ordinal] = ToolCall(name, arguments, call_id)
+            pending.discard(ordinal)
+        elif event.kind == "error":
+            raise ProviderExecutionError(
+                kind=event.error_kind or "provider_error",
+                provider_name=provider_name,
+                model_name=request.model_name or "unknown",
+                message=event.error or "provider stream failed",
+                retryable=event.retryable,
+                retry_after=event.retry_after,
             )
-        except ProviderExecutionError as exc:
-            if bytes_flowed or not should_retry(exc) or attempt >= MAX_ATTEMPTS:
-                raise
-            delay = _retry_delay_seconds(exc, attempt)
-            if on_retry is not None:
-                on_retry(
-                    RetryNotice(
-                        attempt=attempt,
-                        max_attempts=MAX_ATTEMPTS,
-                        delay_seconds=delay,
-                        error_kind=exc.kind,
-                        message=str(exc),
-                    )
-                )
-            _backoff_or_raise(
-                request.abort_signal,
-                delay,
-                provider=provider_name,
-                model=request.model_name or "unknown",
-            )
-    raise AssertionError("unreachable: retry loop always returns or raises")
+        elif event.kind == "done":
+            saw_done = True
+            if event.done_reason is not None:
+                done_reason = event.done_reason
+            if event.usage is not None:
+                usage = event.usage
+            if event.metadata:
+                metadata.update(event.metadata)
+                finish_reason_reported = bool(event.metadata.get("finish_reason_reported", finish_reason_reported))
+        else:
+            raise malformed(f"unknown provider stream event: {event.kind!r}")
+    if not saw_done:
+        raise ProviderExecutionError(
+            kind="provider_error",
+            provider_name=provider_name,
+            model_name=request.model_name or "unknown",
+            message="provider stream ended without a terminal event",
+            retryable=not bytes_flowed,
+        )
+    if pending:
+        raise malformed("provider stream ended with an incomplete tool call")
+    return ProviderTurnResult(
+        tool_calls=tuple(calls[index] for index in sorted(calls)),
+        output="".join(text_parts),
+        reasoning="".join(reasoning_parts) or None,
+        usage=usage,
+        done_reason=done_reason,
+        finish_reason_reported=finish_reason_reported,
+        metadata=metadata or None,
+    )
 
 
 def setup_provider_dispatch(
     host: TurnExecutionHost,
     execution: _Execution,
     dispatch_snapshot: TurnExecutionSnapshot,
-    guard: ToolCallLoopGuard,
     session_abort: Cancellation | None,
     default_abort: Cancellation,
     *,
@@ -259,11 +229,17 @@ def setup_provider_dispatch(
     # budget they set (even a zero cap) or cancellation they raise is
     # already durable when the admission checks below read it.
     host.settle_unsettled_dispatches(execution)
-    action = guard.check(execution.events)
-    if action is not None:
-        if action.kind == "abort":
-            return fail_fn(execution, action.message)
-        execution.ephemeral_steering.append(action.message)
+    if dispatch_snapshot.plugin_runtime.has_before_turn_hooks:
+        for _owner, decision in dispatch_snapshot.plugin_runtime.run_before_turn(
+            session_id=execution.session.session_id,
+            run_id=execution.run_id,
+            logical_turn=execution.cursor.logical_turn,
+            abort_signal=session_abort or default_abort,
+        ):
+            if isinstance(decision, TurnAbort):
+                return fail_fn(execution, decision.reason)
+            if isinstance(decision, ContextContribution):
+                execution.ephemeral_steering.append(decision.content)
     try:
         catalog = host.governance.catalog(execution, dispatch_snapshot, refresh=True)
         visible_tools = host.governance.model_tools(execution, dispatch_snapshot, catalog)
@@ -352,7 +328,7 @@ def execute_provider_call(
     first_token_ms: list[int] = []
     t0 = time.monotonic()
 
-    def _on_retry(notice: RetryNotice) -> None:
+    def _on_retry(notice: ProviderRetryNotice) -> None:
         host.commit_pipeline.report_provider_retry(
             execution.session.session_id,
             run_id=execution.run_id,
@@ -367,23 +343,22 @@ def execute_provider_call(
             message=notice.message,
         )
 
+    observed_request = replace(dispatch.request, on_retry=_on_retry)
     try:
         if dispatch_snapshot.plugin_runtime.provider_supports_streaming(dispatch.provider_name):
             turn = stream_fn(
                 dispatch_snapshot,
                 execution,
-                dispatch.request,
+                observed_request,
                 provider_name=dispatch.provider_name,
                 dispatch_id=dispatch.dispatch_id,
                 dispatch_sequence=intent_seq,
                 first_token_ms=first_token_ms,
-                on_retry=_on_retry,
             )
         else:
             turn = dispatch_snapshot.plugin_runtime.propose_turn(
-                dispatch.request,
+                observed_request,
                 provider=dispatch.provider_name,
-                on_retry=_on_retry,
             )
         elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
     except Exception as exc:

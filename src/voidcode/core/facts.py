@@ -1,5 +1,6 @@
 """One decoder for committed SDK facts, shared by live delivery and history."""
 
+import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import get_args
 
@@ -7,7 +8,7 @@ from voidcode.sdk.codec import decode_provider_result
 from voidcode.sdk.hooks import ObservedFactKind, StopCause
 
 from .events import EventType
-from .storage.store import StoredEvent
+from .storage.store import StoredEvent, canonical_json
 
 _EVENT_KIND_MAP: dict[EventType, ObservedFactKind] = {
     EventType.MODEL_TURN: "usage",
@@ -160,6 +161,10 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
             raise ValueError(f"invocation fact at {ev.sequence} has unexpected metadata fields: {', '.join(sorted(unexpected))}")
         if metadata["semantics"] is None:
             raise ValueError(f"invocation fact at {ev.sequence} lacks recorded semantics")
+        raw_args = call_dict.get("arguments")
+        arguments_digest = hashlib.sha256(canonical_json(raw_args).encode("utf-8")).hexdigest() if isinstance(raw_args, Mapping) else None
+        raw_batch = ev.payload.get("batch_sequence")
+        batch_sequence = raw_batch if ev.payload.get("deferred") is not True and type(raw_batch) is int else None
         return "invocation_finished", {
             "session_id": ev.session_id,
             "run_id": ev.run_id,
@@ -170,6 +175,9 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
             "tool_call_id": call_dict.get("tool_call_id"),
             "status": tool_status,
             "error": str(res_dict["error"]) if "error" in res_dict and res_dict["error"] is not None else None,
+            "arguments_digest": arguments_digest,
+            "batch_sequence": batch_sequence,
+            "interrupted": ev.event_type == EventType.TOOL_INTERRUPTED,
             **metadata,
         }
     if ev.event_type in (EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED):

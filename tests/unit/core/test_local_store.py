@@ -16,9 +16,9 @@ from voidcode.core.local_store import (
     session_local_dir,
 )
 from voidcode.core.plugins import EffectiveTool, PluginRuntime
-from voidcode.core.state_gc import collect_state_garbage
 from voidcode.core.storage._values import SessionOverlayRecord
 from voidcode.core.storage.store import SessionRecord, SessionStatus
+from voidcode.maintenance.state_gc import collect_state_garbage
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect, all_targets_are_local_uris, is_local_uri

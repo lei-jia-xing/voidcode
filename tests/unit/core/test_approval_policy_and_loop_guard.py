@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -12,10 +15,11 @@ from tests.fixtures.seam_plugin import PLUGIN_ID, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine._loop_guard import ToolCallLoopGuard
 from voidcode.core.engine.governance import matches_approval_policy_pattern
+from voidcode.plugins.loop_guard import LoopGuardTracker
 from voidcode.sdk._client_run_models import ResumeSpec
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDiagnostics, ToolFailure, ToolSuccess
+from voidcode.sdk.hooks import InvocationFinishedFact
+from voidcode.sdk.tools import ToolCall
 from voidcode.tui.gates import ApprovalGate
 from voidcode.tui.keys import Key
 from voidcode.tui.view_outcomes import ApprovalDecided
@@ -145,23 +149,114 @@ def test_tui_interactive_approval_suggests_scoped_prefix_and_handles_p_key() -> 
     assert path_approval.scoped_pattern == "path:src/payments/"
 
 
+def _invocation_fact(
+    seq: int,
+    name: str,
+    args: Mapping[str, object],
+    *,
+    status: Literal["ok", "error", "cancelled"] = "ok",
+    error: str | None = None,
+    error_kind: str | None = None,
+    batch_sequence: int = 1,
+) -> InvocationFinishedFact:
+    digest = hashlib.sha256(json.dumps(args, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return InvocationFinishedFact(
+        session_id="s1",
+        run_id="r1",
+        revision_id="rev",
+        logical_turn="lt",
+        event_sequence=seq,
+        tool_name=name,
+        tool_call_id=f"c-{seq}",
+        status=status,
+        error=error,
+        error_kind=error_kind,
+        arguments_digest=digest,
+        batch_sequence=batch_sequence,
+    )
+
+
 def test_loop_guard_detects_repeated_failure_even_when_mixed_with_successful_reads() -> None:
-    guard = ToolCallLoopGuard()
-    read_call = ToolCall("read", {"path": "app.py"}, "r1")
-    edit_call = ToolCall("edit", {"path": "app.py", "old_string": "missing", "new_string": "x"}, "e1")
-    read_ok = ToolSuccess("read", TextOutput("content"))
-    edit_fail = ToolFailure("edit", "old_string not found", diagnostics=ToolDiagnostics(kind="tool_input_mismatch"))
+    guard = LoopGuardTracker()
+    read_fact = _invocation_fact(1, "read", {"path": "app.py"}, status="ok")
+    edit_fail = _invocation_fact(
+        2,
+        "edit",
+        {"path": "app.py", "old_string": "missing", "new_string": "x"},
+        status="error",
+        error="old_string not found",
+        error_kind="tool_input_mismatch",
+    )
 
     # Repeated [read(ok), edit(fail)] MUST accumulate streak instead of resetting!
-    assert guard.record_batch((read_call, edit_call), (read_ok, edit_fail)) is None
-    assert guard.record_batch((read_call, edit_call), (read_ok, edit_fail)) is None
-    steer = guard.record_batch((read_call, edit_call), (read_ok, edit_fail))
+    assert guard.record_batch((read_fact, edit_fail)) is None
+    assert guard.record_batch((read_fact, edit_fail)) is None
+    steer = guard.record_batch((read_fact, edit_fail))
     assert steer is not None and steer.kind == "steer" and steer.count == 3
-    steer4 = guard.record_batch((read_call, edit_call), (read_ok, edit_fail))
+    steer4 = guard.record_batch((read_fact, edit_fail))
     assert steer4 is not None and steer4.kind == "steer" and steer4.count == 4
-    abort = guard.record_batch((read_call, edit_call), (read_ok, edit_fail))
+    abort = guard.record_batch((read_fact, edit_fail))
     assert abort is not None and abort.kind == "abort" and abort.count == 5
 
     # A clean all-success batch resets the streak completely.
-    assert guard.record_batch((read_call,), (read_ok,)) is None
-    assert guard.record_batch((read_call, edit_call), (read_ok, edit_fail)) is None
+    assert guard.record_batch((read_fact,)) is None
+    assert guard.record_batch((read_fact, edit_fail)) is None
+
+
+def test_loop_guard_plugin_can_be_configured_or_disabled(tmp_path: Path) -> None:
+    def _call(cid: str) -> dict[str, object]:
+        return {"id": cid, "type": "function", "function": {"name": WRITE_TOOL, "arguments": json.dumps({"action": "fail", "path": "a.txt"})}}
+
+    def _turn(call_id: str | None = None, output: str | None = None) -> dict[str, object]:
+        calls = [_call(call_id)] if call_id is not None else []
+        return openai_response(message={"role": "assistant", "content": output, "tool_calls": calls}, finish="tool_calls" if calls else "stop")
+
+    # 1) Custom thresholds: warn_after=1, stop_after=2 stops after 2 failing batches.
+    with loopback_server([_turn("c1"), _turn("c2"), _turn("c3"), _turn(output="done")]) as server:
+        source = write_seam_plugin(tmp_path / "source-custom")
+        ws = tmp_path / "ws-custom"
+        ws.mkdir()
+        (ws / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "schema_version": 1,
+                    "model": {"model": "endpoint/exact-model"},
+                    "policy": {"approval_mode": "yolo", "read_only": False},
+                    "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                    "plugins": {
+                        PLUGIN_ID: {"path": str(source)},
+                        "loop_guard": {"config": {"warn_after": 1, "stop_after": 2}},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        with open_core(ws, state_dir=tmp_path / "state-custom") as core:
+            res = core.run("loop custom")
+            assert res.status == "failed"
+            assert "ToolCallLoopGuard stopped run" in (res.error or "")
+
+    # 2) Disabled loop_guard: core has zero built-in fallback loop guard.
+    with loopback_server([_turn(f"c{i}") for i in range(6)] + [_turn(output="completed without guard")]) as server:
+        source = write_seam_plugin(tmp_path / "source-off")
+        ws = tmp_path / "ws-off"
+        ws.mkdir()
+        (ws / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "schema_version": 1,
+                    "model": {"model": "endpoint/exact-model"},
+                    "policy": {"approval_mode": "yolo", "read_only": False},
+                    "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                    "plugins": {
+                        PLUGIN_ID: {"path": str(source)},
+                        "loop_guard": {"enabled": False},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        with open_core(ws, state_dir=tmp_path / "state-off") as core:
+            res = core.run("run past 5 failures")
+            assert res.status == "completed", res.error
+            assert res.output == "completed without guard"

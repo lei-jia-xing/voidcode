@@ -6,13 +6,13 @@ import re
 from contextlib import closing
 from typing import TYPE_CHECKING
 
-from ...sdk.maintenance import PruneBlocker, PruneBlockerKind, PrunePlan
-from .._file_references import file_matches
-from ..events import EventType
-from ..state_gc import retained_state_files
-from ._database import atomic_transaction, open_read_only
+from ..core.events import EventType
+from ..core.storage._database import atomic_transaction, open_read_only
+from ..core.storage.session_queries import read_session
+from ..sdk.maintenance import PruneBlocker, PruneBlockerKind, PrunePlan
+from ._file_references import file_matches
 from ._references import DOCUMENTS
-from .session_queries import read_session
+from .state_gc import retained_state_files
 
 if TYPE_CHECKING:
     import sqlite3
@@ -136,6 +136,6 @@ def read_prune_plan(connection: sqlite3.Connection, *, directory: Path, workspac
 
 
 def inspect_prune_plan(database: Path, *, workspace: str, session_id: str) -> PrunePlan:
-    """Inspect committed branch data and the core's known blockers in one snapshot."""
+    """Inspect committed branch data and known blockers in one read-only snapshot."""
     with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
         return read_prune_plan(connection, directory=database.parent, workspace=workspace, session_id=session_id)

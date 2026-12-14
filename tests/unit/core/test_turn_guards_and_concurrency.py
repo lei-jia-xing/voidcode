@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Iterator, Sequence
@@ -9,6 +10,7 @@ from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
+from typing import Literal
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,7 +34,6 @@ from voidcode.core.coverage import (
     fit_output_tokens_to_context_window,
 )
 from voidcode.core.delegation import DelegationManager
-from voidcode.core.engine._loop_guard import ToolCallLoopGuard
 from voidcode.core.engine._turn_contracts import TurnExecutionSnapshot
 from voidcode.core.engine.governance import GateOutcome, ToolGovernance
 from voidcode.core.engine.session_reports import SessionReports
@@ -61,7 +62,10 @@ from voidcode.core.storage.store import (
     StoredEvent,
     WindowProjectionRecord,
 )
+from voidcode.plugins.loop_guard import LoopGuardTracker
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
+from voidcode.sdk.hooks import ContextContribution, InvocationFinishedFact, TurnAbort, TurnGuardDecision
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import (
     ModelContextLimits,
     ProviderMessage,
@@ -70,7 +74,7 @@ from voidcode.sdk.provider import (
     ProviderTurnResult,
 )
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolDiagnostics, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
 
 
 def _call(identity: str, tool_name: str, **arguments: object) -> dict[str, object]:
@@ -124,6 +128,16 @@ class _TurnRuntime(PluginRuntime):
 
     def __init__(self, turns: Iterator[ProviderTurnResult]) -> None:
         self.turns = turns
+        self.before_turn_decisions: Iterator[tuple[tuple[str, TurnGuardDecision], ...]] | None = None
+
+    @property
+    def has_before_turn_hooks(self) -> bool:
+        return self.before_turn_decisions is not None
+
+    def run_before_turn(self, **kwargs: object) -> tuple[tuple[str, TurnGuardDecision], ...]:
+        del kwargs
+        assert self.before_turn_decisions is not None
+        return next(self.before_turn_decisions, ())
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -135,8 +149,8 @@ class _TurnRuntime(PluginRuntime):
     def provider_model_limits(self, provider: str, model_name: str) -> ModelContextLimits | None:
         return ModelContextLimits(context_window=10_000, max_output_tokens=4_000)
 
-    def propose_turn(self, request: ProviderTurnRequest, *, provider: str, on_retry: object = None) -> ProviderTurnResult:
-        del request, provider, on_retry
+    def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
+        del request, provider
         return next(self.turns)
 
     def pre_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:
@@ -306,22 +320,49 @@ class _TurnHost:
         return {}
 
 
+def _fact_for(
+    call: ToolCall,
+    *,
+    seq: int = 1,
+    status: Literal["ok", "error", "cancelled"] = "ok",
+    error: str | None = None,
+    error_kind: str | None = None,
+    interrupted: bool = False,
+) -> InvocationFinishedFact:
+    digest = hashlib.sha256(json.dumps(json_wire_object(call.arguments), sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return InvocationFinishedFact(
+        session_id="s1",
+        run_id="r1",
+        revision_id="rev",
+        logical_turn="lt",
+        event_sequence=seq,
+        tool_name=call.tool_name,
+        tool_call_id=call.tool_call_id,
+        status=status,
+        error=error,
+        error_kind=error_kind,
+        arguments_digest=digest,
+        batch_sequence=1,
+        interrupted=interrupted,
+    )
+
+
 @pytest.mark.parametrize("message", ["missing", "tool is not in the active capability revision"])
 def test_loop_guard_preserves_distinct_inputs_and_ignores_error_prose(message: str) -> None:
     for key in ("offset", "id", "query"):
-        guard = ToolCallLoopGuard()
+        guard = LoopGuardTracker()
         for index in range(6):
             call = ToolCall("lookup", {key: f"entry {index}" if key == "query" else index}, f"call-{index}")
-            failure = ToolFailure("lookup", message)
-            assert guard.record_batch((call,), (failure,)) is None
+            failure = _fact_for(call, seq=index + 1, status="error", error=message)
+            assert guard.record_batch((failure,)) is None
 
 
 def test_loop_guard_uses_diagnostics_across_different_unavailable_tools() -> None:
-    guard = ToolCallLoopGuard()
+    guard = LoopGuardTracker()
     for index in range(5):
         name = f"missing_{index}"
-        failure = ToolFailure(name, "当前不可用", diagnostics=ToolDiagnostics(kind="tool_unavailable"))
-        action = guard.record_batch((ToolCall(name, {}),), (failure,))
+        failure = _fact_for(ToolCall(name, {}), seq=index + 1, status="error", error="当前不可用", error_kind="tool_unavailable")
+        action = guard.record_batch((failure,))
         if index < 2:
             assert action is None
         else:
@@ -330,18 +371,24 @@ def test_loop_guard_uses_diagnostics_across_different_unavailable_tools() -> Non
 
 
 def test_loop_guard_counts_identical_batches_and_resets_on_progress_or_interruption() -> None:
-    guard = ToolCallLoopGuard()
-    failures = (ToolFailure("edit", "retry"), ToolFailure("lookup", "missing"))
+    guard = LoopGuardTracker()
     calls = (ToolCall("edit", {"input": {"a": 1, "b": 2}}, "1"), ToolCall("lookup", {}, "2"))
-    reordered = (ToolCall("lookup", {}, "3"), ToolCall("edit", {"input": {"b": 2, "a": 1}}, "4"))
-    assert guard.record_batch(calls, failures) is None
-    assert guard.record_batch(reordered, failures[::-1]) is None
-    steer = guard.record_batch(calls, failures)
+    failures = (
+        _fact_for(calls[0], seq=1, status="error", error="retry"),
+        _fact_for(calls[1], seq=2, status="error", error="missing"),
+    )
+    reordered = (
+        _fact_for(ToolCall("lookup", {}, "3"), seq=1, status="error", error="missing"),
+        _fact_for(ToolCall("edit", {"input": {"b": 2, "a": 1}}, "4"), seq=2, status="error", error="retry"),
+    )
+    assert guard.record_batch(failures) is None
+    assert guard.record_batch(reordered) is None
+    steer = guard.record_batch(failures)
     assert steer is not None and steer.kind == "steer" and steer.count == 3 and "edit" in steer.message
-    assert guard.record_batch(calls, (failures[0], ToolSuccess("lookup", TextOutput("ok")))) is None
-    assert guard.record_batch(calls, failures) is None
-    assert guard.record_batch(calls, failures, interrupted_count=1) is None
-    actions = [guard.record_batch(calls, failures) for _ in range(5)]
+    assert guard.record_batch((failures[0], _fact_for(calls[1], seq=2, status="ok"))) is None
+    assert guard.record_batch(failures) is None
+    assert guard.record_batch((failures[0], _fact_for(calls[1], seq=2, status="error", interrupted=True))) is None
+    actions = [guard.record_batch(failures) for _ in range(5)]
     assert [action.kind if action else None for action in actions] == [None, None, "steer", "steer", "abort"]
 
 
@@ -570,11 +617,21 @@ def test_pause_turn_and_loop_guard_end_to_end_with_turn_driver() -> None:
     assert overflow_res.status == SessionStatus.FAILED
     assert "pause_turn continuation limit" in (overflow_res.error or "")
 
-    # Also verify TurnDriver injects LoopGuard steering at turn 3 and aborts at turn 5
+    # Also verify TurnDriver executes Plugin.before_turn steering & TurnAbort cleanly
     steering_seen: list[list[str]] = []
     loop_call = ToolCall("bad_tool", {"x": 1}, "call-loop")
     loop_turns = iter([ProviderTurnResult(tool_calls=(loop_call,), done_reason="tool_calls") for _ in range(6)])
     runtime.turns = loop_turns
+    runtime.before_turn_decisions = iter(
+        [
+            (),
+            (),
+            (),
+            (("loop_guard", ContextContribution("[Loop guard] 3 consecutive batches")),),
+            (("loop_guard", ContextContribution("[Loop guard] 4 consecutive batches")),),
+            (("loop_guard", TurnAbort("ToolCallLoopGuard stopped run after 5 consecutive batches.")),),
+        ]
+    )
 
     def _invoke_fail(ex: _Execution, call: ToolCall, _eff: EffectiveTool, **kwargs: object) -> CoreResult | None:
         ex.cursor.batch_sequence = None

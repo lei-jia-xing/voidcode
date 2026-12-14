@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         ToolOutcome,
         ToolPolicyDecision,
         ToolPolicyIntent,
+        TurnGuardDecision,
     )
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.plugin import Plugin, PluginQueryCaller
@@ -154,6 +155,7 @@ class PluginRuntimeState:
         str, Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None]
     ]
     _context_overflow_callbacks: dict[str, Callable[[ContextOverflowContext, ToolContext, PluginServices], bool]]
+    _before_turn_callbacks: dict[str, Callable[[ToolContext, PluginServices], TurnGuardDecision]]
     _post_tool_hooks: list[PostToolHookEntry]
     _pre_tool_hooks: list[PreToolHookEntry]
     _tool_policy: ToolPolicyEntry | None

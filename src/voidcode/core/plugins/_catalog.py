@@ -161,6 +161,9 @@ class PluginCatalog(PluginState):
         if plugin_instance.context_overflow is not None:
             _check_arity(plugin_instance.context_overflow, 3, f"Plugin {plugin_id} context overflow callback")
             self._context_overflow_callbacks[plugin_id] = plugin_instance.context_overflow
+        if plugin_instance.before_turn is not None:
+            _check_arity(plugin_instance.before_turn, 2, f"Plugin {plugin_id} before_turn callback")
+            self._before_turn_callbacks[plugin_id] = plugin_instance.before_turn
         if plugin_instance.observer is not None:
             _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
             self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
@@ -377,9 +380,10 @@ class PluginCatalog(PluginState):
 
     @property
     def context_hooks(self) -> tuple[tuple[str, str], ...]:
-        """Declared context callbacks: (owner, kind) pairs, kinds context/context_transform."""
+        """Declared context callbacks: (owner, kind) pairs, kinds context/context_transform/before_turn."""
         return tuple(
-            [(plugin_id, "context") for plugin_id in sorted(self._context_callbacks)]
+            [(plugin_id, "before_turn") for plugin_id in sorted(self._before_turn_callbacks)]
+            + [(plugin_id, "context") for plugin_id in sorted(self._context_callbacks)]
             + [(plugin_id, "context_transform") for plugin_id in sorted(self._context_transform_callbacks)]
         )
 

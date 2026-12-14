@@ -24,6 +24,8 @@ from voidcode.sdk.hooks import (
     ToolPolicyDeny,
     ToolPolicyIntent,
     ToolRewrite,
+    TurnAbort,
+    TurnGuardDecision,
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -416,6 +418,59 @@ class PluginLifecycle(PluginFacts):
                 )
             current = result
         return current
+
+    @property
+    def has_before_turn_hooks(self) -> bool:
+        """Whether any admitted plugin registered a ``before_turn`` guard hook."""
+        return bool(self._before_turn_callbacks)
+
+    def run_before_turn(
+        self: PluginRuntime,
+        *,
+        session_id: str,
+        run_id: str,
+        logical_turn: str = "",
+        abort_signal: ProviderAbortSignal | None = None,
+    ) -> tuple[tuple[str, TurnGuardDecision], ...]:
+        """Run admitted ``before_turn`` guard hooks in sorted owner order under read-only leases."""
+        decisions: list[tuple[str, TurnGuardDecision]] = []
+        for plugin_id in sorted(self._before_turn_callbacks):
+            callback = self._before_turn_callbacks[plugin_id]
+            lease = self._open_lease(
+                owner=plugin_id,
+                session_id=session_id,
+                run_id=run_id,
+                invocation_id=uuid4().hex,
+                readonly=True,
+                actor="plugin",
+                internal_work=False,
+                abort_signal=abort_signal,
+            )
+            context = ToolContext(
+                workspace=self.workspace,
+                session_id=session_id,
+                run_id=run_id,
+                invocation_id=lease.identity.invocation_id,
+                revision_id=self.revision_id,
+                actor="plugin",
+                logical_turn=logical_turn,
+                abort_signal=abort_signal,
+            )
+            services = RuntimeServices(self, lease)
+            try:
+                decision = callback(context, services)
+                if decision is not None and not isinstance(decision, (ContextContribution, TurnAbort)):
+                    raise ValueError(f"before_turn hook of {plugin_id} must return ContextContribution, TurnAbort, or None")
+            except Exception as exc:
+                decisions.append((plugin_id, TurnAbort(f"before_turn hook {plugin_id} failed: {type(exc).__name__}: {exc}")))
+                break
+            finally:
+                self._revoke_lease(lease)
+            if decision is not None:
+                decisions.append((plugin_id, decision))
+                if isinstance(decision, TurnAbort):
+                    break
+        return tuple(decisions)
 
     @property
     def has_context_overflow_handlers(self) -> bool:

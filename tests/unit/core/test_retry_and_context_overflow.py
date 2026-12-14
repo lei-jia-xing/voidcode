@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from voidcode.bootstrap import open_core
+from voidcode.capabilities.providers.retry import RetryNotice, run_with_retry
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
-from voidcode.core.retry import RetryNotice, run_with_retry
 from voidcode.projections.trace import TraceProjector
 from voidcode.sdk import ProviderExecutionError
 from voidcode.tui.stream_handlers import _provider_retry, _ProviderRetryPayload
@@ -83,6 +83,7 @@ def test_provider_retry_emits_event_and_projects_into_trace_and_tui(tmp_path: Pa
         "flaky_provider",
         """\
 from collections.abc import Iterator
+from voidcode.capabilities.providers.retry import RetryingTurnProvider
 from voidcode.sdk import Plugin, ProviderExecutionError, ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult
 from voidcode.sdk.provider import StreamableTurnProvider
 
@@ -117,7 +118,7 @@ class _FlakyStreamProvider(StreamableTurnProvider):
 
 def create_plugin(config=None) -> Plugin:
     del config
-    return Plugin(providers=(_FlakyStreamProvider(),))
+    return Plugin(providers=(RetryingTurnProvider(_FlakyStreamProvider()),))
 """,
     )
     ws = tmp_path / "ws"

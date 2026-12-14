@@ -11,9 +11,9 @@ from voidcode.cli import main
 from voidcode.core.artifacts import ArtifactStore
 from voidcode.core.events import EventType
 from voidcode.core.state_lock import StateDirectoryBusy, state_directory_lease
-from voidcode.core.storage.prune_plan import inspect_prune_plan
-from voidcode.core.storage.pruning import PruneBlocked
-from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate, prune_state_branch
+from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate
+from voidcode.maintenance.prune_plan import inspect_prune_plan
+from voidcode.maintenance.pruning import PruneBlocked, prune_state_branch
 
 
 def test_prune_removes_only_the_archived_branch_and_reserves_its_ids(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

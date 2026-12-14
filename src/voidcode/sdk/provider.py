@@ -131,6 +131,17 @@ class ProviderMessage:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderRetryNotice:
+    """Structured notice emitted by a provider adapter immediately before a retry backoff wait."""
+
+    attempt: int
+    max_attempts: int
+    delay_seconds: float
+    error_kind: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderTurnRequest:
     messages: tuple[ProviderMessage, ...]
     available_tools: tuple[ToolDefinition, ...] = ()
@@ -143,6 +154,7 @@ class ProviderTurnRequest:
     abort_signal: ProviderAbortSignal | None = None
     metadata: Mapping[str, object] = field(default_factory=dict)
     max_output_tokens: int | None = None
+    on_retry: Callable[[ProviderRetryNotice], None] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", own_json_object(self.metadata))

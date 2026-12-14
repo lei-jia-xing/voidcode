@@ -35,6 +35,7 @@ from .hooks import (
     ToolOutcome,
     ToolPolicyDecision,
     ToolPolicyIntent,
+    TurnGuardDecision,
 )
 from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
@@ -213,6 +214,10 @@ class Plugin:
     #: a prompt with ``context_limit``. Return ``True`` after projecting a smaller context
     #: window so the core rebuilds messages and retries once; ``False`` declines recovery.
     context_overflow: Callable[[ContextOverflowContext, ToolContext, PluginServices], bool] | None = None
+    #: Pre-turn guard hook: called under a read-only lease immediately before assembling
+    #: and billing a provider turn. Return a dynamic ``ContextContribution`` to steer the
+    #: turn, ``TurnAbort`` to fail the run before dispatch, or ``None`` to allow normally.
+    before_turn: Callable[[ToolContext, PluginServices], TurnGuardDecision] | None = None
     observer: Callable[[PluginFact, ToolContext, PluginServices], None] | None = None
     #: Fact kinds this plugin's observer wants delivered.
     observed_facts: tuple[ObservedFactKind, ...] = ()

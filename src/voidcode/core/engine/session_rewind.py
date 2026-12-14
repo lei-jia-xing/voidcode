@@ -20,7 +20,7 @@ from ..execution import bound_session_events
 from ..local_store import LOCAL_DIRECTORY, copy_session_local_dir
 from ..plugins import PluginRuntime
 from ..storage.store import SessionRecord, SessionStatus, SqliteStore, StoreConflict
-from ._rewind import list_rewind_points, summarize_abandoned_branch
+from ._rewind import list_rewind_points
 from ._rewind_plan import CausalRewindPlan, build_causal_rewind_plan, build_fork_child_specs
 
 
@@ -140,7 +140,6 @@ class SessionRewindManager:
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
-        carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
         """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
@@ -206,11 +205,6 @@ class SessionRewindManager:
                 if len(trimmed.encode("utf-8")) > 4096:
                     raise ValueError("branch_summary exceeds 4096-byte bound")
                 effective_branch_summary = trimmed
-            elif carry_summary:
-                effective_branch_summary = summarize_abandoned_branch(
-                    bound_session_events(self._host.store, source),
-                    after_sequence=plan.through_sequence,
-                )
 
             created: SessionRecord | None = None
             for _attempt in range(3):

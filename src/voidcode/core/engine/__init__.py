@@ -11,13 +11,12 @@ from threading import Lock
 from typing import Literal
 from uuid import uuid4
 
-from ...sdk._client_common import SessionRow, SessionSearchHit, validated_session_id
+from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
-from ...sdk.maintenance import PrunePlan, StateGcPlan
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
 from ...sdk.services import (
     ArtifactPage,
@@ -50,9 +49,7 @@ from ..output_projection import ResultProjector
 from ..plugins import PluginSource
 from ..processes import ProcessHost
 from ..sandbox import SandboxBackend
-from ..state_gc import collect_state_garbage
 from ..state_lock import state_directory_lease
-from ..storage.prune_plan import inspect_prune_plan
 from ..storage.store import (
     DATABASE_FILENAME,
     CheckpointKind,
@@ -444,16 +441,6 @@ class Core(
             raise ValueError("session belongs to another workspace")
         return row
 
-    def session_prune_plan(self, session_id: str) -> PrunePlan:
-        """Inspect a committed branch without pausing the live Core."""
-        self.ensure_open()
-        return inspect_prune_plan(self.store.path, workspace=str(self.workspace), session_id=validated_session_id(session_id))
-
-    def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
-        """Preview reclaimable state files without taking the directory offline."""
-        self.ensure_open()
-        return collect_state_garbage(self.state_dir, spool_age_days=spool_age_days)
-
     def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
         self.session(session_id)
         return self.plugin_runtime.execute_query(name, arguments, session_id=session_id, workspace=self.workspace)
@@ -605,7 +592,6 @@ class Core(
         through_sequence: int | None = None,
         new_session_id: str | None = None,
         cancel_active: bool = True,
-        carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
         """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
@@ -615,7 +601,6 @@ class Core(
             through_sequence=through_sequence,
             new_session_id=new_session_id,
             cancel_active=cancel_active,
-            carry_summary=carry_summary,
             branch_summary=branch_summary,
         )
 
