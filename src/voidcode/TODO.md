@@ -142,16 +142,15 @@
 - [x] **把离线维护 / GC / 分支清理迁至 [`src/voidcode/maintenance/`](maintenance/__init__.py)**：将 `core/state_usage.py`、`core/state_gc.py`、`core/_spool_gc.py`、`core/_file_references.py`、`core/storage/prune_plan.py`、`core/storage/pruning.py`、`core/storage/_references.py` 及 `prune_state_branch`/`compact_state_database` 迁出 `core/`，同步移除 `Core.session_prune_plan`/`Core.state_gc_plan` 包装（外层 CLI / RPC / `LocalCoreClient` 直接调用 `voidcode.maintenance`），并补充 Core 依赖方向守卫测试（[`test_core_direction.py`](../../tests/unit/core/test_core_direction.py) 禁止 `core/` 导入外层、插件或共享能力）。
 - [x] **把 `/rewind` 死胡同摘要启发式迁至 [`src/voidcode/projections/rewind.py`](projections/rewind.py)**：将 `summarize_abandoned_branch` 迁出 `core/engine/_rewind.py`，[`Core.rewind_session`](core/engine/__init__.py) 仅接受纯数据 `branch_summary: str | None`，外层 CLI / RPC / `LocalCoreClient` 在 `carry_summary=True` 时通过 `prepare_branch_summary` 生成摘要并传入。
 - [x] **把 Provider 传输层重试迁至 [`src/voidcode/capabilities/providers/retry.py`](capabilities/providers/retry.py) 并消除流式重试重复**：在 [`ProviderTurnRequest`](sdk/provider.py) 新增 [`ProviderRetryNotice`](sdk/provider.py) 与 `on_retry` 回调；将 `core/retry.py` 与 `_turn_provider.py` 重复的流式首字节前重试循环统一收口至 `capabilities/providers/retry.py` 并由 `RegisteredProvider` 包装（另提供 `RetryingTurnProvider` 供独立适配器复用）；删除 `core/retry.py`，Core 仅单次派发并将 `on_retry` 转发为 `EventType.PROVIDER_RETRY` 观测事件。
+- [x] **审批前缀匹配与建议去重抽离出 Core**：将 `governance.py` 与 `tui/view_overlays.py` 重复的 `shlex`/路径段归一化与 `cmd:`/`path:` 规则逻辑统一收口至 [`sdk/_approval_patterns.py`](sdk/_approval_patterns.py)，Core 零耦合 shell/路径词法解析、代码净减少。
 
-#### 中长期结构瘦身候选（Tier 2，待评审边界后推进）
+#### 需进一步取舍/讨论的结构项（Tier 2，避免“为搬层造胶水”）
 
-- [ ] **审批模式匹配与 `approval_policies` 解耦**：`governance.py:matches_approval_policy_pattern` 内含 `shlex` 命令与路径前缀解析；待结合 `Plugin.tool_policy`（当前单槽限制）或多策略组合统一设计，避免占用用户唯一 `tool_policy` 槽位。
-- [ ] **Wakeups 定时唤醒外置（~1,028 行，当前仅 `cron` 消费）**：评估从 `core/engine/wakeups.py`、`core/storage/wakeups.py`、`core/services/_wakeups.py` 迁至外层调度器，通过普通 `Core.run` / followup 驱动。
-- [ ] **子进程监管与沙箱外置（~2,855 行）**：评估将 `core/processes/`、`core/services/_processes.py`、`core/sandbox.py` 迁至 `capabilities/processes/`，Core 仅保留极简 generation teardown 回调注册，真正做到零插件 Core 不假设存在进程/沙箱。
-- [ ] **Background Actions & Foreground Composition 简化/外置（~3,000 行）**：`background_action` 仅 `workflows` 1 个插件用，`foreground_composition` 仅 `eval`/`mcp` 2 个插件用；评估合并精简或把长周期编排迁出 Core。
-- [ ] **Interactive Ask 与 Approval 统一停靠原语（~500 行，仅 `ask` 用）**：评估将平行停靠状态机收敛为统一客户端等待/答复原语。
-- [ ] **自适应输出裁剪分配器外置（`coverage.py` + `output_projection.py` ~855 行）**：Core 仅保留不可绕过的硬字节保护上限，将动态 token 预算与二分裁剪策略外置。
-- [ ] **多会话派发 Delegation 架构评估（~3,780+ 行，3 个插件用）**：与 `root_budgets`/级联 `/rewind` 共享 SQLite 事务，需权衡“单会话微内核 + 外层多会话编排层”（`history_renderer.py` 因被 `HistoryServices` 与 `delegation` 直接使用，随其一并评估）。
+> 原则：不为“好看”把强耦合系统搬出 Core 而新增多层胶水协议；只有真能简化整体架构或确认可降级产品语义时才动。
+
+- [ ] **Wakeups 定时唤醒去留（~1,028 行，当前仅 `cron` 1 个插件用）**：需讨论是否将 `cron` 改为纯外层/客户端周期调用 `Core.run`，从而整体拿掉 `wakeups` 表与后台 ticker 线程；若保留跨重启原子防重语义，现实现留在 Core 已足够紧凑。
+- [ ] **Background Actions 去留（~1,800 行，当前仅 `workflows` 1 个插件用）**：需讨论 `workflows` 是否改由外层工作器协调 `Core.spawn_child` / `join_child`，从而整体卸掉 `background_actions` 表与 `_background_*` 驱动。
+- [ ] **暂不动（强拆只会增加胶水/破坏原子不变量）**：`processes/` + `sandbox.py`（9 处租约/rewind/read-only 刚性不变量）、`delegation/`（`root_budgets` + `session_child_bindings` + 级联 `/rewind` 事务保护，Pi 调研对比已印证不可被外置临时进程替代）、`foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
 
 ## 暂缓事项
 

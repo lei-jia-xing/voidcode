@@ -15,8 +15,8 @@ from tests.fixtures.seam_plugin import PLUGIN_ID, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine.governance import matches_approval_policy_pattern
 from voidcode.plugins.loop_guard import LoopGuardTracker
+from voidcode.sdk._approval_patterns import matches_approval_policy_pattern
 from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.tools import ToolCall
