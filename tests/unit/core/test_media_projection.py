@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import shlex
 import sys
@@ -499,11 +498,10 @@ def test_real_core_selected_file_page_preserves_coverage_and_allows_edit(tmp_pat
     assert 25 * 1024 < len(original.encode()) < 26 * 1024
     old = "line-0128 " + "x" * 90
     new = "line-0128 " + "y" * 90
-    digest = hashlib.sha256(original.encode()).hexdigest()
     with loopback_server(
         [
             _turn(_call("selected-read", "read", path="document.txt")),
-            _turn(_call("selected-edit", "edit", path="document.txt", oldString=old, newString=new, expectedHash=digest)),
+            _turn(_call("selected-edit", "edit", path="document.txt", oldString=old, newString=new)),
             _turn(output="edited the fully observed file"),
         ]
     ) as server:

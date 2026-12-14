@@ -1,9 +1,10 @@
 """The VoidCode CLI: one product process, its plugins, and its clients.
 
 ``run/resume`` drive work, ``session`` manages durable sessions and reports,
-``state`` inspects and maintains the offline state directory, ``rpc`` exposes
-the low-level Core RPC surface, bare ``voidcode`` attaches the terminal client,
-and ``serve`` runs the WebSocket/HTTP RPC API.
+``state`` inspects and maintains the offline state directory, ``doctor`` runs
+offline diagnostics, ``completions`` emits shell completions, ``rpc`` exposes the
+low-level Core RPC surface, bare ``voidcode`` attaches the terminal client, and
+``serve`` runs the WebSocket/HTTP RPC API.
 """
 
 from __future__ import annotations
@@ -20,13 +21,18 @@ from ._cli_commands import (  # noqa: F401
     _auth_check,
     _auth_login,
     _auth_logout,
+    _auth_status,
     _change_session_archive,
     _dispatch,
+    _doctor,
     _list_sessions,
+    _load_cli_images,
     _prune_branch,
     _prune_plan,
     _resolve_run_prompt,
+    _resolve_session_ref,
     _search_sessions,
+    _session_export,
     _show,
     _state_compact,
     _state_gc,
@@ -37,6 +43,12 @@ from ._cli_parser import (  # noqa: F401
     _root_parser,
     _tui_prefs,
     build_cli_parser,
+)
+from ._cli_render import (
+    OutputPreference,
+    render_error_human,
+    resolve_output_mode,
+    should_colorize,
 )
 from ._paths import state_directory
 from .log_config import configure_logging, reset_logging
@@ -53,11 +65,15 @@ def open_core(workspace: Path, *, state_dir: Path | None = None) -> Core:
     return bootstrap_core(workspace, state_dir=state_dir)
 
 
+_ORIGINAL_OPEN_CORE = open_core
+
+
 def _embedded_tui(
     workspace: Path,
     directory: Path,
     *,
     session_id: str | None,
+    new_session: bool = False,
     banner: BannerConfig | None,
     border: TuiBorderName = "lines",
     footer: Literal["full", "compact", "off"] = "full",
@@ -74,6 +90,7 @@ def _embedded_tui(
         workspace,
         directory,
         session_id=session_id,
+        new_session=new_session,
         border=border,
         footer=footer,
         show_session=show_session,
@@ -89,9 +106,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     root_args, remaining = _root_parser().parse_known_args(argv if argv is not None else sys.argv[1:])
     parser = build_cli_parser()
     args = parser.parse_args(remaining)
-    bare_client = args.server is not None or args.token is not None or args.tui_session_id is not None
+
+    want_json = bool(root_args.json or getattr(args, "json", False))
+    want_text = bool(root_args.text or getattr(args, "text", False))
+    if want_json and want_text:
+        parser.error("--json and --text cannot be used together")
+    preference: OutputPreference = "json" if want_json else "text" if want_text else "auto"
+    output_mode = resolve_output_mode(preference)
+    args._output_mode = output_mode
+    args._quiet = bool(root_args.quiet or getattr(args, "quiet", False))
+
+    tui_new_session = bool(getattr(args, "tui_new_session", False))
+    bare_client = args.server is not None or args.token is not None or args.tui_session_id is not None or tui_new_session
     if args.command is not None and bare_client:
-        parser.error("--server/--token/--session are bare-client options, not subcommand flags")
+        parser.error("--server/--token/--session/--new-session are bare-client options, not subcommand flags")
+    if args.command is None and args.tui_session_id is not None and tui_new_session:
+        parser.error("--session and --new-session cannot be used together")
+    if args.command == "run" and getattr(args, "continue_latest", False) and args.session_id is not None:
+        parser.error("--session and --continue cannot be used together")
+
+    if args.command == "completions":
+        from ._cli_completions import render_completions
+
+        sys.stdout.write(render_completions(args.shell))
+        return 0
+
     try:
         workspace_option = root_args.workspace if root_args.workspace is not None else getattr(args, "workspace", None)
         state_dir_option = root_args.state_dir if root_args.state_dir is not None else getattr(args, "state_dir", None)
@@ -105,8 +144,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "resume":
             from .sdk._client_run_models import ResumeRequest
 
+            resolved_resume_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=False)
+            args.session_id = resolved_resume_id
             args.resume_request = ResumeRequest(
-                session_id=args.session_id,
+                session_id=resolved_resume_id,
                 approval_request_id=args.approval_request_id,
                 decision=args.decision,
                 max_steps=args.max_steps,
@@ -116,10 +157,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 grant_session_policy=args.grant_policy,
                 interaction=None,
             )
+        elif args.command == "session" and args.session_command in ("usage", "trace", "rewind"):
+            args.session_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=True)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
-        is_offline = args.command in ("auth", "state") or (
-            args.command == "session" and args.session_command in ("show", "list", "search", "archive", "unarchive", "prune-plan", "prune")
+            if args.images:
+                args.images_loaded = _load_cli_images(args.images)
+            if getattr(args, "continue_latest", False) and open_core is _ORIGINAL_OPEN_CORE:
+                args.resolved_continue_session_id = _resolve_session_ref(workspace, bare_directory, "latest", include_archived=False)
+
+        is_offline = args.command in ("auth", "state", "doctor") or (
+            args.command == "session" and args.session_command in ("show", "list", "search", "export", "archive", "unarchive", "prune-plan", "prune")
         )
         configure_logging(
             state_dir=None if is_offline else bare_directory,
@@ -145,6 +193,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.server,
                     token=token,
                     session_id=args.tui_session_id,
+                    new_session=tui_new_session,
                     border=prefs.border,
                     footer=prefs.footer,
                     show_session=prefs.show_session,
@@ -158,6 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 workspace,
                 bare_directory,
                 session_id=args.tui_session_id,
+                new_session=tui_new_session,
                 border=prefs.border,
                 footer=prefs.footer,
                 show_session=prefs.show_session,
@@ -169,35 +219,82 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if args.command == "session":
             if args.session_command == "show":
-                return _show(workspace, bare_directory, args.session_id, events=args.events)
+                return _show(workspace, bare_directory, args.session_id, events=args.events, mode=output_mode)
             if args.session_command == "list":
-                return _list_sessions(workspace, bare_directory, limit=args.limit, include_archived=args.include_archived)
+                return _list_sessions(
+                    workspace,
+                    bare_directory,
+                    limit=args.limit,
+                    include_archived=args.include_archived,
+                    mode=output_mode,
+                )
             if args.session_command == "search":
-                return _search_sessions(workspace, bare_directory, args.query, limit=args.limit, include_archived=args.include_archived)
+                return _search_sessions(
+                    workspace,
+                    bare_directory,
+                    args.query,
+                    limit=args.limit,
+                    include_archived=args.include_archived,
+                    mode=output_mode,
+                )
+            if args.session_command == "export":
+                return _session_export(
+                    workspace,
+                    bare_directory,
+                    args.session_id,
+                    fmt=args.format,
+                    out_path=args.out,
+                    mode=output_mode,
+                )
             if args.session_command in ("archive", "unarchive"):
-                return _change_session_archive(workspace, bare_directory, args.session_id, archived=args.session_command == "archive")
+                return _change_session_archive(
+                    workspace,
+                    bare_directory,
+                    args.session_id,
+                    archived=args.session_command == "archive",
+                    mode=output_mode,
+                )
             if args.session_command == "prune-plan":
-                return _prune_plan(workspace, bare_directory, args.session_id)
+                return _prune_plan(workspace, bare_directory, args.session_id, mode=output_mode)
             if args.session_command == "prune":
-                return _prune_branch(workspace, bare_directory, args.session_id)
+                return _prune_branch(workspace, bare_directory, args.session_id, mode=output_mode)
         if args.command == "state":
             if args.state_command == "usage":
-                return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references)
+                return _state_usage(workspace, bare_directory, artifact_references=args.artifact_references, mode=output_mode)
             if args.state_command == "compact":
-                return _state_compact(workspace, bare_directory)
+                return _state_compact(workspace, bare_directory, mode=output_mode)
             if args.state_command == "gc":
-                return _state_gc(workspace, bare_directory, spool_age_days=args.spool_age_days, apply=args.confirm)
+                return _state_gc(
+                    workspace,
+                    bare_directory,
+                    spool_age_days=args.spool_age_days,
+                    apply=args.confirm,
+                    mode=output_mode,
+                )
             from .bootstrap import adopt_generation
 
             report = adopt_generation(workspace=workspace, state_dir=bare_directory, session_id=args.session_id)
-            print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+            if output_mode == "json":
+                print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+            else:
+                print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
             return 0
         if args.command == "auth":
             if args.auth_command == "login":
-                return _auth_login(workspace, args.provider, use_api_key=args.api_key, browser=not args.no_browser)
+                return _auth_login(
+                    workspace,
+                    args.provider,
+                    use_api_key=args.api_key,
+                    browser=not args.no_browser,
+                    mode=output_mode,
+                )
             if args.auth_command == "logout":
-                return _auth_logout(args.provider)
-            return _auth_check(workspace, args.provider)
+                return _auth_logout(args.provider, mode=output_mode)
+            if args.auth_command in ("status", "list"):
+                return _auth_status(workspace, mode=output_mode)
+            return _auth_check(workspace, args.provider, mode=output_mode)
+        if args.command == "doctor":
+            return _doctor(workspace, bare_directory, mode=output_mode)
         if args.command == "serve":
             from .transport.server import serve_core
 
@@ -229,7 +326,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 if isinstance(exc, ValidationError):
                     error = validation_error_message("resume", exc)
-            print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
+            if output_mode == "text":
+                print(render_error_human(error, color=should_colorize(sys.stderr, mode=output_mode)), file=sys.stderr)
+            else:
+                print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
         return 1
     finally:
         reset_logging()

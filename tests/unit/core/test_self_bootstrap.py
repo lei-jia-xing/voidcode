@@ -274,8 +274,6 @@ def _advertised_tool_names(request: Mapping[str, object]) -> set[str]:
 def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -> None:
     """Discover, reload, edit, refuse a broken rewrite and disable through model tools."""
     workspace = tmp_path / "workspace"
-    plugin_file = workspace / ".voidcode" / "plugins" / "hello-counter" / "__init__.py"
-    config_file = workspace / "voidcode.toml"
     replies: list[dict[str, object]] = []
     with loopback_server(replies) as server:
         _write_config(workspace, server, bundled_plugin_config("providers", "files"))
@@ -307,7 +305,6 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
                     "write",
                     path=".voidcode/plugins/hello-counter/__init__.py",
                     content=_HELLO_V2,
-                    expectedHash=_sha256(plugin_file),
                 )
             ),
             _turn(_call("r2", "reload", reason="update hello-counter output")),
@@ -328,7 +325,6 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
                     "write",
                     path=".voidcode/plugins/hello-counter/__init__.py",
                     content=_HELLO_BROKEN,
-                    expectedHash=_sha256(plugin_file),
                 )
             ),
             _turn(_call("r3", "reload", reason="admit broken rewrite")),
@@ -362,7 +358,6 @@ def test_agent_self_bootstrap_full_lifecycle_discovered_plugin(tmp_path: Path) -
                     "write",
                     path="voidcode.toml",
                     content=dumps_toml(disabled_config),
-                    expectedHash=_sha256(config_file),
                 )
             ),
             _turn(_call("r4", "reload", reason="disable hello-counter")),

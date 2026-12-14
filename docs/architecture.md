@@ -154,8 +154,7 @@ bytes use the file's one uniform ending, mixed-ending files are refused, and
 every successful edit reports the changed files' new SHA-256 hashes.
 
 `read` accepts a file path or resource URI. A complete regular file read
-reports the SHA-256 hash and coverage. Use `hash_only` to obtain the hash
-without loading the file into context. Each resource reader declares the
+reports the SHA-256 hash and coverage. Each resource reader declares the
 paging modes that it supports.
 
 The files plugin exposes the manual at `info://`. Its pages share a single
@@ -172,7 +171,7 @@ descendant's history using a continuation URI. `artifact://<sha256>`
 loads immutable content through `read_artifact`. Producers return the SDK's
 immutable `ArtifactReference` directly in `OutputBounds.reference`; its URI
 is derived from its digest. Other resource references are URI strings. See
-[artifact contracts](./contracts/artifacts.md). `edit` range mode demands `expectedHash`, and version
+[artifact contracts](./contracts/artifacts.md). `range_edit` supports optional `expectedHash` and version
 constraints are checked against the LSP plugin's `workspace.document_version` query — a pure
 read of documents this session already opened (never a server start) — failing closed with a
 visible diagnostic when nothing is open. Mutating targets must resolve inside the workspace;

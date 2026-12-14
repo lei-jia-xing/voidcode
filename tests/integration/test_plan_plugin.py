@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 import threading
@@ -135,7 +134,6 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
     for env_key in ("OPENAI_API_KEY", "ENDPOINT_API_KEY", "ENDPOINT_BASE_URL"):
         monkeypatch.delenv(env_key, raising=False)
     initial_plan = "# Plan\n\n- Wire role model overlay\n- Draft step\n"
-    initial_hash = hashlib.sha256(initial_plan.encode("utf-8")).hexdigest()
     plan_uri_1 = "local://plans/01-clean-plan-ux.md"
     replies: list[dict[str, object]] = [
         # Turn 1: baseline default model
@@ -172,7 +170,6 @@ def test_plan_role_switching_local_file_edit_approve_handoff_and_rewind(tmp_path
                             "arguments": json.dumps(
                                 {
                                     "path": plan_uri_1,
-                                    "expectedHash": initial_hash,
                                     "oldString": "- Draft step",
                                     "newString": "- Hand off approved steps",
                                 }

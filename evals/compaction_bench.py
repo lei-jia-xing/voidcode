@@ -7,14 +7,18 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.transcript import context_records
 from voidcode.plugins.compaction.pruning import prune_superseded_reads, shake_records
-from voidcode.sdk import ContextRecord
+from voidcode.sdk import ContextRecord, TextOutput
 
 from .ledger import EvalLedger, EvalRunRecord, ExperimentSummary
+
+if TYPE_CHECKING:
+    from voidcode.core.engine import Core
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +99,7 @@ def create_plugin(config=None) -> Plugin:
     return pkg
 
 
-def _seed_checkpoint_session(core, ws: Path, state_dir: Path, session_id: str, facts: Sequence[PlantedFact]) -> int:
+def _seed_checkpoint_session(core: Core, ws: Path, state_dir: Path, session_id: str, facts: Sequence[PlantedFact]) -> int:
     """Populate a genuine multi-turn Core session with superseded reads, noisy logs, plans, and planted facts."""
     target_file = ws / "src" / "payments" / "webhook_verifier.py"
     target_file.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +146,8 @@ def _flatten_context_text(records: Sequence[ContextRecord], *, replacements: dic
         elif isinstance(content, ProviderTurnResult) and content.output:
             parts.append(content.output)
         elif isinstance(content, TranscriptTool):
-            parts.append(content.result.output.text if hasattr(content.result.output, "text") else str(content.result.output))
+            output = content.result.output
+            parts.append(output.text if isinstance(output, TextOutput) else str(output))
     return "\n".join(parts)
 
 

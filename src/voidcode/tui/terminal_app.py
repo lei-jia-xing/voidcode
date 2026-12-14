@@ -101,6 +101,7 @@ class CoreTuiApp:
         client: SessionClient,
         *,
         session_id: str | None = None,
+        new_session: bool = False,
         terminal: Terminal | None = None,
         border: TuiBorderName | None = None,
         footer: Literal["full", "compact", "off"] | None = None,
@@ -142,6 +143,9 @@ class CoreTuiApp:
         self.show_session = bool(show_session or (tui_config.show_session if tui_config is not None else False))
         self._workspace_dir = None if workspace_dir is None else str(workspace_dir)
         self.owns_terminal = terminal is None
+        if new_session and session_id:
+            raise ValueError("new_session cannot be combined with session_id")
+        self._new_session = new_session
         self.state = TuiState(session_id=session_id or "", running=False)
         self._stream_controller = StreamController(self.state)
         self._session_controller = SessionController(self.state, self._stream_controller)

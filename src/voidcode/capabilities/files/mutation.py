@@ -1,9 +1,9 @@
 """Shared mutation primitives for the file edit tools.
 
 One implementation of the contract both edit modes rely on: read raw bytes,
-verify the caller's SHA-256 evidence, decode strict UTF-8, refuse mixed line
-endings, and encode committed bytes with the file's uniform ending. Atomic
-replacement itself stays in the SDK's ``replace_file``.
+optionally verify caller SHA-256 evidence, decode strict UTF-8, refuse mixed
+line endings, and encode committed bytes with the file's uniform ending. Atomic
+replacement itself stays in ``replace_file``.
 """
 
 from __future__ import annotations
@@ -124,9 +124,7 @@ def check_expected_hash(state: TextFileState, expected_hash: str, *, tool_name: 
         message=f"{tool_name} rejected because the file changed since it was read (stale edit).",
         error_kind="stale_edit",
         reason="content_hash_mismatch",
-        retry_guidance=(
-            "Read the file again (or call read with hash_only=true), use the SHA-256 content hash shown in read output, then retry the edit."
-        ),
+        retry_guidance="Read the current file state and retry with the updated SHA-256 content hash (or omit expectedHash).",
         details={"expected_hash": expected_hash, "actual_hash": actual_hash, "path": state.display_path},
     )
 

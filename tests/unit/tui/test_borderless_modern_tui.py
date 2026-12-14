@@ -204,15 +204,6 @@ def test_read_tool_has_zero_tui_result_rows_on_success_and_visible_errors(tmp_pa
     assert "alpha = 1" in read_res.output.text
     assert render_tool_result(read_res, 80, Styles(None)) == []
 
-    hash_res = tools["read"].invoke(
-        ToolCall(tool_name="read", arguments={"path": "sample.py", "hash_only": True}),
-        context=_ctx(tmp_path),
-        services=services,
-    )
-    assert isinstance(hash_res, ToolSuccess)
-    assert "SHA-256" in hash_res.output.text
-    assert render_tool_result(hash_res, 80, Styles(None)) == []
-
     blob = tmp_path / "data.bin"
     blob.write_bytes(b"\x00\x01\x02\x03")
     bin_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "data.bin"}), context=_ctx(tmp_path), services=services)
@@ -252,7 +243,7 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
     edit_res = tools["edit"].invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "a.py", "expectedHash": content_hash, "oldString": "hello = 1", "newString": "hello = 9"},
+            arguments={"path": "a.py", "oldString": "hello = 1", "newString": "hello = 9"},
         ),
         context=_ctx(tmp_path),
         services=services,
@@ -260,8 +251,8 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
     assert isinstance(edit_res, ToolSuccess)
     assert "SHA-256" in edit_res.output.text
     edit_call_rows = render_tool_call(
-        "edit",
-        {"path": "a.py", "expectedHash": content_hash, "oldString": "hello = 1", "newString": "hello = 9"},
+        "range_edit",
+        {"path": "a.py", "expectedHash": content_hash},
         90,
         Styles(ColorSystem.STANDARD),
     )

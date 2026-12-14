@@ -58,7 +58,7 @@ _TOOL_NAME = "range_edit"
 _RANGE_EDIT_MANUAL = (
     "- Applies 1-based line (and optional startCharacter/endCharacter) edits across workspace files or session local://<path> files.\n"
     "- Omit both startCharacter and endCharacter together for whole-line replacement.\n"
-    "- Every edit checks expectedHash against current bytes; optional version checks the document-state provider (workspace only).\n"
+    "- Optional expectedHash checks current bytes; optional version checks the document-state provider (workspace only).\n"
     "- positionEncoding selects utf-8, utf-16, or utf-32 (defaults to provider encoding or utf-16).\n"
     "- Preflights all files and uniform line endings before committing; payload cap is 64 KiB of newText total."
 )
@@ -79,7 +79,7 @@ class _RangeTextEdit(Arguments):
         description="1-based character offset on endLine; omit together with startCharacter for whole-line replacement.",
     )
     newText: str = Field(description="Replacement text for the range.")
-    expectedHash: str = Field(description="SHA-256 content hash of the target file from read or read(hash_only=true).")
+    expectedHash: str | None = Field(default=None, description="Optional SHA-256 content hash of the target file for optimistic concurrency.")
     version: int | None = Field(default=None, description="Document-state provider version; must match the active provider's answer when supplied.")
 
     @model_validator(mode="after")
@@ -95,7 +95,7 @@ class _RangeEditArgs(Arguments):
     )
     edits: list[_RangeTextEdit] = Field(
         min_length=1,
-        description="Multi-file range or whole-line edits checked against expectedHash.",
+        description="Multi-file range or whole-line edits (optionally guarded by expectedHash / version).",
     )
 
 
@@ -280,7 +280,8 @@ def apply_range_edits(
             states[path] = load_text_state(path, display_path, tool_name=_TOOL_NAME)
 
     for edit, path, _ in requested:
-        check_expected_hash(states[path], edit.expectedHash, tool_name=_TOOL_NAME)
+        if edit.expectedHash is not None:
+            check_expected_hash(states[path], edit.expectedHash, tool_name=_TOOL_NAME)
 
     endings: dict[Path, str | None] = {}
     lf_texts: dict[Path, str] = {}

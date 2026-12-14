@@ -1,8 +1,7 @@
-"""Regular-file, binary, raster, and hash-only readers backing ``ReadTool``."""
+"""Regular-file, binary, and raster readers backing ``ReadTool``."""
 
 from __future__ import annotations
 
-import hashlib
 import mimetypes
 from io import DEFAULT_BUFFER_SIZE
 from pathlib import Path
@@ -26,7 +25,6 @@ from ._read_paging import (
     _READ_CHUNK_BYTES,
     BINARY_SNIFF_BYTES,
     ArtifactStreamSink,
-    ReadHashBody,
     _assemble_page_outcome,
     _PageBuilder,
     _raise_recovery_changed,
@@ -192,25 +190,6 @@ def _read_text_page(
     )
 
 
-def _hash_regular_file(candidate: Path, *, relative_path: str, context: ToolContext) -> _ReadOutcome | ToolFailure:
-    digest = hashlib.sha256()
-    size = 0
-    with candidate.open("rb") as source:
-        while True:
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                return ToolFailure("read", error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
-            chunk = source.read(DEFAULT_BUFFER_SIZE)
-            if not chunk:
-                break
-            digest.update(chunk)
-            size += len(chunk)
-    content_hash = digest.hexdigest()
-    return _ReadOutcome(
-        output=TextOutput(f"SHA-256 content hash for {relative_path}: {content_hash}\nByte size: {size} bytes"),
-        body=ReadHashBody(path=relative_path, sha256=content_hash, bytes=size),
-    )
-
-
 def _count_text_lines(candidate: Path, *, context: ToolContext) -> int:
     splitter = _RawLineSplitter()
     total_lines = 0
@@ -302,7 +281,6 @@ def _render_file(
 __all__ = [
     "_PageBuilder",
     "_count_text_lines",
-    "_hash_regular_file",
     "_invalid_image",
     "_is_binary_content",
     "_read_failure",

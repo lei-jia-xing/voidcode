@@ -29,7 +29,6 @@ from voidcode.sdk.tools import (
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._read_io import (
-    _hash_regular_file,
     _read_failure,
     _render_file,
     _resolve_read_path,
@@ -43,7 +42,6 @@ from ._read_paging import (
     MAX_LINE_LENGTH,
     MAX_PAGE_CONTENT_BYTES,
     ArtifactStreamSink,
-    ReadHashBody,
     ReadLine,
     ReadResultBody,
     _ReadCancelled,
@@ -58,7 +56,6 @@ __all__ = [
     "MAX_LINE_LENGTH",
     "MAX_PAGE_CONTENT_BYTES",
     "ReadArgs",
-    "ReadHashBody",
     "ReadLine",
     "ReadResultBody",
     "ReadTool",
@@ -85,7 +82,7 @@ class ReadArgs(Arguments):
         default=None,
         ge=1,
         le=2000,
-        description="Read the last N text lines of a regular file; mutually exclusive with offset, limit, byte_offset, byte_limit, and hash_only.",
+        description="Read the last N text lines of a regular file; mutually exclusive with offset, limit, byte_offset, and byte_limit.",
     )
     byte_offset: int | None = Field(
         default=None, ge=0, description="Zero-based UTF-8 byte offset for continuing a long resource line; use the returned next_byte_offset."
@@ -93,15 +90,11 @@ class ReadArgs(Arguments):
     byte_limit: int | None = Field(
         default=None, ge=4, le=MAX_RESOURCE_PAGE_BYTES, description="Maximum UTF-8 bytes in a resource page; requires byte_offset."
     )
-    hash_only: bool = Field(
-        default=False,
-        description="Stream the whole regular file and return only its SHA-256 and byte size; mutually exclusive with page arguments.",
-    )
 
     _path_non_empty = field_validator("path", mode="after")(validate_non_empty)
 
 
-def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | ReadHashBody | OpaqueToolBody]:
+def _read_success(outcome: _ReadOutcome) -> ToolSuccess[ReadResultBody | OpaqueToolBody]:
     output = outcome.output
     if isinstance(output, (TextOutput, EmptyOutput)):
         output = replace(output, presentation="")
@@ -121,7 +114,6 @@ class ReadTool(PydanticTool[ReadArgs]):
         manual=(
             "Regular files and session local://<path> files:\n"
             "- Whole-file pages report sha256; partial pages omit it.\n"
-            "- Use hash_only=true to stream a file and return only sha256 + bytes (useful before edit/write).\n"
             "- Page with offset (1-based line) + limit, or read the end with tail.\n"
             "\n"
             "Resource URIs:\n"
@@ -148,9 +140,6 @@ class ReadTool(PydanticTool[ReadArgs]):
                 retry_guidance="Retry with a valid file path or local:// URI.",
                 details={"path": args.path},
             )
-        if args.hash_only:
-            local_root = services.session_local_dir(create=False) if local_rel else None
-            return self._invoke_hash_only(args, context=context, local_root=local_root)
 
         if args.byte_limit is not None and args.byte_offset is None:
             raise_tool_diagnostic(
@@ -249,48 +238,6 @@ class ReadTool(PydanticTool[ReadArgs]):
                 services=artifacts,
                 context=context,
             )
-        except _ReadCancelled, CancelledError:
-            return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
-        except OSError as exc:
-            _read_failure(self.definition.name, relative_path, exc)
-        return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
-
-    def _invoke_hash_only(self, args: ReadArgs, *, context: ToolContext, local_root: Path | None = None) -> ToolResult:
-        if args.offset is not None or args.limit is not None or args.tail is not None or args.byte_offset is not None or args.byte_limit is not None:
-            raise_tool_diagnostic(
-                message="hash_only cannot be combined with offset, limit, tail, byte_offset, or byte_limit",
-                error_kind="tool_input_mismatch",
-                reason="hash_only_with_page_arguments",
-                retry_guidance="Retry with hash_only alone, or omit hash_only to page the file.",
-            )
-        if "://" in args.path and local_root is None:
-            raise_tool_diagnostic(
-                message="hash_only only supports regular file paths",
-                error_kind="tool_input_mismatch",
-                reason="hash_only_uri",
-                retry_guidance="Retry with a regular file path; URI resources use their own readers.",
-                details={"path": args.path},
-            )
-        workspace = context.require_workspace()
-        candidate, relative_path = _resolve_read_path(workspace, args.path, local_root=local_root)
-        if not candidate.exists():
-            raise_tool_diagnostic(
-                message=f"read target does not exist: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="target_not_found",
-                retry_guidance="Retry with an existing file path.",
-                details={"path": args.path},
-            )
-        if not candidate.is_file():
-            raise_tool_diagnostic(
-                message=f"read only supports regular files: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="not_a_regular_file",
-                retry_guidance="Retry with a regular file path.",
-                details={"path": args.path},
-            )
-        try:
-            outcome = _hash_regular_file(candidate, relative_path=relative_path, context=context)
         except _ReadCancelled, CancelledError:
             return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
         except OSError as exc:

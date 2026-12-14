@@ -36,7 +36,13 @@ def _show_fixture(workspace: Path, state_dir: Path, session_id: str) -> str:
 
 @pytest.mark.parametrize(
     "command",
-    [("--help",), ("session", "show", "boundary-session", "--events"), ("session", "list"), ("state", "usage")],
+    [
+        ("--help",),
+        ("completions", "bash"),
+        ("session", "show", "boundary-session", "--events"),
+        ("session", "list"),
+        ("state", "usage"),
+    ],
 )
 def test_light_cli_commands_skip_runtime_imports(tmp_path: Path, command: tuple[str, ...]) -> None:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
@@ -68,6 +74,8 @@ for module in modules:
     assert result.returncode == 0, result.stdout + result.stderr
     if command == ("--help",):
         assert "usage: voidcode" in result.stdout
+    elif command == ("completions", "bash"):
+        assert "_voidcode_completions" in result.stdout
     elif command == ("session", "list"):
         (session,) = json.loads(result.stdout)["sessions"]
         assert session["active_revision_id"] == revision_id

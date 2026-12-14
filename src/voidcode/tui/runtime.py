@@ -72,7 +72,13 @@ class RuntimeDriver:
 
     def init_session(self) -> None:
         app = self._app
-        if app.state.session_id:
+        if app._new_session:
+            new_session = app.client.create_session()
+            actual_id = new_session.session_id
+            if not actual_id:
+                raise RuntimeError("Server created session without session_id")
+            app.state.session_id = actual_id
+        elif app.state.session_id:
             # Explicit requested session: must exist on the backend; never silently create new
             record = app.client.get_session(app.state.session_id)
             actual_id = record.session_id

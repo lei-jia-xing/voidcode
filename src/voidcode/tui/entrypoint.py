@@ -15,6 +15,7 @@ def run_tui(
     *,
     token: str | None = None,
     session_id: str | None = None,
+    new_session: bool = False,
     border: TuiBorderName | None = None,
     footer: Literal["full", "compact", "off"] | None = None,
     show_session: bool = False,
@@ -31,6 +32,7 @@ def run_tui(
         app = CoreTuiApp(
             client,
             session_id=session_id,
+            new_session=new_session,
             border=border,
             footer=footer,
             show_session=show_session,
@@ -48,6 +50,7 @@ def run_embedded_tui(
     state_dir: object,
     *,
     session_id: str | None = None,
+    new_session: bool = False,
     border: TuiBorderName | None = None,
     footer: Literal["full", "compact", "off"] | None = None,
     show_session: bool = False,
@@ -68,6 +71,7 @@ def run_embedded_tui(
         app = CoreTuiApp(
             client,
             session_id=session_id,
+            new_session=new_session,
             border=border,
             footer=footer,
             show_session=show_session,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 from collections.abc import Mapping
@@ -182,7 +181,6 @@ def test_task_foreground_isolate_preserves_worktree_on_merge_conflict(
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     observed_task_results: list[str] = []
-    initial_sha = hashlib.sha256(b"head-1\nhead-2\nhead-3\nhead-4\n").hexdigest()
 
     def _route(payload: dict[str, object], _idx: int) -> dict[str, object] | None:
         msgs = payload.get("messages")
@@ -206,7 +204,7 @@ def test_task_foreground_isolate_preserves_worktree_on_merge_conflict(
                 _call(
                     "c-write",
                     "write",
-                    {"path": "shared.txt", "content": "CHILD-1\nhead-2\nhead-3\nhead-4\n", "expectedHash": initial_sha},
+                    {"path": "shared.txt", "content": "CHILD-1\nhead-2\nhead-3\nhead-4\n"},
                 )
             )
         return None
@@ -239,7 +237,6 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
     _init_workspace_git(workspace)
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    initial_shared_sha = hashlib.sha256(b"head-1\nhead-2\nhead-3\nhead-4\n").hexdigest()
     parent_core_ref: list[Core] = []
 
     def _last_role_text(messages: object, role: str) -> str:
@@ -289,7 +286,7 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
                     _call(
                         "p-parent-edit",
                         "write",
-                        {"path": "shared.txt", "content": "PARENT-LINE1\nhead-2\nhead-3\nhead-4\n", "expectedHash": initial_shared_sha},
+                        {"path": "shared.txt", "content": "PARENT-LINE1\nhead-2\nhead-3\nhead-4\n"},
                     )
                 )
             if _tool_result_text(msgs, "p-join-conflict") is None:
@@ -313,7 +310,7 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
                 _call(
                     "c-conf-w",
                     "write",
-                    {"path": "shared.txt", "content": "CHILD-LINE1\nhead-2\nhead-3\nhead-4\n", "expectedHash": initial_shared_sha},
+                    {"path": "shared.txt", "content": "CHILD-LINE1\nhead-2\nhead-3\nhead-4\n"},
                 )
             )
         if "Foreground isolated create" in first_user_msg:

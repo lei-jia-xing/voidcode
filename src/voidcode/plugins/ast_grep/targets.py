@@ -85,22 +85,12 @@ def _resolve_replace_candidate(*, workspace: Path, path_text: str) -> tuple[Path
     return candidate, display_path
 
 
-def _raise_stale_edit(display_path: str, *, expected_hash: str, actual_hash: str, after_preview: bool) -> None:
-    message = (
-        f"ast_grep replace rejected because {display_path} changed after preview (stale edit)."
-        if after_preview
-        else f"ast_grep replace rejected because {display_path} changed since it was read (stale edit)."
-    )
-    guidance = (
-        "Preview the rewrite again against the current file contents before retrying."
-        if after_preview
-        else "Refresh the target file's SHA-256 content hash from a current file read, then retry."
-    )
+def _raise_stale_edit(display_path: str, *, expected_hash: str, actual_hash: str) -> None:
     raise_tool_diagnostic(
-        message=message,
+        message=f"ast_grep replace rejected because {display_path} changed after preview (stale edit).",
         error_kind="stale_edit",
         reason="content_hash_mismatch",
-        retry_guidance=guidance,
+        retry_guidance="Preview the rewrite again against the current file contents before retrying.",
         details={"expected_hash": expected_hash, "actual_hash": actual_hash, "path": display_path},
     )
 

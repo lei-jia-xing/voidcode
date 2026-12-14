@@ -50,8 +50,8 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         name="ast_grep_replace",
         icon=Icon(glyph="⌕"),
         description=(
-            "Structural rewrite with ast-grep. Mutates regular file(s) inside the workspace with expectedHash preflight "
-            "(either a single path+expectedHash or multi-file targets with staged preflight); "
+            "Structural rewrite with ast-grep. Mutates regular file(s) inside the workspace with staged preview-to-commit race checks "
+            "(either a single path or multi-file targets); "
             "directories, symlinks, and external targets are refused."
         ),
         effects=frozenset({ToolEffect.WRITE}),
@@ -67,12 +67,10 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         return self._invoke(args, workspace=workspace, timeout_seconds=30, services=services)
 
     def _invoke(self, args: AstGrepReplaceArgs, *, workspace: Path, timeout_seconds: int, services: PluginServices) -> ToolResult:
-        if args.path is None or args.expectedHash is None:
-            raise ValueError("single-file ast_grep_replace requires path and expectedHash")
+        if args.path is None:
+            raise ValueError("single-file ast_grep_replace requires path")
         candidate, display_path = _resolve_replace_candidate(workspace=workspace, path_text=args.path)
         target = _load_replace_target(candidate, display_path)
-        if args.expectedHash != target.source_hash:
-            _raise_stale_edit(display_path, expected_hash=args.expectedHash, actual_hash=target.source_hash, after_preview=False)
         lang = _resolved_language(
             args.lang,
             candidate=candidate,
@@ -126,7 +124,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                 )
         current = _load_replace_target(candidate, display_path)
         if current.source_hash != target.source_hash:
-            _raise_stale_edit(display_path, expected_hash=target.source_hash, actual_hash=current.source_hash, after_preview=True)
+            _raise_stale_edit(display_path, expected_hash=target.source_hash, actual_hash=current.source_hash)
         if not matches:
             output_text = f"No AST replacements in {display_path}."
             output_text += _warnings_block(warnings)
@@ -247,7 +245,6 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         """Staged preflight across multiple regular workspace files before applying rewrites."""
         targets: list[_ReplaceTarget] = []
         target_by_path: dict[Path, _ReplaceTarget] = {}
-        expected_by_path: dict[Path, str] = {}
         for item in raw_targets:
             candidate, display_path = _resolve_replace_candidate(workspace=workspace, path_text=item.path)
             if candidate in target_by_path:
@@ -261,17 +258,6 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
             loaded = _load_replace_target(candidate, display_path)
             targets.append(loaded)
             target_by_path[candidate] = loaded
-            expected_by_path[candidate] = item.expectedHash
-
-        for target in targets:
-            expected_hash = expected_by_path[target.path]
-            if expected_hash != target.source_hash:
-                _raise_stale_edit(
-                    target.display_path,
-                    expected_hash=expected_hash,
-                    actual_hash=target.source_hash,
-                    after_preview=False,
-                )
 
         if args.lang is not None:
             lang = _resolved_language(
@@ -370,7 +356,6 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                     target.display_path,
                     expected_hash=target.source_hash,
                     actual_hash=current.source_hash,
-                    after_preview=True,
                 )
 
         if not matches:
@@ -603,7 +588,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                     kind="tool_execution_error",
                     summary=message,
                     details={"reason": "edit_failed", "stage": "replace apply", "timeout_seconds": timeout_seconds, "changed": bool(changes)},
-                    guidance="Read the file to verify any partial rewrite, then retry with its current hash.",
+                    guidance="Read the file to verify any partial rewrite before retrying.",
                 ),
                 timeout_seconds=timeout_seconds,
                 changes=changes,
@@ -619,7 +604,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                 kind="tool_execution_error",
                 summary=message,
                 details={"reason": reason, "stage": "replace apply", "changed": bool(changes), "stderr": _short(applied.stderr)},
-                guidance="Read the file to verify any partial rewrite, then retry with its current hash.",
+                guidance="Read the file to verify any partial rewrite before retrying.",
             ),
             changes=changes,
         )

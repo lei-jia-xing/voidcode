@@ -109,15 +109,13 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
             return _turn(text="child wrote file")
 
         if "step 1" in blob and "call-t1-write" not in blob and "step 2" not in blob:
-            h0 = hashlib.sha256(b"v0\n").hexdigest()
-            return _turn(_call("call-t1-write", "write", {"path": "app.py", "content": "v1\n", "expectedHash": h0}))
+            return _turn(_call("call-t1-write", "write", {"path": "app.py", "content": "v1\n"}))
         if "step 1" in blob and "step 2" not in blob:
             return _turn(text="step 1 done")
 
         if "step 2" in blob:
             if "call-t2-edit" not in blob:
-                h1 = hashlib.sha256(b"v1\n").hexdigest()
-                return _turn(_call("call-t2-edit", "edit", {"path": "app.py", "oldString": "v1", "newString": "v2", "expectedHash": h1}))
+                return _turn(_call("call-t2-edit", "edit", {"path": "app.py", "oldString": "v1", "newString": "v2"}))
             if "call-t2-create" not in blob:
                 return _turn(_call("call-t2-create", "write", {"path": "created.txt", "content": "fresh\n"}))
             if "call-t2-child" not in blob:
@@ -208,15 +206,13 @@ def test_snapshots_conflict_protection_oversized_uncaptured_and_deactivation(tmp
     def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
         blob = json.dumps(payload.get("messages", []))
         if "call-tracked" not in blob:
-            h1 = hashlib.sha256(b"before\n").hexdigest()
-            return _turn(_call("call-tracked", "write", {"path": "tracked.txt", "content": "after\n", "expectedHash": h1}))
+            return _turn(_call("call-tracked", "write", {"path": "tracked.txt", "content": "after\n"}))
         if "call-big" not in blob:
-            hb = hashlib.sha256(big_content.encode("utf-8")).hexdigest()
             return _turn(
                 _call(
                     "call-big",
                     "edit",
-                    {"path": "big.txt", "oldString": "UNIQUE_MARKER_", "newString": "EDITED_MARKER_", "expectedHash": hb},
+                    {"path": "big.txt", "oldString": "UNIQUE_MARKER_", "newString": "EDITED_MARKER_"},
                 )
             )
         return _turn(text="updated")
@@ -281,14 +277,12 @@ def test_tui_and_cli_rewind_with_file_preview_and_restore(tmp_path: Path, capsys
     def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
         blob = json.dumps(payload.get("messages", []))
         if "first turn" in blob and "call-1" not in blob and "second turn" not in blob:
-            h0 = hashlib.sha256(b"base\n").hexdigest()
-            return _turn(_call("call-1", "write", {"path": "note.txt", "content": "turn-1\n", "expectedHash": h0}))
+            return _turn(_call("call-1", "write", {"path": "note.txt", "content": "turn-1\n"}))
         if "first turn" in blob and "second turn" not in blob:
             return _turn(text="t1 ok")
         if "second turn" in blob:
             if "call-2" not in blob:
-                h1 = hashlib.sha256(b"turn-1\n").hexdigest()
-                return _turn(_call("call-2", "write", {"path": "note.txt", "content": "turn-2\n", "expectedHash": h1}))
+                return _turn(_call("call-2", "write", {"path": "note.txt", "content": "turn-2\n"}))
             if "call-3" not in blob:
                 return _turn(_call("call-3", "write", {"path": "extra.txt", "content": "temp\n"}))
             if "call-4" not in blob:
@@ -571,8 +565,8 @@ def create_plugin(_config=None):
                         "rewrite": "bar($X)",
                         "apply": True,
                         "targets": [
-                            {"path": "ast_a.py", "expectedHash": hashlib.sha256(b"foo(1)\n").hexdigest()},
-                            {"path": "ast_b.py", "expectedHash": hashlib.sha256(b"foo(2)\n").hexdigest()},
+                            {"path": "ast_a.py"},
+                            {"path": "ast_b.py"},
                         ],
                     },
                 )

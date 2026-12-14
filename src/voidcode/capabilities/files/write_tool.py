@@ -1,4 +1,4 @@
-"""Workspace file write tool: atomic replace with a stale-hash contract."""
+"""Workspace file write tool: atomic create or overwrite with commit-race protection."""
 
 from __future__ import annotations
 
@@ -66,10 +66,6 @@ class WriteResultBody:
 class _WriteArgs(Arguments):
     path: str = Field(min_length=1, description="Workspace-relative path or local://<path> session URI.")
     content: str = Field(description="Complete UTF-8 file contents (at most 64 KiB of UTF-8 bytes).")
-    expectedHash: str | None = Field(
-        default=None,
-        description="Required when the target file exists: SHA-256 of the current file bytes, as reported by read.",
-    )
 
 
 class _WriteCancelled(Exception):
@@ -130,7 +126,7 @@ def _commit_overwrite(
                 message=f"write rejected because the target changed concurrently: {display_path}",
                 error_kind="stale_edit",
                 reason="commit_race",
-                retry_guidance="Read the target path again, then retry the write with the current SHA-256 as expectedHash.",
+                retry_guidance="Read the target path again, then retry the write against the current state.",
                 details={"path": display_path},
             )
         before_text: str | None = None
@@ -148,11 +144,10 @@ class WriteTool(PydanticTool[_WriteArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="write",
         icon=Icon(glyph="✚"),
-        description="Write a UTF-8 file in the workspace or local:// (max 64 KiB). Overwriting requires expectedHash from read.",
+        description="Write a UTF-8 file in the workspace or local:// (max 64 KiB).",
         manual=(
             "- Targets a workspace-relative path or a session-local scratch URI (local://<path>).\n"
-            "- Creating a new file requires path and content only (expectedHash is optional).\n"
-            "- Overwriting an existing file requires expectedHash equal to the current SHA-256 from read.\n"
+            "- Creates a new file or atomically overwrites an existing file.\n"
             "- Prefer edit when modifying a bounded region of an existing file."
         ),
         effects=frozenset({ToolEffect.WRITE}),
@@ -214,14 +209,6 @@ class WriteTool(PydanticTool[_WriteArgs]):
         initial_hash = ""
         try:
             if candidate.exists():
-                if not args.expectedHash:
-                    raise_tool_diagnostic(
-                        message="write requires an expectedHash argument when overwriting an existing file",
-                        error_kind="tool_input_mismatch",
-                        reason="expected_hash_required",
-                        retry_guidance="Read the file again (or call read with hash_only=true), then retry with its SHA-256 as expectedHash.",
-                        details={"path": display_path},
-                    )
                 initial_stat = candidate.stat()
                 initial_hash = _hash_file(candidate)
         except OSError as exc:
@@ -231,14 +218,6 @@ class WriteTool(PydanticTool[_WriteArgs]):
                 reason="write_failed",
                 retry_guidance="Retry the write; if the failure persists, check the target's permissions.",
                 details={"path": display_path},
-            )
-        if initial_stat is not None and args.expectedHash != initial_hash:
-            raise_tool_diagnostic(
-                message=f"Stale write rejected: expected hash {args.expectedHash} does not match current hash {initial_hash}",
-                error_kind="stale_edit",
-                reason="content_hash_mismatch",
-                retry_guidance="Read the file again (or call read with hash_only=true), use its SHA-256, then retry the write.",
-                details={"path": display_path, "expected_hash": args.expectedHash, "actual_hash": initial_hash},
             )
 
         if context.abort_signal is not None and context.abort_signal.cancelled:
@@ -295,7 +274,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
                 message=f"write rejected because the target was created concurrently: {display_path}",
                 error_kind="stale_edit",
                 reason="commit_race",
-                retry_guidance="Read the target path, then retry with its current SHA-256 as expectedHash.",
+                retry_guidance="Inspect the target path and retry the write against the current state.",
                 details={"path": display_path},
             )
         except OSError as exc:

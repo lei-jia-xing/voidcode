@@ -8,7 +8,6 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from voidcode.capabilities.files.paths import MAX_RESULT_LIMIT, validate_glob_patterns
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.services.common import SHA256_PATTERN
 
 _DEFAULT_LIMIT: Final[int] = 200
 
@@ -50,12 +49,6 @@ class AstGrepArgs(Arguments):
 
 class AstGrepReplaceTarget(Arguments):
     path: str = Field(min_length=1, description="One workspace-relative or absolute regular file.")
-    expectedHash: str = Field(
-        min_length=64,
-        max_length=64,
-        pattern=SHA256_PATTERN.pattern,
-        description="Current SHA-256 of the target file's bytes, from read or read(hash_only=true).",
-    )
 
     @field_validator("path")
     @classmethod
@@ -71,17 +64,10 @@ class AstGrepReplaceArgs(Arguments):
     path: str | None = Field(default=None, min_length=1, description="One workspace-relative or absolute regular file.")
     lang: str | None = Field(default=None, description="Optional language identifier; inferred from file target(s) when omitted.")
     apply: Literal[True] = Field(description="Must be True; omitted or false is rejected.")
-    expectedHash: str | None = Field(
-        default=None,
-        min_length=64,
-        max_length=64,
-        pattern=SHA256_PATTERN.pattern,
-        description="Current SHA-256 of the target file's bytes, from read or read(hash_only=true).",
-    )
     targets: list[AstGrepReplaceTarget] | None = Field(
         default=None,
         min_length=1,
-        description="Multi-file staged preflight targets, each carrying path and expectedHash.",
+        description="Multi-file staged preflight targets, each carrying path.",
     )
     include_hidden: bool = Field(
         default=True,
@@ -102,13 +88,11 @@ class AstGrepReplaceArgs(Arguments):
     @model_validator(mode="after")
     def _single_or_multi_target(self) -> AstGrepReplaceArgs:
         if self.targets is not None:
-            if self.path is not None or self.expectedHash is not None:
-                raise ValueError("specify either path+expectedHash or targets, not both")
+            if self.path is not None:
+                raise ValueError("specify either path or targets, not both")
             return self
         if self.path is None:
-            raise ValueError("path (with expectedHash) or targets is required")
-        if self.expectedHash is None:
-            raise ValueError("expectedHash is required when replacing a single path")
+            raise ValueError("path or targets is required")
         return self
 
 

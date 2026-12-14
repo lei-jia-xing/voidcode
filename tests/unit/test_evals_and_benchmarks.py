@@ -12,6 +12,7 @@ from evals import (
     run_compaction_checkpoint_bench,
     run_edit_oracle_bench,
 )
+from evals.edit_bench import run_edit_live_bench
 
 
 def test_eval_ledger_persists_experiments_runs_and_traces(tmp_path: Path) -> None:
@@ -104,3 +105,83 @@ def test_bench_perf_runtime_and_file_tools_helpers_execute_cleanly() -> None:
     assert rt["sqlite_append_500_ms"] >= 0.0
     assert rt["sqlite_tail_window_ms"] >= 0.0
     assert rt["tui_markdown_stream_40_chunks_ms"] >= 0.0
+
+
+def test_edit_live_bench_records_usage_trace_and_retries(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from tests.fixtures.core_factory import loopback_server
+    from tests.provider_loopback import openai_response
+
+    case = generate_edit_cases(seed=42, count_per_category=1, categories=("unicode_cjk",))[0]
+    hunk = case.oracle_hunks[0]
+    step = 0
+
+    def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        nonlocal step
+        if payload.get("method") == "GET":
+            return {"data": [{"id": "test-model"}]}
+        step += 1
+        if step == 1:
+            return openai_response(
+                message={
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {
+                                "name": "edit",
+                                "arguments": json.dumps({"path": case.rel_path, "oldString": "nonexistent snippet", "newString": hunk.new_string}),
+                            },
+                        }
+                    ],
+                },
+                finish="tool_calls",
+                usage={"prompt_tokens": 50, "completion_tokens": 12},
+            )
+        if step == 2:
+            return openai_response(
+                message={
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-2",
+                            "type": "function",
+                            "function": {
+                                "name": "edit",
+                                "arguments": json.dumps({"path": case.rel_path, "oldString": hunk.old_string, "newString": hunk.new_string}),
+                            },
+                        }
+                    ],
+                },
+                finish="tool_calls",
+                usage={"prompt_tokens": 70, "completion_tokens": 18},
+            )
+        return openai_response(
+            message={"role": "assistant", "content": "Edited successfully."},
+            finish="stop",
+            usage={"prompt_tokens": 80, "completion_tokens": 10},
+        )
+
+    with loopback_server([]) as server:
+        server.before_reply = handler
+        monkeypatch.setenv("ENDPOINT_API_KEY", "eval-key")
+        monkeypatch.setenv("ENDPOINT_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        with EvalLedger(tmp_path / "live.db") as ledger:
+            summary = run_edit_live_bench(
+                ledger,
+                model="endpoint/test-model",
+                arm="edit",
+                seed=42,
+                count_per_category=1,
+                categories=("unicode_cjk",),
+                max_steps=6,
+            )
+
+    assert summary.total_runs == 1
+    assert summary.passed_runs == 1
+    assert summary.avg_score == 1.0
+    assert summary.total_retries == 1
+    assert summary.total_input_tokens == 200
+    assert summary.total_output_tokens == 40

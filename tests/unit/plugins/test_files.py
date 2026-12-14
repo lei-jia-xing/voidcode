@@ -18,7 +18,7 @@ from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.png import rgb_png
 from voidcode.capabilities.files.edit_tool import EditResultBody
 from voidcode.capabilities.files.range_edit import RangeEditResultBody
-from voidcode.capabilities.files.read_tool import ReadHashBody, ReadResultBody
+from voidcode.capabilities.files.read_tool import ReadResultBody
 from voidcode.capabilities.files.write_tool import WriteResultBody
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
 from voidcode.plugins.files import create_plugin as _orig_create_plugin
@@ -299,42 +299,18 @@ def test_read_tool_near_budget_whole_file_is_not_projection_clipped(tmp_path: Pa
     assert len(partial.output.text.encode("utf-8")) <= TOOL_OUTPUT_BYTES  # type: ignore[union-attr]
 
 
-def test_read_tool_hash_only_streams_full_file_hash_without_a_page(tmp_path: Path) -> None:
+def test_read_tool_rejects_removed_hash_only_argument(tmp_path: Path) -> None:
     plugin = create_plugin({})
     read_tool = next(t for t in plugin.tools if t.definition.name == "read")
-    content = "alpha\nbeta\n"
-    (tmp_path / "hash.txt").write_text(content, encoding="utf-8")
-    expected_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    (tmp_path / "hash.txt").write_text("alpha\nbeta\n", encoding="utf-8")
 
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "hash.txt", "hash_only": True}),
         context=_context(tmp_path),
     )
-    assert isinstance(result, ToolSuccess)
-    assert isinstance(result.body, ReadHashBody)
-    assert result.body.sha256 == expected_hash
-    assert result.body.bytes == len(content.encode("utf-8"))
-    assert expected_hash in result.output.text  # type: ignore[union-attr]
-    assert "alpha" not in result.output.text  # type: ignore[union-attr]
-    assert result.coverage == ()
-
-    hash_only_conflict = read_tool.invoke(
-        ToolCall(tool_name="read", arguments={"path": "hash.txt", "hash_only": True, "offset": 1}),
-        context=_context(tmp_path),
-    )
-    assert isinstance(hash_only_conflict, ToolFailure)
-    assert hash_only_conflict.diagnostics is not None
-    assert hash_only_conflict.diagnostics.details["reason"] == "hash_only_with_page_arguments"
-    assert "hash_only cannot be combined" in hash_only_conflict.error
-
-    # A partial page cannot supply expectedHash; hash_only is the explicit way to get it.
-    partial = read_tool.invoke(
-        ToolCall(tool_name="read", arguments={"path": "hash.txt", "offset": 2, "limit": 1}),
-        context=_context(tmp_path),
-    )
-    assert isinstance(partial, ToolSuccess)
-    assert partial.body.content_hash is None  # type: ignore[union-attr]
-    assert expected_hash not in partial.output.text  # type: ignore[union-attr]
+    assert isinstance(result, ToolFailure)
+    assert result.diagnostics is not None
+    assert result.diagnostics.kind == "tool_input_validation"
 
 
 def test_read_tool_invalid_path_is_typed(tmp_path: Path) -> None:
@@ -627,14 +603,12 @@ def test_read_tool_reports_directory_and_unreadable_file_typed(tmp_path: Path) -
     target.chmod(0o000)
     try:
         unreadable = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "secret.txt"}), context=_context(tmp_path))
-        hashed = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "secret.txt", "hash_only": True}), context=_context(tmp_path))
     finally:
         target.chmod(0o600)
-    for result in (unreadable, hashed):
-        assert isinstance(result, ToolFailure)
-        assert result.diagnostics is not None
-        assert result.diagnostics.kind == "tool_environment_error"
-        assert result.diagnostics.details["reason"] == "resource_read_failed"
+    assert isinstance(unreadable, ToolFailure)
+    assert unreadable.diagnostics is not None
+    assert unreadable.diagnostics.kind == "tool_environment_error"
+    assert unreadable.diagnostics.details["reason"] == "resource_read_failed"
 
 
 def test_read_tool_treats_ansi_escapes_as_text(tmp_path: Path) -> None:
@@ -673,28 +647,25 @@ def test_read_tool_uri_read_grants_no_coverage(tmp_path: Path) -> None:
     assert result.coverage == ()
 
 
-def test_single_edit_accepts_successive_content_hashes_without_read_history(tmp_path: Path) -> None:
+def test_single_edit_applies_successive_edits_without_read_history_or_hash(tmp_path: Path) -> None:
     plugin = create_plugin({})
     edit_tool = next(t for t in plugin.tools if t.definition.name == "edit")
     target = tmp_path / "single.txt"
     target.write_text("alpha\nbeta\n", encoding="utf-8")
-    v1_hash = hashlib.sha256(target.read_bytes()).hexdigest()
 
     first = edit_tool.invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "single.txt", "oldString": "beta", "newString": "BETA", "expectedHash": v1_hash},
+            arguments={"path": "single.txt", "oldString": "beta", "newString": "BETA"},
         ),
         context=_context(tmp_path),
     )
     assert isinstance(first, ToolSuccess)
 
-    v2_hash = hashlib.sha256(target.read_bytes()).hexdigest()
-    assert v2_hash != v1_hash
     second = edit_tool.invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "single.txt", "oldString": "BETA", "newString": "beta2", "expectedHash": v2_hash},
+            arguments={"path": "single.txt", "oldString": "BETA", "newString": "beta2"},
         ),
         context=_context(tmp_path),
     )
@@ -723,48 +694,29 @@ def test_write_tool_creates_new_file_without_expected_hash(tmp_path: Path) -> No
     assert body.bytes == len(content.encode("utf-8"))
 
 
-def test_write_tool_requires_and_enforces_expected_hash_for_existing(tmp_path: Path) -> None:
+def test_write_tool_overwrites_existing_preserving_mode_and_rejects_hash_arg(tmp_path: Path) -> None:
     plugin = create_plugin({})
     write_tool = next(t for t in plugin.tools if t.definition.name == "write")
     target = tmp_path / "exist.txt"
     original = "original content"
     target.write_text(original, encoding="utf-8")
-    original_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()
+    os.chmod(target, 0o600)
 
-    # Missing expectedHash
-    res1 = write_tool.invoke(
-        ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": "update"}),
-        context=_context(tmp_path),
-    )
-    assert isinstance(res1, ToolFailure)
-    assert "requires an expectedHash" in res1.error
-    assert res1.diagnostics is not None
-    assert res1.diagnostics.kind == "tool_input_mismatch"
-    assert res1.diagnostics.details["reason"] == "expected_hash_required"
-    assert "hash_only=true" in (res1.diagnostics.guidance or "")
-    assert target.read_text(encoding="utf-8") == original
-
-    # Mismatched expectedHash (stale overwrite protection)
-    res2 = write_tool.invoke(
+    rejected = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": "update", "expectedHash": "000000"}),
         context=_context(tmp_path),
     )
-    assert isinstance(res2, ToolFailure)
-    assert "Stale write rejected" in res2.error
-    assert res2.diagnostics is not None
-    assert res2.diagnostics.kind == "stale_edit"
-    assert res2.diagnostics.details["reason"] == "content_hash_mismatch"
-    assert "hash_only=true" in (res2.diagnostics.guidance or "")
+    assert isinstance(rejected, ToolFailure)
+    assert rejected.diagnostics is not None
+    assert rejected.diagnostics.kind == "tool_input_validation"
     assert target.read_text(encoding="utf-8") == original
 
-    # Correct expectedHash succeeds and preserves mode
-    os.chmod(target, 0o600)
     new_content = "updated content"
-    res3 = write_tool.invoke(
-        ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": new_content, "expectedHash": original_hash}),
+    overwritten = write_tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": new_content}),
         context=_context(tmp_path),
     )
-    assert isinstance(res3, ToolSuccess)
+    assert isinstance(overwritten, ToolSuccess)
     assert target.read_text(encoding="utf-8") == new_content
     assert (target.stat().st_mode & 0o777) == 0o600
 
@@ -826,7 +778,7 @@ def test_write_tool_rejects_symlink_and_directory(tmp_path: Path) -> None:
     link = tmp_path / "link.txt"
     os.symlink(real_file, link)
     res2 = write_tool.invoke(
-        ToolCall(tool_name="write", arguments={"path": "link.txt", "content": "data", "expectedHash": "dummy"}),
+        ToolCall(tool_name="write", arguments={"path": "link.txt", "content": "data"}),
         context=_context(tmp_path),
     )
     assert isinstance(res2, ToolFailure)
@@ -870,7 +822,6 @@ def test_write_tool_returns_diff_on_overwrite_and_omits_on_create(tmp_path: Path
             arguments={
                 "path": "notes.txt",
                 "content": "one\nthree\n",
-                "expectedHash": created.body.sha256,
             },
         ),
         context=_context(tmp_path),
@@ -889,9 +840,8 @@ def test_write_tool_returns_diff_on_overwrite_and_omits_on_create(tmp_path: Path
     large = tmp_path / "large.txt"
     large_content = "x" * (max(65 * 1024, MAX_RESOURCE_PAGE_BYTES)) + "\n"
     large.write_text(large_content, encoding="utf-8")
-    large_hash = hashlib.sha256(large_content.encode("utf-8")).hexdigest()
     replaced = write_tool.invoke(
-        ToolCall(tool_name="write", arguments={"path": "large.txt", "content": "short\n", "expectedHash": large_hash}),
+        ToolCall(tool_name="write", arguments={"path": "large.txt", "content": "short\n"}),
         context=_context(tmp_path),
     )
     assert isinstance(replaced, ToolSuccess)
@@ -938,7 +888,7 @@ def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
     text = tool.invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "link.txt", "oldString": "alpha", "newString": "beta", "expectedHash": digest},
+            arguments={"path": "link.txt", "oldString": "alpha", "newString": "beta"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -985,7 +935,7 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
     assert created.changes[0].content_hash == created.body.sha256
 
     updated = write_tool.invoke(
-        ToolCall(tool_name="write", arguments={"path": "notes.txt", "content": "beta\n", "expectedHash": created.body.sha256}),
+        ToolCall(tool_name="write", arguments={"path": "notes.txt", "content": "beta\n"}),
         context=_context(tmp_path),
     )
     assert isinstance(updated, ToolSuccess)
@@ -1000,7 +950,6 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
                 "path": "notes.txt",
                 "oldString": "beta",
                 "newString": "gamma",
-                "expectedHash": updated.body.sha256,
             },
         ),
         context=_context(tmp_path),
@@ -1049,7 +998,7 @@ def test_mutation_content_cap_covers_edit_and_range(tmp_path: Path) -> None:
     text = tool.invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "target.txt", "oldString": "alpha", "newString": oversized, "expectedHash": digest},
+            arguments={"path": "target.txt", "oldString": "alpha", "newString": oversized},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -1996,22 +1945,26 @@ def test_searches_respect_gitignore_double_star_and_negation(tmp_path: Path, too
     assert "drop.log" not in result.output.text
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_edit_without_read_history_keeps_hash_checks(tmp_path: Path, stale: bool) -> None:
+def test_edit_without_read_history_succeeds_and_rejects_hash_argument(tmp_path: Path) -> None:
     target = tmp_path / "sample.txt"
     target.write_text("alpha\nbeta\n", encoding="utf-8")
-    digest = "0" * 64 if stale else hashlib.sha256(target.read_bytes()).hexdigest()
-    arguments = {"path": target.name, "oldString": "beta", "newString": "BETA", "expectedHash": digest}
     tool = next(t for t in create_plugin({}).tools if t.definition.name == "edit")
-    result = tool.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path))
-    if stale:
-        assert isinstance(result, ToolFailure), result
-        assert result.diagnostics is not None
-        assert result.diagnostics.details["reason"] == "content_hash_mismatch"
-        assert target.read_text() == "alpha\nbeta\n"
-    else:
-        assert isinstance(result, ToolSuccess), result
-        assert target.read_text() == "alpha\nBETA\n"
+
+    rejected = tool.invoke(
+        ToolCall(tool_name="edit", arguments={"path": target.name, "oldString": "beta", "newString": "BETA", "expectedHash": "0" * 64}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(rejected, ToolFailure)
+    assert rejected.diagnostics is not None
+    assert rejected.diagnostics.kind == "tool_input_validation"
+    assert target.read_text() == "alpha\nbeta\n"
+
+    result = tool.invoke(
+        ToolCall(tool_name="edit", arguments={"path": target.name, "oldString": "beta", "newString": "BETA"}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(result, ToolSuccess), result
+    assert target.read_text() == "alpha\nBETA\n"
 
 
 @pytest.mark.parametrize("failure", ["chmod", "replace", "interrupt"])
@@ -2021,7 +1974,6 @@ def test_write_failure_preserves_original_and_removes_temp_file(tmp_path: Path, 
     target = tmp_path / "script.sh"
     target.write_text("original\n", encoding="utf-8")
     target.chmod(0o755)
-    expected_hash = hashlib.sha256(target.read_bytes()).hexdigest()
 
     def fail(*args: object, **kwargs: object) -> None:
         if failure == "interrupt":
@@ -2030,7 +1982,7 @@ def test_write_failure_preserves_original_and_removes_temp_file(tmp_path: Path, 
 
     monkeypatch.setattr(write_tool.os, {"chmod": "chmod", "replace": "replace", "interrupt": "fsync"}[failure], fail)
     tool = next(t for t in create_plugin({}).tools if t.definition.name == "write")
-    call = ToolCall(tool_name="write", arguments={"path": target.name, "content": "updated\n", "expectedHash": expected_hash})
+    call = ToolCall(tool_name="write", arguments={"path": target.name, "content": "updated\n"})
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
             tool.invoke(call, context=_context(tmp_path))
@@ -2071,11 +2023,36 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
     assert target.read_text(encoding="utf-8") == "original"
 
 
-def test_range_missing_hash_is_a_typed_validation_failure(tmp_path: Path) -> None:
+def test_range_edit_works_without_expected_hash_and_enforces_stale_hash_when_supplied(tmp_path: Path) -> None:
     from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("original", encoding="utf-8")
+    stale = RangeEditTool().invoke(
+        ToolCall(
+            tool_name="range_edit",
+            arguments={
+                "edits": [
+                    {
+                        "path": "target.txt",
+                        "startLine": 1,
+                        "startCharacter": 1,
+                        "endLine": 1,
+                        "endCharacter": 2,
+                        "newText": "X",
+                        "expectedHash": "0" * 64,
+                    }
+                ],
+            },
+        ),
+        context=_context(tmp_path),
+        services=_SERVICES,
+    )
+    assert isinstance(stale, ToolFailure)
+    assert stale.diagnostics is not None
+    assert stale.diagnostics.details["reason"] == "content_hash_mismatch"
+    assert target.read_text(encoding="utf-8") == "original"
+
     result = RangeEditTool().invoke(
         ToolCall(
             tool_name="range_edit",
@@ -2086,11 +2063,8 @@ def test_range_missing_hash_is_a_typed_validation_failure(tmp_path: Path) -> Non
         context=_context(tmp_path),
         services=_SERVICES,
     )
-    assert isinstance(result, ToolFailure)
-    assert result.diagnostics is not None
-    assert result.diagnostics.kind == "tool_input_validation"
-    assert "expectedHash" in str(result.diagnostics.details["errors"])
-    assert target.read_text(encoding="utf-8") == "original"
+    assert isinstance(result, ToolSuccess)
+    assert target.read_text(encoding="utf-8") == "Xriginal"
 
 
 @pytest.mark.parametrize("failure", ["replace", "concurrent_change"])
@@ -2339,7 +2313,6 @@ def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path
     target.chmod(0o750)
     arguments = {
         "path": "target.txt",
-        "expectedHash": hashlib.sha256(original).hexdigest(),
         "oldString": "original",
         "newString": "changed",
     }
@@ -2381,7 +2354,6 @@ def test_edit_replace_all_preserves_result_count(tmp_path: Path) -> None:
     target.write_text("old old old\n", encoding="utf-8")
     arguments = {
         "path": "target.txt",
-        "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest(),
         "oldString": "old",
         "newString": "new",
         "replaceAll": True,
@@ -2403,7 +2375,7 @@ def test_edit_matches_lf_old_string_in_crlf_file_and_preserves_crlf(tmp_path: Pa
     result = EditTool().invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "crlf.txt", "oldString": "two", "newString": "TWO", "expectedHash": hashlib.sha256(original).hexdigest()},
+            arguments={"path": "crlf.txt", "oldString": "two", "newString": "TWO"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2422,7 +2394,7 @@ def test_edit_new_text_uses_the_files_crlf_ending(tmp_path: Path) -> None:
     result = EditTool().invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "crlf.txt", "oldString": "two\n", "newString": "new\nline\n", "expectedHash": hashlib.sha256(original).hexdigest()},
+            arguments={"path": "crlf.txt", "oldString": "two\n", "newString": "new\nline\n"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2440,7 +2412,7 @@ def test_edit_preserves_lone_cr_line_endings(tmp_path: Path) -> None:
     result = EditTool().invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "cr.txt", "oldString": "two\n", "newString": "TWO\n", "expectedHash": hashlib.sha256(original).hexdigest()},
+            arguments={"path": "cr.txt", "oldString": "two\n", "newString": "TWO\n"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2458,7 +2430,7 @@ def test_edit_preserves_pure_lf_bytes(tmp_path: Path) -> None:
     result = EditTool().invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "lf.txt", "oldString": "two", "newString": "TWO", "expectedHash": hashlib.sha256(original).hexdigest()},
+            arguments={"path": "lf.txt", "oldString": "two", "newString": "TWO"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2476,7 +2448,7 @@ def test_edit_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> None
     result = EditTool().invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "mixed.txt", "oldString": "two", "newString": "TWO", "expectedHash": hashlib.sha256(original).hexdigest()},
+            arguments={"path": "mixed.txt", "oldString": "two", "newString": "TWO"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2531,7 +2503,6 @@ def test_edit_rejects_external_target_with_typed_failure(tmp_path: Path) -> None
                 "path": str(outside),
                 "oldString": "secret",
                 "newString": "changed",
-                "expectedHash": hashlib.sha256(outside.read_bytes()).hexdigest(),
             },
         ),
         context=_context(workspace),
@@ -2550,7 +2521,6 @@ def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_pat
     assert schema.get("additionalProperties") is False
     assert set(as_mapping(schema.get("properties"), what="properties")) == {
         "path",
-        "expectedHash",
         "oldString",
         "newString",
         "replaceAll",
@@ -2559,7 +2529,7 @@ def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_pat
     result = tool.invoke(
         ToolCall(
             tool_name="edit",
-            arguments={"path": "target.txt", "oldString": "a", "newString": "b", "expectedHash": "x", "patch": "*** Begin Patch"},
+            arguments={"path": "target.txt", "oldString": "a", "newString": "b", "patch": "*** Begin Patch"},
         ),
         context=_context(tmp_path),
         services=_SERVICES,
@@ -2654,7 +2624,6 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
     for bad_args in (
         {"path": "log.txt", "tail": 2, "offset": 1},
         {"path": "log.txt", "tail": 2, "limit": 2},
-        {"path": "log.txt", "tail": 2, "hash_only": True},
         {"path": "artifact://deadbeef", "tail": 2},
     ):
         bad = read_tool.invoke(ToolCall(tool_name="read", arguments=bad_args), context=_context(tmp_path))
@@ -2698,15 +2667,7 @@ def test_local_uri_write_read_edit_range_edit_glob_grep(tmp_path: Path) -> None:
 
     read_full = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md"}), context=ctx, services=services)
     assert isinstance(read_full, ToolSuccess)
-    digest = str(read_full.body.as_payload()["content_hash"])
-
-    read_hash = tools["read"].invoke(
-        ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md", "hash_only": True}),
-        context=ctx,
-        services=services,
-    )
-    assert isinstance(read_hash, ToolSuccess)
-    assert read_hash.body.as_payload()["sha256"] == digest
+    assert read_full.body.as_payload()["content_hash"] is not None
 
     read_tail = tools["read"].invoke(
         ToolCall(tool_name="read", arguments={"path": "local://notes/plan.md", "tail": 1}),
@@ -2723,7 +2684,6 @@ def test_local_uri_write_read_edit_range_edit_glob_grep(tmp_path: Path) -> None:
                 "path": "local://notes/plan.md",
                 "oldString": "needle one",
                 "newString": "needle two",
-                "expectedHash": digest,
             },
         ),
         context=ctx,

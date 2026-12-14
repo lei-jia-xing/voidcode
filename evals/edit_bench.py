@@ -3,30 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from voidcode.capabilities.files.edit_tool import EditTool
-from voidcode.capabilities.files.range_edit import RangeEditTool
-from voidcode.capabilities.files.read_tool import ReadTool
-from voidcode.sdk import QueryUnavailable, ToolCall, ToolFailure, ToolSuccess
-from voidcode.sdk.testing import MemoryArtifactStore, make_tool_context
+from voidcode.sdk.trace import TraceSpan
 
 from .ledger import EvalLedger, EvalRunRecord, ExperimentSummary
-
-
-class _EvalToolServices(MemoryArtifactStore):
-    """Minimal artifact + unavailable-query transport for offline tool-contract evals."""
-
-    def query(self, name: str, payload: object = None) -> object:
-        del payload
-        raise QueryUnavailable(f"query {name!r} unavailable in offline edit eval")
-
 
 EditCategory = Literal[
     "indentation",
@@ -236,6 +224,147 @@ def verify_edit_case(workspace: Path, case: EditCase) -> tuple[bool, str | None]
     return False, "content_mismatch"
 
 
+def _iter_spans(spans: Sequence[TraceSpan]) -> Iterator[TraceSpan]:
+    """Depth-first walk over hierarchical trace spans."""
+    for span in spans:
+        yield span
+        yield from _iter_spans(span.children)
+
+
+def _oracle_steps(case: EditCase, arm: Literal["edit", "range_edit"]) -> list[dict[str, object]]:
+    steps: list[dict[str, object]] = [{"tool": "read", "arguments": {"path": case.rel_path}}]
+    if arm == "edit":
+        for hunk in case.oracle_hunks:
+            steps.append(
+                {
+                    "tool": "edit",
+                    "arguments": {
+                        "path": case.rel_path,
+                        "oldString": hunk.old_string,
+                        "newString": hunk.new_string,
+                    },
+                }
+            )
+    else:
+        file_edits = [
+            {
+                "path": case.rel_path,
+                "startLine": hunk.start_line,
+                "endLine": hunk.end_line,
+                "newText": hunk.new_string.rstrip("\n"),
+            }
+            for hunk in case.oracle_hunks
+        ]
+        steps.append({"tool": "range_edit", "arguments": {"edits": file_edits}})
+    return steps
+
+
+def _write_oracle_provider_plugin(root: Path, plan_path: Path) -> Path:
+    """Create a deterministic offline provider plugin that replays per-session oracle tool calls."""
+    pkg = root / "eval_oracle_provider"
+    pkg.mkdir(parents=True, exist_ok=True)
+    plan_literal = json.dumps(str(plan_path))
+    (pkg / "__init__.py").write_text(
+        f"""\
+import json
+from pathlib import Path
+
+from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCall
+
+_PLAN_PATH = Path({plan_literal})
+
+
+class _OracleProvider:
+    name = "eval_oracle"
+
+    def __init__(self) -> None:
+        self._steps_by_session: dict[str, int] = {{}}
+
+    def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
+        del request
+        plan = json.loads(_PLAN_PATH.read_text(encoding="utf-8"))
+        steps = plan.get("steps", [])
+        key = str(plan.get("case_id", "default"))
+        index = self._steps_by_session.get(key, 0)
+        self._steps_by_session[key] = index + 1
+        if index < len(steps):
+            step = steps[index]
+            return ProviderTurnResult(
+                output="",
+                tool_calls=(
+                    ToolCall(
+                        tool_name=str(step["tool"]),
+                        arguments=dict(step["arguments"]),
+                        tool_call_id=f"oracle-{{key}}-{{index + 1}}",
+                    ),
+                ),
+            )
+        return ProviderTurnResult(output="oracle edit complete")
+
+
+def create_plugin(config=None) -> Plugin:
+    del config
+    return Plugin(providers=(_OracleProvider(),))
+""",
+        encoding="utf-8",
+    )
+    return pkg
+
+
+def _record_core_trial(
+    ledger: EvalLedger,
+    *,
+    exp_id: str,
+    ws: Path,
+    case: EditCase,
+    session_id: str,
+    run_status: str,
+    run_error: str | None,
+    usage_turn_count: int,
+    usage_input_tokens: int | None,
+    usage_output_tokens: int | None,
+    usage_cache_read_tokens: int | None,
+    usage_total_cost_usd: float | None,
+    spans: Sequence[TraceSpan],
+    span_count: int,
+    truncated_results: int,
+    elapsed_ms: int,
+) -> None:
+    passed, verify_err = verify_edit_case(ws, case)
+    failed_tools = sum(1 for span in _iter_spans(spans) if span.kind == "tool" and span.status == "failed")
+    if passed:
+        failure_reason = None
+    elif run_error:
+        failure_reason = f"{run_status}:{run_error}"
+    else:
+        failure_reason = verify_err or run_status
+    ledger.record_run(
+        exp_id,
+        EvalRunRecord(
+            case_id=case.case_id,
+            category=case.category,
+            passed=passed,
+            score=1.0 if passed else 0.0,
+            turns=usage_turn_count,
+            retries=failed_tools,
+            input_tokens=usage_input_tokens or 0,
+            output_tokens=usage_output_tokens or 0,
+            cache_read_tokens=usage_cache_read_tokens or 0,
+            cost_usd=usage_total_cost_usd or 0.0,
+            elapsed_ms=elapsed_ms,
+            failure_reason=failure_reason,
+            metrics={
+                "hunks": len(case.oracle_hunks),
+                "language": case.language,
+                "expected_sha256": hashlib.sha256(case.expected_content.encode("utf-8")).hexdigest()[:16],
+                "run_status": run_status,
+                "truncation_events": truncated_results,
+            },
+            trace={"session_id": session_id, "span_count": span_count, "run_status": run_status},
+        ),
+    )
+
+
 def run_edit_oracle_bench(
     ledger: EvalLedger,
     *,
@@ -244,7 +373,10 @@ def run_edit_oracle_bench(
     count_per_category: int = 1,
     categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
 ) -> ExperimentSummary:
-    """Offline deterministic verification of VoidCode's edit/range_edit tools against all seeded cases."""
+    """Offline deterministic verification of VoidCode's edit/range_edit tools through real ``open_core``."""
+    from voidcode.bootstrap import open_core
+    from voidcode.config import dumps_toml
+
     cases = generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
     exp_id = ledger.create_experiment(
         suite="edit",
@@ -254,90 +386,60 @@ def run_edit_oracle_bench(
         metadata={"count_per_category": count_per_category, "categories": list(categories)},
     )
 
-    read_tool = ReadTool()
-    edit_tool = EditTool()
-    range_tool = RangeEditTool()
-
-    for case in cases:
-        t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="voidcode-edit-eval-") as tmp:
-            ws = Path(tmp)
-            target = ws / case.rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(case.initial_content, encoding="utf-8")
-
-            ctx = make_tool_context(workspace=ws, session_id=f"eval-{case.case_id}")
-            store = _EvalToolServices()
-            turns = 0
-            failure_reason: str | None = None
-
-            # Step 1: read full file (or hash_only) to acquire authoritative expectedHash.
-            read_res = read_tool.invoke(ToolCall("read", {"path": case.rel_path, "hash_only": True}), context=ctx, services=store)  # type: ignore[arg-type]
-            turns += 1
-            if isinstance(read_res, ToolFailure) or read_res.body is None:
-                failure_reason = f"read_failed:{getattr(read_res, 'error', 'unknown')}"
-            else:
-                payload = read_res.body.as_payload()
-                expected_hash = str(payload.get("sha256") or payload.get("content_hash") or "")
-                if arm == "edit":
-                    for hunk in case.oracle_hunks:
-                        res = edit_tool.invoke(
-                            ToolCall(
-                                "edit",
-                                {
-                                    "path": case.rel_path,
-                                    "oldString": hunk.old_string,
-                                    "newString": hunk.new_string,
-                                    "expectedHash": expected_hash,
-                                },
-                            ),
-                            context=ctx,
-                            services=store,  # type: ignore[arg-type]
-                        )
-                        turns += 1
-                        if isinstance(res, ToolFailure):
-                            failure_reason = f"edit_failed:{res.error}"
-                            break
-                        assert isinstance(res, ToolSuccess) and res.body is not None
-                        expected_hash = str(res.body.as_payload()["content_hash"])
-                else:
-                    # Single multi-hunk range_edit call using exact whole-line coordinates.
-                    file_edits = [
-                        {
-                            "path": case.rel_path,
-                            "startLine": hunk.start_line,
-                            "endLine": hunk.end_line,
-                            "newText": hunk.new_string.rstrip("\n"),
-                            "expectedHash": expected_hash,
-                        }
-                        for hunk in case.oracle_hunks
-                    ]
-                    res = range_tool.invoke(ToolCall("range_edit", {"edits": file_edits}), context=ctx, services=store)  # type: ignore[arg-type]
-                    turns += 1
-                    if isinstance(res, ToolFailure):
-                        failure_reason = f"range_edit_failed:{res.error}"
-
-            passed, verify_err = verify_edit_case(ws, case)
-            if not passed and failure_reason is None:
-                failure_reason = verify_err
-            elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-            ledger.record_run(
-                exp_id,
-                EvalRunRecord(
-                    case_id=case.case_id,
-                    category=case.category,
-                    passed=passed,
-                    score=1.0 if passed else 0.0,
-                    turns=turns,
-                    elapsed_ms=elapsed_ms,
-                    failure_reason=failure_reason,
-                    metrics={
-                        "hunks": len(case.oracle_hunks),
-                        "language": case.language,
-                        "expected_sha256": hashlib.sha256(case.expected_content.encode("utf-8")).hexdigest()[:16],
+    with tempfile.TemporaryDirectory(prefix="voidcode-edit-eval-") as tmp:
+        base = Path(tmp)
+        ws = base / "ws"
+        ws.mkdir()
+        state = base / "state"
+        plan_path = base / "oracle-plan.json"
+        plan_path.write_text('{"steps": []}', encoding="utf-8")
+        plugin_root = _write_oracle_provider_plugin(base / "plugins", plan_path)
+        (ws / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "schema_version": 1,
+                    "model": {"model": "eval_oracle/deterministic"},
+                    "policy": {"approval_mode": "yolo"},
+                    "providers": {"eval_oracle": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
+                    "plugins": {
+                        "eval_oracle_provider": {"enabled": True, "path": str(plugin_root)},
                     },
-                ),
-            )
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with open_core(ws, state_dir=state) as core:
+            for case in cases:
+                t0 = time.perf_counter()
+                target = ws / case.rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(case.initial_content, encoding="utf-8")
+                plan_path.write_text(json.dumps({"case_id": case.case_id, "steps": _oracle_steps(case, arm)}), encoding="utf-8")
+
+                sess = core.create_session(f"eval-{case.case_id}")
+                run_res = core.run(case.instruction, session_id=sess.session_id, max_steps=max(8, len(case.oracle_hunks) + 4))
+                usage = core.reports.usage(sess.session_id)
+                trace = core.reports.trace(sess.session_id)
+                elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                _record_core_trial(
+                    ledger,
+                    exp_id=exp_id,
+                    ws=ws,
+                    case=case,
+                    session_id=sess.session_id,
+                    run_status=str(run_res.status),
+                    run_error=run_res.error,
+                    usage_turn_count=usage.turn_count,
+                    usage_input_tokens=usage.input_tokens,
+                    usage_output_tokens=usage.output_tokens,
+                    usage_cache_read_tokens=usage.cache_read_tokens,
+                    usage_total_cost_usd=usage.total_cost_usd,
+                    spans=trace.spans,
+                    span_count=trace.span_count,
+                    truncated_results=trace.truncation.truncated_results,
+                    elapsed_ms=elapsed_ms,
+                )
 
     return ledger.summarize(exp_id)
 
@@ -384,31 +486,27 @@ def run_edit_live_bench(
             with open_core(ws, state_dir=state) as core:
                 sess = core.create_session(f"eval-{case.case_id}")
                 run_res = core.run(prompt, session_id=sess.session_id, max_steps=max_steps)
-                usage = core.session_usage(sess.session_id)
-                trace = core.session_trace(sess.session_id)
+                usage = core.reports.usage(sess.session_id)
+                trace = core.reports.trace(sess.session_id)
 
-            passed, verify_err = verify_edit_case(ws, case)
             elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-            failed_tools = sum(1 for span in trace.spans if span.kind == "tool" and span.status == "error")
-            failure_reason = None if passed else (verify_err or run_res.error or run_res.status)
-            ledger.record_run(
-                exp_id,
-                EvalRunRecord(
-                    case_id=case.case_id,
-                    category=case.category,
-                    passed=passed,
-                    score=1.0 if passed else 0.0,
-                    turns=trace.turn_count,
-                    retries=failed_tools,
-                    input_tokens=usage.input_tokens or 0,
-                    output_tokens=usage.output_tokens or 0,
-                    cache_read_tokens=usage.cache_read_tokens or 0,
-                    cost_usd=usage.cost_usd or 0.0,
-                    elapsed_ms=elapsed_ms,
-                    failure_reason=failure_reason,
-                    metrics={"run_status": run_res.status, "truncation_events": trace.truncation.truncated_tool_results},
-                    trace={"session_id": sess.session_id, "span_count": len(trace.spans), "run_status": run_res.status},
-                ),
+            _record_core_trial(
+                ledger,
+                exp_id=exp_id,
+                ws=ws,
+                case=case,
+                session_id=sess.session_id,
+                run_status=str(run_res.status),
+                run_error=run_res.error,
+                usage_turn_count=usage.turn_count,
+                usage_input_tokens=usage.input_tokens,
+                usage_output_tokens=usage.output_tokens,
+                usage_cache_read_tokens=usage.cache_read_tokens,
+                usage_total_cost_usd=usage.total_cost_usd,
+                spans=trace.spans,
+                span_count=trace.span_count,
+                truncated_results=trace.truncation.truncated_results,
+                elapsed_ms=elapsed_ms,
             )
 
     return ledger.summarize(exp_id)

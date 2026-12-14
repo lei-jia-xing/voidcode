@@ -26,7 +26,6 @@ from voidcode.sdk.tools import (
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from .mutation import (
-    check_expected_hash,
     enforce_content_bound,
     invalid_path_failure,
     load_text_state,
@@ -117,14 +116,13 @@ def _replace(
 
 class _EditArgs(Arguments):
     path: str = Field(min_length=1, pattern=r"\S", description="Workspace-relative path or local://<path> session URI.")
-    expectedHash: str = Field(description="SHA-256 of the current file bytes from read or read(hash_only=true).")
     oldString: str = Field(description="Exact file text to replace (no leading read line-number prefix).")
     newString: str = Field(description="Replacement text.")
     replaceAll: bool = Field(default=False, description="Replace every occurrence of oldString when true.")
 
 
 _EDIT_MANUAL = (
-    "- Replaces exact current text in one existing workspace file or session local://<path> file using expectedHash.\n"
+    "- Replaces exact current text in one existing workspace file or session local://<path> file.\n"
     "- Omit line-number prefixes (such as '42: ') from read output when constructing oldString.\n"
     "- Matching is EOL-insensitive and preserves uniform LF, CRLF, or lone-CR endings; mixed-ending files and symlinks are refused.\n"
     "- Payload limit: 64 KiB of UTF-8 newString per call.\n"
@@ -195,7 +193,6 @@ class EditTool(PydanticTool[_EditArgs]):
             )
 
         state = load_text_state(candidate, display_path, tool_name=self.definition.name)
-        check_expected_hash(state, args.expectedHash, tool_name=self.definition.name)
         ending = uniform_line_ending(state.text, display_path=display_path, tool_name=self.definition.name)
 
         if context.abort_signal is not None and context.abort_signal.cancelled:

@@ -9,7 +9,7 @@ PYTHONUTF8 = "1"
 PYTHONIOENCODING = "utf-8"
 
 [tasks.lint]
-run = "uv run ruff check src scripts examples"
+run = "uv run ruff check src scripts examples evals"
 
 [tasks."test:lint"]
 run = "uv run ruff check tests"
@@ -18,7 +18,7 @@ run = "uv run ruff check tests"
 run = "uv run ruff format ."
 
 [tasks.typecheck]
-run = "uv run ty check src"
+run = "uv run ty check src evals"
 
 [tasks."audit:dead-code"]
 description = "Report unused Python code candidates with Vulture (not a gate)"

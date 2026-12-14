@@ -129,7 +129,6 @@ def test_tree_sitter_parse_warning_warns_without_blocking_or_rewriting(
                 "path": "broken.py",
                 "oldString": "def ok():",
                 "newString": "def ok(:",
-                "expectedHash": _sha256(target),
             },
         ),
         context=_context(tmp_path),

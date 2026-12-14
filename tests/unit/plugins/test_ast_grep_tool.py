@@ -129,10 +129,9 @@ def test_facade_reexports_the_public_tool_and_args_surface() -> None:
         rewrite="bar()",
         path="sample.py",
         apply=True,
-        expectedHash="0" * 64,
     )
     assert search.mode == "search"
-    assert replace.expectedHash == "0" * 64
+    assert replace.path == "sample.py"
     assert AstGrepTool.definition.name == "ast_grep"
     assert AstGrepReplaceTool.definition.name == "ast_grep_replace"
 
@@ -171,14 +170,12 @@ def _invoke_search(tmp_path: Path, services: PluginServices, *, mode: str = "sea
 def _invoke_replace(tmp_path: Path, services: PluginServices, *, target: Path | None = None, **extra: object) -> ToolResult:
     chosen = target or Path(tmp_path / "sample.py")
     path = chosen.name
-    raw = chosen.read_bytes() if chosen.is_file() else b""
     arguments = {
         "path": path,
         "pattern": "foo()",
         "rewrite": "bar()",
         "apply": True,
         "lang": "python",
-        "expectedHash": hashlib.sha256(raw).hexdigest(),
         **extra,
     }
     return AstGrepReplaceTool().invoke(
@@ -528,21 +525,22 @@ def test_search_invalid_arguments_are_typed_validation_failures(tmp_path: Path, 
 # ── replace ──────────────────────────────────────────────────────────────────
 
 
-def test_replace_requires_a_valid_expected_hash(tmp_path: Path) -> None:
+def test_replace_requires_path_or_targets_and_rejects_unknown_hash_arg(tmp_path: Path) -> None:
     target = tmp_path / "sample.py"
     target.write_text("foo()\n", encoding="utf-8")
     context = _context(tmp_path)
-    for missing in ({}, {"expectedHash": "xyz"}):
-        arguments: dict[str, object] = {"path": "sample.py", "pattern": "foo()", "rewrite": "bar()", "apply": True, **missing}
+    for bad in (
+        {"pattern": "foo()", "rewrite": "bar()", "apply": True},
+        {"path": "sample.py", "pattern": "foo()", "rewrite": "bar()", "apply": True, "expectedHash": "0" * 64},
+    ):
         result = AstGrepReplaceTool().invoke(
-            ToolCall(tool_name="ast_grep_replace", arguments=arguments, tool_call_id="ast-call"),
+            ToolCall(tool_name="ast_grep_replace", arguments=bad, tool_call_id="ast-call"),
             context=context,
             services=NativeResults(ProcessResult(0, "", "", 1), target),
         )
         failure = _failure(result)
         assert failure.diagnostics is not None
         assert failure.diagnostics.kind == "tool_input_validation"
-        assert "expectedHash" in failure.error
 
 
 def test_replace_rejects_directory_and_external_and_symlink_targets(tmp_path: Path) -> None:
@@ -582,16 +580,6 @@ def test_replace_success_reports_hash_bound_change_and_diff(tmp_path: Path) -> N
     preview, apply = services.commands
     assert "-U" in apply and apply.index("--") < apply.index("sample.py")
     assert "--json=stream" in preview
-
-
-def test_replace_rejects_stale_expected_hash_before_running(tmp_path: Path) -> None:
-    services = _services(tmp_path)
-    result = _failure(_invoke_replace(tmp_path, services, expectedHash="0" * 64))
-    assert result.diagnostics is not None
-    assert result.diagnostics.kind == "stale_edit"
-    assert _detail(result, "reason") == "content_hash_mismatch"
-    assert services.commands == []
-    assert services.target.read_text(encoding="utf-8") == "foo()\n"
 
 
 def test_replace_rechecks_the_file_after_preview(tmp_path: Path) -> None:

@@ -79,8 +79,8 @@ def test_multi_file_ast_replace_applies_and_reports_all_changes(tmp_path: Path) 
                 "lang": "python",
                 "apply": True,
                 "targets": [
-                    {"path": "a.py", "expectedHash": _sha(a)},
-                    {"path": "b.py", "expectedHash": _sha(b)},
+                    {"path": "a.py"},
+                    {"path": "b.py"},
                 ],
             },
         ),
@@ -95,35 +95,11 @@ def test_multi_file_ast_replace_applies_and_reports_all_changes(tmp_path: Path) 
     assert "--json=stream" in preview and "-U" in apply_cmd
 
 
-def test_multi_file_staged_preflight_refuses_stale_target_before_any_mutation(tmp_path: Path) -> None:
+def test_multi_file_staged_preflight_refuses_concurrent_edit_after_preview(tmp_path: Path) -> None:
     a = tmp_path / "a.py"
     b = tmp_path / "b.py"
     a.write_text("foo(1)\n", encoding="utf-8")
     b.write_text("foo(2)\n", encoding="utf-8")
-
-    services = _MultiAstServices({a: "bar(1)\n", b: "bar(2)\n"}, [])
-    stale_res = AstGrepReplaceTool().invoke(
-        ToolCall(
-            tool_name="ast_grep_replace",
-            arguments={
-                "pattern": "foo($X)",
-                "rewrite": "bar($X)",
-                "lang": "python",
-                "apply": True,
-                "targets": [
-                    {"path": "a.py", "expectedHash": _sha(a)},
-                    {"path": "b.py", "expectedHash": "0" * 64},
-                ],
-            },
-        ),
-        context=_ctx(tmp_path),
-        services=services,
-    )
-    assert isinstance(stale_res, ToolFailure)
-    assert stale_res.diagnostics is not None
-    assert stale_res.diagnostics.kind == "stale_edit"
-    assert services.commands == []
-    assert a.read_text(encoding="utf-8") == "foo(1)\n"
 
     # Concurrent edit during preview stops before -U touches either file.
     matches = [
@@ -140,8 +116,8 @@ def test_multi_file_staged_preflight_refuses_stale_target_before_any_mutation(tm
                 "lang": "python",
                 "apply": True,
                 "targets": [
-                    {"path": "a.py", "expectedHash": _sha(a)},
-                    {"path": "b.py", "expectedHash": _sha(b)},
+                    {"path": "a.py"},
+                    {"path": "b.py"},
                 ],
             },
         ),

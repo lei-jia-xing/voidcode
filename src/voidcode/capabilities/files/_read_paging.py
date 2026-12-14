@@ -85,21 +85,9 @@ class ReadResultBody:
 
 
 @dataclass(frozen=True, slots=True)
-class ReadHashBody:
-    """Typed result of the explicit whole-file hash-only read."""
-
-    path: str
-    sha256: str
-    bytes: int
-
-    def as_payload(self) -> dict[str, object]:
-        return {"type": "hash_only", "path": self.path, "sha256": self.sha256, "bytes": self.bytes}
-
-
-@dataclass(frozen=True, slots=True)
 class _ReadOutcome:
     output: ToolOutput
-    body: ReadResultBody | ReadHashBody | OpaqueToolBody
+    body: ReadResultBody | OpaqueToolBody
     coverage: tuple[ReadObservation, ...] = ()
 
 

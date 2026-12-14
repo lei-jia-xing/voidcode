@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 from collections.abc import Mapping
@@ -104,16 +103,15 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         # Branch A (spawned in turn 1, misled in turn 2, corrected in turn 2')
         if any("worker-A-turn1" in t for t in user_texts):
             observed_child_prompts.append(user_texts)
-            h_v1 = hashlib.sha256(b"v1-clean\n").hexdigest()
             if any("apply clean fix" in t for t in user_texts):
                 # Crucial causal invariant: forked child A must NEVER see mistaken turn 2 prompt!
                 assert all("WRONG-DIRECTIVE" not in t for t in user_texts)
                 if "call-a-v3" not in blob:
-                    return _turn(_call("call-a-v3", "write", {"path": "worker_a.txt", "content": "v3-corrected\n", "expectedHash": h_v1}))
+                    return _turn(_call("call-a-v3", "write", {"path": "worker_a.txt", "content": "v3-corrected\n"}))
                 return _turn(text="worker A applied clean fix while keeping turn1 context")
             if any("WRONG-DIRECTIVE" in t for t in user_texts):
                 if "call-a-v2" not in blob:
-                    return _turn(_call("call-a-v2", "write", {"path": "worker_a.txt", "content": "v2-mistaken\n", "expectedHash": h_v1}))
+                    return _turn(_call("call-a-v2", "write", {"path": "worker_a.txt", "content": "v2-mistaken\n"}))
                 return _turn(text="worker A applied wrong edit")
             if "call-a-v1" not in blob:
                 return _turn(_call("call-a-v1", "write", {"path": "worker_a.txt", "content": "v1-clean\n"}))

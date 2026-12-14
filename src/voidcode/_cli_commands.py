@@ -8,16 +8,54 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from ._cli_render import (
+    CliOutputMode,
+    emit_json,
+    format_bytes,
+    render_auth_check_human,
+    render_auth_mutation_human,
+    render_auth_status_human,
+    render_doctor_human,
+    render_rpc_human,
+    render_run_progress_event,
+    render_run_result_human,
+    render_session_list_human,
+    render_session_mutation_human,
+    render_session_search_human,
+    render_session_show_human,
+    render_session_trace_human,
+    render_session_usage_human,
+    render_state_compact_human,
+    render_state_gc_human,
+    render_state_usage_human,
+    should_colorize,
+)
 from .sdk.json_values import json_wire_object
 
 if TYPE_CHECKING:
     from .auth_store import AuthStore
+    from .config import Config
     from .core.engine import Core, CoreResult
+    from .core.storage.store import StoredEvent
+    from .sdk.provider import ImageAttachment
+
+
+def _emit_payload(
+    payload: Mapping[str, object],
+    *,
+    mode: CliOutputMode,
+    render_text: Callable[[Mapping[str, object], bool], str],
+) -> None:
+    if mode == "json":
+        emit_json(payload)
+        return
+    print(render_text(payload, should_colorize(sys.stdout, mode=mode)))
 
 
 def _resolve_command_name(core: Core, name: str) -> str:
@@ -38,23 +76,6 @@ def _resolve_command_name(core: Core, name: str) -> str:
     return name
 
 
-def _show(workspace: Path, directory: Path, session_id: str, *, events: bool) -> int:
-    from contextlib import closing
-
-    from .core.storage import DATABASE_FILENAME, open_read_only
-    from .core.storage.event_stream import read_session_snapshot
-    from .projections.session import session_details
-
-    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    if not database.is_file():
-        raise FileNotFoundError("database does not exist")
-    with closing(open_read_only(database)) as connection:
-        snapshot = read_session_snapshot(connection, session_id, workspace=str(workspace), events=events)
-    payload = session_details(snapshot)
-    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
-    return 0
-
-
 def _inspection_directory(workspace: Path, directory: Path) -> Path:
     if not workspace.is_dir():
         raise ValueError("workspace must be a directory")
@@ -64,115 +85,359 @@ def _inspection_directory(workspace: Path, directory: Path) -> Path:
     return directory
 
 
-def _list_sessions(workspace: Path, directory: Path, *, limit: int, include_archived: bool) -> int:
+def _resolve_session_ref(
+    workspace: Path,
+    directory: Path,
+    ref: str,
+    *,
+    include_archived: bool = True,
+) -> str:
+    """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
+    from contextlib import closing
+
+    from .core.storage import DATABASE_FILENAME, open_read_only
+
+    cleaned = ref.strip()
+    if not cleaned:
+        raise ValueError("session identifier must not be empty")
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
+    if not database.is_file():
+        if cleaned == "latest":
+            raise ValueError("no session found in this workspace")
+        return cleaned
+
+    ws = str(workspace)
+    with closing(open_read_only(database)) as connection:
+        if cleaned == "latest":
+            sql = "SELECT session_id FROM sessions WHERE workspace = ?"
+            if not include_archived:
+                sql += " AND archived_at IS NULL"
+            sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+            row = connection.execute(sql, (ws,)).fetchone()
+            if row is None:
+                raise ValueError("no active session found in this workspace")
+            return str(row[0])
+
+        exact = connection.execute("SELECT session_id FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
+        if exact is not None:
+            return str(exact[0])
+
+        escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
+        if not include_archived:
+            sql += " AND archived_at IS NULL"
+        sql += " ORDER BY updated_at DESC LIMIT 6"
+        matches = [str(row[0]) for row in connection.execute(sql, (ws, f"{escaped}%")).fetchall()]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            preview = ", ".join(m[:12] for m in matches[:5])
+            suffix = ", …" if len(matches) > 5 else ""
+            raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
+    return cleaned
+
+
+def _show(
+    workspace: Path,
+    directory: Path,
+    session_id: str,
+    *,
+    events: bool,
+    mode: CliOutputMode = "json",
+) -> int:
+    from contextlib import closing
+
+    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage.event_stream import read_session_snapshot
+    from .projections.session import session_details
+
+    target_id = _resolve_session_ref(workspace, directory, session_id, include_archived=True)
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
+    if not database.is_file():
+        raise FileNotFoundError("database does not exist")
+    with closing(open_read_only(database)) as connection:
+        snapshot = read_session_snapshot(connection, target_id, workspace=str(workspace), events=events)
+    payload = session_details(snapshot)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_show_human(p, color=c))
+    return 0
+
+
+def _session_export(
+    workspace: Path,
+    directory: Path,
+    session_id: str,
+    *,
+    fmt: Literal["md", "markdown", "jsonl"] | None,
+    out_path: Path | None,
+    mode: CliOutputMode = "json",
+) -> int:
+    from contextlib import closing
+
+    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage.event_stream import read_session_snapshot
+    from .core.transcript import transcript_entry
+    from .tui.output_reuse import export_transcript_jsonl, export_transcript_markdown, write_transcript_export
+
+    target_id = _resolve_session_ref(workspace, directory, session_id, include_archived=True)
+    database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
+    if not database.is_file():
+        raise FileNotFoundError("database does not exist")
+    with closing(open_read_only(database)) as connection:
+        snapshot = read_session_snapshot(connection, target_id, workspace=str(workspace), events=True)
+
+    resolved_fmt: Literal["markdown", "jsonl"]
+    if fmt is None:
+        resolved_fmt = "jsonl" if out_path is not None and out_path.suffix.casefold() == ".jsonl" else "markdown"
+    elif fmt in ("md", "markdown"):
+        resolved_fmt = "markdown"
+    else:
+        resolved_fmt = "jsonl"
+
+    entries = tuple(entry for ev in (snapshot.events or ()) if (entry := transcript_entry(ev)) is not None)
+    rendered = export_transcript_jsonl(entries) if resolved_fmt == "jsonl" else export_transcript_markdown(target_id, entries)
+
+    if out_path is None:
+        if mode == "json":
+            emit_json({"status": "ok", "session_id": target_id, "format": resolved_fmt, "content": rendered})
+        else:
+            sys.stdout.write(rendered)
+            sys.stdout.flush()
+        return 0
+
+    dest, written = write_transcript_export(
+        rendered,
+        session_id=target_id,
+        fmt=resolved_fmt,
+        base_dir=Path.cwd(),
+        target_path=str(out_path),
+    )
+    payload = {"status": "ok", "session_id": target_id, "format": resolved_fmt, "path": str(dest), "bytes": written}
+    if mode == "json":
+        emit_json(payload)
+    else:
+        print(f"Exported session {target_id[:12]} ({resolved_fmt}) -> {dest} ({format_bytes(written)})")
+    return 0
+
+
+def _list_sessions(
+    workspace: Path,
+    directory: Path,
+    *,
+    limit: int,
+    include_archived: bool,
+    mode: CliOutputMode = "json",
+) -> int:
     from .core.storage import DATABASE_FILENAME
     from .core.storage.session_queries import inspect_session_list
 
     directory = _inspection_directory(workspace, directory)
     entries = inspect_session_list(directory / DATABASE_FILENAME, str(workspace), limit=limit, include_archived=include_archived)
-    payloads = [row.as_payload() for row in entries]
-    print(json.dumps({"sessions": payloads}, ensure_ascii=False, allow_nan=False))
+    payload: dict[str, object] = {"sessions": [row.as_payload() for row in entries]}
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_list_human(p, color=c))
     return 0
 
 
-def _search_sessions(workspace: Path, directory: Path, query: str, *, limit: int, include_archived: bool) -> int:
+def _search_sessions(
+    workspace: Path,
+    directory: Path,
+    query: str,
+    *,
+    limit: int,
+    include_archived: bool,
+    mode: CliOutputMode = "json",
+) -> int:
     from .core.storage import DATABASE_FILENAME
     from .core.storage.session_queries import inspect_session_search
 
     directory = _inspection_directory(workspace, directory)
     hits = inspect_session_search(directory / DATABASE_FILENAME, str(workspace), query, limit=limit, include_archived=include_archived)
-    print(json.dumps({"query": query, "hits": [hit.as_payload() for hit in hits]}, ensure_ascii=False, allow_nan=False))
+    payload: dict[str, object] = {"query": query, "hits": [hit.as_payload() for hit in hits]}
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_search_human(p, color=c))
     return 0
 
 
-def _state_usage(workspace: Path, directory: Path, *, artifact_references: bool) -> int:
+def _state_usage(
+    workspace: Path,
+    directory: Path,
+    *,
+    artifact_references: bool,
+    mode: CliOutputMode = "json",
+) -> int:
     from .maintenance.state_usage import inspect_state_usage
 
     report = inspect_state_usage(_inspection_directory(workspace, directory), include_artifact_mentions=artifact_references)
-    print(json.dumps(asdict(report), allow_nan=False))
+    payload = asdict(report)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_state_usage_human(p, color=c))
     return 0
 
 
-def _prune_plan(workspace: Path, directory: Path, session_id: str) -> int:
+def _prune_plan(
+    workspace: Path,
+    directory: Path,
+    session_id: str,
+    *,
+    mode: CliOutputMode = "json",
+) -> int:
     from .core.storage import DATABASE_FILENAME
     from .maintenance import inspect_prune_plan
     from .sdk._client_common import validated_session_id
 
+    target_id = _resolve_session_ref(workspace, directory, session_id, include_archived=True)
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    plan = inspect_prune_plan(database, workspace=str(workspace), session_id=validated_session_id(session_id))
-    print(json.dumps(asdict(plan), ensure_ascii=False, allow_nan=False))
+    plan = inspect_prune_plan(database, workspace=str(workspace), session_id=validated_session_id(target_id))
+    payload = asdict(plan)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("prune_plan", p, color=c))
     return 0
 
 
-def _prune_branch(workspace: Path, directory: Path, session_id: str) -> int:
+def _prune_branch(
+    workspace: Path,
+    directory: Path,
+    session_id: str,
+    *,
+    mode: CliOutputMode = "json",
+) -> int:
     from .maintenance import PruneBlocked, prune_state_branch
     from .sdk._client_common import validated_session_id
 
+    target_id = _resolve_session_ref(workspace, directory, session_id, include_archived=True)
     state_dir = _inspection_directory(workspace, directory)
     try:
-        receipt = prune_state_branch(state_dir, workspace=str(workspace), session_id=validated_session_id(session_id))
+        receipt = prune_state_branch(state_dir, workspace=str(workspace), session_id=validated_session_id(target_id))
     except PruneBlocked as exc:
-        print(json.dumps({"status": "failed", "error": str(exc), "plan": asdict(exc.plan)}, ensure_ascii=False, allow_nan=False))
+        if mode == "json":
+            emit_json({"status": "failed", "error": str(exc), "plan": asdict(exc.plan)})
+        else:
+            color = should_colorize(sys.stderr, mode=mode)
+            print(f"Error: {exc}", file=sys.stderr)
+            print(render_session_mutation_human("prune_plan", asdict(exc.plan), color=color), file=sys.stderr)
         return 1
-    print(json.dumps(asdict(receipt), ensure_ascii=False, allow_nan=False))
+    payload = asdict(receipt)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("prune", p, color=c))
     return 0
 
 
-def _state_compact(workspace: Path, directory: Path) -> int:
+def _state_compact(workspace: Path, directory: Path, *, mode: CliOutputMode = "json") -> int:
     from .maintenance import compact_state_database
 
     report = compact_state_database(_inspection_directory(workspace, directory))
-    print(json.dumps(asdict(report), allow_nan=False))
+    payload = asdict(report)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_state_compact_human(p, color=c))
     return 0
 
 
-def _state_gc(workspace: Path, directory: Path, *, spool_age_days: int | None, apply: bool) -> int:
+def _state_gc(
+    workspace: Path,
+    directory: Path,
+    *,
+    spool_age_days: int | None,
+    apply: bool,
+    mode: CliOutputMode = "json",
+) -> int:
     from .maintenance import collect_state_garbage
 
     plan = collect_state_garbage(_inspection_directory(workspace, directory), spool_age_days=spool_age_days, apply=apply)
-    print(json.dumps(plan.as_payload(), ensure_ascii=False, allow_nan=False))
+    payload = plan.as_payload()
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_state_gc_human(p, color=c))
     return 0
 
 
-def _change_session_archive(workspace: Path, directory: Path, session_id: str, *, archived: bool) -> int:
+def _change_session_archive(
+    workspace: Path,
+    directory: Path,
+    session_id: str,
+    *,
+    archived: bool,
+    mode: CliOutputMode = "json",
+) -> int:
     from .core.state_lock import state_directory_lease
     from .core.storage.store import DATABASE_FILENAME, SqliteStore
     from .core.workspace_lock import workspace_lease
     from .sdk._client_common import validated_session_id
 
-    validated_session_id(session_id)
+    target_id = _resolve_session_ref(workspace, directory, session_id, include_archived=True)
+    validated_session_id(target_id)
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
     with state_directory_lease(database.parent), workspace_lease(workspace), SqliteStore(database, create=False) as store:
-        record = store.set_session_archived(session_id, workspace=str(workspace), archived=archived)
+        record = store.set_session_archived(target_id, workspace=str(workspace), archived=archived)
         payload = store.session_row(record.session_id).as_payload()
-    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    action = "archive" if archived else "unarchive"
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human(action, p, color=c))
     return 0
 
 
-def _resolve_run_prompt(raw: str) -> str:
-    """Resolve '-' sentinel to UTF-8 stdin text, refusing empty/whitespace stdin visibly."""
-    if raw != "-":
-        return raw
-    text = sys.stdin.read()
-    if not text.strip():
-        raise ValueError("stdin prompt must not be empty when PROMPT is '-'")
-    return text
+def _resolve_run_prompt(raw: str | None) -> str:
+    """Resolve explicit prompt, '-' stdin sentinel, or implicit piped stdin."""
+    if raw == "-":
+        text = sys.stdin.read()
+        if not text.strip():
+            raise ValueError("stdin prompt must not be empty when PROMPT is '-'")
+        return text
+    if raw is None:
+        if sys.stdin.isatty():
+            raise ValueError("PROMPT is required (pass a prompt argument, '-' or pipe UTF-8 text to stdin)")
+        text = sys.stdin.read()
+        if not text.strip():
+            raise ValueError("stdin prompt must not be empty when PROMPT is omitted")
+        return text
+    return raw
 
 
-def _run_stream_jsonl(
+def _load_cli_images(image_paths: Sequence[str]) -> tuple[ImageAttachment, ...]:
+    """Validate and load repeated CLI ``--image`` files via TUI attachment rules."""
+    if not image_paths:
+        return ()
+    from .tui.attachments import PendingAttachments, load_image_file
+
+    pending = PendingAttachments()
+    for raw_path in image_paths:
+        pending.add(load_image_file(raw_path))
+    return tuple(item.attachment for item in pending.take())
+
+
+def _call_core_run(
     core: Core,
     prompt: str,
     *,
     session_id: str | None,
     max_steps: int | None,
     root_action_budget: int | None,
+    images: tuple[ImageAttachment, ...],
     interaction: Literal["interactive", "unattended"] | None,
 ) -> CoreResult:
-    """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
+    if images:
+        return core.run(
+            prompt,
+            session_id=session_id,
+            max_steps=max_steps,
+            root_action_budget=root_action_budget,
+            images=images,
+            interaction=interaction,
+        )
+    return core.run(
+        prompt,
+        session_id=session_id,
+        max_steps=max_steps,
+        root_action_budget=root_action_budget,
+        interaction=interaction,
+    )
+
+
+def _execute_run_streaming(
+    core: Core,
+    prompt: str,
+    *,
+    session_id: str | None,
+    max_steps: int | None,
+    root_action_budget: int | None,
+    images: tuple[ImageAttachment, ...],
+    interaction: Literal["interactive", "unattended"] | None,
+    on_event: Callable[[str, StoredEvent], None],
+) -> CoreResult:
+    """Shared worker + commit-wait event tailer for JSONL and live stderr progress."""
     from .core.storage.store import UnknownSession
-    from .transport.projection import event_payload
 
     if session_id is None:
         target_session_id = core.create_session().session_id
@@ -189,11 +454,13 @@ def _run_stream_jsonl(
 
     def _worker() -> None:
         try:
-            initial = core.run(
+            initial = _call_core_run(
+                core,
                 prompt,
                 session_id=target_session_id,
                 max_steps=max_steps,
                 root_action_budget=root_action_budget,
+                images=images,
                 interaction=interaction,
             )
             result_box.append(core.await_foreground_composition(initial))
@@ -213,7 +480,7 @@ def _run_stream_jsonl(
             if not batch:
                 return
             for event in batch:
-                print(json.dumps(event_payload(target_session_id, event), ensure_ascii=False, allow_nan=False), flush=True)
+                on_event(target_session_id, event)
                 cursor = event.sequence
             if len(batch) < 100:
                 return
@@ -232,8 +499,33 @@ def _run_stream_jsonl(
     _flush_events()
     if error_box:
         raise error_box[0]
-    result = result_box[0]
-    print(json.dumps({"type": "run_result", "result": result.as_payload()}, ensure_ascii=False, allow_nan=False), flush=True)
+    return result_box[0]
+
+
+def _run_stream_jsonl(
+    core: Core,
+    prompt: str,
+    *,
+    session_id: str | None,
+    max_steps: int | None,
+    root_action_budget: int | None,
+    interaction: Literal["interactive", "unattended"] | None,
+    images: tuple[ImageAttachment, ...] = (),
+) -> CoreResult:
+    """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
+    from .transport.projection import event_payload
+
+    result = _execute_run_streaming(
+        core,
+        prompt,
+        session_id=session_id,
+        max_steps=max_steps,
+        root_action_budget=root_action_budget,
+        images=images,
+        interaction=interaction,
+        on_event=lambda sid, ev: emit_json(event_payload(sid, ev), flush=True),
+    )
+    emit_json({"type": "run_result", "result": result.as_payload()}, flush=True)
     return result
 
 
@@ -334,7 +626,14 @@ def _open_browser(url: str) -> None:
         pass
 
 
-def _auth_login(workspace: Path, provider: str, *, use_api_key: bool = False, browser: bool = True) -> int:
+def _auth_login(
+    workspace: Path,
+    provider: str,
+    *,
+    use_api_key: bool = False,
+    browser: bool = True,
+    mode: CliOutputMode = "json",
+) -> int:
     """Store one provider credential: account sign-in where offered, else an API key. Never prints the key."""
     from .capabilities.providers.native.credentials import ApiKeyCredential
     from .capabilities.providers.native.oauth_flows import get_flow
@@ -357,21 +656,16 @@ def _auth_login(workspace: Path, provider: str, *, use_api_key: bool = False, br
         except (KeyboardInterrupt, EOFError) as exc:
             raise ValueError("Login cancelled") from exc
         store.put(canonical, credential)
-        print(
-            json.dumps(
-                {
-                    "status": "ok",
-                    "provider": canonical,
-                    "method": "oauth",
-                    "credential_type": "oauth",
-                    "expires": credential.expires,
-                    "auth_path": str(store.path),
-                    "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
-                },
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
+        payload: dict[str, object] = {
+            "status": "ok",
+            "provider": canonical,
+            "method": "oauth",
+            "credential_type": "oauth",
+            "expires": credential.expires,
+            "auth_path": str(store.path),
+            "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
+        }
+        _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_mutation_human(p, color=c))
         return 0
     row = PROVIDER_TABLE_BY_ID.get(canonical)
     label = row.label if row is not None else canonical
@@ -380,71 +674,71 @@ def _auth_login(workspace: Path, provider: str, *, use_api_key: bool = False, br
     if not key:
         raise ValueError("API key must not be empty")
     store.put(canonical, ApiKeyCredential(key=key))
-    print(
-        json.dumps(
-            {
-                "status": "ok",
-                "provider": canonical,
-                "method": "api_key",
-                "auth_path": str(store.path),
-                "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
-            },
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-    )
+    payload = {
+        "status": "ok",
+        "provider": canonical,
+        "method": "api_key",
+        "auth_path": str(store.path),
+        "note": "stored in the private auth store; run /reload in a VoidCode session to adopt it",
+    }
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_mutation_human(p, color=c))
     return 0
 
 
-def _auth_logout(provider: str) -> int:
+def _auth_logout(provider: str, *, mode: CliOutputMode = "json") -> int:
     """Remove one stored credential; idempotent like pi's ``auth logout``."""
     canonical = _auth_provider_id(provider)
     store = _auth_store()
     removed = store.delete(canonical)
-    print(
-        json.dumps(
-            {"status": "ok", "provider": canonical, "removed": removed},
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-    )
+    payload: dict[str, object] = {"status": "ok", "provider": canonical, "removed": removed}
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_mutation_human(p, color=c))
     return 0
 
 
-def _auth_check(workspace: Path, provider: str) -> int:
-    """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
-    from .capabilities.providers.native.credentials import AuthStoreError, OAuthCredential, credential_type
+def _inspect_provider_credential(
+    workspace: Path,
+    provider: str,
+    *,
+    config: Config | None = None,
+    store: AuthStore | None = None,
+    refresh_oauth: bool = True,
+    allow_non_store_id: bool = False,
+) -> tuple[int, dict[str, object]]:
+    """Resolve one provider's credential status without mutating secrets in output."""
+    from .capabilities.providers.native.credentials import (
+        AuthStoreError,
+        OAuthCredential,
+        canonical_provider_id,
+        credential_type,
+    )
     from .capabilities.providers.native.oauth_common import OAuthLoginError
     from .capabilities.providers.native.oauth_flows import oauth_expired
     from .config import load_config, provider_env_vars
 
-    canonical = _auth_provider_id(provider)
-    store = _auth_store()
+    raw_id = provider.strip().lower()
+    active_store = _auth_store() if store is None else store
     try:
-        stored = store.read(canonical)
-        if isinstance(stored, OAuthCredential) and oauth_expired(stored):
-            from .capabilities.providers.native.oauth_flows import refresh_credential
-
-            refreshed = refresh_credential(store, canonical)
-            stored = refreshed if refreshed is not None else stored
+        canonical = canonical_provider_id(provider)
+        store_supported = True
     except AuthStoreError as exc:
-        print(
-            json.dumps(
-                {"status": "invalid", "provider": canonical, "type": None, "source": None, "error": str(exc)},
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
-        return 2
-    except OAuthLoginError as exc:
-        print(
-            json.dumps(
-                {"status": "invalid", "provider": canonical, "type": "oauth", "source": "stored credential", "error": str(exc)},
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
-        return 2
+        if not allow_non_store_id:
+            return 2, {"status": "invalid", "provider": raw_id, "type": None, "source": None, "error": str(exc)}
+        canonical = raw_id
+        store_supported = False
+
+    stored = None
+    if store_supported:
+        try:
+            stored = active_store.read(canonical)
+            if refresh_oauth and isinstance(stored, OAuthCredential) and oauth_expired(stored):
+                from .capabilities.providers.native.oauth_flows import refresh_credential
+
+                refreshed = refresh_credential(active_store, canonical)
+                stored = refreshed if refreshed is not None else stored
+        except AuthStoreError as exc:
+            return 2, {"status": "invalid", "provider": canonical, "type": None, "source": None, "error": str(exc)}
+        except OAuthLoginError as exc:
+            return 2, {"status": "invalid", "provider": canonical, "type": "oauth", "source": "stored credential", "error": str(exc)}
     if stored is not None:
         payload: dict[str, object] = {
             "status": "ready",
@@ -454,95 +748,210 @@ def _auth_check(workspace: Path, provider: str) -> int:
         }
         if isinstance(stored, OAuthCredential):
             payload["expires"] = stored.expires
-        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
-        return 0
-    entry = load_config(workspace, allow_missing=True).providers.get(canonical)
+        return 0, payload
+
+    loaded_cfg = load_config(workspace, allow_missing=True) if config is None else config
+    entry = loaded_cfg.providers.get(canonical)
     if entry is not None and "api_key" in entry.model_fields_set and entry.api_key:
-        print(
-            json.dumps(
-                {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"},
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
-        return 0
+        return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"}
     if entry is not None and "auth" in entry.extra:
         auth = entry.extra.get("auth")
         kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
-        print(
-            json.dumps(
-                {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"},
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
-        return 0
+        return 0, {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"}
+
     variables = provider_env_vars(canonical) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
     for variable in variables:
         value = os.environ.get(variable)
         if value is not None and value.strip():
-            print(
-                json.dumps(
-                    {"status": "ready", "provider": canonical, "type": "api_key", "source": variable},
-                    ensure_ascii=False,
-                    allow_nan=False,
-                )
-            )
-            return 0
-    print(
-        json.dumps(
-            {"status": "not_ready", "provider": canonical, "type": None, "source": None},
-            ensure_ascii=False,
-            allow_nan=False,
+            return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": variable}
+
+    return 1, {"status": "not_ready", "provider": canonical, "type": None, "source": None}
+
+
+def _auth_check(workspace: Path, provider: str, *, mode: CliOutputMode = "json") -> int:
+    """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
+    code, payload = _inspect_provider_credential(workspace, provider, refresh_oauth=True)
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_check_human(p, color=c))
+    return code
+
+
+def _auth_status(workspace: Path, *, mode: CliOutputMode = "json") -> int:
+    """Summarize all configured, stored, and shipped providers cleanly without secrets."""
+    from .capabilities.providers.registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
+    from .config import load_config
+
+    cfg = load_config(workspace, allow_missing=True)
+    store = _auth_store()
+    stored_ids = tuple(sorted(store.read_all()))
+    configured_ids = tuple(cfg.providers)
+    model_provider = (cfg.model.model.partition("/")[0],) if cfg.model.model and "/" in cfg.model.model else ()
+
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for candidate in (*model_provider, *configured_ids, *stored_ids, *(row.id for row in PROVIDER_TABLE)):
+        if candidate not in seen:
+            seen.add(candidate)
+            ordered_ids.append(candidate)
+
+    entries: list[dict[str, object]] = []
+    for pid in ordered_ids:
+        code, info = _inspect_provider_credential(
+            workspace,
+            pid,
+            config=cfg,
+            store=store,
+            refresh_oauth=False,
+            allow_non_store_id=True,
         )
-    )
-    return 1
+        row = PROVIDER_TABLE_BY_ID.get(pid)
+        is_relevant = code != 1 or pid in configured_ids or pid in stored_ids or pid in model_provider
+        if not is_relevant:
+            continue
+        entries.append(
+            {
+                **info,
+                "label": row.label if row is not None else pid,
+                "exit_code": code,
+            }
+        )
+
+    payload: dict[str, object] = {"auth_path": str(store.path), "providers": entries}
+    _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_status_human(p, color=c))
+    return 0
+
+
+def _doctor(workspace: Path, directory: Path, *, mode: CliOutputMode = "json") -> int:
+    from ._cli_doctor import inspect_doctor
+
+    report = inspect_doctor(workspace, directory)
+    _emit_payload(report, mode=mode, render_text=lambda p, c: render_doctor_human(p, color=c))
+    return 1 if report.get("status") == "error" else 0
+
+
+def _latest_session_from_core(core: Core) -> str:
+    store = getattr(core, "store", None)
+    workspace = getattr(core, "workspace", None)
+    if store is not None and workspace is not None and hasattr(store, "session_rows"):
+        rows = store.session_rows(str(workspace), limit=1, include_archived=False)
+        if rows:
+            return str(rows[0].session_id)
+    raise ValueError("no active session found in this workspace")
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
+    mode: CliOutputMode = getattr(args, "_output_mode", "json")
+    quiet: bool = bool(getattr(args, "_quiet", False))
+    color = should_colorize(sys.stdout, mode=mode)
+    err_color = should_colorize(sys.stderr, mode=mode)
+
     if args.command == "run":
         prompt = _resolve_run_prompt(args.prompt)
+        images: tuple[ImageAttachment, ...] = tuple(getattr(args, "images_loaded", ()))
+        target_session_id: str | None = args.session_id
+        if getattr(args, "continue_latest", False):
+            target_session_id = getattr(args, "resolved_continue_session_id", None) or _latest_session_from_core(core)
+
+        t0 = time.perf_counter()
         if getattr(args, "stream_jsonl", False):
             result = _run_stream_jsonl(
                 core,
                 prompt,
-                session_id=args.session_id,
+                session_id=target_session_id,
                 max_steps=args.max_steps,
                 root_action_budget=args.root_action_budget,
                 interaction=None,
+                images=images,
+            )
+            return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+
+        if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
+
+            def _emit_progress(_sid: str, ev: StoredEvent) -> None:
+                line = render_run_progress_event(str(ev.event_type), ev.payload, color=err_color)
+                if line:
+                    print(line, file=sys.stderr, flush=True)
+
+            result = _execute_run_streaming(
+                core,
+                prompt,
+                session_id=target_session_id,
+                max_steps=args.max_steps,
+                root_action_budget=args.root_action_budget,
+                images=images,
+                interaction=None,
+                on_event=_emit_progress,
             )
         else:
-            result = core.await_foreground_composition(
-                core.run(
-                    prompt,
-                    session_id=args.session_id,
-                    max_steps=args.max_steps,
-                    root_action_budget=args.root_action_budget,
-                    interaction=None,
-                )
+            initial = _call_core_run(
+                core,
+                prompt,
+                session_id=target_session_id,
+                max_steps=args.max_steps,
+                root_action_budget=args.root_action_budget,
+                images=images,
+                interaction=None,
             )
-            print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+            result = core.await_foreground_composition(initial)
+
+        elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+        payload = result.as_payload()
+        if mode == "json":
+            emit_json(payload)
+        else:
+            usage_payload: Mapping[str, object] | None = None
+            reports = getattr(core, "reports", None)
+            if reports is not None and result.session_id:
+                try:
+                    usage_payload = reports.usage(result.session_id).as_payload()
+                except Exception:
+                    usage_payload = None
+            stdout_text, footer_text = render_run_result_human(
+                payload,
+                usage=usage_payload,
+                elapsed_ms=elapsed_ms,
+                color=color,
+                err_color=err_color,
+                quiet=quiet,
+            )
+            if stdout_text:
+                print(stdout_text)
+            if footer_text:
+                print(footer_text, file=sys.stderr)
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+
     if args.command == "resume":
+        t0 = time.perf_counter()
         result = core.await_foreground_composition(core.resume(args.session_id, args.resume_request.spec))
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+        payload = result.as_payload()
+        if mode == "json":
+            emit_json(payload)
+        else:
+            stdout_text, footer_text = render_run_result_human(payload, elapsed_ms=elapsed_ms, color=color, err_color=err_color, quiet=quiet)
+            if stdout_text:
+                print(stdout_text)
+            if footer_text:
+                print(footer_text, file=sys.stderr)
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+
     if args.command == "session":
-        return _dispatch_session(core, args)
+        return _dispatch_session(core, args, mode=mode)
     if args.command == "rpc":
-        return _dispatch_rpc(core, args)
+        return _dispatch_rpc(core, args, mode=mode)
     raise AssertionError(f"unhandled command: {args.command}")
 
 
-def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
+def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMode = "json") -> int:
     if args.session_command == "new":
         record = core.create_session(args.session_id)
-        print(json.dumps(core.session_row(record.session_id).as_payload(), ensure_ascii=False, allow_nan=False))
+        payload = core.session_row(record.session_id).as_payload()
+        _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("new", p, color=c))
         return 0
     if args.session_command == "rewind":
         if args.points:
             points = core.rewind_points(args.session_id)
-            print(json.dumps({"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}, ensure_ascii=False, allow_nan=False))
+            payload: dict[str, object] = {"session_id": args.session_id, "points": [pt.as_payload() for pt in points]}
+            _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("rewind_points", p, color=c))
             return 0
         if args.plan:
             plan = core.rewind_plan(
@@ -550,7 +959,8 @@ def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
                 before_sequence=args.before_sequence,
                 through_sequence=args.through_sequence,
             )
-            print(json.dumps(plan.as_payload(), ensure_ascii=False, allow_nan=False))
+            payload = plan.as_payload()
+            _emit_payload(payload, mode=mode, render_text=lambda p, _c: json.dumps(p, indent=2, ensure_ascii=False, allow_nan=False))
             return 0
         if args.include_conflicts and not args.restore_files:
             raise ValueError("--include-conflicts requires --restore-files")
@@ -567,9 +977,7 @@ def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
             restore_files=args.restore_files,
             include_conflicts=args.include_conflicts,
             # --restore-files is the consent; still surface what is about to happen.
-            on_confirmation_preview=lambda confirmation: print(
-                json.dumps(confirmation.as_payload(), ensure_ascii=False, allow_nan=False), file=sys.stderr
-            ),
+            on_confirmation_preview=lambda confirmation: emit_json(confirmation.as_payload(), stream=sys.stderr),
         )
         payload = outcome.receipt.as_payload()
         if outcome.restore_error is not None:
@@ -579,11 +987,12 @@ def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
             payload["file_restore"] = (
                 json_wire_object(restore_res.data) if restore_res.data is not None else {"status": restore_res.status, "error": restore_res.error}
             )
-        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+        _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("rewind", p, color=c))
         return 0
     if args.session_command == "usage":
         report = core.reports.usage(args.session_id, since_sequence=args.since_sequence, until_sequence=args.until_sequence)
-        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
+        payload = report.as_payload()
+        _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_usage_human(p, color=c))
         return 0
     if args.session_command == "trace":
         report = core.reports.trace(
@@ -592,12 +1001,21 @@ def _dispatch_session(core: Core, args: argparse.Namespace) -> int:
             until_sequence=args.until_sequence,
             include_children=not args.no_children,
         )
-        print(json.dumps(report.as_payload(), ensure_ascii=False, allow_nan=False))
+        payload = report.as_payload()
+        _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_trace_human(p, color=c))
         return 0
     raise AssertionError(f"unhandled session command: {args.session_command}")
 
 
-def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
+def _emit_rpc(rpc_command: str, payload: object, *, mode: CliOutputMode, color: bool) -> None:
+    if mode == "json":
+        emit_json(payload)
+        return
+    print(render_rpc_human(rpc_command, payload, color=color))
+
+
+def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode = "json") -> int:
+    color = should_colorize(sys.stdout, mode=mode)
     if args.rpc_command == "answer-ask":
         result = core.await_foreground_composition(
             core.answer_ask(
@@ -607,7 +1025,7 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
                 expected_revision=args.expected_revision,
             )
         )
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        _emit_rpc("answer-ask", result.as_payload(), mode=mode, color=color)
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.rpc_command == "cancel-ask":
         result = core.await_foreground_composition(
@@ -617,19 +1035,18 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
                 expected_revision=args.expected_revision,
             )
         )
-        print(json.dumps(result.as_payload(), ensure_ascii=False, allow_nan=False))
+        _emit_rpc("cancel-ask", result.as_payload(), mode=mode, color=color)
         return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
     if args.rpc_command == "approval-policies":
         if args.revoke:
             revoked = core.revoke_approval_policy(args.session_id, args.revoke)
-            print(json.dumps({"revoked": revoked}))
+            _emit_rpc("approval-policies", {"revoked": revoked}, mode=mode, color=color)
             return 0 if revoked else 1
-        policies = core.list_approval_policies(args.session_id)
-        print(json.dumps([p.as_payload() for p in policies], ensure_ascii=False))
+        policies = [p.as_payload() for p in core.list_approval_policies(args.session_id)]
+        _emit_rpc("approval-policies", policies, mode=mode, color=color)
         return 0
     if args.rpc_command == "catalog":
-        catalog = core.command_catalog()
-        print(json.dumps(catalog.as_payload(), ensure_ascii=False, allow_nan=False))
+        _emit_rpc("catalog", core.command_catalog().as_payload(), mode=mode, color=color)
         return 0
     if args.rpc_command in ("invoke", "confirm"):
         result = (
@@ -647,15 +1064,13 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
                 expected_revision=args.expected_revision,
             )
         )
-        payload = result.as_payload()
-        print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+        _emit_rpc(args.rpc_command, result.as_payload(), mode=mode, color=color)
         return 0 if result.status == "ok" else 2 if result.status == "pending_confirmation" else 1
     if args.rpc_command == "views":
-        snapshot = core.plugin_views(args.session_id)
-        print(json.dumps(snapshot.as_payload(), ensure_ascii=False, allow_nan=False))
+        _emit_rpc("views", core.plugin_views(args.session_id).as_payload(), mode=mode, color=color)
         return 0
     if args.rpc_command == "drain":
         results = core.drain_continuations(args.session_id, limit=args.limit)
-        print(json.dumps({"continuations": [item.as_payload() for item in results]}, ensure_ascii=False, allow_nan=False))
+        _emit_rpc("drain", {"continuations": [item.as_payload() for item in results]}, mode=mode, color=color)
         return 0
     raise AssertionError(f"unhandled rpc command: {args.rpc_command}")
