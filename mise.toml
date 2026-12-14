@@ -39,6 +39,14 @@ run = "uv build"
 description = "Regenerate src/voidcode/capabilities/providers/native/model_catalog_data.json from the upstream catalog mirror"
 run = "uv run python -X utf8 scripts/generate_model_catalog.py"
 
+[tasks."bench:perf"]
+description = "Measure cold-start, file-tool, SQLite, and TUI streaming micro-benchmarks"
+run = "uv run --no-sync python -X utf8 scripts/bench_perf.py"
+
+[tasks."bench:evals-offline"]
+description = "Run offline deterministic edit and checkpoint-fork compaction eval suites"
+run = "uv run --no-sync python -X utf8 -m evals all --offline"
+
 [tasks.check]
 depends = ["lint", "test:lint", "typecheck", "test"]
 

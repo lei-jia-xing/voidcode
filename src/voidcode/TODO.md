@@ -112,12 +112,12 @@
 
 ### 评测基准与 Prompt-Cache 稳定性体系（Batch B，借鉴 OMP `metaharness` / `edit-bench` / `bench:compaction`）
 
-- [ ] **冷启动 & 热路径微基准（`scripts/bench_perf.py` + `mise` 任务）**：固化 `import cli`、`open_core`、`grep`/`glob`、千事件回放与 TUI 渲染耗时采集，支持 JSON 基线对比。
-- [ ] **Prompt-Cache 前缀稳定性回归测试**：离线验证 4 类真实生产缓存杀手（思考等级回退不改写请求、失败资源查找不重排静态系统前缀、`/rewind` 与子会话不漂移静态提示、自适应缩减与缓存前缀隔离）。
-- [ ] **核心外轻量评测账本与确定性 Edit / Compaction 基准（`evals/`）**：
-  - 轻量 SQLite `experiment → run → trace` 账本，复用 VoidCode `session.trace` / `UsageReport` / `TruncationMetrics`。
-  - **确定性变异夹具 Edit Benchmark**（Python + TS，固定 `--seed`，验证 `edit` / `range_edit` / 未来 `hashline` 的一次性成功率、重试轮数与失败分布）。
-  - **Checkpoint-Fork Compaction 基准**：复用 `fork_session_prefix` 从同一中段前缀横向对比不同压缩策略 + 事实回忆留存率（路径/错误串/数值）。
+- [x] **冷启动 & 热路径微基准（[`scripts/bench_perf.py`](../../scripts/bench_perf.py) + `mise` `bench:perf` / `bench:evals-offline`）**：固化 `import cli`、`open_core`（冷/热 + 零重 SDK 校验）、`glob`/`grep`、500 事件 SQLite 写入+回放与 40 块 TUI Markdown 流式渲染采集，支持 `--json`/`--output`/`--baseline` 对比。
+- [x] **Prompt-Cache 前缀稳定性回归测试（[`test_prompt_cache_stability.py`](../../tests/unit/core/test_prompt_cache_stability.py)）**：离线锁定静态系统前缀跨多轮/失败 `skill://` 查询/`/rewind` 派生分支字节完全一致、Anthropic `cache_control` 静态/动态块切分不污染，以及重启前后工具目录序列化确定性。
+- [x] **核心外轻量评测账本与确定性 Edit / Compaction 基准（[`evals/`](../../evals/)）**：
+  - [`evals/ledger.py`](../../evals/ledger.py)：轻量 SQLite `experiments → runs → traces` 账本 + Markdown 汇总表。
+  - [`evals/edit_bench.py`](../../evals/edit_bench.py)：确定性 Python + TS 变异夹具（6 类常见失败场景，固定 `--seed`，支持离线 `edit`/`range_edit` oracle 对比与真实 `--live --model` `open_core` 评测）。
+  - [`evals/compaction_bench.py`](../../evals/compaction_bench.py)：基于真实 `core.run` + `core.rewind_session` 同前缀分叉横向对比 `full_ceiling`、`preprune_shake` 与 `/handoff` 结构化蒸馏对 5 类植入事实（含 `local://plans/`）的召回率与压缩比。
 
 ### 生产治理、容错与会话体验加固（Batch C）
 

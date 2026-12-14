@@ -1,0 +1,414 @@
+"""Deterministic seeded Python/TypeScript Edit Mutation Benchmark (inspired by OMP edit-bench)."""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import tempfile
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from voidcode.capabilities.files.edit_tool import EditTool
+from voidcode.capabilities.files.range_edit import RangeEditTool
+from voidcode.capabilities.files.read_tool import ReadTool
+from voidcode.sdk import QueryUnavailable, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.testing import MemoryArtifactStore, make_tool_context
+
+from .ledger import EvalLedger, EvalRunRecord, ExperimentSummary
+
+
+class _EvalToolServices(MemoryArtifactStore):
+    """Minimal artifact + unavailable-query transport for offline tool-contract evals."""
+
+    def query(self, name: str, payload: object = None) -> object:
+        del payload
+        raise QueryUnavailable(f"query {name!r} unavailable in offline edit eval")
+
+
+EditCategory = Literal[
+    "indentation",
+    "duplicate_block",
+    "long_file_local",
+    "multi_hunk",
+    "unicode_cjk",
+    "trailing_whitespace",
+]
+
+ALL_EDIT_CATEGORIES: tuple[EditCategory, ...] = (
+    "indentation",
+    "duplicate_block",
+    "long_file_local",
+    "multi_hunk",
+    "unicode_cjk",
+    "trailing_whitespace",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EditHunk:
+    """Exact oracle edit operation (both search/replace and 1-based line range)."""
+
+    old_string: str
+    new_string: str
+    start_line: int
+    end_line: int
+
+
+@dataclass(frozen=True, slots=True)
+class EditCase:
+    """One deterministic seeded edit fixture with verifiable expected target text."""
+
+    case_id: str
+    category: EditCategory
+    language: Literal["python", "typescript"]
+    rel_path: str
+    initial_content: str
+    expected_content: str
+    instruction: str
+    oracle_hunks: tuple[EditHunk, ...]
+
+
+def _make_indentation_case(rng: random.Random, idx: int) -> EditCase:
+    factor = rng.randint(2, 9)
+    old_block = f"\t\tif value > 0:\n\t\t\treturn value * {factor}\n"
+    new_block = f"\t\tif value >= 0:\n\t\t\treturn (value + 1) * {factor}\n"
+    initial = f"export function scale(values: number[]): number[] {{\n\treturn values.map((value) => {{\n{old_block}\t\treturn 0;\n\t}});\n}}\n"
+    expected = initial.replace(old_block, new_block, 1)
+    return EditCase(
+        case_id=f"indent-{idx}",
+        category="indentation",
+        language="typescript",
+        rel_path="src/scale.ts",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=(f"In `src/scale.ts`, preserve tab indentation and change `if value > 0` to `if value >= 0` returning `(value + 1) * {factor}`."),
+        oracle_hunks=(EditHunk(old_string=old_block, new_string=new_block, start_line=3, end_line=4),),
+    )
+
+
+def _make_duplicate_block_case(rng: random.Random, idx: int) -> EditCase:
+    limit_new = rng.randint(20, 95)
+    target_old = '    if count > 10:\n        return "high"\n'
+    target_new = f'    if count > {limit_new}:\n        return "high"\n'
+    initial = (
+        "def classify_primary(count: int) -> str:\n"
+        "    if count > 10:\n"
+        '        return "high"\n'
+        '    return "low"\n\n'
+        "def classify_secondary(count: int) -> str:\n"
+        "    if count > 10:\n"
+        '        return "high"\n'
+        '    return "low"\n'
+    )
+    ctx_old = f"def classify_secondary(count: int) -> str:\n{target_old}"
+    ctx_new = f"def classify_secondary(count: int) -> str:\n{target_new}"
+    expected = initial.replace(ctx_old, ctx_new, 1)
+    return EditCase(
+        case_id=f"dup-{idx}",
+        category="duplicate_block",
+        language="python",
+        rel_path="src/classify.py",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=f"In `src/classify.py`, change the threshold inside `classify_secondary` ONLY from `10` to `{limit_new}`.",
+        oracle_hunks=(EditHunk(old_string=ctx_old, new_string=ctx_new, start_line=6, end_line=8),),
+    )
+
+
+def _make_long_file_case(rng: random.Random, idx: int) -> EditCase:
+    target_idx = rng.randint(140, 220)
+    new_val = rng.randint(1000, 9999)
+    lines = [f"def helper_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(1, 260)]
+    old_chunk = f"def helper_{target_idx}(x: int) -> int:\n    return x + {target_idx}\n"
+    new_chunk = f"def helper_{target_idx}(x: int) -> int:\n    return (x * 2) + {new_val}\n"
+    initial = "\n".join(lines) + "\n"
+    expected = initial.replace(old_chunk, new_chunk, 1)
+    start_line = (target_idx - 1) * 3 + 1
+    return EditCase(
+        case_id=f"long-{idx}",
+        category="long_file_local",
+        language="python",
+        rel_path="src/helpers.py",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=f"In `src/helpers.py`, update `helper_{target_idx}` to return `(x * 2) + {new_val}`.",
+        oracle_hunks=(EditHunk(old_string=old_chunk, new_string=new_chunk, start_line=start_line, end_line=start_line + 1),),
+    )
+
+
+def _make_multi_hunk_case(rng: random.Random, idx: int) -> EditCase:
+    port = rng.randint(7000, 9000)
+    retries = rng.randint(3, 8)
+    h1_old = "DEFAULT_PORT = 8080\n"
+    h1_new = f"DEFAULT_PORT = {port}\n"
+    h2_old = "MAX_RETRIES = 2\n"
+    h2_new = f"MAX_RETRIES = {retries}\n"
+    initial = f"{h1_old}HOST = '127.0.0.1'\n\ndef endpoint() -> str:\n    return f'{{HOST}}:{{DEFAULT_PORT}}'\n\n{h2_old}TIMEOUT_SECONDS = 15\n"
+    expected = initial.replace(h1_old, h1_new, 1).replace(h2_old, h2_new, 1)
+    return EditCase(
+        case_id=f"multi-{idx}",
+        category="multi_hunk",
+        language="python",
+        rel_path="src/settings.py",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=f"In `src/settings.py`, update `DEFAULT_PORT` to `{port}` and `MAX_RETRIES` to `{retries}`.",
+        oracle_hunks=(
+            EditHunk(old_string=h1_old, new_string=h1_new, start_line=1, end_line=1),
+            EditHunk(old_string=h2_old, new_string=h2_new, start_line=7, end_line=7),
+        ),
+    )
+
+
+def _make_unicode_cjk_case(rng: random.Random, idx: int) -> EditCase:
+    code = rng.randint(100, 999)
+    old_line = '    return "状态：待处理"\n'
+    new_line = f'    return "状态：已完成-{code}"\n'
+    initial = f"# 中文模块注释：验证 UTF-8 编辑稳定性\ndef status_banner() -> str:\n{old_line}"
+    expected = initial.replace(old_line, new_line, 1)
+    return EditCase(
+        case_id=f"cjk-{idx}",
+        category="unicode_cjk",
+        language="python",
+        rel_path="src/i18n_banner.py",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=f'In `src/i18n_banner.py`, change the return string to `"状态：已完成-{code}"`.',
+        oracle_hunks=(EditHunk(old_string=old_line, new_string=new_line, start_line=3, end_line=3),),
+    )
+
+
+def _make_trailing_ws_case(rng: random.Random, idx: int) -> EditCase:
+    tag = f"v{rng.randint(2, 9)}"
+    old_block = "export const VERSION = 'v1';   \nexport const STABLE = false;\n"
+    new_block = f"export const VERSION = '{tag}';\nexport const STABLE = true;\n"
+    initial = f"// Banner header\n{old_block}"
+    expected = initial.replace(old_block, new_block, 1)
+    return EditCase(
+        case_id=f"ws-{idx}",
+        category="trailing_whitespace",
+        language="typescript",
+        rel_path="src/version.ts",
+        initial_content=initial,
+        expected_content=expected,
+        instruction=f"In `src/version.ts`, set `VERSION` to `'{tag}'` (removing trailing spaces) and `STABLE` to `true`.",
+        oracle_hunks=(EditHunk(old_string=old_block, new_string=new_block, start_line=2, end_line=3),),
+    )
+
+
+_GENERATORS = {
+    "indentation": _make_indentation_case,
+    "duplicate_block": _make_duplicate_block_case,
+    "long_file_local": _make_long_file_case,
+    "multi_hunk": _make_multi_hunk_case,
+    "unicode_cjk": _make_unicode_cjk_case,
+    "trailing_whitespace": _make_trailing_ws_case,
+}
+
+
+def generate_edit_cases(
+    *,
+    seed: int = 42,
+    count_per_category: int = 1,
+    categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
+) -> tuple[EditCase, ...]:
+    """Deterministically generate categorized Python/TypeScript edit mutation fixtures."""
+    rng = random.Random(seed)
+    cases: list[EditCase] = []
+    for category in categories:
+        gen = _GENERATORS[category]
+        for idx in range(1, count_per_category + 1):
+            cases.append(gen(rng, idx))
+    return tuple(cases)
+
+
+def verify_edit_case(workspace: Path, case: EditCase) -> tuple[bool, str | None]:
+    """Verify the mutated file matches expected content byte-for-byte."""
+    target = workspace / case.rel_path
+    if not target.is_file():
+        return False, "target_missing"
+    actual = target.read_text(encoding="utf-8")
+    if actual == case.expected_content:
+        return True, None
+    return False, "content_mismatch"
+
+
+def run_edit_oracle_bench(
+    ledger: EvalLedger,
+    *,
+    arm: Literal["edit", "range_edit"] = "edit",
+    seed: int = 42,
+    count_per_category: int = 1,
+    categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
+) -> ExperimentSummary:
+    """Offline deterministic verification of VoidCode's edit/range_edit tools against all seeded cases."""
+    cases = generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    exp_id = ledger.create_experiment(
+        suite="edit",
+        arm=f"oracle-{arm}",
+        model="offline/oracle",
+        seed=seed,
+        metadata={"count_per_category": count_per_category, "categories": list(categories)},
+    )
+
+    read_tool = ReadTool()
+    edit_tool = EditTool()
+    range_tool = RangeEditTool()
+
+    for case in cases:
+        t0 = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="voidcode-edit-eval-") as tmp:
+            ws = Path(tmp)
+            target = ws / case.rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(case.initial_content, encoding="utf-8")
+
+            ctx = make_tool_context(workspace=ws, session_id=f"eval-{case.case_id}")
+            store = _EvalToolServices()
+            turns = 0
+            failure_reason: str | None = None
+
+            # Step 1: read full file (or hash_only) to acquire authoritative expectedHash.
+            read_res = read_tool.invoke(ToolCall("read", {"path": case.rel_path, "hash_only": True}), context=ctx, services=store)  # type: ignore[arg-type]
+            turns += 1
+            if isinstance(read_res, ToolFailure) or read_res.body is None:
+                failure_reason = f"read_failed:{getattr(read_res, 'error', 'unknown')}"
+            else:
+                payload = read_res.body.as_payload()
+                expected_hash = str(payload.get("sha256") or payload.get("content_hash") or "")
+                if arm == "edit":
+                    for hunk in case.oracle_hunks:
+                        res = edit_tool.invoke(
+                            ToolCall(
+                                "edit",
+                                {
+                                    "path": case.rel_path,
+                                    "oldString": hunk.old_string,
+                                    "newString": hunk.new_string,
+                                    "expectedHash": expected_hash,
+                                },
+                            ),
+                            context=ctx,
+                            services=store,  # type: ignore[arg-type]
+                        )
+                        turns += 1
+                        if isinstance(res, ToolFailure):
+                            failure_reason = f"edit_failed:{res.error}"
+                            break
+                        assert isinstance(res, ToolSuccess) and res.body is not None
+                        expected_hash = str(res.body.as_payload()["content_hash"])
+                else:
+                    # Single multi-hunk range_edit call using exact whole-line coordinates.
+                    file_edits = [
+                        {
+                            "path": case.rel_path,
+                            "startLine": hunk.start_line,
+                            "endLine": hunk.end_line,
+                            "newText": hunk.new_string.rstrip("\n"),
+                            "expectedHash": expected_hash,
+                        }
+                        for hunk in case.oracle_hunks
+                    ]
+                    res = range_tool.invoke(ToolCall("range_edit", {"edits": file_edits}), context=ctx, services=store)  # type: ignore[arg-type]
+                    turns += 1
+                    if isinstance(res, ToolFailure):
+                        failure_reason = f"range_edit_failed:{res.error}"
+
+            passed, verify_err = verify_edit_case(ws, case)
+            if not passed and failure_reason is None:
+                failure_reason = verify_err
+            elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+            ledger.record_run(
+                exp_id,
+                EvalRunRecord(
+                    case_id=case.case_id,
+                    category=case.category,
+                    passed=passed,
+                    score=1.0 if passed else 0.0,
+                    turns=turns,
+                    elapsed_ms=elapsed_ms,
+                    failure_reason=failure_reason,
+                    metrics={
+                        "hunks": len(case.oracle_hunks),
+                        "language": case.language,
+                        "expected_sha256": hashlib.sha256(case.expected_content.encode("utf-8")).hexdigest()[:16],
+                    },
+                ),
+            )
+
+    return ledger.summarize(exp_id)
+
+
+def run_edit_live_bench(
+    ledger: EvalLedger,
+    *,
+    model: str,
+    arm: Literal["edit", "range_edit"] = "edit",
+    seed: int = 42,
+    count_per_category: int = 1,
+    categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
+    max_steps: int = 12,
+) -> ExperimentSummary:
+    """Run live model trials through real ``open_core`` and record normalized traces/costs."""
+    from voidcode.bootstrap import open_core
+    from voidcode.config import dumps_toml
+
+    cases = generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    exp_id = ledger.create_experiment(
+        suite="edit",
+        arm=f"live-{arm}",
+        model=model,
+        seed=seed,
+        metadata={"count_per_category": count_per_category, "categories": list(categories), "max_steps": max_steps},
+    )
+
+    for case in cases:
+        t0 = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="voidcode-edit-live-") as tmp:
+            base = Path(tmp)
+            ws = base / "ws"
+            ws.mkdir()
+            state = base / "state"
+            target = ws / case.rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(case.initial_content, encoding="utf-8")
+            (ws / "voidcode.toml").write_text(
+                dumps_toml({"schema_version": 1, "model": {"model": model}, "policy": {"approval_mode": "yolo"}}),
+                encoding="utf-8",
+            )
+            tool_hint = "Use `range_edit` (check `tool://range_edit` if needed)" if arm == "range_edit" else "Use `edit`"
+            prompt = f"{case.instruction}\n{tool_hint}. Do not modify any other files."
+            with open_core(ws, state_dir=state) as core:
+                sess = core.create_session(f"eval-{case.case_id}")
+                run_res = core.run(prompt, session_id=sess.session_id, max_steps=max_steps)
+                usage = core.session_usage(sess.session_id)
+                trace = core.session_trace(sess.session_id)
+
+            passed, verify_err = verify_edit_case(ws, case)
+            elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+            failed_tools = sum(1 for span in trace.spans if span.kind == "tool" and span.status == "error")
+            failure_reason = None if passed else (verify_err or run_res.error or run_res.status)
+            ledger.record_run(
+                exp_id,
+                EvalRunRecord(
+                    case_id=case.case_id,
+                    category=case.category,
+                    passed=passed,
+                    score=1.0 if passed else 0.0,
+                    turns=trace.turn_count,
+                    retries=failed_tools,
+                    input_tokens=usage.input_tokens or 0,
+                    output_tokens=usage.output_tokens or 0,
+                    cache_read_tokens=usage.cache_read_tokens or 0,
+                    cost_usd=usage.cost_usd or 0.0,
+                    elapsed_ms=elapsed_ms,
+                    failure_reason=failure_reason,
+                    metrics={"run_status": run_res.status, "truncation_events": trace.truncation.truncated_tool_results},
+                    trace={"session_id": sess.session_id, "span_count": len(trace.spans), "run_status": run_res.status},
+                ),
+            )
+
+    return ledger.summarize(exp_id)

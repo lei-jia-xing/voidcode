@@ -32,4 +32,5 @@ htmlcov/
 .voidcode.json
 .claude/
 .codegraph/
+.evals/
 native/sandbox-adapter/target
