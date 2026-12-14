@@ -169,6 +169,7 @@ class TurnDriver:
             call.arguments,
             definition_digest=effective.digest,
             target_id=effective.target_id,
+            path_argument_keys=definition.path_argument_keys,
         ):
             return False
         return True
@@ -507,6 +508,7 @@ class TurnDriver:
                 call.arguments,
                 definition_digest=effective.digest,
                 target_id=effective.target_id,
+                path_argument_keys=definition.path_argument_keys,
             )
             if approval_required and policy_decision is None
             else False

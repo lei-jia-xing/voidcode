@@ -135,7 +135,8 @@ class _TurnRuntime(PluginRuntime):
     def provider_model_limits(self, provider: str, model_name: str) -> ModelContextLimits | None:
         return ModelContextLimits(context_window=10_000, max_output_tokens=4_000)
 
-    def propose_turn(self, request: ProviderTurnRequest, *, provider: str) -> ProviderTurnResult:
+    def propose_turn(self, request: ProviderTurnRequest, *, provider: str, on_retry: object = None) -> ProviderTurnResult:
+        del request, provider, on_retry
         return next(self.turns)
 
     def pre_tool_hooks_for(self, tool_name: str, effects: frozenset[ToolEffect] | None) -> tuple[tuple[str, tuple[str, ...], bool], ...]:

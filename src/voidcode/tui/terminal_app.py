@@ -543,8 +543,14 @@ class CoreTuiApp:
         *,
         reason: str | None = None,
         grant_session_policy: bool = False,
+        grant_policy_pattern: str | None = None,
     ) -> None:
-        self._overlay_actions.resolve_approval(decision, reason=reason, grant_session_policy=grant_session_policy)
+        self._overlay_actions.resolve_approval(
+            decision,
+            reason=reason,
+            grant_session_policy=grant_session_policy,
+            grant_policy_pattern=grant_policy_pattern,
+        )
 
     def _handle_overlay_key(self, key: Key) -> None:
         self._overlay_actions.handle_overlay_key(key)

@@ -123,7 +123,7 @@
 
 - [x] **Provider 重试可见性与 `context_limit` 自动恢复**：新增 `EventType.PROVIDER_RETRY` 控制事件，[`core/retry.py`](core/retry.py) / [`_turn_provider.py`](core/engine/_turn_provider.py) 透出重试状态至 TUI 状态栏与 `/trace` span（`retry_count` / `retry_backoff_ms`）；SDK 新增通用 [`Plugin.context_overflow`](sdk/plugin.py)（[`ContextOverflowContext`](sdk/hooks.py)）钩子，[`compaction`](plugins/compaction/compaction_plugin.py) 接入后遇到 `context_limit` 可自动触发紧急压缩并重试一次（每逻辑回合严格上限 1 次，无插件时保持零隐式兜底）。
 - [x] **OAuth 会话中自动刷新**：将跨进程加锁凭据存储下沉至 [`file_store.py`](capabilities/providers/native/file_store.py)（[`auth_store.py`](auth_store.py) 薄重导出），[`oauth_flows.py`](capabilities/providers/native/oauth_flows.py) 增加 `force`/`stale_access` 防并发双花检测，[`dispatch.py`](capabilities/providers/dispatch.py) 新增 [`OAuthSessionRefresher`](capabilities/providers/dispatch.py) 在临近过期前主动刷新及遇 401（`missing_auth`，流式仅限首字节前）时刷新重建适配器并严格脱敏，[`bootstrap.py`](bootstrap.py) 仅在 live admission 注入 `oauth_refresh` 元数据（绝不写入记录快照）。
-- [ ] **审批策略与 Loop Guard 加固**：收紧 [`governance.py`](core/engine/governance.py) `pattern` 匹配边界（拒绝 shell 连接符注入与跨参数误匹配），TUI `[s]` 支持按安全前缀范围授权；[`_loop_guard.py`](core/engine/_loop_guard.py) 不因同批混有成功 `read` 而归零重复失败计数。
+- [x] **审批策略与 Loop Guard 加固**：收紧 [`governance.py`](core/engine/governance.py) [`matches_approval_policy_pattern`](core/engine/governance.py) 匹配边界（命令按 token 前缀匹配并拒绝 shell 链接/重定向/替换元字符，路径按规范化段边界匹配并拒绝 `..` 越界，彻底禁止扫描任意参数值）；[`ResumeSpec`](sdk/_client_run_models.py) 与 TUI [`InteractiveApproval`](tui/view_overlays.py) 新增 `[p]` 安全前缀范围授权（`cmd:` / `path:`）；[`_loop_guard.py`](core/engine/_loop_guard.py) 按失败调用签名追踪连续失败（同批混有无关成功 `read` 时不再归零，同时保留先前失败调用转成功时的真进展重置）。
 - [ ] **SQLite FTS5 跨会话全文搜索与 `/rewind` 可选死胡同摘要**：零外置依赖支持 `/session` 按历史内容检索，`/rewind` 可选将放弃分支的试错结论带入新分支。
 
 ### 代码品味与后续收敛

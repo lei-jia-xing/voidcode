@@ -57,6 +57,7 @@ class ApprovalDecided:
     decision: Literal["allow", "deny"]
     grant_session_policy: bool = False
     reason: str | None = None
+    grant_policy_pattern: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

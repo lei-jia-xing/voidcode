@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shlex
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 from rich import box as rich_box
 from rich.panel import Panel
@@ -480,10 +482,38 @@ class InteractiveConfirmation:
         )
 
 
+_APPROVAL_SHELL_UNSAFE: tuple[str, ...] = ("\x00", "\n", "\r", ";", "|", "&", ">", "<", "`", "$(", "${")
+
+
+def _suggest_scoped_policy_pattern(arguments: Mapping[str, object]) -> str | None:
+    """Derive a safe command or directory prefix rule from approval arguments, or None."""
+    raw_cmd = arguments.get("command")
+    if isinstance(raw_cmd, str) and raw_cmd.strip() and not any(m in raw_cmd for m in _APPROVAL_SHELL_UNSAFE):
+        try:
+            tokens = shlex.split(raw_cmd, posix=True)
+        except ValueError:
+            tokens = []
+        if tokens:
+            if len(tokens) >= 2 and not tokens[1].startswith("-") and "/" not in tokens[1] and not tokens[1].startswith("."):
+                return f"cmd:{tokens[0]} {tokens[1]}"
+            return f"cmd:{tokens[0]}"
+    raw_path = arguments.get("path")
+    if isinstance(raw_path, str) and raw_path.strip() and "\x00" not in raw_path:
+        posix = raw_path.replace("\\", "/")
+        segments = [seg for seg in posix.split("/") if seg and seg != "."]
+        if segments and ".." not in segments:
+            prefix = "/" if posix.startswith("/") else ""
+            if len(segments) >= 2:
+                parent = str(PurePosixPath(prefix + "/".join(segments[:-1])))
+                return f"path:{parent}/"
+            return f"path:{prefix}{segments[0]}"
+    return None
+
+
 class InteractiveApproval:
     """Native tool-approval gate: full arguments plus a diff preview, scrollable.
 
-    The decision outcome: ``{"request_id", "decision", "grant_session_policy", "reason"}``.
+    The decision outcome: ``{"request_id", "decision", "grant_session_policy", "grant_policy_pattern", "reason"}``.
     """
 
     def __init__(self, gate: ApprovalGate, *, icon: Icon | None = None) -> None:
@@ -492,6 +522,7 @@ class InteractiveApproval:
         self.request_id = gate.request_id
         self.tool_name = gate.tool_name
         self.arguments: Mapping[str, object] = gate.call.arguments
+        self.scoped_pattern: str | None = _suggest_scoped_policy_pattern(self.arguments)
         self.scroll = 0
         self.reason_mode: bool = False
         self.reason_input: str = ""
@@ -519,6 +550,13 @@ class InteractiveApproval:
         if key.name in ("down", "j", "pageDown", "space"):
             self.scroll += 1
             return None
+        if key.name == "p" and self.scoped_pattern is not None:
+            return ApprovalDecided(
+                request_id=self.request_id,
+                decision="allow",
+                grant_session_policy=True,
+                grant_policy_pattern=self.scoped_pattern,
+            )
         if key.name == "s":
             return ApprovalDecided(request_id=self.request_id, decision="allow", grant_session_policy=True)
         if key.name == "r":
@@ -576,7 +614,13 @@ class InteractiveApproval:
                 resolved.fg("dim", "  [Enter] submit denial with reason    [Esc] cancel"),
             ]
         else:
-            action_rows = [resolved.fg("text", "  [a] allow once    [s] allow for session    [d] deny    [r] deny with reason    [up/down] scroll")]
+            prefix_hint = f"    [p] allow {escape_terminal_controls(self.scoped_pattern)}" if self.scoped_pattern else ""
+            action_rows = [
+                resolved.fg(
+                    "text",
+                    f"  [a] allow once{prefix_hint}    [s] allow for session    [d] deny    [r] deny with reason    [up/down] scroll",
+                )
+            ]
 
         if max_rows is None:
             visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []

@@ -23,6 +23,7 @@ def test_resume_defaults_and_typed_groups() -> None:
         "interaction": None,
         "reason": None,
         "grant_session_policy": False,
+        "grant_policy_pattern": None,
     }
     assert spec.approval_decision is None
     assert spec.root_action_extension is None

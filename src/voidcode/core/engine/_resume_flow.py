@@ -57,6 +57,7 @@ def _apply_resumed_approval(
     decision: str | None,
     reason: str | None,
     grant_session_policy: bool,
+    grant_policy_pattern: str | None = None,
 ) -> CoreResult | None:
     """Record the approval decision and either invoke or fail the parked call."""
     cursor = execution.cursor
@@ -76,7 +77,7 @@ def _apply_resumed_approval(
                 {
                     "rule_id": policy_rule_id,
                     "tool_name": call.tool_name,
-                    "pattern": None,
+                    "pattern": grant_policy_pattern,
                     "definition_digest": approval_payload.definition_digest,
                     "target_id": approval_payload.target_id,
                 },
@@ -170,6 +171,7 @@ def execute_resume(
     decision = approval_input.decision if approval_input is not None else None
     reason = approval_input.reason if approval_input is not None else None
     grant_session_policy = approval_input.grant_session_policy if approval_input is not None else False
+    grant_policy_pattern = approval_input.grant_policy_pattern if approval_input is not None else None
     with host.session_lock(session_id):
         host.ensure_open()
         host.default_abort.set_cancelled(False)
@@ -283,6 +285,7 @@ def execute_resume(
                     decision=decision,
                     reason=reason,
                     grant_session_policy=grant_session_policy,
+                    grant_policy_pattern=grant_policy_pattern,
                 )
             elif _resume_interrupts_batch(cursor, False):
                 host.tool_execution.interrupt_batch(execution)

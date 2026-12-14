@@ -149,7 +149,12 @@ class OverlayCoordinator:
         outcome = approval.handle_key(key)
         if outcome is None:
             return
-        self.resolve_approval(outcome.decision, reason=outcome.reason, grant_session_policy=outcome.grant_session_policy)
+        self.resolve_approval(
+            outcome.decision,
+            reason=outcome.reason,
+            grant_session_policy=outcome.grant_session_policy,
+            grant_policy_pattern=outcome.grant_policy_pattern,
+        )
 
     def _notify_client_failure(
         self,
@@ -212,6 +217,7 @@ class OverlayCoordinator:
         *,
         reason: str | None = None,
         grant_session_policy: bool = False,
+        grant_policy_pattern: str | None = None,
     ) -> None:
         app = self._app
         approval = app.state.overlays.approval
@@ -234,6 +240,7 @@ class OverlayCoordinator:
                     decision=decision,
                     reason=reason,
                     grant_session_policy=grant_session_policy,
+                    grant_policy_pattern=grant_policy_pattern,
                 ),
             ),
         )

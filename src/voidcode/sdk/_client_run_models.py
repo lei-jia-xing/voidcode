@@ -50,6 +50,7 @@ class ApprovalDecision:
     decision: Literal["allow", "deny"]
     reason: str | None
     grant_session_policy: bool
+    grant_policy_pattern: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ class ResumeSpec(BaseModel):
     interaction: Literal["interactive", "unattended"] | None = None
     reason: str | None = Field(default=None, min_length=1, max_length=1000)
     grant_session_policy: bool = False
+    grant_policy_pattern: str | None = Field(default=None, min_length=1, max_length=500)
 
     @field_validator("extend_root_actions")
     @classmethod
@@ -117,6 +119,13 @@ class ResumeSpec(BaseModel):
             raise ValueError("reason must be a non-empty string or null")
         return value
 
+    @field_validator("grant_policy_pattern")
+    @classmethod
+    def nonblank_policy_pattern(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("grant_policy_pattern must be a non-empty string or null")
+        return value
+
     @model_validator(mode="after")
     def paired_fields(self) -> Self:
         if (self.approval_request_id is None) != (self.decision is None):
@@ -130,6 +139,8 @@ class ResumeSpec(BaseModel):
             raise ValueError("reason can only be provided when decision is 'deny'")
         if self.grant_session_policy and self.decision != "allow":
             raise ValueError("grant_session_policy can only be provided when decision is 'allow'")
+        if self.grant_policy_pattern is not None and not self.grant_session_policy:
+            raise ValueError("grant_policy_pattern requires grant_session_policy=True")
         return self
 
     @property
@@ -141,6 +152,7 @@ class ResumeSpec(BaseModel):
             decision=self.decision,
             reason=self.reason,
             grant_session_policy=self.grant_session_policy,
+            grant_policy_pattern=self.grant_policy_pattern,
         )
 
     @property
