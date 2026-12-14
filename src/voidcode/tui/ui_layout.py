@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from rich import box as rich_box
-from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.syntax import Syntax
-from rich.table import Table
 from rich.text import Text
 
+from voidcode.sdk import ui
 from voidcode.sdk.ui import (
     BadgeNode,
     BulletsNode,
@@ -32,20 +31,61 @@ from voidcode.sdk.ui import (
     UiViewData,
     WhenNode,
 )
-from voidcode.sdk.views import DiffViewData
+from voidcode.sdk.views import (
+    DiffViewData,
+    FieldsViewData,
+    JsonViewData,
+    MarkdownViewData,
+    MediaViewData,
+    NoticeViewData,
+    StatusViewData,
+    TableViewData,
+    ViewData,
+)
 
 from .keys import Key
 from .styles import SPINNER_FRAMES, Styles, resolve_component
 from .term import clamp_row, escape_terminal_controls, render_lines, visible_width
 from .view_outcomes import OverlayActionSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel, scroll_offset_for_key
+from .view_renderers import render_diff, render_grid_table, render_kv_rows, render_markdown
 
 __all__ = [
     "InteractiveUiOverlay",
     "measure_node_width",
     "render_ui_node",
     "render_ui_view",
+    "view_as_ui_data",
 ]
+
+
+def view_as_ui_data(data: ViewData) -> UiViewData | None:
+    """Convert non-interactive discrete ``ViewData`` kinds into canonical ``UiViewData``."""
+    if isinstance(data, UiViewData):
+        return data
+    if isinstance(data, TableViewData):
+        parts: list[UiNode] = [ui.table(data.columns, data.rows)]
+        if data.total_rows is not None and data.total_rows > len(data.rows) and data.reference is not None:
+            parts.append(ui.text(f"[showing {len(data.rows)}/{data.total_rows} rows; full table: {data.reference.uri}]", highlight="dim"))
+        return UiViewData(root=parts[0] if len(parts) == 1 else ui.col(*parts, gap=1))
+    if isinstance(data, FieldsViewData):
+        return UiViewData(root=ui.kv(*((r.label, r.value) for r in data.rows)))
+    if isinstance(data, StatusViewData):
+        return UiViewData(root=ui.kv((data.label, data.value)))
+    if isinstance(data, NoticeViewData):
+        tone: ui.HighlightGroup = "error" if data.level == "error" else "warning" if data.level == "warning" else "text"
+        return UiViewData(root=ui.text(data.message, highlight=tone))
+    if isinstance(data, JsonViewData):
+        parts = [ui.code(data.preview, language="json")]
+        if data.reference is not None:
+            parts.append(ui.text(f"[full JSON: {data.reference.uri}]", highlight="dim"))
+        return UiViewData(root=parts[0] if len(parts) == 1 else ui.col(*parts, gap=1))
+    if isinstance(data, DiffViewData):
+        return UiViewData(root=DiffNode(before=data.before, after=data.after, path=data.path))
+    if isinstance(data, MediaViewData):
+        label = "Image" if data.mime.startswith("image/") else "Audio" if data.mime.startswith("audio/") else "Media"
+        return UiViewData(root=ui.text(f"[{label}: {data.mime}, {data.reference.bytes} bytes, {data.reference.uri}] {data.alt}"))
+    return None
 
 
 def _wrap_or_clip_line(text: Text, width: int, *, wrap: str, styles: Styles) -> list[str]:
@@ -343,12 +383,13 @@ def render_ui_node(
         return _wrap_or_clip_line(line, width, wrap="ellipsis", styles=styles)
 
     if isinstance(node, KeyValueNode):
-        table = Table(show_header=False, box=None, padding=(0, 2), expand=False)
-        table.add_column("Key", style=styles.style(node.key_highlight, bold=True), no_wrap=True)
-        table.add_column("Value", style=styles.style(node.value_highlight), overflow="fold")
-        for row in node.rows:
-            table.add_row(Text(escape_terminal_controls(row.label)), Text(escape_terminal_controls(row.value)))
-        return render_lines(table, width, theme=styles.rich_theme(), color_system=styles.color_system)
+        return render_kv_rows(
+            node.rows,
+            width,
+            styles,
+            key_style=styles.style(node.key_highlight, bold=True),
+            value_style=styles.style(node.value_highlight),
+        )
 
     if isinstance(node, BulletsNode):
         marker = styles.symbol("bullet") if node.marker == "•" and styles.symbol("bullet") else node.marker
@@ -369,19 +410,17 @@ def render_ui_node(
         return out
 
     if isinstance(node, TableNode):
-        table = Table(show_header=True, box=None, padding=(0, 2), expand=False)
-        for column in node.columns:
-            table.add_column(Text(escape_terminal_controls(column)), style=styles.style(node.header_highlight, bold=True), overflow="fold")
-        cell_style = styles.style(node.cell_highlight)
-        for row in node.rows:
-            table.add_row(*[Text(escape_terminal_controls(cell), style=cell_style) for cell in row])
-        return render_lines(table, width, theme=styles.rich_theme(), color_system=styles.color_system)
+        return render_grid_table(
+            node.columns,
+            node.rows,
+            width,
+            styles,
+            header_style=styles.style(node.header_highlight, bold=True),
+            value_style=styles.style(node.cell_highlight),
+        )
 
     if isinstance(node, MarkdownNode):
-        content = escape_terminal_controls(node.content, preserve_newlines=True, preserve_tabs=True)
-        doc = Markdown(content)
-        doc.__dict__["code_theme"] = styles.syntax_theme()
-        return render_lines(doc, width, theme=styles.rich_theme(), color_system=styles.color_system)
+        return render_markdown(MarkdownViewData(content=node.content), width, styles)
 
     if isinstance(node, CodeNode):
         syn = Syntax(
@@ -394,8 +433,6 @@ def render_ui_node(
         return render_lines(syn, width, theme=styles.rich_theme(), color_system=styles.color_system)
 
     if isinstance(node, DiffNode):
-        from .view_renderers import render_diff
-
         return render_diff(DiffViewData(before=node.before, after=node.after, path=node.path), width, styles)
 
     if isinstance(node, WhenNode):

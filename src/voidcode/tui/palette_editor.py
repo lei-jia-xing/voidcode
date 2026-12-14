@@ -14,19 +14,15 @@ from typing import TYPE_CHECKING
 from voidcode.sdk import ui
 from voidcode.sdk.command_help import command_label, command_usage
 from voidcode.sdk.views import (
-    FieldsViewData,
-    JsonViewData,
     MarkdownViewData,
-    NoticeViewData,
     PluginViewDescriptor,
-    StatusViewData,
-    TableViewData,
     UiViewData,
 )
 
 from . import catalog, events
 from .formatting import safe as _safe
 from .input_catalog import _TUI_CONTROLS
+from .ui_layout import view_as_ui_data
 from .views import (
     InteractiveMarkdown,
     InteractivePalette,
@@ -78,53 +74,8 @@ def present_views(app: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, tar
         if isinstance(parsed, MarkdownViewData):
             app.state.overlays.show(InteractiveMarkdown(parsed, revision_id=revision, title=selected.title))
             return
-        if isinstance(parsed, UiViewData):
-            app.state.overlays.show(InteractiveUiOverlay(parsed, revision_id=revision, title=selected.title))
-            return
-        if isinstance(parsed, TableViewData):
-            app.state.overlays.show(
-                InteractiveUiOverlay(
-                    UiViewData(root=ui.table(parsed.columns, parsed.rows)),
-                    revision_id=revision,
-                    title=selected.title,
-                )
-            )
-            return
-        if isinstance(parsed, FieldsViewData):
-            app.state.overlays.show(
-                InteractiveUiOverlay(
-                    UiViewData(root=ui.kv(*((r.label, r.value) for r in parsed.rows))),
-                    revision_id=revision,
-                    title=selected.title,
-                )
-            )
-            return
-        if isinstance(parsed, StatusViewData):
-            app.state.overlays.show(
-                InteractiveUiOverlay(
-                    UiViewData(root=ui.kv((parsed.label, parsed.value))),
-                    revision_id=revision,
-                    title=selected.title,
-                )
-            )
-            return
-        if isinstance(parsed, NoticeViewData):
-            app.state.overlays.show(
-                InteractiveUiOverlay(
-                    UiViewData(root=ui.text(parsed.message)),
-                    revision_id=revision,
-                    title=selected.title,
-                )
-            )
-            return
-        if isinstance(parsed, JsonViewData):
-            app.state.overlays.show(
-                InteractiveUiOverlay(
-                    UiViewData(root=ui.code(parsed.preview, language="json")),
-                    revision_id=revision,
-                    title=selected.title,
-                )
-            )
+        if (ui_data := view_as_ui_data(parsed)) is not None:
+            app.state.overlays.show(InteractiveUiOverlay(ui_data, revision_id=revision, title=selected.title))
             return
         app.terminal.commit_rows(render_plugin_view(selected, app.terminal.width, app.styles))
         return

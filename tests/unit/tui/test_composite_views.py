@@ -184,3 +184,28 @@ def test_plugin_view_dispatch_covers_eleven_kinds() -> None:
     object.__setattr__(broken, "view_type", "mystery")
     with pytest.raises(ValueError, match="mystery"):
         render_plugin_view(broken, 60, Styles(None))
+
+
+def test_view_as_ui_data_and_table_node_width_convergence() -> None:
+    from voidcode.sdk import ui
+    from voidcode.sdk.views import DiffViewData, FieldRow, FieldsViewData, MarkdownViewData, NoticeViewData, StatusViewData
+    from voidcode.tui.ui_layout import render_ui_view, view_as_ui_data
+
+    # Non-interactive view DTOs convert canonically to UiViewData while interactive/markdown stay separate
+    assert view_as_ui_data(MarkdownViewData(content="hi")) is None
+    assert view_as_ui_data(StatusViewData(label="PLAN", value="opus")) is not None
+    assert view_as_ui_data(FieldsViewData(rows=(FieldRow("k", "v"),))) is not None
+    assert view_as_ui_data(NoticeViewData(message="warn", level="warning")) is not None
+    assert view_as_ui_data(DiffViewData(before="a\n", after="b\n", path="x.py")) is not None
+    table_ui = view_as_ui_data(
+        TableViewData(columns=("id", "notes"), rows=(("sess-1234", "long description wrapping cleanly"),), total_rows=2, reference=JSON_REF)
+    )
+    assert table_ui is not None
+    rendered_table = "\n".join(render_ui_view(table_ui, 36, Styles(None)))
+    assert "sess-1234" in rendered_table and "showing 1/2 rows" in rendered_table
+
+    # Left-aligned MarkdownNode uses shared _EditorialMarkdown path
+    md_ui = ui.UiViewData(root=ui.markdown("# LeftTitle"))
+    rendered_md = "\n".join(render_ui_view(md_ui, 60, Styles(None)))
+    assert "LeftTitle" in rendered_md
+    assert rendered_md.splitlines()[0].startswith("LeftTitle")

@@ -29,7 +29,7 @@ graph TD
     end
 
     subgraph Outer["Outer product layer (src/voidcode/)"]
-        CLIImpl["cli.py — entry point, subcommands"]
+        CLIImpl["cli.py · _cli_schema.py — entry point, subcommands, completions"]
         Config["config.py — voidcode.toml schema"]
         Bootstrap["bootstrap.py — admission, adoption, bundled sources"]
         Transport["transport/ — WebSocket RPC and health API"]
@@ -97,7 +97,7 @@ graph TD
 
 ### Outer product layer (`src/voidcode/`)
 
-- **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`): `run`, `resume`, `serve`, `auth <login|logout|check>`, `session <list|new|show|archive|unarchive|prune-plan|prune|usage|trace|rewind>`, `state <usage|compact|gc|adopt>`, `rpc <catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies>`, and the bare command (in-process local TUI server, or `--server`/`--token` for a remote one). `session show` is a config-free SQLite rescue reader and `state adopt` runs `adopt_generation`.
+- **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`), compiled declaratively from `_cli_schema.py`: `run` (`-c`/`-i`/`--stream-jsonl`), `resume`, `serve`, `doctor`, `completions <bash|zsh|fish>`, `auth <login|logout|check|status|list>`, `session <list|search|new|show|export|archive|unarchive|prune-plan|prune|usage|trace|rewind>`, `state <usage|compact|gc|adopt>`, `rpc <catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies>`, and the bare command (in-process local TUI server, or `--server`/`--token`, `--new-session`). Auto-switches between human terminal output (`--text`) and compact JSON (`--json` / piped). `session show`/`export` are config-free SQLite readers and `state adopt` runs `adopt_generation`.
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
 - **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the default and optional bundled plugin id lists (`BUNDLED_PLUGIN_IDS`, `OPTIONAL_BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
 - **`projections/`** renders session details, model metrics, usage and trace reports. The CLI can read session history through a read-only SQLite connection even when startup fails. Local and remote clients use the same session and event shapes.
@@ -190,7 +190,7 @@ declares `read`+`execute` and flows through the existing approval/read-only gate
 
 ## Client Surfaces
 
-- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `serve`, `auth`, `session`, `state`, `rpc`, and the bare command. The operational commands execute directly; `session show` is a config-free SQLite rescue reader; `state adopt` invokes generation adoption offline; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
+- **Product CLI** (`python -m voidcode`, also the `voidcode` console script): `run`, `resume`, `serve`, `doctor`, `completions`, `auth`, `session`, `state`, `rpc`, and the bare command. The operational commands execute directly; `session show`/`export` and `doctor` are config-free or core-free offline readers; `state adopt` invokes generation adoption offline; `serve` serves the loopback WebSocket/HTTP RPC API; the bare command opens the TUI against an in-process local server (or a remote one with `--server`/`--token`).
 - **TUI**: inline scrollback with a commit-once ledger; local slash controls `/session`, `/new`, `/model`, `/effort`, and `/quit`. Admitted plugin/core commands use their catalog paths; exact conflicts keep the local control.
 - **WebSocket RPC**: the generic `/api` contract — see [`contracts/client-transport.md`](./contracts/client-transport.md).
 

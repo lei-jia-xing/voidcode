@@ -153,6 +153,17 @@
   - 删除 `plugins/workflows/`、`examples/workflows/`、SDK `Plugin.background_action` / `BackgroundContext` / `BackgroundActionStatus` / `ScheduledWorkServices`、`core/services/_background.py`、`ToolContext.background_action_id`、`Core.wait_background_actions` / `Core.cancel_background_action` 及 CLI `--wait-background`/`--wait-timeout`，仅保留底层工作循环继续服务 `foreground_composition`（`eval` 与 `mcp` elicitation），SQLite schema 升至 v13。
 - [ ] **暂不动（强拆只会增加胶水/破坏原子不变量）**：`processes/` + `sandbox.py`（9 处租约/rewind/read-only 刚性不变量）、`delegation/`（`root_budgets` + `session_child_bindings` + 级联 `/rewind` 事务保护，Pi 调研对比已印证不可被外置临时进程替代）、`foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
 
+### 体验打磨、工具简化与专业 CLI 收口（Batch E）
+
+- [x] **非交互子进程环境与 `exec` 输出清洗**：[`output_clean.py`](capabilities/exec/output_clean.py) 为 `shell_exec` / `background_process` 统一注入非交互环境（`GIT_TERMINAL_PROMPT=0`、`PAGER=cat`、`NO_COLOR=1` 等）并剥离 ANSI 转义序列、进度 `\r` 覆盖行与过量空行。
+- [x] **工作区 `.voidcode/commands/*.md` 提示模板**（`skills`）：[`prompt_templates.py`](plugins/skills/prompt_templates.py) 注册 `commands` / `commands.run` / `commands.enqueue`，支持工作区团队复用 prompt 模板。
+- [x] **消除 `edit`/`write`/`read` 强制 `expectedHash` 隐耦合**：移除 `edit`/`write`/`ast_grep_replace` 的模型必填 `expectedHash` 与 `read(hash_only=true)` 旁路，保留内部读后写竞态检测与变更 `content_hash` 输出，`range_edit` 保留可选 `expectedHash` 乐观锁。
+- [x] **声明式专业 CLI 与 `evals/` 修复**：
+  - [`_cli_schema.py`](_cli_schema.py) 建立单源 CLI 声明树驱动 `_cli_parser.py` 与 `_cli_completions.py`（`bash`/`zsh`/`fish`）；[`_cli_render.py`](_cli_render.py) 提供 TTY 自适应人体友好渲染 / 管道默认 JSON（`--text` / `--json` / `-q` / `-C`）；`run` 新增 `-c`/`-i`/管道省略 `-`/实时进度，`session` 新增 `latest`/前缀解析与离线 `export`，`auth` 新增 `status`/`list`，新增离线 `voidcode doctor`（[`_cli_doctor.py`](_cli_doctor.py)）与裸客户端 `--new-session`。
+  - 修复 [`evals/edit_bench.py`](../../evals/edit_bench.py)（改用 `core.reports.usage`/`trace` 及真实 `open_core` oracle 插件驱动）与 [`evals/compaction_bench.py`](../../evals/compaction_bench.py) 静态类型，并纳入 `mise` `lint`/`typecheck`。
+- [x] **文档与 `TODO.md` 同步清理**：清理 [`docs/command-ux.md`](../../docs/command-ux.md) 中已移除的 `/workflow`/`/loop` 条目与旧 CLI 用法，同步 [`docs/architecture.md`](../../docs/architecture.md) 与当前 CLI 表面。
+- [x] **TUI `view_type` / `UiNode` 双轨渲染收敛**：将 [`view_renderers.py`](tui/view_renderers.py)（`render_kv_rows` / `render_grid_table` + `fit_table_column_widths`）与 [`ui_layout.py`](tui/ui_layout.py) 合并共用单套 Rich Table / 左对齐 Markdown 渲染通道，抽离共享 `view_as_ui_data(...)` 消除 [`palette_editor.py`](tui/palette_editor.py) 重复视图转换分支。
+
 ## 暂缓事项
 
 > 基线：oh-my-pi（can1357/oh-my-pi）。已有等价实现不重复造：eval 工具桥、task worktree+类型化 yield、shell 自动后台、roles 基础路由、WS RPC/CLI/TUI 入口。无触发条件不重启被否决项。
@@ -172,12 +183,11 @@
 - **Provider 请求观察钩**。出现可复现的请求诊断需求时，先评估只读的请求头和响应状态。改写请求另行评审。
 - **工具 guidelines 字段**。仅在真实使用证明工具说明和按需加载仍不足时评审，避免扩大每轮固定提示。
 - **斜杠补全扩展到第二参数位**：现有 enum/布尔补全仅首参。触发：出现真实的双 enum 自然文本斜杠命令（表单面未覆盖时）。
-- **离线 doctor 预检面**（Neovim `:checkhealth` 类比）：不开 core 的只读聚合——配置解析、sandbox 后端探测、凭据在场性（脱敏）、存储 schema 版本与容量、准入阻塞项；与 catalog（需开 core）、auth check（单凭据）、trace（运行时遥测）、transport health（HTTP 面）分工。注意 legacy doctor 曾被删除，复活须说明定位差异。触发：下一次"配置错/sandbox 缺失要连查六条命令"类事件。
 - **插件手册聚合**。等外部插件确实需要加入 `info://` 首页时再评估。已有资源可直接链接其 URI。
 - **插件配置发现**。若插件作者反复询问配置键，由插件提供指向自身手册的 URI。复用工厂的配置定义生成示例，避免另维护一套校验规则，禁止回显凭据。
 - **手册模糊搜索**。当页面数增长到现有 `grep` 难以定位主题时再评估。
 - **provider fallback chain**（OMP）：per-role 有序故障转移列表 + 同 provider 多凭证轮换，切换须落审计事件；先记录真实 429/配额撞墙次数。触发：撞墙记录成立（弱成立，不先行）。
-- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件（非自研内核/桌面控制）、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、`OverlayState` Minor Mode 与 `view_type`/`UiNode` 双轨继续瘦身、剩余 5 个含本质动态对象字段的非 strict 工具 schema（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`，仅在出现真实填参失败时再动）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
+- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件（非自研内核/桌面控制）、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、`OverlayState` Minor Mode 扩展（按实际第二个限制级模式出现时再动）、剩余 5 个含本质动态对象字段的非 strict 工具 schema（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`，仅在出现真实填参失败时再动）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
 
 ### 已排除的方案
 

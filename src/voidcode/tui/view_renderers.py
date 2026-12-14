@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from rich.markdown import Heading, Markdown
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
 from voidcode.sdk.views import (
+    FieldRow,
     FieldsViewData,
     JsonViewData,
     MarkdownViewData,
@@ -134,18 +136,37 @@ def render_markdown(data: MarkdownViewData, width: int, styles: Styles | None = 
     return render_lines(document, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
 
 
-def render_fields(data: FieldsViewData, width: int, styles: Styles | None = None) -> list[str]:
+def render_kv_rows(
+    rows: Sequence[FieldRow],
+    width: int,
+    styles: Styles | None = None,
+    *,
+    key_style: Style | None = None,
+    value_style: Style | None = None,
+) -> list[str]:
+    """Render two-column label/value rows using one shared borderless Rich table."""
     resolved = _styles_arg(styles)
-    fg, bg, tone_slot = resolve_component(data.style)
     table = Table(show_header=False, box=None, padding=(0, 2), expand=False)
-    table.add_column("Key", style=resolved.style(tone_slot or "link", color=fg, background=bg, bold=True), no_wrap=True)
-    table.add_column("Value", style=resolved.style(tone_slot or "text", color=fg, background=bg), overflow="fold")
-    for row in data.rows:
+    table.add_column("Key", style=resolved.style("link", bold=True) if key_style is None else key_style, no_wrap=True)
+    table.add_column("Value", style=resolved.style("text") if value_style is None else value_style, overflow="fold")
+    for row in rows:
         table.add_row(
             Text(escape_terminal_controls(row.label)),
             Text(escape_terminal_controls(row.value)),
         )
     return render_lines(table, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+
+
+def render_fields(data: FieldsViewData, width: int, styles: Styles | None = None) -> list[str]:
+    resolved = _styles_arg(styles)
+    fg, bg, tone_slot = resolve_component(data.style)
+    return render_kv_rows(
+        data.rows,
+        width,
+        resolved,
+        key_style=resolved.style(tone_slot or "link", color=fg, background=bg, bold=True),
+        value_style=resolved.style(tone_slot or "text", color=fg, background=bg),
+    )
 
 
 def render_status(data: StatusViewData, width: int, styles: Styles | None = None) -> list[str]:
@@ -196,23 +217,45 @@ def fit_table_column_widths(
     return widths
 
 
-def render_table(data: TableViewData, width: int, styles: Styles | None = None) -> list[str]:
+def render_grid_table(
+    columns: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    width: int,
+    styles: Styles | None = None,
+    *,
+    header_style: Style | None = None,
+    value_style: Style | None = None,
+) -> list[str]:
+    """Render a priority-fitted borderless table shared across ``TableViewData`` and ``TableNode``."""
     resolved = _styles_arg(styles)
-    fg, bg, tone_slot = resolve_component(data.style)
-    fitted = fit_table_column_widths(data.columns, data.rows, max_width=width)
+    fitted = fit_table_column_widths(columns, rows, max_width=width)
     table = Table(show_header=True, box=None, padding=(0, 2), expand=False)
-    for idx, column in enumerate(data.columns):
+    hdr = resolved.style("link", bold=True) if header_style is None else header_style
+    cell_st = resolved.style("text") if value_style is None else value_style
+    for idx, column in enumerate(columns):
         col_width = fitted[idx] if fitted is not None and idx < len(fitted) else None
         table.add_column(
             Text(escape_terminal_controls(column)),
-            style=resolved.style(tone_slot or "link", color=fg, background=bg, bold=True),
+            style=hdr,
             max_width=col_width,
             overflow="fold",
         )
-    value_style = resolved.style(tone_slot or "text", color=fg, background=bg)
-    for row in data.rows:
-        table.add_row(*[Text(escape_terminal_controls(cell), style=value_style) for cell in row])
-    rows = render_lines(table, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+    for row in rows:
+        table.add_row(*[Text(escape_terminal_controls(cell), style=cell_st) for cell in row])
+    return render_lines(table, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+
+
+def render_table(data: TableViewData, width: int, styles: Styles | None = None) -> list[str]:
+    resolved = _styles_arg(styles)
+    fg, bg, tone_slot = resolve_component(data.style)
+    rows = render_grid_table(
+        data.columns,
+        data.rows,
+        width,
+        resolved,
+        header_style=resolved.style(tone_slot or "link", color=fg, background=bg, bold=True),
+        value_style=resolved.style(tone_slot or "text", color=fg, background=bg),
+    )
     if data.total_rows is not None and data.total_rows > len(data.rows) and data.reference is not None:
         rows.append(resolved.fg("dim", f"[showing {len(data.rows)}/{data.total_rows} rows; full table: {data.reference.uri}]"))
     return rows
