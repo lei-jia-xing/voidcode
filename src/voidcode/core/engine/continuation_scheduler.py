@@ -116,16 +116,6 @@ class ContinuationSchedulerHost(Protocol):
 
     def background_stop_cause(self, action_id: str) -> StopCause: ...
 
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None: ...
-
     def cancel_foreground_tool_requests(
         self,
         session_id: str,
@@ -414,7 +404,6 @@ class ContinuationScheduler:
         self,
         session_id: str,
         *,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None:
@@ -437,25 +426,18 @@ class ContinuationScheduler:
                 deferred_events = self._host.store.deferred_tool_events(session_id, until_sequence=session.last_event_sequence)
                 decoded = find_pending_deferred_request(
                     deferred_events,
-                    background_action_id=background_action_id,
                     foreground_composition_id=foreground_composition_id,
                 )
                 if decoded is None:
                     return
                 events = bound_session_events(self._host.store, session)
-                request_action_id = decoded.background_action_id
                 request_foreground_id = decoded.foreground_composition_id
                 action_id = decoded.action_id
                 if action_abort is not None and action_abort.is_set():
                     if action_id is not None:
                         action_stop_cause = self._host.background_abort_cause(action_id)
                         status = "cancelled" if action_stop_cause == "owner_cancel" else "interrupted"
-                        cancel_requests = (
-                            self._host.cancel_foreground_tool_requests
-                            if request_foreground_id is not None
-                            else self._host.cancel_background_tool_requests
-                        )
-                        cancel_requests(
+                        self._host.cancel_foreground_tool_requests(
                             session_id,
                             action_id,
                             status=status,
@@ -485,7 +467,6 @@ class ContinuationScheduler:
                         root_id=root_id,
                         initial_root_budget=root_budget,
                         deferred_only=True,
-                        deferred_action_id=request_action_id,
                         deferred_origin_tools=origin_tools,
                         deferred_origin_readonly=origin_readonly,
                         deferred_authority_missing=authority_missing,

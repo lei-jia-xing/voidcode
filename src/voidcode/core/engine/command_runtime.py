@@ -538,8 +538,6 @@ class CommandRuntime:
             staged_state=staged.state,
             staged_continuations=staged.continuations,
             staged_cancellations=staged.cancellations,
-            staged_wakeups=staged.wakeups,
-            staged_wakeup_cancels=staged.wakeup_cancels,
             staged_budgets=staged.budget_updates(default_owner=descriptor.owner),
             observer_receipts=staged.observer_receipts,
             root_action_id=plan.root_action_id,

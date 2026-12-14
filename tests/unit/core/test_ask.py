@@ -199,37 +199,10 @@ class AskSuspendCommand:
         return CommandResult(status="ok", output="unreachable")
 
 
-class AskEnqueueBg:
-    @property
-    def definition(self):
-        return CommandDefinition(name="ask_enqueue_bg", description="enqueue bg suspender")
-
-    def invoke(self, invocation, services):
-        action_id = services.enqueue_background_action({"note": "ask-bg"})
-        return CommandResult(status="ok", data={"action_id": action_id})
-
-
-def _bg_driver(context):
-    draft = AskRequestDraft(title="bg", questions=(FormField(name="q", label="Q"),))
-    try:
-        context.invoke(lambda ctx, services: services.suspend_for_ask(draft))
-    except Exception as exc:
-        def save(_ctx, services):
-            value, version = services.get_state("session")
-            state = dict(value) if value else {}
-            state["bg_refusal"] = f"{type(exc).__name__}: {exc}"
-            services.replace_state(state, expected_version=version)
-
-        context.invoke(save)
-    else:
-        raise AssertionError("background suspend_for_ask returned")
-
-
 def create_plugin(config):
     return Plugin(
         tools=(AskProbe(), AskTwice(), SwallowAsk(), ComposeProbe(), HiddenProbe(), WriteProbe()),
-        commands=(AskSuspendCommand(), AskEnqueueBg()),
-        background_action=_bg_driver,
+        commands=(AskSuspendCommand(),),
         foreground_composition=_composition_driver,
     )
 """
@@ -904,19 +877,6 @@ def test_ask_suspend_outside_tool_refused(tmp_path: Path) -> None:
             core.create_session("s")
             refused = core.invoke_command("s", "ask_suspend_cmd", {}, expected_revision=core.revision_id)
             assert refused.status == "error" and refused.error is not None and "tool-callback lease" in refused.error
-            queued = core.invoke_command("s", "ask_enqueue_bg", {}, expected_revision=core.revision_id)
-            assert queued.status == "ok", queued
-            wait_for(
-                lambda: (
-                    core.store.plugin_state(PLUGIN_ID, "session", "s")[0] is not None
-                    and "bg_refusal" in (core.store.plugin_state(PLUGIN_ID, "session", "s")[0] or {})
-                ),
-                what="background suspend refusal",
-                timeout=15.0,
-                interval=0.02,
-            )
-            state, _version = core.store.plugin_state(PLUGIN_ID, "session", "s")
-            assert state is not None and "tool-callback lease" in str(state["bg_refusal"])
 
 
 def test_ask_suspend_from_hook_refused(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ the existing SQLite history and adds no bus, dependency or persistence table.
 `TranscriptEntry` preserves source sequence, run, revision and source identity.
 Provider outcomes preserve their original `dispatch_sequence`. Its `content` is one of:
 
-- `ProviderMessage`: user input, or a durable continuation/wakeup with its declared
+- `ProviderMessage`: user input, or a durable continuation with its declared
   user/system role. User-role text is verbatim; system messages preserve owner
   attribution and the structured payload rendered as text.
 - `ProviderTurnResult`: assistant output, reasoning, tool calls and reported usage.

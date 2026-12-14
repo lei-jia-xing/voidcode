@@ -83,8 +83,8 @@ _COMPOSITION_DRAFT_ADAPTER: TypeAdapter[CompositionDraft] = TypeAdapter(Composit
 
 @runtime_checkable
 class ForegroundContext(Protocol):
-    """Driver handle for one claimed foreground composition. Mirrors BackgroundContext;
-    the driver thread holds this, never a lease, across waits."""
+    """Driver handle for one claimed foreground composition; the driver thread holds this,
+    never a lease, across waits."""
 
     @property
     def composition_id(self) -> str: ...

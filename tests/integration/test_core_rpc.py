@@ -297,14 +297,34 @@ def test_subscription_credit_pauses_replay_without_blocking_other_calls(remote) 
         assert tail[0]["sequence"] == head["events"][-1]["sequence"] + 1
 
 
-def test_command_input_returns_dynamic_values_without_invoking(remote) -> None:
+def test_command_input_returns_dynamic_values_without_invoking(remote, tmp_path: Path) -> None:
     from voidcode.sdk.views import FormViewData
 
     base, app, workspace = remote
+    probe_dir = tmp_path / "probe_plugin"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    (probe_dir / "__init__.py").write_text(
+        (
+            "from voidcode.sdk.commands import CommandDefinition, CommandPresentation, CommandResult\n"
+            "from voidcode.sdk.plugin import Plugin\n"
+            "class PickCommand:\n"
+            "    definition = CommandDefinition(name='probe.pick', description='Pick item')\n"
+            "    def prepare_input(self, invocation, services):\n"
+            "        opts = [{'id': 'review', 'label': 'Review'}]\n"
+            "        data = {'action': 'probe.pick', 'fields': [{'name': 'item', 'label': 'Item', 'options': opts}]}\n"
+            "        return CommandPresentation(title='Pick', view_type='form', data=data)\n"
+            "    def invoke(self, invocation, services):\n"
+            "        value, ver = services.get_state('session')\n"
+            "        services.replace_state({'picked': invocation.arguments.get('item')}, expected_version=ver)\n"
+            "        return CommandResult(status='ok')\n"
+            "def create_plugin(config):\n"
+            "    return Plugin(commands=(PickCommand(),))\n"
+        ),
+        encoding="utf-8",
+    )
     path = workspace / "voidcode.toml"
     config = tomllib.loads(path.read_text())
-    config["plugins"]["subagents"] = {"enabled": True}
-    config["plugins"]["workflows"] = {"enabled": True, "config": {"workflows": {"review": "flows/review.py"}}}
+    config["plugins"]["probe"] = {"enabled": True, "path": str(probe_dir)}
     path.write_text(dumps_toml(config))
     client = CoreRpcClient(base, token=TOKEN)
     try:
@@ -312,18 +332,18 @@ def test_command_input_returns_dynamic_values_without_invoking(remote) -> None:
         catalog = client.command_catalog()
         assert client.invoke_command("input", "reload", {}, catalog.revision_id).status == "ok"
         catalog = client.command_catalog()
-        assert next(command for command in catalog.commands if command.name == "workflow.run").has_input
+        assert next(command for command in catalog.commands if command.name == "probe.pick").has_input
         before = client.get_session("input").last_event_sequence
-        workflow = client.command_input("input", "workflow.run", catalog.revision_id)
-        assert workflow.revision_id == catalog.revision_id
-        form = FormViewData.from_payload(workflow.presentation.data)
+        prompt = client.command_input("input", "probe.pick", catalog.revision_id)
+        assert prompt.revision_id == catalog.revision_id
+        form = FormViewData.from_payload(prompt.presentation.data)
         options = form.fields[0].options
         assert options is not None
         assert [option.id for option in options] == ["review"]
         assert client.get_session("input").last_event_sequence == before
         assert app._core is not None
-        assert app._core.store.plugin_state("workflows", "session", "input")[0] is None
+        assert app._core.store.plugin_state("probe", "session", "input")[0] is None
         with pytest.raises(CoreClientError, match="stale"):
-            client.command_input("input", "workflow.run", "stale-revision")
+            client.command_input("input", "probe.pick", "stale-revision")
     finally:
         client.close()

@@ -22,16 +22,13 @@ from ._read_protocols import (
     ToolServices,
 )
 from ._state_protocols import (
-    BackgroundContext,
     ChildServices,
-    ScheduledWorkServices,
     StateServices,
     ToolSourceServices,
 )
 
 __all__ = [
     "ArtifactServices",
-    "BackgroundContext",
     "BudgetServices",
     "ChildServices",
     "ConfigPluginEntry",
@@ -42,7 +39,6 @@ __all__ = [
     "ObserverCatalogEntry",
     "PluginServices",
     "ProcessServices",
-    "ScheduledWorkServices",
     "StateServices",
     "SuspendServices",
     "ToolServices",
@@ -59,7 +55,6 @@ class PluginServices(
     ProcessServices,
     ArtifactServices,
     ToolServices,
-    ScheduledWorkServices,
     SuspendServices,
     Protocol,
 ):

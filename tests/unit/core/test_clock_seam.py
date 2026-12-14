@@ -1,6 +1,6 @@
 """Wall-clock reads in core logic go through ``core.clock`` — no direct ``time.time()``.
 
-Due-time decisions (wakeup claims, ask expiry, persisted timestamps) must read
+Due-time decisions (ask expiry, persisted timestamps) must read
 ``Clock.now_ms`` so tests can pin time deterministically instead of depending
 on the real clock. The one production implementation lives in ``clock.py``.
 Monotonic deadline waits are exempt by design (see ``core.clock`` docstring).

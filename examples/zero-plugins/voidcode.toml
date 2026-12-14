@@ -19,9 +19,6 @@ enabled = false
 [plugins.compaction]
 enabled = false
 
-[plugins.cron]
-enabled = false
-
 [plugins.subagents]
 enabled = false
 
@@ -74,7 +71,4 @@ enabled = false
 enabled = false
 
 [plugins.web]
-enabled = false
-
-[plugins.workflows]
 enabled = false

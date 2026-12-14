@@ -72,24 +72,6 @@ class DeferredCancellationManager:
     def __init__(self, host: DeferredCancellationHost) -> None:
         self._host = host
 
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: _DEFERRED_CANCEL_STATUS,
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None:
-        self._cancel_deferred_tool_requests(
-            session_id,
-            action_id,
-            action_key="background_action_id",
-            status=status,
-            stop_cause=stop_cause,
-            reason=reason,
-        )
-
     def cancel_foreground_tool_requests(
         self,
         session_id: str,
@@ -113,7 +95,7 @@ class DeferredCancellationManager:
         session_id: str,
         action_id: str,
         *,
-        action_key: Literal["background_action_id", "foreground_composition_id"],
+        action_key: Literal["foreground_composition_id"],
         status: _DEFERRED_CANCEL_STATUS,
         stop_cause: StopCause | None,
         reason: str,
@@ -283,7 +265,6 @@ class DeferredCancellationManager:
                         cursor.ask_request_id = None
                         cursor.deferred_sequence = None
                         cursor.deferred_depth = 0
-                        cursor.deferred_action_id = None
                         cursor.deferred_origin_tools = None
                         cursor.deferred_origin_readonly = None
                         cursor.deferred_authority_missing = False

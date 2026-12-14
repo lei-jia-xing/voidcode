@@ -205,7 +205,7 @@ def execute_resume(
                 raise ValueError("checkpoint has no captured root action identity")
             if cursor.composition_id is not None and cursor.foreground_resume_payload is None:
                 raise ValueError(f"session is waiting for foreground composition {cursor.composition_id!r}")
-            driver_action_id = cursor.deferred_action_id or cursor.composition_id
+            driver_action_id = cursor.composition_id
             if driver_action_id is not None:
                 action_abort = host.background_abort_event(driver_action_id)
                 if action_abort is not None:

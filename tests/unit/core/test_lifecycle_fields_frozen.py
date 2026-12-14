@@ -55,7 +55,6 @@ _FROZEN_FIELDS = frozenset(
         "_state_dir",
         "_tool_execution",
         "_turn_driver",
-        "_wakeups",
         "_workspace_lease",
         "auto_drain",
         "store",

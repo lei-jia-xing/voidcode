@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -12,12 +11,10 @@ from typing import Any, cast
 
 import pytest
 
-from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import (
     MAX_CHILD_LABEL_BYTES,
     MAX_COMMITTED_EVENT_BYTES,
     MAX_CONTINUATION_PAYLOAD_BYTES,
-    MAX_WAKEUP_PAYLOAD_BYTES,
     Checkpoint,
     CheckpointKind,
     EventDraft,
@@ -26,56 +23,12 @@ from voidcode.core.storage.store import (
     SessionStatus,
     SqliteStore,
     StagedContinuationDraft,
-    StagedWakeup,
     StorageError,
     StoreConflict,
     StoredEvent,
     StoredValueError,
-    WakeupRecord,
     canonical_json,
 )
-
-
-def _message_role(value: object) -> MessageRole:
-    role = str(value)
-    if role in ("system", "user", "assistant", "tool"):
-        return role
-    raise AssertionError(f"unexpected wakeup role {role!r}")
-
-
-def _pending_wakeups(store: SqliteStore, workspace: str | None = None) -> tuple[WakeupRecord, ...]:
-    with store._lock:
-        if workspace is None:
-            cursor = store._connection.execute(
-                """
-                SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
-                FROM wakeups WHERE status = 'pending' ORDER BY due_at ASC
-                """
-            )
-        else:
-            cursor = store._connection.execute(
-                """
-                SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
-                FROM wakeups WHERE workspace = ? AND status = 'pending' ORDER BY due_at ASC
-                """,
-                (workspace,),
-            )
-        return tuple(
-            WakeupRecord(
-                wakeup_id=str(row[0]),
-                owner=str(row[1]),
-                workspace=str(row[2]),
-                session_id=str(row[3]),
-                payload=json.loads(row[4]),
-                root_id=str(row[5]),
-                role=_message_role(row[7]),
-                due_at=int(row[8]),
-                status=str(row[9]),
-                claim_run_id=str(row[10]) if row[10] is not None else None,
-                root_action_budget=None if row[6] is None else int(row[6]),
-            )
-            for row in cursor.fetchall()
-        )
 
 
 def _file_sha256(path: Path) -> str:
@@ -728,99 +681,6 @@ def test_commit_staged_accepts_staged_continuation_at_bound(tmp_path: Path) -> N
         assert store.session("sess-staged").last_event_sequence == 1
         (record,) = store.pending_continuations("sess-staged", limit=10)
         assert record.continuation_id == "staged-edge"
-        assert record.payload == payload
-
-
-def test_schedule_wakeup_rejects_oversized_payload(tmp_path: Path) -> None:
-    """An oversized wakeup fails visibly and leaves no pending row."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES + 1)
-    assert len(canonical_json(payload).encode("utf-8")) == MAX_WAKEUP_PAYLOAD_BYTES + 1
-    with SqliteStore(tmp_path / "wake-guard.sqlite3") as store:
-        rev_id = store.put_revision({"plugins": ["files"]})
-        store.record_workspace_revision("/ws", rev_id)
-        store.create_session("sess-wake", "/ws", rev_id)
-        with pytest.raises(StoreConflict, match=f"{MAX_WAKEUP_PAYLOAD_BYTES + 1} bytes.*{MAX_WAKEUP_PAYLOAD_BYTES}-byte"):
-            store.schedule_wakeup("wake-big", "owner", "/ws", "sess-wake", payload, 0, root_action_id="root-1", root_action_budget=None)
-        assert _pending_wakeups(store) == ()
-
-
-def test_schedule_wakeup_accepts_payload_at_bound(tmp_path: Path) -> None:
-    """A wakeup payload of exactly the bound schedules and reads back unchanged."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES)
-    assert len(canonical_json(payload).encode("utf-8")) == MAX_WAKEUP_PAYLOAD_BYTES
-    with SqliteStore(tmp_path / "wake-bound.sqlite3") as store:
-        rev_id = store.put_revision({"plugins": ["files"]})
-        store.record_workspace_revision("/ws", rev_id)
-        store.create_session("sess-wake", "/ws", rev_id)
-        assert (
-            store.schedule_wakeup("wake-edge", "owner", "/ws", "sess-wake", payload, 0, root_action_id="root-1", root_action_budget=None)
-            == "wake-edge"
-        )
-        (record,) = _pending_wakeups(store)
-        assert record.payload == payload
-
-
-def test_commit_staged_rejects_oversized_staged_wakeup_atomically(tmp_path: Path) -> None:
-    """An oversized staged wakeup fails the whole commit: no events, rows, or checkpoint moves."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES + 1)
-    with SqliteStore(tmp_path / "staged-wake-guard.sqlite3") as store:
-        rev_id = store.put_revision({"plugins": ["files"]})
-        store.record_workspace_revision("/ws", rev_id)
-        store.create_session("sess-wake", "/ws", rev_id)
-        store.commit_staged(
-            "sess-wake",
-            run_id="run-1",
-            revision_id=rev_id,
-            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
-            status=SessionStatus.RUNNING,
-            checkpoint_kind=CheckpointKind.READY,
-            checkpoint_payload={"call_index": 0},
-        )
-        with pytest.raises(StoreConflict, match=f"{MAX_WAKEUP_PAYLOAD_BYTES + 1} bytes.*{MAX_WAKEUP_PAYLOAD_BYTES}-byte"):
-            store.commit_staged(
-                "sess-wake",
-                expected_sequence=1,
-                expected_run_id="run-1",
-                run_id="run-1",
-                revision_id=rev_id,
-                events=(EventDraft("tool.completed", "host", "tool", {"ok": True}),),
-                status=SessionStatus.RUNNING,
-                checkpoint_kind=CheckpointKind.READY,
-                checkpoint_payload={"call_index": 1},
-                staged_wakeups=(StagedWakeup(wakeup_id="staged-wake-big", owner="owner", session_id="sess-wake", payload=payload, due_at=0),),
-                root_action_id="root-1",
-                root_action_budget=None,
-            )
-        assert store.session("sess-wake").last_event_sequence == 1
-        assert len(store.events("sess-wake")) == 1
-        assert _pending_wakeups(store) == ()
-        cp = store.checkpoint("sess-wake")
-        assert cp is not None
-        assert cp.payload == {"call_index": 0}
-
-
-def test_commit_staged_accepts_staged_wakeup_at_bound(tmp_path: Path) -> None:
-    """A staged wakeup of exactly the bound commits with its turn unchanged."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES)
-    with SqliteStore(tmp_path / "staged-wake-bound.sqlite3") as store:
-        rev_id = store.put_revision({"plugins": ["files"]})
-        store.record_workspace_revision("/ws", rev_id)
-        store.create_session("sess-wake", "/ws", rev_id)
-        store.commit_staged(
-            "sess-wake",
-            run_id="run-1",
-            revision_id=rev_id,
-            events=(EventDraft("core.user_message", "core", "user", {"turn": 1}),),
-            status=SessionStatus.RUNNING,
-            checkpoint_kind=CheckpointKind.READY,
-            checkpoint_payload={"call_index": 0},
-            staged_wakeups=(StagedWakeup(wakeup_id="staged-wake-edge", owner="owner", session_id="sess-wake", payload=payload, due_at=0),),
-            root_action_id="root-1",
-            root_action_budget=None,
-        )
-        assert store.session("sess-wake").last_event_sequence == 1
-        (record,) = _pending_wakeups(store)
-        assert record.wakeup_id == "staged-wake-edge"
         assert record.payload == payload
 
 

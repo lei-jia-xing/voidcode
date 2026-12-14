@@ -35,8 +35,6 @@ from voidcode.core.storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoredEvent,
 )
 from voidcode.sdk._ask_models import AskRequestDraft
@@ -380,8 +378,6 @@ def _cancelled_invocation(
     staged_cancellations: tuple[StagedCancellation, ...] = (),
     staged_observer_receipts: tuple[ObserverReceiptRecord, ...] = (),
     staged_budget: PluginBudget | None | Literal["clear"] = None,
-    staged_wakeups: tuple[StagedWakeup, ...] = (),
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = (),
     staged_observations: tuple[Change, ...] = (),
     child_publication: ChildPublicationDraft | None = None,
 ) -> tuple[MagicMock, list[tuple[str, tuple[EventDraft, ...], dict[str, object]]], _Execution, ToolCall, EffectiveTool, object]:
@@ -409,8 +405,6 @@ def _cancelled_invocation(
             cancellations=staged_cancellations,
             observer_receipts=staged_observer_receipts,
             budget=staged_budget,
-            wakeups=staged_wakeups,
-            wakeup_cancels=staged_wakeup_cancels,
             observations=staged_observations,
         ),
         child_publication=child_publication,

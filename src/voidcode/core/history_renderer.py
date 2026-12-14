@@ -116,11 +116,6 @@ def render_event_block(event: HistoryEvent) -> str | None:
             role = payload.get("role")
             text = inner.get("text") if role == "user" and isinstance(inner.get("text"), str) else _json(inner)
             return f"## message from {event.source} [{event.sequence}]\n{text}"
-        if event_type == EventType.WAKEUP_FIRED:
-            inner = _as_mapping(payload.get("payload")) or {}
-            role = payload.get("role")
-            text = inner.get("text") if role == "user" and isinstance(inner.get("text"), str) else _json(inner)
-            return f"## wakeup from {payload.get('owner', event.source)} [{event.sequence}]\n{text}"
         if event_type == EventType.TOOL_PROGRESS:
             return f"## progress from {payload.get('owner', event.source)} [{event.sequence}]\n{_json(payload.get('progress', payload))}"
         if event_type == EventType.PLUGIN_NOTICE:

@@ -13,7 +13,7 @@ from ..events import EventType
 from ..execution import wire_object
 from ..storage.store import StoredEvent
 
-_TURN_EVENT_TYPES = frozenset({EventType.USER_MESSAGE, EventType.CONTINUATION_STARTED, EventType.WAKEUP_FIRED})
+_TURN_EVENT_TYPES = frozenset({EventType.USER_MESSAGE, EventType.CONTINUATION_STARTED})
 
 
 def decode_user_prompt_and_images(event: StoredEvent) -> tuple[str, tuple[ImageAttachment, ...]]:

@@ -74,7 +74,6 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
         )
         store.enqueue_continuation("later", "probe", "child", "probe", "", revision, {}, root_id="action")
         store.enqueue_background_action("action-id", "probe", "child", revision, {}, root_id="action")
-        store.schedule_wakeup("wake", "probe", str(workspace), "source", {}, 0, root_action_id="action")
         assert main([*args, "source"]) == 1
         assert "must be archived" in json.loads(capsys.readouterr().out)["error"]
 
@@ -98,7 +97,6 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
             ("continuation", "child", "later"),
             ("rewind_source", "derived", "source"),
             ("rewind_source", "forked-child", "child"),
-            ("wakeup", "source", "wake"),
         }
         assert store.session("source") == archived
         assert store.events("source") == events

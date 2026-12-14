@@ -57,8 +57,6 @@ from voidcode.core.storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoredEvent,
     WindowProjectionRecord,
 )
@@ -284,8 +282,6 @@ class _TurnHost:
         staged_state: Sequence[StagedStateUpdate] = (),
         staged_continuations: Sequence[StagedContinuationDraft] = (),
         staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
         staged_budgets: Sequence[StagedBudgetUpdate] = (),
         observer_receipts: Sequence[ObserverReceiptRecord] = (),
         completed_continuation_id: str | None = None,
@@ -298,7 +294,7 @@ class _TurnHost:
         enforce_pin: bool = False,
         ask_answer_guard: str | None = None,
     ) -> tuple[StoredEvent, ...]:
-        _ = kind, staged_state, staged_continuations, staged_cancellations, staged_wakeups, staged_wakeup_cancels
+        _ = kind, staged_state, staged_continuations, staged_cancellations
         _ = staged_budgets, observer_receipts, completed_continuation_id, completed_continuation_status, reserve_root
         _ = root_budget_grant, start_turn, pinned_run_id, enforce_pin, ask_answer_guard
         committed: list[StoredEvent] = []

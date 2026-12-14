@@ -2,7 +2,7 @@
 
 Queued model messages: enqueue, terminal settlement, observer receipts, and root-action
 budgets. Atomic claims and run starts live in `_continuation_claims`; user follow-ups live
-in `followups`, wakeups live in `wakeups`, and driver-run background actions live in `background_actions`.
+in `followups`, and driver-run foreground composition workers live in `background_actions`.
 
 """
 
@@ -318,7 +318,7 @@ class _ContinuationsMixin(_ConnectionStore):
     ) -> str:
         """Queue a continuation with its stable action-chain identity."""
         if source == BACKGROUND_ACTION_SOURCE:
-            raise ValueError("enqueue_continuation is model-only; queue background actions with enqueue_background_action")
+            raise ValueError("enqueue_continuation is model-only; background actions are internal only")
         if role not in ("system", "user"):
             raise ValueError("continuation role must be 'system' or 'user'")
         if not isinstance(root_id, str) or not root_id:

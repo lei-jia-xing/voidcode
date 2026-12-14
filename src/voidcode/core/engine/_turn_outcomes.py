@@ -37,8 +37,6 @@ class TerminalStopDecision:
     deliberate: bool
     interrupt_foreground_batch: bool
     interrupt_active_batch: bool
-    skip_batch_interrupt: bool
-    emit_bridge_cancellation: bool
     checkpoint_kind: CheckpointKind
     deferred_terminal_status: Literal["cancelled", "interrupted", "budget_exhausted"]
 
@@ -50,15 +48,11 @@ def decide_terminal_stop(
     foreground_has_pending_batch: bool,
     active_has_pending_batch: bool,
     active_composition_id: str | None,
-    bridge_action_key: Literal["background_action_id", "foreground_composition_id"] | None,
-    bridge_not_dispatched: bool,
+    bridge_action_key: Literal["foreground_composition_id"] | None,
 ) -> TerminalStopDecision:
     """Classify batch interruption, checkpoint finality, and deferred cancellation status."""
     deliberate = stop_cause in ("user_stop", "owner_cancel")
-    skip_batch_interrupt = bridge_not_dispatched and bridge_action_key == "background_action_id"
-    interrupt_active_batch = (
-        (deliberate or bridge_action_key is not None or active_composition_id is not None) and not skip_batch_interrupt and active_has_pending_batch
-    )
+    interrupt_active_batch = (deliberate or bridge_action_key is not None or active_composition_id is not None) and active_has_pending_batch
     deferred_terminal_status: Literal["cancelled", "interrupted", "budget_exhausted"] = (
         "budget_exhausted" if budget_exhaustion is not None and stop_cause == "limit_reached" else "cancelled" if deliberate else "interrupted"
     )
@@ -66,8 +60,6 @@ def decide_terminal_stop(
         deliberate=deliberate,
         interrupt_foreground_batch=foreground_has_pending_batch,
         interrupt_active_batch=interrupt_active_batch,
-        skip_batch_interrupt=skip_batch_interrupt,
-        emit_bridge_cancellation=bridge_not_dispatched and bridge_action_key == "background_action_id",
         checkpoint_kind=CheckpointKind.TERMINAL if deliberate else CheckpointKind.INTERRUPTED,
         deferred_terminal_status=deferred_terminal_status,
     )
@@ -78,30 +70,20 @@ def _deferred_stop_bridge(
     bridge_cursor: _Cursor,
 ) -> tuple[
     DeferredToolRequest | None,
-    Literal["background_action_id", "foreground_composition_id"] | None,
+    Literal["foreground_composition_id"] | None,
     str | None,
     str | None,
 ]:
     if bridge_cursor.deferred_sequence is None:
         return None, None, None, None
     req = DeferredToolRequest.from_event(committed_event(execution, bridge_cursor.deferred_sequence, EventType.TOOL_DEFERRED))
-    action_key: Literal["background_action_id", "foreground_composition_id"] | None = None
-    action_id: str | None = None
-    if req.background_action_id is not None:
-        if bridge_cursor.deferred_action_id != req.background_action_id:
-            raise StoreConflict("deferred background request identity changed before stop")
-        action_key = "background_action_id"
-        action_id = req.background_action_id
-    elif req.foreground_composition_id is not None:
-        if bridge_cursor.composition_id != req.foreground_composition_id:
-            raise StoreConflict("deferred foreground request identity changed before stop")
-        action_key = "foreground_composition_id"
-        action_id = req.foreground_composition_id
-    if action_key is None:
+    if req.foreground_composition_id is None:
         return None, None, None, None
+    if bridge_cursor.composition_id != req.foreground_composition_id:
+        raise StoreConflict("deferred foreground request identity changed before stop")
     if req.request_id is None:
         raise StoreConflict("deferred request has no stable request id")
-    return req, action_key, action_id, req.request_id
+    return req, "foreground_composition_id", req.foreground_composition_id, req.request_id
 
 
 class ToolApprovalAction(Enum):
@@ -190,8 +172,7 @@ def stop_turn_execution(
     """Stop a run without replaying an abandoned native batch."""
     cursor = execution.cursor
     bridge_cursor = cursor
-    bridge_request, bridge_action_key, bridge_action_id, bridge_request_id = _deferred_stop_bridge(execution, bridge_cursor)
-    bridge_not_dispatched = bridge_request is not None and bridge_cursor.intent_sequence is None
+    _bridge_request, bridge_action_key, bridge_action_id, bridge_request_id = _deferred_stop_bridge(execution, bridge_cursor)
     foreground_resume = cursor.foreground_resume_payload
     foreground_has_pending_batch = foreground_resume is not None and (cursor.batch_sequence is not None or cursor.deferred_sequence is not None)
     final_cursor = _Cursor.model_validate(foreground_resume) if foreground_resume is not None else cursor
@@ -202,7 +183,6 @@ def stop_turn_execution(
         active_has_pending_batch=(final_cursor.batch_sequence is not None or final_cursor.deferred_sequence is not None),
         active_composition_id=final_cursor.composition_id,
         bridge_action_key=bridge_action_key,
-        bridge_not_dispatched=bridge_not_dispatched,
     )
     if foreground_resume is not None:
         cursor.stop_cause = stop_cause
@@ -228,29 +208,6 @@ def stop_turn_execution(
         stop_payload["foreground_composition_id"] = cursor.composition_id
     stop_event = EventDraft(EventType.RUN_INTERRUPTED, "core", "core", stop_payload)
     terminal_events = list(events)
-    if decision.emit_bridge_cancellation and bridge_request is not None and bridge_action_id is not None and bridge_request_id is not None:
-        terminal_events.append(
-            deferred_cancellation_draft(
-                bridge_request,
-                action_key="background_action_id",
-                action_id=bridge_action_id,
-                request_id=bridge_request_id,
-                status=decision.deferred_terminal_status,
-                reason=message,
-                stop_cause=stop_cause,
-                budget_exhaustion=budget_exhaustion,
-            )
-        )
-        cursor.deferred_sequence = None
-        cursor.deferred_depth = 0
-        cursor.deferred_action_id = None
-        cursor.deferred_origin_tools = None
-        cursor.deferred_origin_readonly = None
-        cursor.deferred_authority_missing = False
-        cursor.batch_sequence = None
-        cursor.next_call = 0
-        cursor.intent_sequence = None
-        cursor.approval_sequence = None
     if cursor.composition_id is not None:
         terminal_ids = {
             event.payload.get("request_id")

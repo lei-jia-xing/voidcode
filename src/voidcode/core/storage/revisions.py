@@ -170,11 +170,6 @@ class _RevisionsMixin(_ConnectionStore):
         for owner in removed:
             for table in ("session_overlays", "window_projections", "session_budgets"):
                 self._connection.execute(f"DELETE FROM {table} WHERE owner = ? AND session_id IN ({sessions})", (owner, workspace))
-            # Claimed wakeups belong to a run and settle with that run.
-            self._connection.execute(
-                "UPDATE wakeups SET status = 'cancelled', updated_at = ? WHERE status = 'pending' AND owner = ? AND workspace = ?",
-                (now, owner, workspace),
-            )
         for table in ("continuations", "background_actions"):
             pending = f"status IN ('pending', 'claimed') AND session_id IN ({sessions})"
             for owner in removed:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -15,8 +14,6 @@ from .sdk.json_values import json_wire_object, own_json_object
 if TYPE_CHECKING:
     from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
 
-_DEFAULT_WAIT_TIMEOUT = 300.0
-
 
 def _parse_arguments(raw: str, *, field_name: str = "arguments") -> dict[str, object]:
     try:
@@ -26,13 +23,6 @@ def _parse_arguments(raw: str, *, field_name: str = "arguments") -> dict[str, ob
     if not isinstance(payload, dict):
         raise ValueError(f"{field_name} must be a JSON object")
     return json_wire_object(own_json_object(payload))
-
-
-def _check_wait_timeout(value: object) -> float:
-    """Validate --wait-timeout at ingress, before any core opens or command runs."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        raise ValueError("--wait-timeout must be a finite number of seconds >= 0")
-    return float(value)
 
 
 def _root_parser() -> argparse.ArgumentParser:
@@ -320,14 +310,6 @@ def build_cli_parser() -> argparse.ArgumentParser:
     rpc_invoke.add_argument("name", metavar="NAME", help="Command ID from the catalog, or its space-separated public path")
     rpc_invoke.add_argument("--arguments", default="{}", metavar="JSON", help="Command arguments as a JSON object")
     rpc_invoke.add_argument("--expected-revision", required=True, metavar="ID", help="Capability revision the displayed catalog was captured under")
-    rpc_invoke.add_argument(
-        "--wait-background",
-        action="store_true",
-        help="After the command commits, wait for this session's background actions to settle and print their statuses",
-    )
-    rpc_invoke.add_argument(
-        "--wait-timeout", type=float, default=_DEFAULT_WAIT_TIMEOUT, metavar="SECONDS", help="Wait bound for --wait-background (default: 300)"
-    )
     rpc_confirm = rpc_sub.add_parser(
         "confirm",
         help="Decide a pending confirmation and print one JSON result",
@@ -337,14 +319,6 @@ def build_cli_parser() -> argparse.ArgumentParser:
     rpc_confirm.add_argument("request_id", metavar="REQUEST", help="Pending request id")
     rpc_confirm.add_argument("--decision", choices=("allow", "deny"), required=True, help="Decision for the pending request")
     rpc_confirm.add_argument("--expected-revision", required=True, metavar="ID", help="Capability revision the displayed catalog was captured under")
-    rpc_confirm.add_argument(
-        "--wait-background",
-        action="store_true",
-        help="After the decision commits, wait for this session's background actions to settle and print their statuses",
-    )
-    rpc_confirm.add_argument(
-        "--wait-timeout", type=float, default=_DEFAULT_WAIT_TIMEOUT, metavar="SECONDS", help="Wait bound for --wait-background (default: 300)"
-    )
     rpc_views = rpc_sub.add_parser(
         "views", help="Print this session's plugin views as JSON", description="Print this session's rendered plugin views as JSON."
     )

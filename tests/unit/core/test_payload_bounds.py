@@ -7,7 +7,6 @@ while keyed retries still name their existing row without restaging.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,48 +15,10 @@ import pytest
 
 from voidcode.core.plugins import LeaseContext, PluginRuntime
 from voidcode.core.services import RuntimeServices
-from voidcode.core.storage._values import MessageRole
 from voidcode.core.storage.store import (
-    BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
-    MAX_WAKEUP_PAYLOAD_BYTES,
     SqliteStore,
-    WakeupRecord,
-    canonical_json,
 )
-
-
-def _message_role(value: object) -> MessageRole:
-    role = str(value)
-    if role in ("system", "user", "assistant", "tool"):
-        return role
-    raise AssertionError(f"unexpected wakeup role {role!r}")
-
-
-def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
-    with store._lock:
-        cursor = store._connection.execute(
-            """
-            SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
-            FROM wakeups WHERE status = 'pending' ORDER BY due_at ASC
-            """
-        )
-        return tuple(
-            WakeupRecord(
-                wakeup_id=str(row[0]),
-                owner=str(row[1]),
-                workspace=str(row[2]),
-                session_id=str(row[3]),
-                payload=json.loads(row[4]),
-                root_id=str(row[5]),
-                role=_message_role(row[7]),
-                due_at=int(row[8]),
-                status=str(row[9]),
-                claim_run_id=str(row[10]) if row[10] is not None else None,
-                root_action_budget=None if row[6] is None else int(row[6]),
-            )
-            for row in cursor.fetchall()
-        )
 
 
 def _payload_of_size(size: int) -> dict[str, object]:
@@ -116,47 +77,3 @@ def test_keyed_retry_names_existing_row_without_restaging(tmp_path: Path) -> Non
         oversized = _payload_of_size(MAX_CONTINUATION_PAYLOAD_BYTES + 1)
         assert services.enqueue_continuation(oversized, idempotency_key="k1") == first
         assert len(lease.staging.continuations) == 1
-
-
-def test_enqueue_background_action_rejects_oversized_action(tmp_path: Path) -> None:
-    """The bound measures the wrapped row payload, so an oversized action fails before staging."""
-    inner = _payload_of_size(MAX_CONTINUATION_PAYLOAD_BYTES + 1)
-    outer_size = len(canonical_json({"action": inner, "root_action_budget": None, "tool_wait_authority": None}).encode("utf-8"))
-    assert outer_size > MAX_CONTINUATION_PAYLOAD_BYTES
-    with _services(tmp_path) as (services, lease, _store):
-        with pytest.raises(ValueError, match=f"{outer_size} bytes.*{MAX_CONTINUATION_PAYLOAD_BYTES}-byte"):
-            services.enqueue_background_action(inner)
-        assert lease.staging.continuations == []
-
-
-def test_enqueue_background_action_accepts_wrapped_payload_at_bound(tmp_path: Path) -> None:
-    """A background action whose wrapped row payload is exactly the bound stages for commit."""
-    fixed = len(canonical_json({"action": {}, "root_action_budget": None, "tool_wait_authority": None}).encode("utf-8")) - len(b"{}")
-    inner = _payload_of_size(MAX_CONTINUATION_PAYLOAD_BYTES - fixed)
-    outer = {"action": inner, "root_action_budget": None, "tool_wait_authority": None}
-    assert len(canonical_json(outer).encode("utf-8")) == MAX_CONTINUATION_PAYLOAD_BYTES
-    with _services(tmp_path) as (services, lease, _store):
-        action_id = services.enqueue_background_action(inner)
-        (draft,) = lease.staging.continuations
-        assert draft.continuation_id == action_id
-        assert draft.source == BACKGROUND_ACTION_SOURCE
-        assert len(canonical_json(draft.payload).encode("utf-8")) == MAX_CONTINUATION_PAYLOAD_BYTES
-
-
-def test_schedule_wakeup_rejects_oversized_payload(tmp_path: Path) -> None:
-    """An oversized wakeup fails visibly at the API boundary and schedules nothing."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES + 1)
-    with _services(tmp_path) as (services, _lease, store):
-        with pytest.raises(ValueError, match=f"{MAX_WAKEUP_PAYLOAD_BYTES + 1} bytes.*{MAX_WAKEUP_PAYLOAD_BYTES}-byte"):
-            services.schedule_wakeup(payload, due_at_ms=0)
-        assert _pending_wakeups(store) == ()
-
-
-def test_schedule_wakeup_accepts_payload_at_bound(tmp_path: Path) -> None:
-    """A wakeup payload of exactly the bound schedules and reads back unchanged."""
-    payload = _payload_of_size(MAX_WAKEUP_PAYLOAD_BYTES)
-    with _services(tmp_path) as (services, _lease, store):
-        wid = services.schedule_wakeup(payload, due_at_ms=0)
-        (record,) = _pending_wakeups(store)
-        assert record.wakeup_id == wid
-        assert record.payload == payload

@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from ..child_contracts import ChildCompletionReceipt, ChildSpawnRequest, ChildWaitDelivery
     from ..processes import ProcessHost, ProcessRegistry
     from ..sandbox import SandboxBackend
-    from ..storage.store import ContinuationRecord, SqliteStore
+    from ..storage.store import SqliteStore
     from ._contracts import CatalogSnapshot, EffectiveTool, LeaseContext
 
 RESERVED_COMMAND_NAMES: frozenset[str] = frozenset(
@@ -122,7 +122,6 @@ class PluginRuntimeState:
     list_descendants_callback: Callable[[str], tuple[DescendantNode, ...]] | None
     read_child_snapshot_callback: Callable[[str, str], ChildSessionSnapshot | None] | None
     cancel_subtree_callback: Callable[[str, str, str | None, str], CancelSubtreeReceipt] | None
-    cancel_background_action_callback: Callable[[str, str, str, str], bool] | None
     model_query_callback: Callable[[str, str, str | None, int | None, bool, str | None, ProviderAbortSignal | None], str] | None
     model_query_structured_callback: (
         Callable[[str, str, Mapping[str, object], str | None, int | None, bool, str | None, ProviderAbortSignal | None], StructuredModelResult] | None
@@ -132,8 +131,6 @@ class PluginRuntimeState:
     trace_callback: Callable[[str, int, int | None, bool], SessionTraceReport] | None
     session_read_only_callback: Callable[[str], bool] | None
     validate_model_callback: Callable[[str], tuple[str, str]] | None
-    background_action_notify_callback: Callable[[], None] | None
-    background_claim_live_callback: Callable[[ContinuationRecord], bool] | None
 
     _store: SqliteStore | None
     _artifacts: ArtifactStore | None

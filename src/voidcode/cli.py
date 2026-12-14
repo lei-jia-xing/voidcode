@@ -33,7 +33,6 @@ from ._cli_commands import (  # noqa: F401
     _state_usage,
 )
 from ._cli_parser import (  # noqa: F401
-    _check_wait_timeout,
     _parse_arguments,
     _root_parser,
     _tui_prefs,
@@ -117,8 +116,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 grant_session_policy=args.grant_policy,
                 interaction=None,
             )
-        if args.command == "rpc" and args.rpc_command in ("invoke", "confirm") and getattr(args, "wait_background", False):
-            _check_wait_timeout(args.wait_timeout)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
         is_offline = args.command in ("auth", "state") or (

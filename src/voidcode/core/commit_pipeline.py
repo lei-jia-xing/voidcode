@@ -31,8 +31,6 @@ from .storage.store import (
     StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoreConflict,
     StoredEvent,
     canonical_json,
@@ -49,8 +47,6 @@ class StagedTurnBatch:
     staged_state: Sequence[StagedStateUpdate] = ()
     staged_continuations: Sequence[StagedContinuationDraft] = ()
     staged_cancellations: Sequence[StagedCancellation] = ()
-    staged_wakeups: Sequence[StagedWakeup] = ()
-    staged_wakeup_cancels: Sequence[StagedWakeupCancel] = ()
     staged_budgets: Sequence[StagedBudgetUpdate] = ()
     observer_receipts: Sequence[ObserverReceiptRecord] = ()
     completed_continuation_id: str | None = None
@@ -78,8 +74,6 @@ class PublicStagedBatch:
     staged_state: Sequence[StagedStateUpdate] = ()
     staged_continuations: Sequence[StagedContinuationDraft] = ()
     staged_cancellations: Sequence[StagedCancellation] = ()
-    staged_wakeups: Sequence[StagedWakeup] = ()
-    staged_wakeup_cancels: Sequence[StagedWakeupCancel] = ()
     staged_budgets: Sequence[StagedBudgetUpdate] = ()
     staged_confirmations: Sequence[StagedConfirmation] = ()
     observer_receipts: Sequence[ObserverReceiptRecord] = ()
@@ -280,14 +274,10 @@ class CommitPipeline:
                     checkpoint_kind=batch.kind,
                     checkpoint_payload=execution.cursor.model_dump() if batch.kind is not None else None,
                     root_reservation=root_reservation,
-                    root_action_id=root_id or None,
-                    root_action_budget=execution.cursor.initial_root_budget,
                     root_budget_grant=batch.root_budget_grant,
                     staged_state=batch.staged_state,
                     staged_continuations=stamped_continuations,
                     staged_cancellations=batch.staged_cancellations,
-                    staged_wakeups=batch.staged_wakeups,
-                    staged_wakeup_cancels=batch.staged_wakeup_cancels,
                     staged_budgets=batch.staged_budgets,
                     observer_receipts=batch.observer_receipts,
                     completed_continuation_id=batch.completed_continuation_id,
@@ -317,8 +307,6 @@ class CommitPipeline:
         staged_state: Sequence[StagedStateUpdate] = (),
         staged_continuations: Sequence[StagedContinuationDraft] = (),
         staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
         staged_budgets: Sequence[StagedBudgetUpdate] = (),
         observer_receipts: Sequence[ObserverReceiptRecord] = (),
         completed_continuation_id: str | None = None,
@@ -338,8 +326,6 @@ class CommitPipeline:
             staged_state=staged_state,
             staged_continuations=staged_continuations,
             staged_cancellations=staged_cancellations,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
             staged_budgets=staged_budgets,
             observer_receipts=observer_receipts,
             completed_continuation_id=completed_continuation_id,
@@ -386,13 +372,9 @@ class CommitPipeline:
                     staged_state=batch.staged_state,
                     staged_continuations=batch.staged_continuations,
                     staged_cancellations=batch.staged_cancellations,
-                    staged_wakeups=batch.staged_wakeups,
-                    staged_wakeup_cancels=batch.staged_wakeup_cancels,
                     staged_budgets=batch.staged_budgets,
                     staged_confirmations=batch.staged_confirmations,
                     observer_receipts=batch.observer_receipts,
-                    root_action_id=batch.root_action_id,
-                    root_action_budget=batch.initial_root_budget,
                 )
             except SequenceConflict:
                 if attempt < 15:
@@ -425,8 +407,6 @@ class CommitPipeline:
         staged_state: Sequence[StagedStateUpdate] = (),
         staged_continuations: Sequence[StagedContinuationDraft] = (),
         staged_cancellations: Sequence[StagedCancellation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
         staged_budgets: Sequence[StagedBudgetUpdate] = (),
         staged_confirmations: Sequence[StagedConfirmation] = (),
         observer_receipts: Sequence[ObserverReceiptRecord] = (),
@@ -445,8 +425,6 @@ class CommitPipeline:
             staged_state=staged_state,
             staged_continuations=staged_continuations,
             staged_cancellations=staged_cancellations,
-            staged_wakeups=staged_wakeups,
-            staged_wakeup_cancels=staged_wakeup_cancels,
             staged_budgets=staged_budgets,
             staged_confirmations=staged_confirmations,
             observer_receipts=observer_receipts,

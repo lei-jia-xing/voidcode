@@ -190,7 +190,7 @@ def _seed_long_session(core, session_id: str, *, with_settled_deferred: bool) ->
                 EventType.TOOL_DEFERRED,
                 "plugin",
                 "plugin",
-                {"request_id": "req-1", "result_delivery": "requester", "background_action_id": "act-1"},
+                {"request_id": "req-1", "result_delivery": "requester", "foreground_composition_id": "act-1"},
             )
         )
         drafts.append(

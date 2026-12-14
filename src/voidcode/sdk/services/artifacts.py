@@ -231,21 +231,3 @@ class ToolAwaitResult:
                 "side_effect_state": self.execution.side_effect_state,
             },
         }
-
-
-@dataclass(frozen=True, slots=True)
-class BackgroundActionStatus:
-    """Durable status of one owner background action: its state and terminal error, if any."""
-
-    action_id: str
-    status: str
-    error: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.action_id, str) or not self.action_id:
-            raise ValueError("background action status needs a non-empty action id")
-        if self.status not in ("pending", "running", "interrupted", "completed", "failed", "cancelled"):
-            raise ValueError(f"background action status must be a known state, got {self.status!r}")
-
-    def as_payload(self) -> dict[str, object]:
-        return {"action_id": self.action_id, "status": self.status, "error": self.error}

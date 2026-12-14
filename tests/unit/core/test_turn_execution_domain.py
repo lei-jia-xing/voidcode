@@ -288,20 +288,20 @@ def test_deferred_tool_request_decoding_and_pending_selection() -> None:
         }
         return StoredEvent("s1", seq, "r1", EventType.TOOL_DEFERRED, "core", "plugin", "rev-1", payload)
 
-    settled_ev = _deferred(1, "req-settled", background_action_id="bg-1")
-    cancelled_ev = _deferred(2, "req-cancelled", background_action_id="bg-1")
-    active_ev = _deferred(3, "req-active", background_action_id="bg-1", root_action_budget=True, origin_readonly="yes")
+    settled_ev = _deferred(1, "req-settled", foreground_composition_id="fg-1")
+    cancelled_ev = _deferred(2, "req-cancelled", foreground_composition_id="fg-1")
+    active_ev = _deferred(3, "req-active", foreground_composition_id="fg-1", root_action_budget=True, origin_readonly="yes")
     completed = StoredEvent("s1", 4, "r1", EventType.TOOL_COMPLETED, "core", "core", "rev-1", {"deferred": True, "batch_sequence": 1})
     cancelled = StoredEvent("s1", 5, "r1", EventType.TOOL_DEFERRED_CANCELLED, "core", "plugin", "rev-1", {"request_id": "req-cancelled"})
 
     pending = find_pending_deferred_request(
         [settled_ev, cancelled_ev, active_ev, completed, cancelled],
         root_id="root-1",
-        background_action_id="bg-1",
+        foreground_composition_id="fg-1",
     )
     assert pending is not None
     assert pending.request_id == "req-active"
-    assert pending.action_key == "background_action_id"
+    assert pending.action_key == "foreground_composition_id"
     # bool root_action_budget and non-bool origin_readonly fail strict boundary checks
     assert pending.root_action_budget is None
     assert pending.origin_readonly is None
@@ -313,8 +313,8 @@ def test_deferred_tool_request_decoding_and_pending_selection() -> None:
     assert valid.origin_visible_tools == ("read",)
     draft = deferred_cancellation_draft(
         valid,
-        action_key="background_action_id",
-        action_id="bg-1",
+        action_key="foreground_composition_id",
+        action_id="fg-1",
         request_id="req-settled",
         status="budget_exhausted",
         reason="budget reached",
@@ -333,27 +333,25 @@ def test_deferred_tool_request_decoding_and_pending_selection() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stop_cause", "budget_exhaustion", "bridge_action_key", "bridge_not_dispatched", "active_pending", "expected"),
+    ("stop_cause", "budget_exhaustion", "bridge_action_key", "active_pending", "expected"),
     [
-        ("user_stop", None, "background_action_id", True, True, (True, True, False, True, "budget_no", "cancelled")),
+        ("user_stop", None, "foreground_composition_id", True, (True, True, "budget_no", "cancelled")),
         (
             "limit_reached",
             BudgetExhaustion("root_actions", "root_action_budget", 2, 2, 0, "extend_root_actions"),
-            "background_action_id",
+            "foreground_composition_id",
             True,
-            True,
-            (False, True, False, True, "budget_yes", "budget_exhausted"),
+            (False, True, "budget_yes", "budget_exhausted"),
         ),
-        ("error", None, "foreground_composition_id", False, True, (False, False, True, False, "budget_no", "interrupted")),
+        ("error", None, "foreground_composition_id", True, (False, True, "budget_no", "interrupted")),
     ],
 )
 def test_decide_terminal_stop_matrix(
     stop_cause: object,
     budget_exhaustion: BudgetExhaustion | None,
     bridge_action_key: object,
-    bridge_not_dispatched: bool,
     active_pending: bool,
-    expected: tuple[bool, bool, bool, bool, str, str],
+    expected: tuple[bool, bool, str, str],
 ) -> None:
     from typing import Literal
 
@@ -362,13 +360,7 @@ def test_decide_terminal_stop_matrix(
     from voidcode.sdk.hooks import StopCause
 
     typed_cause: StopCause = "user_stop" if stop_cause == "user_stop" else "limit_reached" if stop_cause == "limit_reached" else "error"
-    typed_key: Literal["background_action_id", "foreground_composition_id"] | None = (
-        "background_action_id"
-        if bridge_action_key == "background_action_id"
-        else "foreground_composition_id"
-        if bridge_action_key == "foreground_composition_id"
-        else None
-    )
+    typed_key: Literal["foreground_composition_id"] | None = "foreground_composition_id" if bridge_action_key == "foreground_composition_id" else None
     decision = decide_terminal_stop(
         stop_cause=typed_cause,
         budget_exhaustion=budget_exhaustion,
@@ -376,13 +368,10 @@ def test_decide_terminal_stop_matrix(
         active_has_pending_batch=active_pending,
         active_composition_id=None,
         bridge_action_key=typed_key,
-        bridge_not_dispatched=bridge_not_dispatched,
     )
-    deliberate, skip_interrupt, interrupt_active, emit_bridge, _tag, deferred_status = expected
+    deliberate, interrupt_active, _tag, deferred_status = expected
     assert decision.deliberate is deliberate
     assert decision.interrupt_foreground_batch is True
-    assert decision.skip_batch_interrupt is skip_interrupt
     assert decision.interrupt_active_batch is interrupt_active
-    assert decision.emit_bridge_cancellation is emit_bridge
     assert decision.deferred_terminal_status == deferred_status
     assert decision.checkpoint_kind is (CheckpointKind.TERMINAL if deliberate else CheckpointKind.INTERRUPTED)

@@ -76,7 +76,7 @@
   - 收敛 29 个平铺顶层命令为清晰树状入口：顶层保留 `voidcode`（TUI）、`run`、`resume`、`serve`、`auth <login|logout|check>`、`session <list|new|show|archive|unarchive|rewind|usage|trace|prune|prune-plan>`、`state <usage|compact|gc|adopt>`、`rpc <catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies>`，移除 CLI `--interaction` 透传，并同步更新全部单测与集成测试。
 - [x] **TUI Slash Command 裁剪（只留日常真正高频有用的入口，交互全进浮层与 `Alt+P`）**：
   - 从 TUI 移除离线运维控制 `/state-gc`（收归 CLI `voidcode state gc`）及死代码 `show_state_gc_plan`/`inspect_state_gc`。
-  - 将已有浮层按钮或高度重复的插件子命令与诊断面板收敛为 `entry=None`（保留浮层交互、`Alt+P` 命令面板与 canonical ID 调用）：`todo.{add,clear,edit}`（主入口 `/todo`，浮层补齐 `Clear todos` 按钮）、`goal.{set,edit}`（主入口 `/goal`）、`skills.show`（主入口 `/skills`）、`loop.{list,delete}`（`/loop list` 合并入 `/loop`）、`providers` / `providers.models`（统一走 `/model`）、`snapshots`（`/rewind` 已集成预览恢复）、新增统一 `/workflow` 面板收口 `workflow.{run,status}`；`TuiControl.slash_visible=False` 将 `hotkeys` / `permissions` / `views` 留在 `Alt+P` 命令面板而不再占用 `/` 一级补全。
+  - 将已有浮层按钮或高度重复的插件子命令与诊断面板收敛为 `entry=None`（保留浮层交互、`Alt+P` 命令面板与 canonical ID 调用）：`todo.{add,clear,edit}`（主入口 `/todo`，浮层补齐 `Clear todos` 按钮）、`goal.{set,edit}`（主入口 `/goal`）、`skills.show`（主入口 `/skills`）、`loop.{list,delete}`（`/loop list` 合并入 `/loop`）、`providers` / `providers.models`（统一走 `/model`）、`snapshots`（`/rewind` 已集成预览恢复）；`TuiControl.slash_visible=False` 将 `hotkeys` / `permissions` / `views` 留在 `Alt+P` 命令面板而不再占用 `/` 一级补全。
 - [x] **新增可选官方 `ssh` 插件（基于 OMP 调研，显式白名单 + `ssh://` + `ssh_exec`）**：
   - 接入 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)（默认禁用，按需在 `voidcode.toml` `[plugins.ssh]` 启用），通过 `[plugins.ssh.config.hosts.<alias>]` 显式声明主机/端口/用户/认证密钥路径、`default_cwd` 与 `read_only` 白名单（拒绝未配置主机与 `-` 开头参数注入）。
   - 基于 OpenSSH `BatchMode=yes` + `ControlMaster=auto`（不做 `sshfs` 挂载，并挂载 `Plugin.close` 清理实例私有 ControlMaster socket）：提供只读 `ssh://` [`ResourceReader`](sdk/resources.py)（远端 `sed` 按行分页支持超大日志、相对 `default_cwd` URI 往返一致、接通 `read`/`glob`/`grep`）与受 `EXECUTE`+`NETWORK` 审批门控的 `ssh_exec` 工具（UTF-8 字节安全裁剪 + 超限落盘 `artifact://`、`read_only` 拒绝、支持 `CONFIRMED_CANCELLED_STOP` 取消与超时收敛）。
@@ -148,8 +148,9 @@
 
 > 原则：不为“好看”把强耦合系统搬出 Core 而新增多层胶水协议；只有真能简化整体架构或确认可降级产品语义时才动。
 
-- [ ] **Wakeups 定时唤醒去留（~1,028 行，当前仅 `cron` 1 个插件用）**：需讨论是否将 `cron` 改为纯外层/客户端周期调用 `Core.run`，从而整体拿掉 `wakeups` 表与后台 ticker 线程；若保留跨重启原子防重语义，现实现留在 Core 已足够紧凑。
-- [ ] **Background Actions 去留（~1,800 行，当前仅 `workflows` 1 个插件用）**：需讨论 `workflows` 是否改由外层工作器协调 `Core.spawn_child` / `join_child`，从而整体卸掉 `background_actions` 表与 `_background_*` 驱动。
+- [x] **整体删除 `cron` + `wakeups` 与 `workflows` + 插件侧 `background_actions`**：
+  - 删除 `plugins/cron/` 与 Core `wakeups` 表、`core/engine/wakeups.py`、`core/storage/wakeups.py`、`core/services/_wakeups.py`、`EventType.WAKEUP_FIRED`、`WakeupFiredFact`、`core.tick()`、`PruneBlockerKind.WAKEUP` 及 `croniter` 依赖。
+  - 删除 `plugins/workflows/`、`examples/workflows/`、SDK `Plugin.background_action` / `BackgroundContext` / `BackgroundActionStatus` / `ScheduledWorkServices`、`core/services/_background.py`、`ToolContext.background_action_id`、`Core.wait_background_actions` / `Core.cancel_background_action` 及 CLI `--wait-background`/`--wait-timeout`，仅保留底层工作循环继续服务 `foreground_composition`（`eval` 与 `mcp` elicitation），SQLite schema 升至 v13。
 - [ ] **暂不动（强拆只会增加胶水/破坏原子不变量）**：`processes/` + `sandbox.py`（9 处租约/rewind/read-only 刚性不变量）、`delegation/`（`root_budgets` + `session_child_bindings` + 级联 `/rewind` 事务保护，Pi 调研对比已印证不可被外置临时进程替代）、`foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
 
 ## 暂缓事项
@@ -176,7 +177,7 @@
 - **插件配置发现**。若插件作者反复询问配置键，由插件提供指向自身手册的 URI。复用工厂的配置定义生成示例，避免另维护一套校验规则，禁止回显凭据。
 - **手册模糊搜索**。当页面数增长到现有 `grep` 难以定位主题时再评估。
 - **provider fallback chain**（OMP）：per-role 有序故障转移列表 + 同 provider 多凭证轮换，切换须落审计事件；先记录真实 429/配额撞墙次数。触发：撞墙记录成立（弱成立，不先行）。
-- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件（非自研内核/桌面控制）、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、`OverlayState` Minor Mode 与 `view_type`/`UiNode` 双轨继续瘦身、剩余 6 个含本质动态对象字段的非 strict 工具 schema（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`/`workflow_run`，仅在出现真实填参失败时再动）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
+- **观察项（落在既有契约内、真实诉求出现时顺手做）**：`conflict://`/`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件（非自研内核/桌面控制）、advisor 式只读回合审查（仅 turn 末、notes 非中断注入）、`OverlayState` Minor Mode 与 `view_type`/`UiNode` 双轨继续瘦身、剩余 5 个含本质动态对象字段的非 strict 工具 schema（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`，仅在出现真实填参失败时再动）、会话书签/置顶（需动存储 schema，优先级最低）。LSP `typeDefinition`/`declaration` 操作已落地（与 `goToDefinition` 同形态的只读位置操作）。
 
 ### 已排除的方案
 

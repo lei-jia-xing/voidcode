@@ -152,7 +152,6 @@ class PluginDispatch(PluginLeases):
             initial_root_budget=context.initial_root_budget,
             origin_visible_tools=context.origin_visible_tools,
             origin_readonly=context.origin_readonly,
-            background_action_id=context.background_action_id,
             foreground_composition_id=context.foreground_composition_id,
             abort_signal=context.abort_signal,
         )
@@ -322,7 +321,6 @@ class PluginDispatch(PluginLeases):
             initial_root_budget=context.initial_root_budget,
             origin_visible_tools=context.origin_visible_tools,
             origin_readonly=context.origin_readonly,
-            background_action_id=context.background_action_id,
             abort_signal=context.abort_signal,
         )
         services = RuntimeServices(self, lease)

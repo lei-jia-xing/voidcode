@@ -40,7 +40,6 @@ def _configure(workspace: Path, server: OpenAILoopbackServer, plugin: Path) -> N
             "ast_grep",
             "btw",
             "compaction",
-            "cron",
             "subagents",
             "exec",
             "files",

@@ -27,7 +27,6 @@ from voidcode.sdk.provider import (
     ModelLimitsProvider,
     StreamableTurnProvider,
 )
-from voidcode.sdk.services import BackgroundContext
 from voidcode.sdk.tools import (
     ToolEffect,
 )
@@ -167,8 +166,6 @@ class PluginCatalog(PluginState):
         if plugin_instance.observer is not None:
             _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
             self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
-        if plugin_instance.background_action is not None:
-            _check_arity(plugin_instance.background_action, 1, f"Plugin {plugin_id} background_action callback")
         if plugin_instance.foreground_composition is not None:
             _check_arity(plugin_instance.foreground_composition, 1, f"Plugin {plugin_id} foreground_composition callback")
         if plugin_instance.post_tool is not None:
@@ -429,11 +426,6 @@ class PluginCatalog(PluginState):
         if self._matches_tool_pattern(tool_name, entry.match) and (entry.effects is None or (effects is not None and bool(effects & entry.effects))):
             return entry.owner
         return None
-
-    def background_driver(self, owner: str) -> Callable[[BackgroundContext], None] | None:
-        """The background driver one owner registered, or None when it declares none."""
-        plugin = self._plugins.get(owner)
-        return plugin.background_action if plugin is not None else None
 
     def foreground_composition_driver(self, owner: str) -> Callable[[ForegroundContext], None] | None:
         """The foreground composition driver one owner registered, or None when it declares none."""

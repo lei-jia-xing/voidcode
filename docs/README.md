@@ -15,7 +15,7 @@ Welcome to the VoidCode documentation. Here you will find guides on architecture
 
 ## Plugins
 
-Each bundled plugin documents its own surface, configuration, behavior, and limits in its package README. The Markdown agent format is canonical in the [subagents](../src/voidcode/plugins/subagents/README.md) README; scripted workflows live in the [workflows](../src/voidcode/plugins/workflows/README.md) README; goal accounting lives in the [goal](../src/voidcode/plugins/goal/README.md) README.
+Each bundled plugin documents its own surface, configuration, behavior, and limits in its package README. The Markdown agent format is canonical in the [subagents](../src/voidcode/plugins/subagents/README.md) README; goal accounting lives in the [goal](../src/voidcode/plugins/goal/README.md) README.
 
 | Plugin | Entry doc |
 |---|---|
@@ -23,7 +23,6 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 | `ask` | [README](../src/voidcode/plugins/ask/README.md) |
 | `btw` | [README](../src/voidcode/plugins/btw/README.md) |
 | `compaction` | [README](../src/voidcode/plugins/compaction/README.md) |
-| `cron` | [README](../src/voidcode/plugins/cron/README.md) |
 | `exec` | [README](../src/voidcode/plugins/exec/README.md) |
 | `files` | [README](../src/voidcode/plugins/files/README.md) |
 | `find` | [README](../src/voidcode/plugins/find/README.md) |
@@ -40,7 +39,6 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 | `todo` | [README](../src/voidcode/plugins/todo/README.md) |
 | `user_shell` | [README](../src/voidcode/plugins/user_shell/README.md) |
 | `web` | [README](../src/voidcode/plugins/web/README.md) |
-| `workflows` | [README](../src/voidcode/plugins/workflows/README.md) |
 
 ## Open work
 

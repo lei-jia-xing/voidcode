@@ -6,7 +6,6 @@ import json
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
@@ -27,8 +26,6 @@ from voidcode.core.storage.store import (
 )
 from voidcode.plugins.compaction import SCHEMA_VERSION as COMPACTION_SCHEMA_VERSION
 from voidcode.plugins.compaction.compaction_plugin import prepare_compaction_fork
-from voidcode.plugins.cron import SCHEMA_VERSION as CRON_SCHEMA_VERSION
-from voidcode.plugins.cron.lifecycle import prepare_cron_fork
 from voidcode.plugins.eval import prepare_eval_fork
 from voidcode.plugins.goal.lifecycle import prepare_goal_fork
 from voidcode.plugins.goal.state import ActiveWindow, GoalState
@@ -38,8 +35,6 @@ from voidcode.plugins.subagents.constants import SCHEMA_VERSION as SUBAGENTS_SCH
 from voidcode.plugins.subagents.lifecycle import prepare_subagents_fork
 from voidcode.plugins.todo import SCHEMA_VERSION as TODO_SCHEMA_VERSION
 from voidcode.plugins.todo.context import prepare_todo_fork
-from voidcode.plugins.workflows.lifecycle import prepare_workflows_fork
-from voidcode.plugins.workflows.state import WorkflowNode, WorkflowRun, WorkflowState
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk.codec import encode_provider_result
@@ -235,31 +230,6 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     assert list(sub_children) == ["child-keep"]
     assert sub_forked["groups"] == {"g1": ["child-keep"]}
 
-    # 2. cron
-    cron_state = {
-        "schema_version": CRON_SCHEMA_VERSION,
-        "last_finished_sequence": 5,
-        "schedules": {
-            "s1": {
-                "schedule_text": "every 5m",
-                "kind": "every",
-                "prompt": "ping",
-                "enabled": True,
-                "expires_at": 9999999999,
-                "wakeup_id": "wk-99",
-                "next_fire_at": 123456,
-                "pending": None,
-            }
-        },
-    }
-    cron_forked = prepare_cron_fork(cron_state, ctx)
-    schedules = cron_forked["schedules"]
-    assert isinstance(schedules, Mapping)
-    s1 = schedules["s1"]
-    assert isinstance(s1, Mapping)
-    assert s1["enabled"] is False
-    assert s1["wakeup_id"] is None
-
     # 3. eval
     eval_forked = prepare_eval_fork({"namespaces": {"default": {"x": 7}}}, ctx)
     assert eval_forked == {"namespaces": {"default": {"x": 7}}}
@@ -361,33 +331,6 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     assert prepare_compaction_fork(comp_within, ctx)["last_projection"] is not None
     comp_past = {**comp_within, "last_projection": {**comp_within["last_projection"], "covered_to_sequence": 15}}
     assert prepare_compaction_fork(comp_past, ctx)["last_projection"] is None
-
-    # 8. workflows
-    wf_run_active = WorkflowRun(
-        run_id="wf-1",
-        session_id="src-root",
-        workflow="w",
-        source_path="w.py",
-        source_sha256="a" * 64,
-        task="t",
-        input_sha256="b" * 64,
-        status="running",
-        nodes=(WorkflowNode(key="n1", status="running"),),
-    )
-    wf_run_done = WorkflowRun(
-        run_id="wf-2",
-        session_id="src-root",
-        workflow="w",
-        source_path="w.py",
-        source_sha256="a" * 64,
-        task="t",
-        input_sha256="b" * 64,
-        status="completed",
-    )
-    wf_state = WorkflowState(MappingProxyType({"wf-1": wf_run_active, "wf-2": wf_run_done})).to_payload()
-    wf_forked = WorkflowState.from_payload(prepare_workflows_fork(wf_state, ctx))
-    assert wf_forked.runs["wf-1"].status == "parked"
-    assert wf_forked.runs["wf-2"].status == "completed"
 
 
 def test_child_causal_cut_and_safe_prefix_cut() -> None:

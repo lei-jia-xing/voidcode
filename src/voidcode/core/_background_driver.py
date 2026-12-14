@@ -15,7 +15,7 @@ from ..sdk.invocation import ToolContext, ToolProgress
 from ..sdk.json_values import own_json_object
 from ..sdk.services import PluginServices
 from ..sdk.tools import ToolFailure
-from ._background_contexts import BackgroundContext, _ForegroundCompositionContext
+from ._background_contexts import _ForegroundCompositionContext
 from ._background_contracts import BackgroundExecutionHost
 from .activation import ActivationFenced
 from .background_actions import BackgroundActionRegistry
@@ -92,43 +92,21 @@ def drive_background_action(
             origin_readonly = raw_readonly
         elif raw_authority is not None:
             raise StoreConflict(f"background action {action_id!r} has malformed captured tool-wait authority")
-        if action.get("kind") == "foreground_composition":
-            foreground = True
-            terminal, failure, terminal_event_committed = drive_foreground_composition(
-                execution,
-                host,
-                background,
-                claimed,
-                action,
-                abort,
-                root_action_id,
-                root_budget,
-                origin_visible_tools,
-                origin_readonly,
-            )
-        else:
-            context = BackgroundContext(
-                execution,
-                action_id=action_id,
-                owner=claimed.owner,
-                session_id=claimed.session_id,
-                action=action,
-                revision_id=claimed.revision_id,
-                root_action_id=root_action_id,
-                initial_root_budget=root_budget,
-                origin_visible_tools=origin_visible_tools,
-                origin_readonly=origin_readonly,
-                abort=abort,
-                activation_requested=host.activation_requested,
-            )
-            snapshot = host.snapshot
-            if snapshot is None:
-                raise RuntimeError("core has no capability generation")
-            driver = snapshot.plugin_runtime.background_driver(claimed.owner)
-            if driver is None:
-                raise RuntimeError(f"owner {claimed.owner!r} registers no background driver")
-            driver(context)
-            terminal = ContinuationStatus.CANCELLED if abort.is_set() else ContinuationStatus.COMPLETED
+        if action.get("kind") != "foreground_composition":
+            raise StoreConflict(f"unsupported background action kind: {action.get('kind')!r}")
+        foreground = True
+        terminal, failure, terminal_event_committed = drive_foreground_composition(
+            execution,
+            host,
+            background,
+            claimed,
+            action,
+            abort,
+            root_action_id,
+            root_budget,
+            origin_visible_tools,
+            origin_readonly,
+        )
     except InterruptedError:
         terminal = ContinuationStatus.CANCELLED
         failure = None
@@ -307,15 +285,14 @@ def drive_foreground_composition(
 def invoke_driver_callback[T](
     host: BackgroundExecutionHost,
     background: BackgroundActionRegistry,
-    context: BackgroundContext | _ForegroundCompositionContext,
+    context: _ForegroundCompositionContext,
     callback: Callable[[ToolContext, PluginServices], T],
 ) -> T:
-    """Run one background or foreground driver step under a fresh owner-bound lease."""
+    """Run one foreground driver step under a fresh owner-bound lease."""
     from .services import RuntimeServices
 
-    foreground = isinstance(context, _ForegroundCompositionContext)
-    action_id = context.composition_id if foreground else context.action_id
-    action_key = "foreground_composition_id" if foreground else "background_action_id"
+    action_id = context.composition_id
+    action_key = "foreground_composition_id"
     owner = context.owner
     session_id = context.session_id
     revision_id = context.revision_id
@@ -324,7 +301,7 @@ def invoke_driver_callback[T](
         raise InterruptedError(f"driver action {action_id!r} was cancelled")
     staged: FrozenStaged = EMPTY_STAGED
     try:
-        with host.dispatch(f"{'foreground_composition' if foreground else 'background'}:{owner}") as snapshot:
+        with host.dispatch(f"foreground_composition:{owner}") as snapshot:
             if snapshot.revision_id != revision_id:
                 raise InterruptedError(f"driver action {action_id!r} belongs to a retired revision")
             runtime = snapshot.plugin_runtime
@@ -343,7 +320,7 @@ def invoke_driver_callback[T](
             else:
                 current_visible = set(host.governance.visible_tool_names_for_session(session_id, snapshot))
                 allowed = set(captured_tools) & current_visible
-                if foreground and context.draft.tool_allowlist is not None:
+                if context.draft.tool_allowlist is not None:
                     allowed.intersection_update(context.draft.tool_allowlist)
                 effective_origin_tools = tuple(name for name in captured_tools if name in allowed)
             captured_readonly = context._origin_readonly
@@ -364,9 +341,8 @@ def invoke_driver_callback[T](
                 initial_root_budget=context._initial_root_budget,
                 origin_visible_tools=effective_origin_tools,
                 origin_readonly=effective_origin_readonly,
-                background_action_id=None if foreground else action_id,
-                foreground_composition_id=action_id if foreground else None,
-                interactive=foreground,
+                foreground_composition_id=action_id,
+                interactive=True,
                 abort_signal=signal,
             )
             with runtime.driver_lease(
@@ -379,10 +355,9 @@ def invoke_driver_callback[T](
                 initial_root_budget=context._initial_root_budget,
                 origin_visible_tools=effective_origin_tools,
                 origin_readonly=effective_origin_readonly,
-                background_action_id=None if foreground else action_id,
-                foreground_composition_id=action_id if foreground else None,
-                progress_invocation_id=context._origin_invocation_id if isinstance(context, _ForegroundCompositionContext) else None,
-                progress_run_id=context._origin_run_id if isinstance(context, _ForegroundCompositionContext) else None,
+                foreground_composition_id=action_id,
+                progress_invocation_id=context._origin_invocation_id,
+                progress_run_id=context._origin_run_id,
                 abort_signal=signal,
             ) as lease:
                 progress = runtime.progress_callback
@@ -412,8 +387,6 @@ def invoke_driver_callback[T](
                         staged_state=staged.state,
                         staged_continuations=staged.continuations,
                         staged_cancellations=staged.cancellations,
-                        staged_wakeups=staged.wakeups,
-                        staged_wakeup_cancels=staged.wakeup_cancels,
                         staged_budgets=staged_budgets,
                         observer_receipts=staged.observer_receipts,
                         root_action_id=context._root_action_id,
@@ -437,8 +410,7 @@ def invoke_driver_callback[T](
     if any(event.event_type == EventType.TOOL_DEFERRED and event.payload.get(action_key) == action_id for event in staged.events):
         host.drain_deferred_requests(
             session_id,
-            background_action_id=None if foreground else action_id,
-            foreground_composition_id=action_id if foreground else None,
+            foreground_composition_id=action_id,
             action_abort=abort,
         )
     return result

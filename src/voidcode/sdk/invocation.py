@@ -84,8 +84,6 @@ class ToolContext:
     origin_visible_tools: tuple[str, ...] | None = None
     #: Effective restrictive stance captured at admission; current restrictions may only narrow it.
     origin_readonly: bool | None = None
-    #: Explicit background driver identity for host-retained scripted deferred requests.
-    background_action_id: str | None = None
     #: Explicit owner-bound identity for tool calls deferred by a foreground composition.
     foreground_composition_id: str | None = None
     #: How many nested invocations separate this call from the session's own tool call: a nested
@@ -116,8 +114,6 @@ class ToolContext:
             raise ValueError("captured origin tool visibility must be unique tool names or null")
         if self.origin_readonly is not None and type(self.origin_readonly) is not bool:
             raise ValueError("captured origin stance must be boolean or null")
-        if self.background_action_id is not None and (not isinstance(self.background_action_id, str) or not self.background_action_id):
-            raise ValueError("background action identity must be nonempty text or null")
         if self.foreground_composition_id is not None and (not isinstance(self.foreground_composition_id, str) or not self.foreground_composition_id):
             raise ValueError("foreground composition identity must be nonempty text or null")
         if type(self.interactive) is not bool:

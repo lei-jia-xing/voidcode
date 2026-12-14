@@ -235,7 +235,6 @@ class _SessionsMixin(_ConnectionStore):
                         WHERE s.root_session_id = ? AND (
                             s.status IN ('running', 'waiting')
                             OR EXISTS (SELECT 1 FROM continuations c WHERE c.session_id = s.session_id AND c.status = 'claimed')
-                            OR EXISTS (SELECT 1 FROM wakeups w WHERE w.session_id = s.session_id AND w.status = 'claimed')
                             OR EXISTS (SELECT 1 FROM background_actions b WHERE b.session_id = s.session_id AND b.status = 'claimed')
                         ) LIMIT 1
                         """,

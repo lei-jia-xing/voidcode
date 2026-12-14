@@ -43,7 +43,6 @@ _DISABLED_PLUGINS = (
     "ast_grep",
     "btw",
     "compaction",
-    "cron",
     "subagents",
     "eval",
     "exec",

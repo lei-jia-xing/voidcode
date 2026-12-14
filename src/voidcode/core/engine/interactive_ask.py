@@ -274,7 +274,7 @@ class InteractiveAskManager:
         cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
         if not isinstance(cursor.root_id, str) or not cursor.root_id:
             raise ValueError("checkpoint has no captured root action identity")
-        driver_action_id = cursor.deferred_action_id or cursor.composition_id
+        driver_action_id = cursor.composition_id
         if driver_action_id is not None:
             action_abort = self._host.background_abort_event(driver_action_id)
             if action_abort is not None:

@@ -31,17 +31,12 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import (
-    BackgroundActionStatus,
     ContextContributionFailed,
     ContextTransformFailed,
 )
 from voidcode.sdk.tools import Change, ToolOutput
 
 from ..services import RuntimeServices
-from ..storage.store import (
-    ContinuationRecord,
-    ContinuationStatus,
-)
 from ._contracts import CallbackChanges
 from ._facts import PluginFacts
 
@@ -51,39 +46,6 @@ if TYPE_CHECKING:
 
 class PluginLifecycle(PluginFacts):
     """Lifecycle hooks, tool gates, context contributions, and generation retirement."""
-
-    def notify_background_action(self) -> None:
-        """Wake the background driver loop; the default no-op keeps callback-free runtimes working."""
-        callback = self.background_action_notify_callback
-        if callback is not None:
-            callback()
-
-    def background_action_status(self, record: ContinuationRecord) -> BackgroundActionStatus:
-        """Project one background action row to its owner-visible status; the core sets liveness.
-
-        `interrupted` is reported when the row is claimed but its claim identity no longer
-        verifies live. The verification callback is core-owned; without it a claimed row
-        reports `interrupted`.
-        """
-        error_value = record.payload.get("error")
-        error = error_value if isinstance(error_value, str) and error_value else None
-        claimed = record.status
-        if claimed in (ContinuationStatus.COMPLETED, ContinuationStatus.FAILED, ContinuationStatus.CANCELLED):
-            return BackgroundActionStatus(action_id=record.continuation_id, status=claimed.value, error=error)
-        if claimed is ContinuationStatus.PENDING:
-            return BackgroundActionStatus(action_id=record.continuation_id, status=ContinuationStatus.PENDING.value)
-        live = False
-        verify = self.background_claim_live_callback
-        if verify is not None:
-            try:
-                live = bool(verify(record))
-            except Exception:
-                live = False
-        return BackgroundActionStatus(
-            action_id=record.continuation_id,
-            status="running" if live else "interrupted",
-            error=error,
-        )
 
     def run_lifecycle(
         self: PluginRuntime,
@@ -533,8 +495,6 @@ class PluginLifecycle(PluginFacts):
                             staged_events=frozen.events,
                             staged_continuations=frozen.continuations,
                             staged_cancellations=frozen.cancellations,
-                            staged_wakeups=frozen.wakeups,
-                            staged_wakeup_cancels=frozen.wakeup_cancels,
                             staged_budgets=frozen.budget_updates(default_owner=lease.identity.owner),
                             errors=tuple(errors),
                         ),

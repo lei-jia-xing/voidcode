@@ -95,7 +95,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         list_descendants_callback: Callable[[str], tuple[DescendantNode, ...]] | None = None,
         read_child_snapshot_callback: Callable[[str, str], ChildSessionSnapshot | None] | None = None,
         cancel_subtree_callback: Callable[[str, str, str | None, str], CancelSubtreeReceipt] | None = None,
-        cancel_background_action_callback: Callable[[str, str, str, str], bool] | None = None,
         model_query_callback: Callable[[str, str, str | None, int | None, bool, str | None, ProviderAbortSignal | None], str] | None = None,
         model_query_structured_callback: (
             Callable[
@@ -136,7 +135,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.list_descendants_callback = list_descendants_callback
         self.read_child_snapshot_callback = read_child_snapshot_callback
         self.cancel_subtree_callback = cancel_subtree_callback
-        self.cancel_background_action_callback = cancel_background_action_callback
         self.model_query_callback = model_query_callback
         self.model_query_structured_callback = model_query_structured_callback
         self.progress_callback = progress_callback
@@ -145,9 +143,6 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.trace_callback = trace_callback
         self.session_read_only_callback = session_read_only_callback
         self.validate_model_callback = validate_model_callback
-        #: Core-owned background wiring: the claim loop's wakeup and the claim liveness check.
-        self.background_action_notify_callback: Callable[[], None] | None = None
-        self.background_claim_live_callback = None
         self._artifacts = None if artifacts_dir is None else ArtifactStore(artifacts_dir)
         self._local_root = None if local_root is None else Path(local_root).resolve()
         self._namespace = f"voidcode_runtime_{uuid4().hex}"

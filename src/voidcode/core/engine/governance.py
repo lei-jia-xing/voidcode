@@ -327,7 +327,6 @@ class ToolGovernance:
             invocation_depth=execution.cursor.deferred_depth,
             origin_visible_tools=execution.cursor.deferred_origin_tools,
             origin_readonly=execution.cursor.deferred_origin_readonly,
-            background_action_id=execution.cursor.deferred_action_id,
         )
 
     @staticmethod

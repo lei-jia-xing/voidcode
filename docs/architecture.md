@@ -14,7 +14,7 @@ VoidCode is a local-first coding agent built as a small trusted **core**, a **pl
    A restart imports the current plugin source with the recorded configuration; changed configuration is never admitted implicitly. `reload` re-admits the live file as a new revision in-session; pointing `--state-dir` at a fresh directory adopts the current file as a first revision. A hot reload never crosses an SDK or image change.
 
 4. **Append-Only Durability**:
-   Session history is an immutable, monotonic event stream in SQLite (schema v12), accompanied by an immutable `session_state_history` audit log, a `session_search_fts` FTS5 full-text search index, and `session_child_bindings` for logical-to-physical child routing on `/rewind`. Views, transcripts, usage reports, and plugin-provided UI are projections of that stream. `/rewind` copies an earlier prefix into a derived session (optionally carrying a concise abandoned-branch summary as a dynamic system note). Archive and restore atomically update branch visibility and append an audit event to the root stream. Offline pruning removes an unreferenced archived branch and records its retired IDs. This build refuses earlier schema versions without changes.
+   Session history is an immutable, monotonic event stream in SQLite (schema v13), accompanied by an immutable `session_state_history` audit log, a `session_search_fts` FTS5 full-text search index, and `session_child_bindings` for logical-to-physical child routing on `/rewind`. Views, transcripts, usage reports, and plugin-provided UI are projections of that stream. `/rewind` copies an earlier prefix into a derived session (optionally carrying a concise abandoned-branch summary as a dynamic system note). Archive and restore atomically update branch visibility and append an audit event to the root stream. Offline pruning removes an unreferenced archived branch and records its retired IDs. This build refuses earlier schema versions without changes.
 
 5. **Declarative Clients**:
    Clients (CLI, TUI) never hard-code product commands. They read the admitted command catalog and render bounded, typed plugin views, binding every action to the revision it was displayed under.
@@ -51,7 +51,7 @@ graph TD
     subgraph Plugins["Bundled plugins (src/voidcode/plugins/)"]
         Files["files · ast_grep · find · eval · exec"]
         Model["providers"]
-        Product["ask · goal · plan · todo · skills · snapshots · review · subagents · workflows · btw · cron · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite · ssh"]
+        Product["ask · goal · plan · todo · skills · snapshots · review · subagents · loop_guard · btw · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite · ssh"]
     end
 
     SDK["SDK contracts (src/voidcode/sdk/): plugin · tools · commands · services · provider · hooks · views · invocation · history · queries"]
@@ -91,7 +91,7 @@ graph TD
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
 - **`processes/` (`ProcessRegistry`, `ProcessHost`)** — core-owned child processes. `ProcessHost` is the Core-lifetime supervisor for detached background jobs and their stable `state_dir/process-spool` logs: every runtime generation shares it, so reloads keep jobs listable/readable/writable/stoppable and only `Core.close()` stops them; exited entries are retained up to a small per-owner/session cap. `ProcessRegistry` owns one-shot runs (killed by process group on timeout or cancellation) and generation-owned service processes (stopped on reload), delegating background operations to the shared host. Private modules own capture/streams, procfs signaling, supervised entries, one-shot exec, and cleanup. When a `SandboxBackend` is present, every spawn runs under OS-enforced confinement; the backend is transparent — plugins make zero sandbox changes.
 - **`sandbox.py` (`SandboxBackend`)** — the transparent exec backend: helper argv + explicit env + protected paths built from the neutral policy, availability probe, and supervisor report decoding. Enforcement lives in the native helper (`native/sandbox-adapter/`); observation (snapshot-diff changes) stages onto the lease for the engine to merge.
-- **`storage/` (`store.py`, `schema.sql`)** — the append-only SQLite store: sessions, events, checkpoints, revisions, confirmations, claims, and session facts. Schema v11.
+- **`storage/` (`store.py`, `schema.sql`)** — the append-only SQLite store: sessions, events, checkpoints, revisions, confirmations, claims, and session facts. Schema v13.
 - **`artifacts.py` / `coverage.py`** — content-addressed artifacts the core owns under its state directory, and bounded tool result projections and canonical resource paths.
 - **`history_renderer.py`** — the readable Markdown projection of committed events (`core.*` shapes), shared by the core's immutable child-history snapshot and the bounded history services. It depends on the SDK only.
 
@@ -128,12 +128,10 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `review` | `/review` |
 | `subagents` | `task`, `task_batch` (agent-facing delegation) plus `alt+a` subagent monitor |
 | `btw` | `/btw` side question |
-| `cron` | `cron_create`, `cron_delete`, `cron_list`, `/loop` |
-| `compaction` | `/compact` compaction, `/context` inspection command & view |
+| `compaction` | `/compact` compaction, `/context` inspection command & view, `/handoff` session handoff |
 | `hooks` | lifecycle hook execution |
 | `user_shell` | `!` user shell escape (command id `shell`, not a slash command) |
 | `goal` | thread goal tools and `/goal*` commands |
-| `workflows` | `workflow_run` tool, `/workflow run` / `/workflow status` commands (`workflow.pause\|resume\|cancel` canonical), scripted child-session graphs |
 | `archive` | *(optional bundled, disabled by default)* read-only `archive://` zip/tar reader |
 | `sqlite` | *(optional bundled, disabled by default)* read-only `sqlite://` DB inspector |
 

@@ -43,8 +43,7 @@ live configuration at the batch boundary.
 2. Other running or waiting sessions, outstanding confirmations in other
    sessions and their pending or claimed work block live reload. A competing
    reload cannot take the first caller's lock or clear its signal.
-3. Cooperative background drivers observe `BackgroundContext.activation_requested`
-   and yield. The fence waits up to two seconds for dispatches to finish.
+3. Cooperative foreground composition drivers finish or yield. The fence waits up to two seconds for dispatches to finish.
    During the swap, competing dispatches fail visibly. Plugin callbacks run
    outside the dispatch lock and the SQLite transaction.
 4. The candidate runtime builds its catalog and validates registered providers.
@@ -80,9 +79,7 @@ whether the model switch receipt or the event stream arrives first.
   receives its own event tip and workspace state receives `None`. The result
   must satisfy the current schema. A missing transform preserves the original
   row. Inactive rows are checked again when the owner returns.
-- Disabling an owner removes its overlays, window projections and budgets,
-  cancels its queued continuations and background actions, and cancels pending
-  wakeups. Claimed wakeups settle with their runs. Delegated sessions survive.
+- Disabling an owner removes its overlays, window projections and budgets, and cancels its queued continuations. Delegated sessions survive.
   Re-enabling a plugin never restarts cancelled work.
 - Disable a state-owning plugin through `reload` on the old build before
   removing its source. Offline adoption refuses to drop a still-active owner

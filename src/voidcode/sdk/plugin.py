@@ -41,7 +41,7 @@ from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .provider import TurnProvider
 from .resources import ResourceReader
-from .services import BackgroundContext, PluginServices
+from .services import PluginServices
 from .tools import Tool, ToolEffect, ToolSource
 from .views import PluginView
 
@@ -221,9 +221,6 @@ class Plugin:
     observer: Callable[[PluginFact, ToolContext, PluginServices], None] | None = None
     #: Fact kinds this plugin's observer wants delivered.
     observed_facts: tuple[ObservedFactKind, ...] = ()
-    #: Long-running background driver: called once per claimed action on a worker thread,
-    #: outside any model turn. The context (never a lease) is what the driver keeps.
-    background_action: Callable[[BackgroundContext], None] | None = None
     #: Driver for one suspended foreground composition; called outside the parked tool callback.
     foreground_composition: Callable[[ForegroundContext], None] | None = None
     #: Lifecycle notifications: run once at the start and once at the end of each run.

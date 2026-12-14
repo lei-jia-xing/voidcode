@@ -34,7 +34,7 @@ from ...sdk.transcript import ContextHistory, TranscriptPage
 from ...sdk.views import ViewsSnapshot
 from ..activation import Admission, ExecutionConfig
 from ..artifacts import ArtifactStore
-from ..background_actions import BackgroundActionRegistry, BackgroundActionWaitEntry
+from ..background_actions import BackgroundActionRegistry
 from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..child_contracts import ChildRunStatus, ChildSpawnRequest
@@ -79,7 +79,6 @@ from .session_reports import SessionReports, TraceProjectorPort, UsageProjectorP
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnDriver
-from .wakeups import WakeupManager, WakeupTickOutcome, WakeupTickStatus
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +184,6 @@ class Core(
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
             self._foreground_composition = ForegroundCompositionManager(self)
-            self._wakeups = WakeupManager(self)
             self._snapshot = CapabilityGeneration.build(
                 self,
                 revision_id=revision_id,
@@ -203,18 +201,6 @@ class Core(
             self._shutdown_event = threading.Event()
             self._background_workers: list[threading.Thread] = []
             resources.callback(self._stop_background_work)
-            # Startup holds the workspace lease, so a claimed wakeup run still marked
-            # running was abandoned by the process that owned it. Settle it at its last
-            # committed boundary before fact replay and before the ticker starts; never
-            # replay a run-finished session.
-            recovered = self.store.recover_claimed_wakeup_runs(
-                str(self.workspace),
-                revision_id=self.revision_id,
-                fact_observers=self.plugin_runtime.observer_owners,
-            )
-            if recovered:
-                recovered_summary = ", ".join(f"{sid}:{status}" for sid, status in recovered)
-                logger.warning("startup recovered %d claimed wakeup run(s): %s", len(recovered), recovered_summary)
             # A parked composition's Python frame belongs to its old generation. Adopt a committed
             # result or interrupt it before replaying facts; never replay the frame after restart.
             self.recover_foreground_compositions()
@@ -228,30 +214,17 @@ class Core(
             self.store.record_workspace_revision(str(self.workspace), revision_id)
             self._resources = resources.pop_all()
 
-    def wait_background_actions(
-        self, session_id: str, *, action_id: str | None = None, timeout_seconds: float = 300.0
-    ) -> tuple[BackgroundActionWaitEntry, ...]:
-        """Wait until background actions settle and raise if any action failed."""
-        return self._background.wait_actions(session_id, action_id=action_id, timeout_seconds=timeout_seconds)
-
     def background_abort_event(self, action_id: str) -> threading.Event | None:
         return self._background.abort_event(action_id)
 
     def background_stop_cause(self, action_id: str) -> StopCause:
         return self._background.stop_cause(action_id)
 
-    def background_drain_pending(self, session_id: str) -> None:
-        self._background_execution.drain_pending(session_id)
-
     def background_reconcile_lost(self, session_id: str, *, events: Sequence[StoredEvent] | None = None) -> bool:
         return self._background_execution.reconcile_lost(session_id, events=events)
 
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None:
         self._run_coordinator.drive_pending(session_id, limit=limit)
-
-    def cancel_background_action(self, session_id: str, owner: str, action_id: str, reason: str = "owner cancellation") -> bool:
-        """Cancel one owner action and only its own queued or in-flight tool requests."""
-        return self._background.cancel_action(session_id, owner, action_id, reason)
 
     # Approval-policy and session-store facade: policy logic lives in
     # ToolGovernance; the rest delegates straight to the store/projection.
@@ -547,14 +520,12 @@ class Core(
         self,
         session_id: str,
         *,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None:
         """Run committed deferred requests after their caller's callback lease has returned."""
         self._continuation_scheduler.drain_deferred_requests(
             session_id,
-            background_action_id=background_action_id,
             foreground_composition_id=foreground_composition_id,
             action_abort=action_abort,
         )
@@ -603,15 +574,6 @@ class Core(
             cancel_active=cancel_active,
             branch_summary=branch_summary,
         )
-
-    # Wakeup facade: claiming/driving/ticker state lives in WakeupManager.
-
-    def tick(self, now_ms: int | None = None) -> WakeupTickOutcome:
-        return self._wakeups.tick(now_ms)
-
-    def wakeup_tick_status(self) -> WakeupTickStatus:
-        """Last wakeup tick's bounded claim/skip/error report (never a delivery log)."""
-        return self._wakeups.wakeup_tick_status()
 
     # Command facade: catalog/planning/execution live in CommandRuntime,
     # continuation draining in ContinuationScheduler.
@@ -859,17 +821,6 @@ class Core(
         self._delegation.notify_child_state_changed()
 
     # Deferred-cancellation facade: sweeps live in DeferredCancellationManager.
-
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None:
-        self._deferred_cancellation.cancel_background_tool_requests(session_id, action_id, status=status, stop_cause=stop_cause, reason=reason)
 
     def cancel_foreground_tool_requests(
         self,

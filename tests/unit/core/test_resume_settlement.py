@@ -52,7 +52,6 @@ def test_finish_resumed_settlement_drains_in_order() -> None:
     assert host.mock_calls == [
         call.deliver_child_notice("parent", "n1"),
         call.drain_deferred_requests("child", foreground_composition_id="composition"),
-        call.background_drain_pending("child"),
         call.drive_pending("child"),
         call.notify_child_state_changed(),
     ]

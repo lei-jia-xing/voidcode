@@ -1,13 +1,12 @@
-"""State, child delegation, and scheduled-work service Protocols."""
+"""State and child delegation service Protocols."""
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
-from .artifacts import ArtifactPageReader, BackgroundActionStatus, ToolAwaitResult, ToolInvocationReceipt
+from .artifacts import ArtifactPageReader
 from .common import NoticeLevel
 from .projections import (
     ActiveOverlayEntry,
@@ -22,61 +21,7 @@ from .projections import (
 )
 
 if TYPE_CHECKING:
-    from ..invocation import ToolContext
     from ..provider import ProviderReasoningEffort
-    from .protocols import PluginServices
-
-
-@runtime_checkable
-class BackgroundContext(Protocol):
-    """The long-lived handle a background driver keeps across its whole action."""
-
-    @property
-    def action_id(self) -> str:
-        """The durable continuation identity this driver run was claimed for."""
-        ...
-
-    @property
-    def payload(self) -> Mapping[str, object]:
-        """The immutable JSON object enqueued with the action."""
-        ...
-
-    @property
-    def session_id(self) -> str:
-        """The session whose state and child work this driver acts on."""
-        ...
-
-    @property
-    def abort_signal(self) -> threading.Event:
-        """Set when the owner cancels or the core shuts down; the driver polls it."""
-        ...
-
-    @property
-    def activation_requested(self) -> threading.Event:
-        """Set while a capability activation is trying to take the dispatch fence.
-
-        A long-running driver should stop starting new dispatches (and leave its current
-        one promptly) so activation can drain; the signal clears if the attempt is refused.
-        """
-        ...
-
-    def invoke[T](self, callback: Callable[[ToolContext, PluginServices], T]) -> T:
-        """Run `callback` under a fresh owner/revision-bound lease and commit its staged work.
-
-        Each invoke is one atomic commit: state, events, and enqueues land durably before it
-        returns, so a crash loses at most the in-flight callback. The services object must not
-        escape the callback. When the abort signal is set, invoke raises `InterruptedError`
-        and commits nothing.
-        """
-        ...
-
-    def wait_tool(self, receipt: ToolInvocationReceipt) -> ToolAwaitResult:
-        """Wait outside a callback lease for this action's exact deferred tool request.
-
-        The implementation releases the callback/activation guards before waiting. Calling
-        this reentrantly from an `invoke` callback is refused rather than deadlocking.
-        """
-        ...
 
 
 @runtime_checkable
@@ -304,82 +249,4 @@ class ChildServices(Protocol):
 
     def cancel_continuations(self, *, continuation_id: str | None = None) -> None:
         """Stage cancellation of pending or claimed continuations owned by this plugin."""
-        ...
-
-
-@runtime_checkable
-class ScheduledWorkServices(Protocol):
-    """Durable future work: wakeups and owner background actions."""
-
-    def schedule_wakeup(
-        self,
-        payload: Mapping[str, object],
-        *,
-        due_at_ms: int,
-        idempotency_key: str | None = None,
-        role: Literal["system", "user"] = "system",
-    ) -> str:
-        """Schedule a future turn of the bound session; the core claims it atomically.
-
-        With an idempotency key the identity is deterministic, so re-scheduling the same future
-        point never creates a second wakeup.
-        """
-        ...
-
-    def cancel_wakeup(self, wakeup_id: str) -> bool:
-        """Cancel a pending wakeup owned by this plugin (claimed wakeups are untouched)."""
-        ...
-
-    def stage_wakeup(
-        self,
-        payload: Mapping[str, object],
-        *,
-        due_at_ms: int,
-        idempotency_key: str | None = None,
-        role: Literal["system", "user"] = "system",
-    ) -> str:
-        """Schedule a future turn atomically with the caller's tool-result state and events.
-
-        The row is inserted in the same transaction that commits the callback's
-        staged work, so a rejected/aborted commit leaves no orphan wakeup. With an
-        idempotency key the identity is deterministic: an already-committed pending
-        or claimed row is named instead of duplicated, while a terminal
-        (completed/failed/cancelled) row raises a conflict rather than being silently
-        reused for a future turn.
-        """
-        ...
-
-    def stage_cancel_wakeup(self, wakeup_id: str) -> None:
-        """Cancel a pending wakeup in the same transaction as the caller's staged work."""
-        ...
-
-    def enqueue_background_action(
-        self,
-        payload: Mapping[str, object],
-        *,
-        idempotency_key: str | None = None,
-    ) -> str:
-        """Stage one owner background action, run by this plugin's driver outside any model turn.
-
-        The row commits atomically with the caller's result. With `idempotency_key` a retry
-        returns the existing action id instead of staging a second action. The driver receives
-        a `BackgroundContext` (never this lease) and commits per invoke, so progress is durable
-        action by action, not at the end of the run.
-        """
-        ...
-
-    def cancel_background_action(self, action_id: str, reason: str = "owner cancellation") -> bool:
-        """Cancel one owner background action: pending rows are marked cancelled, a live driver is signalled.
-
-        Returns False when the id is unknown or already terminal. A claimed-but-unattended
-        (stale) row is marked cancelled without touching any live driver.
-        """
-        ...
-
-    def background_action_status(self, action_id: str) -> BackgroundActionStatus | None:
-        """The durable status of one owner background action, or None when unknown.
-
-        Foreign owners' actions are never visible here. `interrupted` means the claim was lost
-        (shutdown or reload); resume is an explicit new action, never an automatic replay.
-        """
         ...

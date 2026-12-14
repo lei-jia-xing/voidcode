@@ -40,13 +40,6 @@ MAX_COMMITTED_EVENT_BYTES = 4 * 1024 * 1024
 #: the proven max while keeping every claim event near 1 MiB, far under the 4 MiB ceiling.
 MAX_CONTINUATION_PAYLOAD_BYTES = 1024 * 1024
 
-#: Maximum canonical payload for one wakeup row. Storage/integrity guard: the claim path
-#: re-embeds the payload verbatim into its WAKEUP_FIRED event. A wakeup carries one
-#: future turn's steering text — the same class as a client prompt — so this bound matches
-#: that 64 KiB budget, ~1000x over the suite's observed 61-byte max, keeping claim events
-#: far under the committed-event ceiling. Oversized schedules fail visibly, never silently.
-MAX_WAKEUP_PAYLOAD_BYTES = 64 * 1024
-
 #: Maximum UTF-8 bytes for a child-birth label. Storage/integrity guard: the label rides
 #: in the CHILD_RESERVED birth row and is re-embedded into spawn facts and completion
 #: notices, so one unbounded tag bloats every read of the lineage. Labels are short human
@@ -331,8 +324,8 @@ class ActionConfirmationRecord:
 #: The conversational role a message is rendered with.
 type MessageRole = Literal["system", "user", "assistant", "tool"]
 
-#: The role a scheduled continuation/wakeup is rendered with. Narrower than
-#: ``MessageRole`` on purpose: the continuations/wakeups tables CHECK this exact
+#: The role a scheduled continuation is rendered with. Narrower than
+#: ``MessageRole`` on purpose: the continuations table CHECKs this exact
 #: domain, and nothing legitimate schedules an assistant/tool continuation.
 type ScheduledMessageRole = Literal["system", "user"]
 
@@ -402,64 +395,10 @@ class StagedContinuationDraft:
         object.__setattr__(self, "payload", own_json_object(self.payload))
 
 
-@dataclass(frozen=True, slots=True)
-class WakeupRecord:
-    """One durable wakeup: the owner's future turn, claimed atomically with its run."""
-
-    wakeup_id: str
-    owner: str
-    workspace: str
-    session_id: str
-    payload: Mapping[str, object]
-    root_id: str
-    due_at: int
-    role: ScheduledMessageRole
-    status: str
-    claim_run_id: str | None = None
-
-    root_action_budget: int | None = None
-
-    def __post_init__(self) -> None:
-        if self.role not in ("system", "user"):
-            raise ValueError(f"wakeup role must be 'system' or 'user', got {self.role!r}")
-
-
-@dataclass(frozen=True, slots=True)
-class WakeupSkip:
-    """One due wakeup a claim scan could not start, with the durable reason it was left alone."""
-
-    wakeup_id: str
-    session_id: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class StagedWakeup:
-    """A wakeup scheduled atomically with the callback that scheduled it."""
-
-    wakeup_id: str
-    owner: str
-    session_id: str
-    payload: Mapping[str, object]
-    due_at: int
-    role: ScheduledMessageRole = "system"
-
-    def __post_init__(self) -> None:
-        if self.role not in ("system", "user"):
-            raise ValueError(f"staged wakeup role must be 'system' or 'user', got {self.role!r}")
-        object.__setattr__(self, "payload", own_json_object(self.payload))
-
-
 #: `StagedContinuationDraft.source` value routing one staged draft to the background
 #: actions table at commit. Stored rows are namespaced by table; this marker lives
 #: only on the staged draft, never in a stored row.
 BACKGROUND_ACTION_SOURCE = "@core/background"
-
-
-@dataclass(frozen=True, slots=True)
-class StagedWakeupCancel:
-    wakeup_id: str
-    owner: str
 
 
 @dataclass(frozen=True, slots=True)

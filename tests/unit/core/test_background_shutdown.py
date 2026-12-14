@@ -7,12 +7,10 @@ import pytest
 
 from voidcode.bootstrap import open_core
 from voidcode.core.engine import Core
-from voidcode.core.engine.wakeups import WakeupManager
 from voidcode.core.storage.store import SqliteStore, StorageError
 
 
-@pytest.mark.parametrize("kind", ["recovery", "ticker"])
-def test_shutdown_keeps_store_open_until_owned_worker_exits(tmp_path, monkeypatch, kind):
+def test_shutdown_keeps_store_open_until_owned_worker_exits(tmp_path, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
     joining = threading.Event()
@@ -28,8 +26,7 @@ def test_shutdown_keeps_store_open_until_owned_worker_exits(tmp_path, monkeypatc
         except BaseException as exc:
             errors.append(exc)
 
-    monkeypatch.setattr(Core, "_recover_pending_work", blocked if kind != "ticker" else lambda core: None)
-    monkeypatch.setattr(WakeupManager, "loop", (lambda manager: blocked(manager._host)) if kind == "ticker" else lambda manager: None)
+    monkeypatch.setattr(Core, "_recover_pending_work", blocked)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     core = open_core(workspace, state_dir=tmp_path / "state")
@@ -90,7 +87,6 @@ def test_failed_start_joins_worker_before_closing_store_and_releases_workspace_l
     (workspace / "voidcode.toml").write_text("schema_version = 1\n", encoding="utf-8")
     with monkeypatch.context() as patch:
         patch.setattr(Core, "_recover_pending_work", blocked)
-        patch.setattr(WakeupManager, "loop", lambda manager: None)
         patch.setattr(SqliteStore, "record_workspace_revision", fail_record)
         patch.setattr(threading.Thread, "join", join)
         try:

@@ -13,6 +13,5 @@ DOCUMENTS = """
     UNION ALL SELECT session_id, authority_json FROM background_actions
     UNION ALL SELECT session_id, claim_json FROM background_actions
     UNION ALL SELECT session_id, json_quote(error) FROM background_actions
-    UNION ALL SELECT session_id, payload_json FROM wakeups
     UNION ALL SELECT session_id, json_quote(replacement) FROM window_projections
 """

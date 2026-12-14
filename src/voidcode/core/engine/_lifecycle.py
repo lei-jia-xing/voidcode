@@ -64,7 +64,6 @@ from .session_reports import SessionReports
 from .session_rewind import SessionRewindManager
 from .tool_execution import ToolExecutionManager
 from .turn_execution import TurnDriver
-from .wakeups import WakeupManager
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +120,6 @@ class CoreLifecycle:
     _background_started: bool
     _shutdown_event: threading.Event
     _background_workers: list[threading.Thread]
-    _wakeups: WakeupManager
     _resources: ExitStack
 
     def now_ms(self) -> int:
@@ -142,19 +140,14 @@ class CoreLifecycle:
             self._snapshot.plugin_runtime.validate_stored_state(row)
 
     def _start_background_work(self) -> None:
-        """Start the continuation driver, the wakeup ticker, and the background loop, exactly once."""
+        """Start startup recovery and the background composition loop, exactly once."""
         with self._session_locks_guard:
             if self._closed or self._background_started:
                 return
             self._background_started = True
-            self._background.wire(self._snapshot.plugin_runtime)
-            for target, name in (
-                (self._recover_pending_work, "CoreStartupRecovery"),
-                (self._wakeups.loop, "CoreWakeupTicker"),
-            ):
-                worker = threading.Thread(target=target, name=name, daemon=True)
-                worker.start()
-                self._background_workers.append(worker)
+            worker = threading.Thread(target=self._recover_pending_work, name="CoreStartupRecovery", daemon=True)
+            worker.start()
+            self._background_workers.append(worker)
             self._background_workers.append(self._background.start())
 
     def _stop_background_work(self) -> None:
@@ -169,7 +162,6 @@ class CoreLifecycle:
         self._drain_session_locks()
         for worker in workers:
             worker.join()
-        self._wakeups.stop()
         self._background.quiesce()
         self._process_host.stop_background()
 
@@ -455,10 +447,6 @@ class CoreLifecycle:
     @property
     def background_execution(self) -> BackgroundExecution:
         return self._background_execution
-
-    @property
-    def wakeups(self) -> WakeupManager:
-        return self._wakeups
 
     @property
     def context_projection(self) -> ContextProjector:

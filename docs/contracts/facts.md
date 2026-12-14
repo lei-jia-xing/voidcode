@@ -11,7 +11,6 @@ Plugins depend on SDK contracts, rather than another plugin's tool names or the 
 | `ToolSuccess.coverage` | Existing `ReadObservation` records: path, content version, and lines/whole-file window the result reports showing. |
 | `ToolSuccess.changes`, `ToolFailure.changes` | `Change` records for committed create/update/delete/move operations. A failed or cancelled invocation may have committed a prefix; its outcome does not erase those changes. |
 | `InvocationFinishedFact` | Outcome, frozen owner/effects/semantics, model attribution, measured JSON envelope sizes, result bounds, diagnostic category, read/change observations, and declared resource paths. |
-| `WakeupFiredFact` | One atomic wakeup claim, with recorded owner, wakeup identity, declared role and immutable payload. It is not a user request or a run completion. |
 | `ChildSpawnedFact` | One actual child session. A batch with three children yields three source facts, regardless of its tool name. |
 | `RunRequestedFact.trigger` | Authoritative run-request identity: `user` (fresh prompt), `followup` (queued user follow-up), `resume` (explicit resume), or `continuation` (automatic owner work). `resumed` remains the explicit-resume bit. |
 | `ApprovalRequestedFact` | One actual approval request. |
@@ -82,34 +81,3 @@ Provider usage `output_tokens` counts total generated output, including reasonin
 ## Current contract
 
 Only the current persisted fact shape is supported. Invocation outcomes require their full recorded metadata, and public fact events require their recorded observer eligibility. Missing fields fail explicitly; the runtime never joins older tool intents, fills fields from the current catalog, or bypasses replay validation for older events. There is no legacy-data adapter or automatic conversion. Generation adoption (stop the old build, start the new one against the same workspace and state) does not make incompatible event records compatible.
-
-
-
-## Wakeup ownership and recovery
-
-A wakeup claim atomically records its run identity and eligible observer owners.
-The core delivers `wakeup_fired` before driving that run. If it stops after the
-claim and before delivery, startup replays the same source fact. A committed
-per-owner receipt prevents duplicate callback effects on subsequent restarts.
-If driving or delivering a claimed run raises before its terminal event, the
-runtime appends exactly one `run_interrupted` at the session's last committed
-boundary, settles the wakeup failed, and replays the new terminal fact; a parked
-`waiting` run keeps its claim. The asynchronous ticker bounds concurrent wakeup
-workers and keeps claiming as they finish, so a due backlog drains without one
-thread per pending row; explicit synchronous ticks remain unbounded.
-
-`WakeupFiredFact.payload` is the owner's scheduled message data, recursively
-immutable; it is not an inferred tool argument or output. A subscriber may observe
-other owners' wakeups in its session, so owner-specific policy checks `fact.owner`
-against `services.owner`, the identity bound to its live lease. This supports
-admitting the same source under a different plugin id without a hardcoded owner.
-Cron additionally requires the tracked current wakeup id, schedule id and its own
-payload kind before recording a pending settlement. It records that pending
-settlement from the `wakeup_fired` fact and settles it on the session's next
-terminal `run_finished`, so a resume under a new run identity is still joined to
-the original firing. The observer is only a trigger: on run-start, wakeup, and
-terminal notifications it pages facts from a durable cursor to exhaustion and
-commits the cursor with the resulting settlements. A failed callback leaves the
-cursor untouched, and the next writable trigger replays the same range; terminal
-facts found in that range settle even when the run is no longer live. Stale and
-foreign firings are ignored without touching a schedule.

@@ -197,7 +197,6 @@ class ToolExecutionManager:
                 initial_root_budget=cursor.initial_root_budget,
                 origin_visible_tools=origin_visible_tools,
                 origin_readonly=origin_readonly,
-                background_action_id=cursor.deferred_action_id,
             )
             t0 = time.monotonic()
             try:
@@ -341,7 +340,6 @@ class ToolExecutionManager:
                     initial_root_budget=cursor.initial_root_budget,
                     origin_visible_tools=origin_visible_tools,
                     origin_readonly=origin_readonly,
-                    background_action_id=cursor.deferred_action_id,
                 )
                 prepared.append((call, effective, invocation_id, context))
 

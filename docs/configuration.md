@@ -232,15 +232,6 @@ independently of the skills setting. See the
 schema, duplicate policy, byte/character caps, rulebook `key: value` frontmatter,
 and `skill://` disabled/no-such-resource behavior.
 
-### Scripted workflows
-
-The bundled `workflows` plugin runs explicitly configured trusted `.py` scripts:
-`plugins.workflows.config` accepts exactly `workflows: {name: workspace-relative
-.py path}` (plus the reserved injected `providers` key). Unknown fields, absolute
-paths, `..`, and non-`.py` files are refused. An empty mapping admits the plugin
-with nothing runnable. See the [workflows](../src/voidcode/plugins/workflows/README.md)
-README and the runnable `examples/workflows/` parallel-review setup.
-
 ### MCP servers
 
 The bundled `mcp` plugin validates `plugins.mcp.config` strictly. Unknown fields,
@@ -308,29 +299,6 @@ discovery. `enabled: false` keeps the plugin admitted but disables its runtime: 
 answers nothing. Use the outer `plugins.lsp.enabled: false` to remove the plugin's
 tool, command, and query entirely.
 
-### Scheduled prompts
-
-The bundled Cron tools accept `every <N><s|m|h|d>`, `at <ISO-8601>`, `once`, or
-`cron <minute> <hour> <day> <month> <weekday>`. Cron expressions use croniter's
-five-field syntax, including names such as `JAN`/`MON` and supported modifiers.
-Six/seven-field expressions are refused. Calendar expressions follow the host's
-local timezone. Recurring schedules expire 7 days after creation; an `every`
-interval must be at least 1 minute and shorter than that horizon, and a
-recurring schedule whose next fire is at/after its expiry is refused or retired.
-`/loop` accepts intervals and sends each prompt as ordinary user text (it does
-not dispatch slash commands). Cancel a schedule with `/loop delete <id>` (or the
-`cron_delete` tool); a run already in flight is not interrupted.
-
-Cron state is at schema v2. A stored v1 row makes startup fail visibly
-(`plugin cron state schema mismatch: stored v1, declared v2`); there is no
-migration. Stop the workspace's core processes, back up the database, and delete
-only `plugin_state.owner = 'cron'` from
-`$XDG_STATE_HOME/voidcode/<sha256-of-workspace>/voidcode.db` (or the directory
-passed to `--state-dir`). The exact command is in the
-[cron README](../src/voidcode/plugins/cron/README.md#resetting-v1-cron-state).
-That removes all cron schedules in the workspace and leaves sessions, events,
-and other owners untouched.
-
 ## API Environment Variables
 
 Export API credentials in the environment of the process that starts VoidCode; no `.env` file is required.
@@ -390,7 +358,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v12);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v13);
 - `.state-lock` — shared Core and exclusive maintenance leases;
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
@@ -418,7 +386,7 @@ Add `--artifact-references` to check whether filenames of stored CAS blobs appea
 
 ## Legacy State
 
-This build opens schema v12. Earlier databases, including v11, are refused without changes.
+This build opens schema v13. Earlier databases, including v12, are refused without changes.
 
 ## Plugin-only architecture
 

@@ -1,10 +1,8 @@
-"""Services acceptance: typed messages, bounded event reads, governed queries, durable wakeups."""
+"""Services acceptance: typed messages, bounded event reads, and governed queries."""
 
 from __future__ import annotations
 
 import json
-import threading
-import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -12,43 +10,8 @@ from tests.fixtures.core_factory import loopback_server, open_core_for_test, wri
 from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.core.engine import Core
-from voidcode.core.storage._values import MessageRole
-from voidcode.core.storage.store import SqliteStore, WakeupRecord
 
 PLUGIN_ID = "reload-fixture"
-
-
-def _message_role(value: object) -> MessageRole:
-    role = str(value)
-    if role in ("system", "user", "assistant", "tool"):
-        return role
-    raise AssertionError(f"unexpected wakeup role {role!r}")
-
-
-def _pending_wakeups(store: SqliteStore) -> tuple[WakeupRecord, ...]:
-    with store._lock:
-        cursor = store._connection.execute(
-            """
-            SELECT wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget, role, due_at, status, claim_run_id
-            FROM wakeups WHERE status = 'pending' ORDER BY due_at ASC
-            """
-        )
-        return tuple(
-            WakeupRecord(
-                wakeup_id=str(row[0]),
-                owner=str(row[1]),
-                workspace=str(row[2]),
-                session_id=str(row[3]),
-                payload=json.loads(row[4]),
-                root_id=str(row[5]),
-                role=_message_role(row[7]),
-                due_at=int(row[8]),
-                status=str(row[9]),
-                claim_run_id=str(row[10]) if row[10] is not None else None,
-                root_action_budget=None if row[6] is None else int(row[6]),
-            )
-            for row in cursor.fetchall()
-        )
 
 
 def _call(identity: str, name: str, **arguments: object) -> dict[str, object]:
@@ -89,24 +52,30 @@ def test_user_role_continuation_is_rendered_verbatim(tmp_path: Path) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1", services_probe=True)
     replies = [
-        _turn(_call("schedule-1", SERVICES_TOOL, action="wakeup", text="<system-reminder>finish the plan</system-reminder>")),
-        _turn(output="scheduled"),
-        # The wakeup's own turn sees the reminder as a user message.
+        _turn(output="initial"),
         _turn(output="reminder acted on"),
     ]
     with loopback_server(replies) as server:
         write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
-        core = open_core_for_test(tmp_path)
-        core.create_session("sess-wakeup")
-        assert core.run("schedule a reminder", session_id="sess-wakeup").status == "completed"
-        scheduled = json.loads(_tool_result(core, "sess-wakeup", SERVICES_TOOL))
-        assert scheduled["wakeup_id"]
-
-        fired = core.tick()
-        assert fired.fired == scheduled["wakeup_id"]
-        assert fired.wakeup_status == "completed"
-        wakeup_request = server.requests[-1]
-        rendered = _messages(wakeup_request)
+        core = open_core_for_test(tmp_path, auto_drain=False)
+        core.create_session("sess-cont")
+        assert core.run("start root", session_id="sess-cont").status == "completed"
+        core.store.enqueue_continuation(
+            "cont-1",
+            PLUGIN_ID,
+            "sess-cont",
+            f"plugin.{PLUGIN_ID}",
+            "run-1",
+            core.revision_id,
+            {"text": "<system-reminder>finish the plan</system-reminder>"},
+            root_id="root-1",
+            role="user",
+        )
+        drained = core.drain_continuations("sess-cont")
+        assert len(drained) == 1
+        assert drained[0].status == "completed"
+        cont_request = server.requests[-1]
+        rendered = _messages(cont_request)
         reminder_messages = [message for message in rendered if message.get("role") == "user"]
         assert reminder_messages, rendered
         reminder_texts = [str(message.get("content", "")) for message in reminder_messages]
@@ -146,46 +115,3 @@ def test_bounded_event_read_and_governed_model_query(tmp_path: Path) -> None:
         assert not query_request.get("tools")
         facts = [event for event in core.events_after("sess-read") if event.event_type == "core.model_query"]
         assert facts and facts[0].payload["model"] == "exact-model"
-
-        scheduled_far = core.store.schedule_wakeup(
-            "future", PLUGIN_ID, str(core.workspace), "sess-read", {"text": "later"}, int(time.time() * 1000) + 3_600_000
-        )
-        assert scheduled_far == "future"
-        assert core.tick().fired in (None, "future")
-        assert all(record.due_at > int(time.time() * 1000) for record in _pending_wakeups(core.store))
-
-
-def test_wakeup_claim_is_atomic_and_never_replayed(tmp_path: Path) -> None:
-    source = tmp_path / "plugin"
-    write_reload_plugin(source, tool_output="v1", services_probe=True)
-    with loopback_server([_turn(output="unused")]) as server:
-        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
-        core = open_core_for_test(tmp_path)
-        core.create_session("sess-claim")
-        now = int(time.time() * 1000)
-        core.store.schedule_wakeup(
-            "due-now",
-            PLUGIN_ID,
-            str(core.workspace),
-            "sess-claim",
-            {"text": "fire"},
-            now - 1,
-        )
-
-        def _tick() -> None:
-            core.tick()
-
-        workers = [threading.Thread(target=_tick) for _ in range(4)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(timeout=20)
-
-        # Whoever claimed it (a caller or the core ticker), exactly one authentic fire exists.
-        fired_facts = [
-            event for session in core.sessions() for event in core.events_after(session.session_id) if event.event_type == "core.wakeup_fired"
-        ]
-        assert len(fired_facts) == 1
-        assert _pending_wakeups(core.store) == ()
-        # Later ticks never replay the claimed wakeup.
-        assert core.tick().fired is None

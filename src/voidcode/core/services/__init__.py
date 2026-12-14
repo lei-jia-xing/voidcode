@@ -6,14 +6,13 @@ process management delegates to the generation `ProcessRegistry` and the shared 
 `ProcessHost`.
 
 The facade is assembled from private concern mixins: lease gates, process access, artifacts,
-staged state, reads, session projections, wakeups, child sessions, background actions, and
+staged state, reads, session projections, child sessions, and
 governed invocation. Callers keep using `RuntimeServices`; the mixins are not a second API.
 """
 
 from __future__ import annotations
 
 from ._artifacts import ArtifactServices
-from ._background import BackgroundServices
 from ._children import ChildServices
 from ._invocation import InvocationServices, SuspendOutsideTool
 from ._lease import ServiceLease
@@ -24,7 +23,6 @@ from ._resource_dispatch import ResourceDispatchServices
 from ._session import SessionServices
 from ._state import StateServices
 from ._tool_source_view import ToolSourceServicesView
-from ._wakeups import WakeupServices
 
 __all__ = ("ResourceReaderServicesView", "RuntimeServices", "SuspendOutsideTool", "ToolSourceServicesView")
 
@@ -35,9 +33,7 @@ class RuntimeServices(
     StateServices,
     ReadServices,
     SessionServices,
-    WakeupServices,
     ChildServices,
-    BackgroundServices,
     ResourceDispatchServices,
     InvocationServices,
     ServiceLease,

@@ -2,7 +2,7 @@
 
 `commit_staged` is the one transaction every run boundary uses. It re-verifies the
 caller's sequence/run/revision snapshot, applies staged state/continuation/budget/
-confirmation/wakeup/receipt work in recorded order, appends events, upserts the
+confirmation/receipt work in recorded order, appends events, upserts the
 checkpoint with real appended sequences, and settles the session claim in one
 `BEGIN IMMEDIATE` transaction.
 
@@ -23,12 +23,10 @@ from ._rows import (
     _decode_tool_allowlist,
     _RootBudgetColumns,
     _SessionColumns,
-    _stored_root_budget,
 )
 from ._values import (
     BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
-    MAX_WAKEUP_PAYLOAD_BYTES,
     AskAnswerConflict,
     CheckpointBinding,
     CheckpointKind,
@@ -46,8 +44,6 @@ from ._values import (
     StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StoreConflict,
     UnknownSession,
     _canonical_json_value,
@@ -55,19 +51,6 @@ from ._values import (
     canonical_json,
 )
 from .writes import apply_state_updates_locked, insert_session_event_locked, set_window_projection_locked, write_checkpoint_locked
-
-
-def _wakeup_settlement_status(events: Sequence[EventDraft]) -> Literal["completed", "failed", "cancelled"] | None:
-    """The settle status a run-finished event in this commit assigns to its session's claim."""
-    status: Literal["completed", "failed", "cancelled"] | None = None
-    for draft in events:
-        if draft.event_type == EventType.RUN_COMPLETED:
-            status = "completed"
-        elif draft.event_type == EventType.RUN_FAILED:
-            status = "failed"
-        elif draft.event_type == EventType.RUN_INTERRUPTED:
-            status = "cancelled" if draft.payload.get("stop_cause") in ("user_stop", "owner_cancel") else "failed"
-    return status
 
 
 class _CommitsMixin(_ConnectionStore):
@@ -118,14 +101,10 @@ class _CommitsMixin(_ConnectionStore):
         staged_cancellations: Sequence[StagedCancellation] = (),
         staged_budgets: Sequence[StagedBudgetUpdate] = (),
         staged_confirmations: Sequence[StagedConfirmation] = (),
-        staged_wakeups: Sequence[StagedWakeup] = (),
-        staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
         observer_receipts: Sequence[ObserverReceiptRecord] = (),
         completed_continuation_id: str | None = None,
         completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
         checkpoint_bindings: Sequence[CheckpointBinding] = (),
-        root_action_id: str | None = None,
-        root_action_budget: int | None = None,
         root_budget_grant: RootBudgetGrant | None = None,
         root_reservation: tuple[str, int | None] | None = None,
         start_turn: bool = False,
@@ -139,26 +118,9 @@ class _CommitsMixin(_ConnectionStore):
         or not-yet-committed sequence.
         """
 
-        if staged_wakeups:
-            if not isinstance(root_action_id, str) or not root_action_id:
-                raise StoreConflict("staged wakeups require a captured root action identity")
-            if root_action_budget is not None and (type(root_action_budget) is not int or root_action_budget < 0):
-                raise StoreConflict("staged wakeups have an invalid captured root budget")
         with self._lock:
             self._check_open()
             with self._atomic():
-                if staged_wakeups:
-                    assert root_action_id is not None
-                    wakeup_budget_row = self._connection.execute(
-                        "SELECT budget FROM root_budgets WHERE root_id = ?",
-                        (root_action_id,),
-                    ).fetchone()
-                    wakeup_budget = _stored_root_budget(wakeup_budget_row)
-                    if root_action_budget is None and wakeup_budget is not None:
-                        raise StoreConflict("staged wakeup captured an uncapped root with a finite budget row")
-                    if root_action_budget is not None and (wakeup_budget is None or wakeup_budget < root_action_budget):
-                        raise StoreConflict("staged wakeup lost its captured finite root authorization")
-
                 if root_budget_grant is not None:
                     root_id, amount, grant_id = root_budget_grant.root_id, root_budget_grant.amount, root_budget_grant.grant_id
                     prior = self._connection.execute(
@@ -460,50 +422,6 @@ class _CommitsMixin(_ConnectionStore):
                     except sqlite3.IntegrityError as exc:
                         raise StoreConflict(f"confirmation {confirmation.request_id!r} already exists") from exc
 
-                # Schedule or cancel owner wakeups with the callback that asked for them.
-                if staged_wakeups and (not isinstance(root_action_id, str) or not root_action_id):
-                    raise StoreConflict("staged wakeups require the run's captured root action identity")
-                for wakeup in staged_wakeups:
-                    wakeup_size = len(canonical_json(wakeup.payload).encode("utf-8"))
-                    if wakeup_size > MAX_WAKEUP_PAYLOAD_BYTES:
-                        raise StoreConflict(
-                            f"wakeup {wakeup.wakeup_id!r} payload is {wakeup_size} bytes, "
-                            f"exceeding the {MAX_WAKEUP_PAYLOAD_BYTES}-byte wakeup-payload bound"
-                        )
-                    try:
-                        self._connection.execute(
-                            """
-                            INSERT INTO wakeups (
-                                wakeup_id, owner, workspace, session_id, payload_json, root_id, root_action_budget,
-                                role, due_at, status, claim_run_id, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
-                            ON CONFLICT (wakeup_id) DO NOTHING
-                            """,
-                            (
-                                wakeup.wakeup_id,
-                                wakeup.owner,
-                                session_row.workspace,
-                                wakeup.session_id,
-                                canonical_json(wakeup.payload),
-                                root_action_id,
-                                root_action_budget,
-                                wakeup.role,
-                                wakeup.due_at,
-                                now,
-                                now,
-                            ),
-                        )
-                    except sqlite3.IntegrityError as exc:
-                        raise StoreConflict(f"wakeup {wakeup.wakeup_id!r} already exists") from exc
-                for cancel in staged_wakeup_cancels:
-                    self._connection.execute(
-                        """
-                        UPDATE wakeups SET status = 'cancelled', updated_at = ?
-                        WHERE wakeup_id = ? AND owner = ? AND status = 'pending'
-                        """,
-                        (now, cancel.wakeup_id, cancel.owner),
-                    )
-
                 # Apply observer receipts
                 for r in observer_receipts:
                     if r.require_interruption_source:
@@ -599,16 +517,6 @@ class _CommitsMixin(_ConnectionStore):
                         sequence=current_seq,
                         payload=bound_payload,
                         now=now,
-                    )
-                # A run-finished event ends the run that owns this session's claimed wakeup.
-                # Settlement is atomic with that event, so a parked approval/ask (no run-finished
-                # event) keeps its claim across resume while a terminal/resumable finish never
-                # leaves the row claimed forever.
-                wakeup_status = _wakeup_settlement_status(events)
-                if wakeup_status is not None:
-                    self._connection.execute(
-                        "UPDATE wakeups SET status = ?, updated_at = ? WHERE session_id = ? AND status = 'claimed'",
-                        (wakeup_status, now, session_id),
                     )
 
                 return SessionRecord(

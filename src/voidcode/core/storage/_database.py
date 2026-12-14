@@ -38,14 +38,12 @@ if TYPE_CHECKING:
         StagedConfirmation,
         StagedContinuationDraft,
         StagedStateUpdate,
-        StagedWakeup,
-        StagedWakeupCancel,
     )
 
 
 # SQLite file-header identity. Foreign and legacy databases are refused before writes.
 APPLICATION_ID = 0x564F4944  # b'VOID'
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 DATABASE_FILENAME = "voidcode.db"
 
 
@@ -208,14 +206,10 @@ class _ConnectionStore:
             staged_cancellations: Sequence[StagedCancellation] = (),
             staged_budgets: Sequence[StagedBudgetUpdate] = (),
             staged_confirmations: Sequence[StagedConfirmation] = (),
-            staged_wakeups: Sequence[StagedWakeup] = (),
-            staged_wakeup_cancels: Sequence[StagedWakeupCancel] = (),
             observer_receipts: Sequence[ObserverReceiptRecord] = (),
             completed_continuation_id: str | None = None,
             completed_continuation_status: ContinuationStatus = ContinuationStatus.COMPLETED,
             checkpoint_bindings: Sequence[CheckpointBinding] = (),
-            root_action_id: str | None = None,
-            root_action_budget: int | None = None,
             root_budget_grant: RootBudgetGrant | None = None,
             root_reservation: tuple[str, int | None] | None = None,
             start_turn: bool = False,

@@ -246,7 +246,6 @@ class McpRemoteTool:
         allow_ask = (
             context.interactive
             and context.foreground_composition_id is None
-            and context.background_action_id is None
             and context.origin_visible_tools is not None
             and "ask" in context.origin_visible_tools
         )

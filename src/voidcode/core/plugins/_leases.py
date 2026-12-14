@@ -43,7 +43,6 @@ class PluginLeases(PluginCatalog):
         initial_root_budget: int | None = None,
         origin_visible_tools: tuple[str, ...] | None = None,
         origin_readonly: bool | None = None,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         progress_invocation_id: str | None = None,
         progress_run_id: str | None = None,
@@ -64,7 +63,6 @@ class PluginLeases(PluginCatalog):
                 initial_root_budget=initial_root_budget,
                 origin_visible_tools=origin_visible_tools,
                 origin_readonly=origin_readonly,
-                background_action_id=background_action_id,
                 foreground_composition_id=foreground_composition_id,
                 progress_invocation_id=progress_invocation_id,
                 progress_run_id=progress_run_id,
@@ -126,13 +124,12 @@ class PluginLeases(PluginCatalog):
         initial_root_budget: int | None = None,
         origin_visible_tools: tuple[str, ...] | None = None,
         origin_readonly: bool | None = None,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         progress_invocation_id: str | None = None,
         progress_run_id: str | None = None,
         abort_signal: ProviderAbortSignal | None = None,
     ) -> Generator[LeaseContext]:
-        """Open one background/foreground driver lease and revoke it unconditionally on exit."""
+        """Open one foreground driver lease and revoke it unconditionally on exit."""
         lease = self._open_lease(
             owner=owner,
             session_id=session_id,
@@ -145,7 +142,6 @@ class PluginLeases(PluginCatalog):
             initial_root_budget=initial_root_budget,
             origin_visible_tools=origin_visible_tools,
             origin_readonly=origin_readonly,
-            background_action_id=background_action_id,
             foreground_composition_id=foreground_composition_id,
             progress_invocation_id=progress_invocation_id,
             progress_run_id=progress_run_id,

@@ -198,26 +198,6 @@ CREATE TABLE root_grants (
     created_at INTEGER NOT NULL
 ) STRICT;
 
--- Durable, owner-scoped wakeups: a plugin schedules a future turn and the core claims it
--- atomically with the authentic run it creates. There is no TTL/reaper: a claimed row is
--- completed by the run's terminal path, and a crashed claim stays visible instead of replaying.
-CREATE TABLE wakeups (
-    wakeup_id TEXT PRIMARY KEY,
-    owner TEXT NOT NULL,
-    workspace TEXT NOT NULL,
-    session_id TEXT NOT NULL REFERENCES sessions (session_id),
-    payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
-    root_id TEXT NOT NULL,
-    root_action_budget INTEGER,
-    role TEXT NOT NULL DEFAULT 'system' CHECK (role IN ('system', 'user')),
-    due_at INTEGER NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'claimed', 'completed', 'failed', 'cancelled')),
-    claim_run_id TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-) STRICT;
-CREATE INDEX wakeups_due_idx ON wakeups (status, due_at);
-
 CREATE TABLE session_budgets (
     session_id TEXT NOT NULL REFERENCES sessions (session_id),
     owner TEXT NOT NULL,

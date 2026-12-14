@@ -19,7 +19,6 @@ from voidcode.sdk.hooks import (
     RunFinishedFact,
     RunRequestedFact,
     UsageFact,
-    WakeupFiredFact,
     is_stop_cause,
 )
 from voidcode.sdk.invocation import ToolContext
@@ -40,8 +39,6 @@ from ..storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
 )
 from ._contracts import CallbackChanges
 
@@ -91,8 +88,6 @@ class PluginFacts(PluginDispatch):
         all_events: list[EventDraft] = []
         all_conts: list[StagedContinuationDraft] = []
         all_cancels: list[StagedCancellation] = []
-        all_wakeups: list[StagedWakeup] = []
-        all_wakeup_cancels: list[StagedWakeupCancel] = []
         all_budgets: list[StagedBudgetUpdate] = []
         all_errors: list[dict[str, str]] = []
 
@@ -139,8 +134,6 @@ class PluginFacts(PluginDispatch):
                     all_events.extend(frozen.events)
                     all_conts.extend(frozen.continuations)
                     all_cancels.extend(frozen.cancellations)
-                    all_wakeups.extend(frozen.wakeups)
-                    all_wakeup_cancels.extend(frozen.wakeup_cancels)
                     all_budgets.extend(frozen.budget_updates(default_owner=lease.identity.owner))
                     continue
             finally:
@@ -151,8 +144,6 @@ class PluginFacts(PluginDispatch):
             staged_events=tuple(all_events),
             staged_continuations=tuple(all_conts),
             staged_cancellations=tuple(all_cancels),
-            staged_wakeups=tuple(all_wakeups),
-            staged_wakeup_cancels=tuple(all_wakeup_cancels),
             staged_budgets=tuple(all_budgets),
             errors=tuple(all_errors),
         )
@@ -226,7 +217,6 @@ class PluginFacts(PluginDispatch):
             "approval_requested": ApprovalRequestedFact,
             "child_spawned": ChildSpawnedFact,
             "context_projected": ContextProjectedFact,
-            "wakeup_fired": WakeupFiredFact,
         }
         if fact_type in extra_types:
             return TypeAdapter(extra_types[fact_type]).validate_python(json_wire_object(fact))

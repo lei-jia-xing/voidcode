@@ -1,7 +1,7 @@
 """SQLite storage facade for the VoidCode core.
 
 Composes the session/lineage, event-stream, commit, owner-state, activation, adoption,
-continuation, follow-up, wakeup, and background-action domains over one connection.
+continuation, follow-up, and background-action domains over one connection.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from ._values import (
     MAX_CHILD_LABEL_BYTES,
     MAX_COMMITTED_EVENT_BYTES,
     MAX_CONTINUATION_PAYLOAD_BYTES,
-    MAX_WAKEUP_PAYLOAD_BYTES,
     ActionConfirmationRecord,
     AskAnswerConflict,
     Checkpoint,
@@ -63,8 +62,6 @@ from ._values import (
     StagedConfirmation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     StaleRevision,
     StoreConflict,
     StoredEvent,
@@ -74,8 +71,6 @@ from ._values import (
     UnknownSession,
     UnknownWorkspace,
     WaitingAskPark,
-    WakeupRecord,
-    WakeupSkip,
     WindowProjectionRecord,
     canonical_json,
 )
@@ -84,12 +79,10 @@ from .commits import _CommitsMixin
 from .continuations import _ContinuationsMixin
 from .event_stream import _EventStreamMixin
 from .followups import _FollowupsMixin
-from .recovery import _RecoveryMixin
 from .revisions import Adoption, Reload, _RevisionsMixin
 from .session_queries import _SessionQueriesMixin
 from .sessions import _SessionsMixin
 from .state import _StateMixin
-from .wakeups import _WakeupsMixin
 from .writes import StateVersionConflict
 
 __all__ = [
@@ -116,7 +109,6 @@ __all__ = [
     "MAX_CHILD_LABEL_BYTES",
     "MAX_COMMITTED_EVENT_BYTES",
     "MAX_CONTINUATION_PAYLOAD_BYTES",
-    "MAX_WAKEUP_PAYLOAD_BYTES",
     "ObserverReceiptRecord",
     "PendingFollowupRecord",
     "PluginStateRow",
@@ -136,8 +128,6 @@ __all__ = [
     "StagedConfirmation",
     "StagedContinuationDraft",
     "StagedStateUpdate",
-    "StagedWakeup",
-    "StagedWakeupCancel",
     "StaleRevision",
     "StateVersionConflict",
     "StorageError",
@@ -149,8 +139,6 @@ __all__ = [
     "UnknownSession",
     "UnknownWorkspace",
     "WaitingAskPark",
-    "WakeupRecord",
-    "WakeupSkip",
     "WindowProjectionRecord",
     "canonical_json",
     "inspect_existing_workspace",
@@ -165,11 +153,9 @@ class SqliteStore(
     _CommitsMixin,
     _StateMixin,
     _RevisionsMixin,
-    _RecoveryMixin,
     _ContinuationClaimsMixin,
     _ContinuationsMixin,
     _FollowupsMixin,
-    _WakeupsMixin,
     _BackgroundActionsMixin,
 ):
     """Concrete SQLite store for core sessions, revisions, events, and checkpoints."""

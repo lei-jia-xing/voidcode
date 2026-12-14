@@ -30,27 +30,8 @@ def is_cancellation_status(value: object) -> TypeGuard[CancellationStatus]:
     return value in ("cancelled", "interrupted", "core_lost", "budget_exhausted")
 
 
-class BackgroundToolContext(Protocol):
-    """Driver handle facts readable while awaiting deferred tool requests."""
-
-    @property
-    def action_id(self) -> str: ...
-
-    @property
-    def abort_signal(self) -> threading.Event: ...
-
-    @property
-    def owner(self) -> str: ...
-
-    @property
-    def session_id(self) -> str: ...
-
-    @property
-    def revision_id(self) -> str: ...
-
-
 class BackgroundExecutionHost(Protocol):
-    """Explicit Core surface exposed to background and foreground composition executors."""
+    """Explicit Core surface exposed to foreground composition executors."""
 
     @property
     def governance(self) -> ToolGovernance: ...
@@ -72,16 +53,6 @@ class BackgroundExecutionHost(Protocol):
     def session(self, session_id: str) -> SessionRecord: ...
 
     def admits_fresh_work(self, session: SessionRecord) -> bool: ...
-
-    def cancel_background_tool_requests(
-        self,
-        session_id: str,
-        action_id: str,
-        *,
-        status: CancellationStatus,
-        stop_cause: StopCause | None,
-        reason: str,
-    ) -> None: ...
 
     def cancel_foreground_tool_requests(
         self,
@@ -116,7 +87,6 @@ class BackgroundExecutionHost(Protocol):
         self,
         session_id: str,
         *,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None: ...

@@ -45,9 +45,6 @@ _BLOCKERS = """
     SELECT 'background_action', session_id, action_id FROM background_actions
         WHERE session_id IN (SELECT session_id FROM members) AND status IN ('pending', 'claimed')
     UNION
-    SELECT 'wakeup', session_id, wakeup_id FROM wakeups
-        WHERE session_id IN (SELECT session_id FROM members) AND status IN ('pending', 'claimed')
-    UNION
     SELECT 'rewind_source', e.session_id, json_extract(e.payload_json, '$.source_session_id')
         FROM session_events e WHERE e.event_type = :rewound
         AND e.session_id NOT IN (SELECT session_id FROM members)

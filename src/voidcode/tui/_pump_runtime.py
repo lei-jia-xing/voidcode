@@ -100,7 +100,6 @@ def _handle_stream_event(app: CoreTuiApp, frame: StreamEventEvent, rows: list[st
         "core.plugin_notice",
         "core.hook_invoked",
         "core.window_projected",
-        "core.wakeup_fired",
         "core.continuation_started",
         "core.child_spawned",
         "core.child_yielded",

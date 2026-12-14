@@ -422,8 +422,6 @@ def execute_provider_call(
                     staged_state=changes.staged_state,
                     staged_continuations=changes.staged_continuations,
                     staged_cancellations=changes.staged_cancellations,
-                    staged_wakeups=changes.staged_wakeups,
-                    staged_wakeup_cancels=changes.staged_wakeup_cancels,
                     staged_budgets=changes.staged_budgets,
                 )
                 return "continue"

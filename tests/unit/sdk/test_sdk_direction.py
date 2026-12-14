@@ -115,7 +115,6 @@ def test_semantic_consumers_use_public_facts_instead_of_private_event_parsers() 
     for name in (
         "skills/state.py",
         "todo/observer.py",
-        "cron/observer.py",
         "compaction/compaction_plugin.py",
         "compaction/context_stats.py",
         "compaction/handoff.py",

@@ -120,11 +120,7 @@ class ReloadManager:
         """Post-commit cleanup must never unwind the published revision."""
         host = self._host
         with bind_log_context(revision_id=host.revision_id):
-            try:
-                host.background.wire(host.plugin_runtime)
-                host.background.notify()
-            except Exception:
-                logger.exception("background runtime wiring failed after reload")
+            host.background.notify()
             try:
                 host.fact_delivery.replay_pending()
             except Exception:

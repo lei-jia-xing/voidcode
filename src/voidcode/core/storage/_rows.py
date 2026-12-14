@@ -45,7 +45,6 @@ from ._values import (
     StoredEvent,
     StoredValueError,
     WaitingAskPark,
-    WakeupRecord,
     WindowProjectionRecord,
 )
 
@@ -98,22 +97,6 @@ class _EventColumns(NamedTuple):
     actor: str
     revision_id: str
     payload_json: str
-
-
-class _WakeupColumns(NamedTuple):
-    """One `wakeups` row."""
-
-    wakeup_id: str
-    owner: str
-    workspace: str
-    session_id: str
-    payload_json: str
-    root_id: str
-    root_action_budget: int | None
-    role: str
-    due_at: int
-    status: str
-    claim_run_id: str | None
 
 
 class _ProjectionColumns(NamedTuple):
@@ -390,27 +373,6 @@ def _decode_role(value: str, *, record: str) -> ScheduledMessageRole:
     if value in ("system", "user"):
         return value
     raise StoredValueError(f"{record} has unknown role {value!r}", field="role", value=value)
-
-
-def _decode_wakeup(row: Sequence[Any]) -> WakeupRecord:
-    """Map one wakeups row; the stored payload must be a JSON object written by this core."""
-    cols = _WakeupColumns(*row)
-    payload = json.loads(cols.payload_json)
-    if not isinstance(payload, Mapping):
-        raise StoreConflict(f"wakeup {cols.wakeup_id!r} has a malformed payload")
-    return WakeupRecord(
-        wakeup_id=cols.wakeup_id,
-        owner=cols.owner,
-        workspace=cols.workspace,
-        session_id=cols.session_id,
-        payload=own_json_object(payload),
-        root_id=cols.root_id,
-        role=_decode_role(cols.role, record=f"wakeup {cols.wakeup_id!r}"),
-        due_at=cols.due_at,
-        status=cols.status,
-        claim_run_id=cols.claim_run_id,
-        root_action_budget=cols.root_action_budget,
-    )
 
 
 def _decode_projection(row: Sequence[Any]) -> WindowProjectionRecord:

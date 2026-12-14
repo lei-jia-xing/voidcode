@@ -18,7 +18,6 @@ from .sdk.json_values import json_wire_object
 if TYPE_CHECKING:
     from .auth_store import AuthStore
     from .core.engine import Core, CoreResult
-    from .sdk.commands import CommandResult
 
 
 def _resolve_command_name(core: Core, name: str) -> str:
@@ -236,26 +235,6 @@ def _run_stream_jsonl(
     result = result_box[0]
     print(json.dumps({"type": "run_result", "result": result.as_payload()}, ensure_ascii=False, allow_nan=False), flush=True)
     return result
-
-
-def _waited_background(core: Core, args: argparse.Namespace, result: CommandResult) -> list[dict[str, object]] | None:
-    """Wait after the command already committed, following the receipt's action when it has one."""
-    if not getattr(args, "wait_background", False):
-        return None
-    timeout = float(args.wait_timeout)
-    # Only an ok receipt names the action to follow; anything else waits on nothing stale.
-    action_id: str | None = None
-    if result.status == "ok" and isinstance(result.data, Mapping):
-        candidate = result.data.get("action_id")
-        if isinstance(candidate, str) and candidate:
-            action_id = candidate
-    if result.status != "ok":
-        return []
-    try:
-        settled = core.wait_background_actions(args.session_id, action_id=action_id, timeout_seconds=float(timeout))
-    except RuntimeError as exc:
-        return [{"action_id": action_id or "", "status": "failed", "error": str(exc)}]
-    return [item.as_payload() for item in settled]
 
 
 def _auth_store() -> AuthStore:
@@ -669,12 +648,7 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace) -> int:
             )
         )
         payload = result.as_payload()
-        settled = _waited_background(core, args, result)
-        if settled is not None:
-            payload["background"] = settled
         print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
-        if settled is not None and any(item.get("status") in ("failed", "interrupted", "pending", "running", "claimed") for item in settled):
-            return 1
         return 0 if result.status == "ok" else 2 if result.status == "pending_confirmation" else 1
     if args.rpc_command == "views":
         snapshot = core.plugin_views(args.session_id)

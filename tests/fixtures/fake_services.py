@@ -37,7 +37,6 @@ from voidcode.sdk.services import (
     ActiveOverlayEntry,
     ArtifactPage,
     ArtifactReference,
-    BackgroundActionStatus,
     CancelSubtreeReceipt,
     ChildOutcome,
     ChildPublicationDraft,
@@ -136,9 +135,6 @@ class FakeServices(PluginServices):
     descendant_cancel_calls: list[tuple[str, str | None, str]] = field(default_factory=list)
     child_events: dict[str, tuple[EventView, ...]] = field(default_factory=dict)
 
-    wakeups: dict[str, dict[str, object]] = field(default_factory=dict)
-    staged_wakeups: list[dict[str, object]] = field(default_factory=list)
-    staged_wakeup_cancels: list[str] = field(default_factory=list)
     unavailable_tools: set[str] = field(default_factory=set)
     tool_definitions: dict[str, ToolDefinition] = field(default_factory=dict)
     artifacts: dict[str, bytes] = field(default_factory=dict)
@@ -147,9 +143,6 @@ class FakeServices(PluginServices):
     resources_dict: dict[str, ResourcePage | None] = field(default_factory=dict)
     processes: dict[str, ProcessHandle] = field(default_factory=dict)
     process_result: ProcessResult | None = None
-    background_actions: dict[str, str] = field(default_factory=dict)
-    background_action_payloads: dict[str, dict[str, object]] = field(default_factory=dict)
-    background_action_keys: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.events, tuple):
@@ -603,62 +596,6 @@ class FakeServices(PluginServices):
             target.mkdir(parents=True, exist_ok=True)
         return target
 
-    # --- Wakeups ---
-
-    def schedule_wakeup(
-        self,
-        payload: Mapping[str, object],
-        *,
-        due_at_ms: int,
-        idempotency_key: str | None = None,
-        role: Literal["system", "user"] = "system",
-    ) -> str:
-        if idempotency_key is None:
-            wakeup_id = f"wakeup-{len(self.wakeups)}"
-        else:
-            wakeup_id = hashlib.sha256("\0".join((self.session_id, self.owner, "wakeup", idempotency_key)).encode()).hexdigest()
-        self.wakeups.setdefault(
-            wakeup_id,
-            {
-                "payload": dict(payload),
-                "due_at_ms": due_at_ms,
-                "role": role,
-                "idempotency_key": idempotency_key,
-                "status": "pending",
-            },
-        )
-        return wakeup_id
-
-    def cancel_wakeup(self, wakeup_id: str) -> bool:
-        record = self.wakeups.get(wakeup_id)
-        if record is None or record["status"] != "pending":
-            return False
-        record["status"] = "cancelled"
-        return True
-
-    def stage_wakeup(
-        self,
-        payload: Mapping[str, object],
-        *,
-        due_at_ms: int,
-        idempotency_key: str | None = None,
-        role: Literal["system", "user"] = "system",
-    ) -> str:
-        record: dict[str, object] = {
-            "payload": dict(payload),
-            "due_at_ms": due_at_ms,
-            "role": role,
-            "idempotency_key": idempotency_key,
-        }
-        self.staged_wakeups.append(record)
-        return f"staged-wakeup-{len(self.staged_wakeups) - 1}"
-
-    def stage_cancel_wakeup(self, wakeup_id: str) -> None:
-        self.staged_wakeup_cancels.append(wakeup_id)
-
-    def pending(self) -> dict[str, dict[str, object]]:
-        return {key: value for key, value in self.wakeups.items() if value["status"] == "pending"}
-
     # --- Queries ---
 
     def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
@@ -999,31 +936,6 @@ class FakeServices(PluginServices):
 
     def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
         return ()
-
-    # --- Background actions ---
-
-    def enqueue_background_action(self, payload: Mapping[str, object], *, idempotency_key: str | None = None) -> str:
-        if idempotency_key is not None:
-            existing = next((action_id for action_id, key in self.background_action_keys.items() if key == idempotency_key), None)
-            if existing is not None:
-                return existing
-        action_id = f"action-{len(self.background_actions) + 1}"
-        self.background_actions[action_id] = "pending"
-        self.background_action_payloads[action_id] = dict(payload)
-        if idempotency_key is not None:
-            self.background_action_keys[action_id] = idempotency_key
-        return action_id
-
-    def cancel_background_action(self, action_id: str, reason: str = "owner cancellation") -> bool:
-        _ = reason
-        if self.background_actions.get(action_id) not in ("pending", "running"):
-            return False
-        self.background_actions[action_id] = "cancelled"
-        return True
-
-    def background_action_status(self, action_id: str) -> BackgroundActionStatus | None:
-        status = self.background_actions.get(action_id)
-        return None if status is None else BackgroundActionStatus(action_id=action_id, status=status)
 
 
 @pytest.fixture

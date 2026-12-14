@@ -113,10 +113,6 @@ class InvocationServices(ServiceLease):
             raise ValueError("invoke_tool expected_revision differs from the active revision")
         if not isinstance(arguments, Mapping) and arguments is not None:
             raise ValueError("invoke_tool arguments must be an object")
-        if lease.identity.background_action_id is not None and (
-            lease.identity.origin_visible_tools is None or lease.identity.origin_readonly is None or not lease.identity.root_action_id
-        ):
-            raise PermissionError("background tool requests require captured origin tool, stance, and root authorization")
         if lease.identity.foreground_composition_id is not None and (
             lease.identity.origin_visible_tools is None or lease.identity.origin_readonly is None or not lease.identity.root_action_id
         ):
@@ -144,9 +140,6 @@ class InvocationServices(ServiceLease):
             payload["origin_visible_tools"] = list(lease.identity.origin_visible_tools)
         if lease.identity.origin_readonly is not None:
             payload["origin_readonly"] = lease.identity.origin_readonly
-        if lease.identity.background_action_id is not None:
-            payload["background_action_id"] = lease.identity.background_action_id
-            payload["result_delivery"] = "requester"
         if lease.identity.foreground_composition_id is not None:
             payload["foreground_composition_id"] = lease.identity.foreground_composition_id
             payload["result_delivery"] = "requester"
@@ -158,12 +151,10 @@ class InvocationServices(ServiceLease):
 
     def _check_suspend_lease(self, lease: LeaseContext, method: str) -> None:
         """Refuse suspension from any lease that is not a tool callback's own."""
-        if lease.identity.tool_callback and not lease.identity.hook and lease.identity.background_action_id is None:
+        if lease.identity.tool_callback and not lease.identity.hook:
             return
         if lease.identity.hook:
             kind = "hook"
-        elif lease.identity.background_action_id is not None:
-            kind = "background"
         elif lease.identity.actor == "user":
             kind = "command"
         else:

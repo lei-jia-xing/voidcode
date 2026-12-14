@@ -231,7 +231,6 @@ class RunCoordinator:
                 finally:
                     log_scope.close()
         self._host.drain_deferred_requests(effective_session_id)
-        self._host.background_drain_pending(effective_session_id)
         self.drive_pending(effective_session_id)
         return result
 

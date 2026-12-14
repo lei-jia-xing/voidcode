@@ -17,7 +17,6 @@ class PruneBlockerKind(StrEnum):
     CONFIRMATION = "confirmation"
     CONTINUATION = "continuation"
     BACKGROUND_ACTION = "background_action"
-    WAKEUP = "wakeup"
     REWIND_SOURCE = "rewind_source"
     CHILD_BINDING = "child_binding"
     CHILD_SESSION = "child_session"

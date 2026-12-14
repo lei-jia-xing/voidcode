@@ -1,8 +1,5 @@
-"""Core regressions for owner background actions and idempotent child spawn.
+"""Core regressions for idempotent keyed child spawn and captured root authorization.
 
-Background actions are plugin-owned drivers claimed from their own table.
-Each driver `invoke` commits under a fresh lease, so progress is durable action by
-action; the driver never takes the session run lock, so the foreground stays usable.
 Keyed spawns map (parent, owner, key) to one child: retries return it, differing
 specs refuse, and a full budget still re-fetches it.
 """
@@ -17,141 +14,27 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.core_factory import loopback_server as _server
-from tests.fixtures.narrowing import at_path
-from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
 from voidcode.config import dumps_toml
-from voidcode.core.background_actions import BackgroundActionWaitEntry
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import EventType
-from voidcode.core.storage.store import ContinuationStatus, EventDraft, SessionRecord
+from voidcode.core.storage.store import EventDraft, SessionRecord
 from voidcode.sdk.services import ChildSpawnIncomplete
 
-PLUGIN_ID = "background-fixture"
+PLUGIN_ID = "keyed-child-fixture"
 
 _PLUGIN_CODE = '''
-"""Fixture: enqueue/status/cancel background actions; the driver checkpoints per invoke."""
+"""Minimal fixture plugin owning keyed children."""
 
 from __future__ import annotations
 
-import time
-
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import ToolEffect
-
-
-class EnqueueCommand:
-    definition = CommandDefinition(
-        name="bg_enqueue",
-        description="Enqueue one background action.",
-        argument_schema={
-            "type": "object",
-            "properties": {"note": {"type": "string"}, "key": {"type": "string"}, "spins": {"type": "integer"}},
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation, services):
-        note = invocation.arguments.get("note", "")
-        key = invocation.arguments.get("key")
-        spins = invocation.arguments.get("spins", 2)
-        action_id = services.enqueue_background_action(
-            {"note": note, "spins": spins, "error": "business-noise-not-an-execution-error"},
-            idempotency_key=key if isinstance(key, str) else None,
-        )
-        return CommandResult(status="ok", output=action_id, data={"action_id": action_id})
-
-
-class StatusCommand:
-    definition = CommandDefinition(
-        name="bg_status",
-        description="Read one background action status.",
-        argument_schema={
-            "type": "object",
-            "properties": {"action_id": {"type": "string"}},
-            "required": ["action_id"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def invoke(self, invocation, services):
-        status = services.background_action_status(str(invocation.arguments["action_id"]))
-        if status is None:
-            return CommandResult(status="error", error="unknown action")
-        return CommandResult(status="ok", output=status.status, data=status.as_payload())
-
-
-class CancelCommand:
-    definition = CommandDefinition(
-        name="bg_cancel",
-        description="Cancel one background action.",
-        argument_schema={
-            "type": "object",
-            "properties": {"action_id": {"type": "string"}},
-            "required": ["action_id"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation, services):
-        done = services.cancel_background_action(str(invocation.arguments["action_id"]))
-        return CommandResult(status="ok", output=str(done), data={"cancelled": done})
-
-
-def _read_state(services):
-    state, version = services.get_state("session")
-    return (dict(state) if state else {"marks": []}), version
-
-
-def drive(context):
-    payload = dict(context.payload)
-    note = payload.get("note", "")
-    spins = int(payload.get("spins", 2))
-
-    def first(_ctx, services):
-        state, version = _read_state(services)
-        state["marks"] = [*state.get("marks", []), f"first:{note}"]
-        services.replace_state(state, expected_version=version)
-        return "first"
-
-    context.invoke(first)
-    if note == "spawn-after-delay":
-        time.sleep(float(payload.get("delay_seconds", 0.6)))
-
-        def _spawn(_ctx, services):
-            return services.spawn_child("child under captured background root", label="background-origin-child")
-
-        context.invoke(_spawn)
-        return
-    if note == "raise":
-        raise ValueError("boom from driver")
-    if note == "raise-base":
-        raise SystemExit("base exit from driver")
-    for index in range(spins):
-        if context.abort_signal.is_set():
-            return
-        time.sleep(0.2)
-
-        def _mark(_ctx, services, _i=index):
-            state, version = _read_state(services)
-            state["marks"] = [*state.get("marks", []), f"mark-{_i}:{note}"]
-            services.replace_state(state, expected_version=version)
-            return f"mark-{_i}"
-
-        context.invoke(_mark)
 
 
 def create_plugin(config):
     _ = config
-    return Plugin(
-        commands=(EnqueueCommand(), StatusCommand(), CancelCommand()),
-        background_action=drive,
-    )
+    return Plugin()
 '''
 
 
@@ -194,99 +77,6 @@ def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
     return core
 
 
-def _enqueue(core: Core, session: str, **arguments: object) -> str:
-    result = core.invoke_command(session, "bg_enqueue", dict(arguments), expected_revision=core.revision_id)
-    assert result.status == "ok", result
-    assert isinstance(result.data, Mapping)
-    return str(result.data["action_id"])
-
-
-def _status(core: Core, session: str, action_id: str) -> dict[str, object]:
-    result = core.invoke_command(session, "bg_status", {"action_id": action_id}, expected_revision=core.revision_id)
-    assert result.status == "ok", result
-    assert isinstance(result.data, Mapping)
-    return dict(result.data)
-
-
-def _cancel(core: Core, session: str, action_id: str) -> bool:
-    result = core.invoke_command(session, "bg_cancel", {"action_id": action_id}, expected_revision=core.revision_id)
-    assert result.status == "ok", result
-    assert isinstance(result.data, Mapping)
-    return bool(result.data["cancelled"])
-
-
-def _marks(core: Core, session: str) -> list[str]:
-    state, _version = core.store.plugin_state(PLUGIN_ID, "session", session)
-    if state is None:
-        return []
-    marks = state.get("marks", [])
-    assert isinstance(marks, (list, tuple)) and all(isinstance(mark, str) for mark in marks)
-    return list(marks)
-
-
-def _claimed(core: Core, action_id: str) -> bool:
-    record = core.store.background_action(action_id)
-    return record is not None and record.status == "claimed"
-
-
-def test_driver_checkpoints_are_durable_invoke_by_invoke(tmp_path: Path) -> None:
-    """Each driver invoke commits: the first mark is readable before the action completes."""
-    with _server([_turn(output="unused")]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="hello", spins=6)
-        wait_for(lambda: _marks(core, "parent") == ["first:hello"], what="the first checkpoint commit")
-        # The action is still running its later invokes while the first mark is durable.
-        assert _status(core, "parent", action_id)["status"] == "running"
-        assert core.wait_background_actions("parent", timeout_seconds=20) == ()
-        assert _status(core, "parent", action_id)["status"] == "completed"
-        assert _marks(core, "parent") == ["first:hello", *[f"mark-{i}:hello" for i in range(6)]]
-
-
-def test_cancel_reaches_a_live_driver_and_keeps_earlier_checkpoints(tmp_path: Path) -> None:
-    """Cancelling a claimed action signals the driver; committed marks survive."""
-    with _server([_turn(output="unused")]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="slow", spins=50)
-        wait_for(lambda: _status(core, "parent", action_id)["status"] == "running", what="the claim")
-        wait_for(lambda: "first:slow" in _marks(core, "parent"), what="the first checkpoint commit")
-        assert _cancel(core, "parent", action_id) is True
-        wait_for(lambda: _status(core, "parent", action_id)["status"] == "cancelled", what="the cancel settle")
-        assert _marks(core, "parent")[0] == "first:slow"
-        assert core.wait_background_actions("parent", timeout_seconds=5) == ()
-
-
-def test_stale_claim_reports_interrupted_and_blocks_nothing(tmp_path: Path) -> None:
-    """A claimed row with no live driver is interrupted, and wait/foreground ignore it."""
-    with _server([_turn(output="after stale")]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        doomed = _enqueue(core, "parent", note="doomed", spins=50)
-        wait_for(lambda: _claimed(core, doomed), what="the doomed claim")
-        wait_for(lambda: "first:doomed" in _marks(core, "parent"), what="the doomed first checkpoint commit")
-        # Simulate a crashed holder: orphan the claimed row with a foreign identity while the
-        # live driver is signalled away, so the row stands alone with no driver in this process.
-        with core.store._lock:  # noqa: SLF001 - the test simulates a dead claim holder
-            core.store._connection.execute(
-                "UPDATE background_actions SET status='claimed', claim_json=? WHERE action_id=?",
-                (json.dumps({"pid": 99999999, "core": "dead"}), doomed),
-            )
-            core.store._connection.commit()
-        abort = core.background.abort_event(doomed)
-        if abort is not None:
-            abort.set()
-        wait_for(
-            lambda: _status(core, "parent", doomed)["status"] in ("cancelled", "interrupted"),
-            what="the doomed settle",
-        )
-        settled = core.wait_background_actions("parent", timeout_seconds=5)
-        assert all(entry["status"] == "interrupted" or entry["action_id"] != doomed for entry in settled)
-        assert core.run("after stale", session_id="parent", max_steps=4).status == "completed"
-        # No replay: the driver marked once and never ran again.
-        assert _marks(core, "parent").count("first:doomed") == 1
-
-
 def test_keyed_spawn_returns_one_child_and_refuses_a_differing_spec(tmp_path: Path) -> None:
     """Same parent/owner/key/spec re-fetches one child; a differing spec is refused."""
     with _server([_turn(output="child done")]) as server:
@@ -323,54 +113,6 @@ def test_keyed_retry_on_notify_less_spawn_fact_fails_loudly(tmp_path: Path) -> N
         assert len(core.store.events("parent")) == before + 1, "no repair commit appended"
 
 
-def test_delayed_background_spawn_keeps_its_original_root_authorization(tmp_path: Path) -> None:
-    with _server([_turn(output="first root done"), _turn(output="new unlimited root done")]) as server:
-        core = _open(tmp_path, server)
-        first = core.run("first root", session_id="parent", root_action_budget=1)
-        assert first.status == "completed", first.error
-        checkpoint = core.store.checkpoint("parent")
-        assert checkpoint is not None
-        original_root_id = str(checkpoint.payload["root_id"])
-        assert core.store.root_budget_state(original_root_id) == (1, 1)
-
-        action_id = "delayed-origin-action"
-        core.store.enqueue_background_action(
-            action_id,
-            PLUGIN_ID,
-            "parent",
-            core.revision_id,
-            {"note": "spawn-after-delay", "delay_seconds": 3.0},
-            root_id=original_root_id,
-            root_action_budget=1,
-        )
-        core.background.notify()  # noqa: SLF001 - seed the durable queue directly to isolate recovery.
-        wait_for(lambda: "first:spawn-after-delay" in _marks(core, "parent"), what="background delay point")
-
-        second = core.run("new root", session_id="parent")
-        assert second.status == "completed", second.error
-        second_checkpoint = core.store.checkpoint("parent")
-        assert second_checkpoint is not None
-        new_root_id = str(second_checkpoint.payload["root_id"])
-        assert new_root_id != original_root_id
-
-        wait_for(lambda: bool(core.list_descendants("parent")), what="delayed child reservation")
-        child = core.list_descendants("parent")[0]
-        wait_for(lambda: core.session(child.session_id).status == "interrupted", what="old-root child exhaustion")
-        birth = core.raw_birth_record(child.session_id)  # noqa: SLF001 - assert durable authorization at birth.
-        assert birth is not None
-        assert birth["root_id"] == original_root_id
-        assert birth["root_action_budget"] == 1
-        assert core.store.root_budget_state(original_root_id) == (1, 1)
-
-        def _background_completed() -> bool:
-            record = core.store.background_action(action_id)
-            return record is not None and record.status == "completed"
-
-        wait_for(_background_completed, what="background spawn completion")
-        assert core.store.root_budget_state(new_root_id) is None
-        assert len(server.requests) == 2
-
-
 def test_full_budget_still_refetches_a_keyed_child(tmp_path: Path) -> None:
     """At budget, a fresh key is refused but an existing key re-fetches without counting again."""
     with _server([_turn(output=f"child-{i}") for i in range(4)]) as server:
@@ -387,129 +129,6 @@ def test_full_budget_still_refetches_a_keyed_child(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="budget exhausted"):
             core.spawn_child("parent", "one too many", owner=PLUGIN_ID, idempotency_key="fill-9")
         assert len(core.store.descendant_sessions("parent")) == 4
-
-
-def test_message_and_action_share_one_key_without_swallowing(tmp_path: Path) -> None:
-    """One owner/session/key names a model message AND a background action independently."""
-    with _server([_turn(output="message turn")]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        core.store.enqueue_continuation(
-            "msg-ns-1",
-            PLUGIN_ID,
-            "parent",
-            "plugin.bg",
-            "run-x",
-            core.revision_id,
-            {"kind": "background_action", "text": "ordinary message with a colliding kind"},
-            idempotency_key="shared-key",
-            root_id="parent-root",
-        )
-        action_id = _enqueue(core, "parent", note="ns", key="shared-key", spins=0)
-        assert action_id != "msg-ns-1"
-        assert core.store.continuation_id_for_idempotency("parent", PLUGIN_ID, "shared-key") == "msg-ns-1"
-        assert core.store.background_action_id_for_idempotency("parent", PLUGIN_ID, "shared-key") == action_id
-        drained = core.drain_continuations("parent", limit=1)
-        drained_ids = [row.continuation_id for row in drained]
-        if "msg-ns-1" not in drained_ids:
-            remaining = [row.continuation_id for row in core.store.pending_continuations("parent", limit=10)]
-            assert "msg-ns-1" not in remaining, "the ordinary message must still drain as a model turn"
-        assert core.wait_background_actions("parent", timeout_seconds=20) == ()
-        assert _status(core, "parent", action_id)["status"] == "completed"
-
-
-def test_foreground_run_succeeds_while_an_action_is_claimed(tmp_path: Path) -> None:
-    """A claimed background action never takes the session run lock from a model turn."""
-    with _server([_turn(output="foreground answer")]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="blocker", spins=50)
-        wait_for(lambda: _status(core, "parent", action_id)["status"] == "running", what="the blocker claim")
-        assert core.run("foreground during claim", session_id="parent", max_steps=4).output == "foreground answer"
-        assert _cancel(core, "parent", action_id) is True
-        wait_for(lambda: _status(core, "parent", action_id)["status"] == "cancelled", what="the blocker settle")
-
-
-def test_close_parks_live_drivers_without_replay(tmp_path: Path) -> None:
-    """Closing the core aborts live drivers; the rows settle cancelled, never rerun."""
-    with _server([]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="parked", spins=50)
-        wait_for(lambda: _status(core, "parent", action_id)["status"] == "running", what="the parked claim")
-        wait_for(lambda: "first:parked" in _marks(core, "parent"), what="the parked first checkpoint commit")
-        core.close()
-        _CREATED.remove(core)
-        # A reopened core reports the settled row and never replays the driver.
-        reopened = open_core(tmp_path / "workspace", state_dir=tmp_path / "state")
-        _CREATED.append(reopened)
-        record = reopened.store.background_action(action_id)
-        assert record is not None and record.status == "cancelled"
-        assert _marks(reopened, "parent")[0] == "first:parked"
-        assert _marks(reopened, "parent").count("first:parked") == 1
-
-
-def test_wait_raises_on_a_failed_action(tmp_path: Path) -> None:
-    """A failed action makes the waiter raise with its id and error instead of masking it."""
-    with _server([]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="raise", spins=0)
-        with pytest.raises(RuntimeError, match=action_id) as excinfo:
-            core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20)
-        assert "boom from driver" in str(excinfo.value)
-        assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "failed", "error": "ValueError: boom from driver"}
-
-
-def test_base_exception_driver_exit_settles_and_clears_liveness(tmp_path: Path) -> None:
-    """A SystemExit escaping the driver settles failed; the dead thread is never stuck running."""
-    with _server([]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="raise-base", spins=0)
-        with pytest.raises(RuntimeError, match=action_id) as excinfo:
-            core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20)
-        assert "SystemExit: base exit from driver" in str(excinfo.value)
-        assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "failed", "error": "SystemExit: base exit from driver"}
-        assert not core.background.is_live(action_id)
-
-
-def test_business_error_field_is_never_misread_as_execution_error(tmp_path: Path) -> None:
-    """Every fixture payload carries a business `error` key; completed rows report no error."""
-    with _server([]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        action_id = _enqueue(core, "parent", note="ok", spins=0)
-        assert core.wait_background_actions("parent", action_id=action_id, timeout_seconds=20) == (
-            BackgroundActionWaitEntry(action_id=action_id, status=ContinuationStatus.COMPLETED),
-        )
-        assert _status(core, "parent", action_id) == {"action_id": action_id, "status": "completed", "error": None}
-        record = core.store.background_action(action_id)
-        assert record is not None
-        assert at_path(record.payload, "action", "error") == "business-noise-not-an-execution-error"
-
-
-def test_wait_names_one_receipt_even_after_it_settled(tmp_path: Path) -> None:
-    """An explicit wait checks its receipt's terminal state; a pre-settled failure still raises."""
-    with _server([]) as server:
-        core = _open(tmp_path, server)
-        core.create_session("parent")
-        failed_id = _enqueue(core, "parent", note="raise", spins=0)
-        wait_for(lambda: _status(core, "parent", failed_id)["status"] == "failed", what="the failed settle")
-        # The failure settled before the wait starts: the explicit receipt still surfaces it.
-        with pytest.raises(RuntimeError, match=failed_id) as excinfo:
-            core.wait_background_actions("parent", action_id=failed_id, timeout_seconds=5)
-        assert "boom from driver" in str(excinfo.value)
-        # A completed receipt reports success; an unknown or foreign id is refused visibly.
-        done_id = _enqueue(core, "parent", note="done", spins=0)
-        assert core.wait_background_actions("parent", action_id=done_id, timeout_seconds=20) == (
-            BackgroundActionWaitEntry(action_id=done_id, status=ContinuationStatus.COMPLETED),
-        )
-        with pytest.raises(ValueError, match="does not belong"):
-            core.wait_background_actions("parent", action_id="no-such-action", timeout_seconds=1)
-        core.create_session("other")
-        with pytest.raises(ValueError, match="does not belong"):
-            core.wait_background_actions("other", action_id=done_id, timeout_seconds=1)
 
 
 def test_crash_between_child_row_and_parent_fact_stays_recoverable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

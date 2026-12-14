@@ -190,18 +190,6 @@ class ContextProjector:
                     messages.append(ProviderMessage("user", text if isinstance(text, str) else payload_str, images=imgs))
                 else:
                     messages.append(ProviderMessage("system", f"[Durable continuation from {event.source}]\n{payload_str}", cache_scope="dynamic"))
-            elif event.event_type == EventType.WAKEUP_FIRED:
-                if pending_calls:
-                    raise ValueError("wakeup crossed an unfinished native batch")
-                w_payload = event.payload.get("payload")
-                w_map = wire_object(w_payload, "wakeup payload")
-                payload_str = json.dumps(json_wire_object(w_map), ensure_ascii=False)
-                if event.payload.get("role") == "user":
-                    text = w_map.get("text")
-                    messages.append(ProviderMessage("user", text if isinstance(text, str) else payload_str))
-                else:
-                    owner_label = str(event.payload.get("owner", event.source))
-                    messages.append(ProviderMessage("system", f"[Durable wakeup from {owner_label}]\n{payload_str}", cache_scope="dynamic"))
             elif event.event_type == EventType.SESSION_REWOUND:
                 raw_summary = event.payload.get("branch_summary")
                 if isinstance(raw_summary, str) and raw_summary.strip():

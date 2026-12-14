@@ -24,7 +24,6 @@ _EVENT_KIND_MAP: dict[EventType, ObservedFactKind] = {
     EventType.APPROVAL_REQUESTED: "approval_requested",
     EventType.CHILD_SPAWNED: "child_spawned",
     EventType.WINDOW_PROJECTED: "context_projected",
-    EventType.WAKEUP_FIRED: "wakeup_fired",
 }
 
 FACT_EVENT_TYPES: dict[EventType, ObservedFactKind] = _EVENT_KIND_MAP
@@ -231,14 +230,6 @@ def fact_for_event(ev: StoredEvent, events: Iterable[StoredEvent]) -> tuple[Obse
             return kind, {**common, "request_id": ev.payload["request_id"]}
         case "child_spawned":
             return kind, {**common, "child_session_id": ev.payload["child_session_id"]}
-        case "wakeup_fired":
-            return kind, {
-                **common,
-                "owner": ev.payload["owner"],
-                "wakeup_id": ev.payload["wakeup_id"],
-                "role": ev.payload["role"],
-                "payload": _mapping(ev.payload["payload"], "wakeup payload"),
-            }
         case "context_projected":
             return kind, {
                 **common,

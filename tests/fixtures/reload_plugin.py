@@ -269,9 +269,6 @@ class ServicesProbe:
                     )
                 ),
             )
-        if action == "wakeup":
-            wakeup_id = services.schedule_wakeup({{"text": text}}, due_at_ms=0, idempotency_key=text, role="user")
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"wakeup_id": wakeup_id}})))
         if action == "events":
             limit = int(call.arguments.get("limit", 100))
             include_payload = bool(call.arguments.get("include_payload", True))
@@ -297,7 +294,7 @@ class ServicesProbe:
             boundaries = [
                 event.sequence
                 for event in events
-                if event.event_type in ("core.user_message", "core.continuation_started", "core.wakeup_fired", "core.tool_completed")
+                if event.event_type in ("core.user_message", "core.continuation_started", "core.tool_completed")
                 and event.sequence < events[-1].sequence
             ]
             services.project_window(

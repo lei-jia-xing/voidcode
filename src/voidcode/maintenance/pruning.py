@@ -52,7 +52,6 @@ _SESSION_OWNED = (
     "action_confirmations",
     "continuations",
     "background_actions",
-    "wakeups",
     "session_budgets",
     "session_overlays",
     "window_projections",

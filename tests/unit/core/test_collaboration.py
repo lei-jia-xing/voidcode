@@ -1680,8 +1680,8 @@ def test_send_authorization_follows_the_current_stance(tmp_path: Path) -> None:
         assert second.run_id == receipt.run_id
 
 
-def _cron_turn(call_id: str) -> dict[str, object]:
-    return _turn(_call(call_id, "cron_list"))
+def _todo_turn(call_id: str) -> dict[str, object]:
+    return _turn(_call(call_id, "todo", op="view"))
 
 
 def _open_bundled(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
@@ -1831,8 +1831,8 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
     """The duplicate-tail schedule: the parent batch completes and the tool result commits once."""
     replies = [
         _turn(output="child done"),
-        _cron_turn("cron-0"),
-        _cron_turn("cron-1"),
+        _todo_turn("todo-0"),
+        _todo_turn("todo-1"),
         _turn(output="parent done"),
     ]
     with loopback_server(replies) as server:
@@ -1873,7 +1873,7 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
         assert result.output == "parent done"
 
         # The tool result committed exactly once and reached the model as a tool message.
-        reports = _completions(core, parent, "cron_list")
+        reports = _completions(core, parent, "todo")
         assert len(reports) == 2
         assert _nested(reports[0], "result", "output", "text")
         tool_messages = [
@@ -1882,7 +1882,7 @@ def test_concurrent_child_publication_does_not_duplicate_the_parent_prefix(tmp_p
             for message in _sequence(request.get("messages"))
             if isinstance(message, Mapping) and message.get("role") == "tool"
         ]
-        assert {message["tool_call_id"] for message in tool_messages} == {"cron-0", "cron-1"}
+        assert {message["tool_call_id"] for message in tool_messages} == {"todo-0", "todo-1"}
 
         kinds = _assert_contiguous_prefix(core, parent)
         assert kinds.count("core.child_finished") == 1
@@ -1899,8 +1899,8 @@ def test_child_fact_between_batches_does_not_leave_a_merge_hole(tmp_path: Path) 
     """The merge-hole schedule: a fact landing at merge entry is reconciled, not skipped."""
     replies = [
         _turn(output="child done"),
-        _cron_turn("cron-0"),
-        _cron_turn("cron-1"),
+        _todo_turn("todo-0"),
+        _todo_turn("todo-1"),
         _turn(output="parent done"),
     ]
     with loopback_server(replies) as server:
@@ -1944,7 +1944,7 @@ def test_child_fact_between_batches_does_not_leave_a_merge_hole(tmp_path: Path) 
 
         assert result.status == "completed", result.error
         assert result.output == "parent done"
-        assert len(_completions(core, parent, "cron_list")) == 2
+        assert len(_completions(core, parent, "todo")) == 2
 
         kinds = _assert_contiguous_prefix(core, parent)
         assert kinds.index("core.child_finished") < kinds.index("core.continuation_started"), "the fact precedes its claimed notice"
@@ -1956,8 +1956,8 @@ def test_provider_intent_survives_a_concurrent_child_fact_commit(tmp_path: Path)
     """A legal control-event CAS race retries; the run succeeds and the provider is called."""
     replies = [
         _turn(output="child done"),
-        _cron_turn("cron-0"),
-        _cron_turn("cron-1"),
+        _todo_turn("todo-0"),
+        _todo_turn("todo-1"),
         _turn(output="parent done"),
     ]
     with loopback_server(replies) as server:
@@ -1996,7 +1996,7 @@ def test_provider_intent_survives_a_concurrent_child_fact_commit(tmp_path: Path)
 
         # The provider was really dispatched for the parent, on top of the child turn.
         parent_requests = [request for request in server.requests if "PARENT TASK" in json.dumps(request.get("messages", []))]
-        assert len(parent_requests) == 3, "two cron batches plus the closing turn"
+        assert len(parent_requests) == 3, "two todo batches plus the closing turn"
         kinds = [event.event_type for event in core.events_after(parent)]
         assert "core.provider_intent" in kinds
         facts = _child_facts(core, parent)

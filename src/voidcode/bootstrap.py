@@ -54,7 +54,6 @@ BUNDLED_PLUGIN_IDS = (
     "ask",
     "btw",
     "compaction",
-    "cron",
     "subagents",
     "exec",
     "eval",
@@ -73,7 +72,6 @@ BUNDLED_PLUGIN_IDS = (
     "todo",
     "user_shell",
     "web",
-    "workflows",
 )
 
 #: Shipped resource/optional plugins left disabled unless explicitly enabled in voidcode.toml.

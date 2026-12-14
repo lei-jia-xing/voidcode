@@ -145,7 +145,6 @@ class _Cursor(BaseModel):
     foreground_resume_run_id: str | None = None
     deferred_sequence: int | None = Field(default=None, ge=1)
     deferred_depth: int = Field(default=0, ge=0)
-    deferred_action_id: str | None = None
     deferred_origin_tools: tuple[str, ...] | None = None
     deferred_origin_readonly: bool | None = None
     deferred_authority_missing: bool = False
@@ -345,7 +344,6 @@ class DeferredToolRequest:
     event: StoredEvent
     raw_request_id: object
     request_id: str | None
-    background_action_id: str | None
     foreground_composition_id: str | None
     raw_root_id: object
     root_id: str
@@ -359,12 +357,10 @@ class DeferredToolRequest:
 
     @property
     def action_id(self) -> str | None:
-        return self.background_action_id or self.foreground_composition_id
+        return self.foreground_composition_id
 
     @property
-    def action_key(self) -> Literal["background_action_id", "foreground_composition_id"] | None:
-        if self.background_action_id is not None:
-            return "background_action_id"
+    def action_key(self) -> Literal["foreground_composition_id"] | None:
         if self.foreground_composition_id is not None:
             return "foreground_composition_id"
         return None
@@ -382,7 +378,6 @@ class DeferredToolRequest:
     def from_event(event: StoredEvent) -> DeferredToolRequest:
         payload = event.payload
         raw_req = payload.get("request_id")
-        raw_bg = payload.get("background_action_id")
         raw_fg = payload.get("foreground_composition_id")
         raw_root_id: object = payload.get("root_id", "")
         root_id = raw_root_id if isinstance(raw_root_id, str) and raw_root_id else ""
@@ -398,7 +393,6 @@ class DeferredToolRequest:
             event=event,
             raw_request_id=raw_req,
             request_id=raw_req if isinstance(raw_req, str) and raw_req else None,
-            background_action_id=raw_bg if isinstance(raw_bg, str) else None,
             foreground_composition_id=raw_fg if isinstance(raw_fg, str) else None,
             raw_root_id=raw_root_id,
             root_id=root_id,
@@ -416,7 +410,6 @@ def find_pending_deferred_request(
     events: Sequence[StoredEvent],
     *,
     root_id: str | None = None,
-    background_action_id: str | None = None,
     foreground_composition_id: str | None = None,
 ) -> DeferredToolRequest | None:
     """Return the first unsettled ``core.tool_deferred`` request matching the given scope."""
@@ -434,13 +427,10 @@ def find_pending_deferred_request(
             continue
         if root_id is not None and req.raw_root_id not in {"", root_id}:
             continue
-        if background_action_id is not None:
-            if req.background_action_id != background_action_id:
-                continue
-        elif foreground_composition_id is not None:
+        if foreground_composition_id is not None:
             if req.foreground_composition_id != foreground_composition_id:
                 continue
-        elif req.background_action_id is not None or req.foreground_composition_id is not None:
+        elif req.foreground_composition_id is not None:
             continue
         return req
     return None
@@ -449,7 +439,7 @@ def find_pending_deferred_request(
 def deferred_cancellation_draft(
     request: DeferredToolRequest,
     *,
-    action_key: Literal["background_action_id", "foreground_composition_id"],
+    action_key: Literal["foreground_composition_id"],
     action_id: str,
     request_id: str,
     status: Literal["cancelled", "interrupted", "core_lost", "budget_exhausted"],

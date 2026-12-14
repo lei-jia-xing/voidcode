@@ -129,7 +129,6 @@ class TurnDriver:
         pending = find_pending_deferred_request(
             execution.events,
             root_id=execution.cursor.root_id,
-            background_action_id=execution.cursor.deferred_action_id,
             foreground_composition_id=execution.cursor.composition_id,
         )
         return None if pending is None else pending.event
@@ -253,9 +252,7 @@ class TurnDriver:
                     continue_with="extend_root_actions",
                 )
                 message = f"root action budget exhausted: consumed {exc.reserved} of {exc.budget}, remaining 0"
-                if request.payload.get("result_delivery") == "requester" and (
-                    request.payload.get("background_action_id") is not None or request.payload.get("foreground_composition_id") is not None
-                ):
+                if request.payload.get("result_delivery") == "requester" and request.payload.get("foreground_composition_id") is not None:
                     return self.stop(execution, message, stop_cause="limit_reached", budget_exhaustion=exhaustion)
                 cursor.deferred_sequence = None
                 cursor.deferred_depth = 0

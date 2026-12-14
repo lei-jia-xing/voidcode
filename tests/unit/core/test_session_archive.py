@@ -120,18 +120,6 @@ def test_archive_refuses_an_active_child_atomically(core: Core) -> None:
     assert core.store.events("root") == ()
 
 
-def test_scheduled_wakeup_pauses_until_unarchived(core: Core) -> None:
-    root = core.create_session("root")
-    core.store.schedule_wakeup("wakeup", "probe", str(core.workspace), root.session_id, {"text": "due"}, 0, root_action_id="action")
-    core.set_session_archived(root.session_id, archived=True)
-    assert core.store.claim_due_wakeups(str(core.workspace), 1, revision_id=core.revision_id, eligible_owners=("probe",)) == ([], [])
-    assert core.store.wakeup_status("wakeup") == "pending"
-    core.set_session_archived(root.session_id, archived=False)
-    claims, skipped = core.store.claim_due_wakeups(str(core.workspace), 1, revision_id=core.revision_id, eligible_owners=("probe",))
-    assert not skipped
-    assert [wakeup.wakeup_id for wakeup, _ in claims] == ["wakeup"]
-
-
 def test_pending_continuation_and_background_action_survive_archive(core: Core) -> None:
     core.create_session("root")
     core.store.enqueue_continuation("next", "probe", "root", "probe", "", core.revision_id, {"text": "later"}, root_id="action")

@@ -7,9 +7,7 @@ from collections.abc import Mapping, Sequence
 
 from ...sdk.hooks import ObservedFactKind
 from ..events import EventType
-from ._database import _ConnectionStore
 from ._values import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict
-from .session_queries import read_session
 from .writes import (
     checkpoint_logical_turn_locked,
     event_stop_cause_locked,
@@ -77,53 +75,3 @@ def recover_run_locked(
         (kind.value, revision_id, sequence, now, session_id),
     )
     return outcome
-
-
-class _RecoveryMixin(_ConnectionStore):
-    def recover_claimed_wakeup_runs(
-        self,
-        workspace: str,
-        *,
-        revision_id: str,
-        fact_observers: Mapping[ObservedFactKind, Sequence[str]],
-    ) -> tuple[tuple[str, str], ...]:
-        """Settle abandoned wakeups. A parked run keeps its claim for resume."""
-        recovered: list[tuple[str, str]] = []
-        with self._lock:
-            self._check_open()
-            with self._atomic():
-                now = self._clock.now_ms()
-                rows = self._connection.execute(
-                    "SELECT DISTINCT session_id FROM wakeups WHERE workspace = ? AND status = 'claimed' ORDER BY session_id",
-                    (workspace,),
-                ).fetchall()
-                for (session_id,) in rows:
-                    session = read_session(self._connection, session_id)
-                    if session.workspace != workspace or session.active_revision_id != revision_id:
-                        raise StoreConflict(f"claimed wakeup run of session {session_id!r} belongs to another workspace or revision")
-                    if session.status is SessionStatus.WAITING:
-                        continue
-                    if session.status is SessionStatus.RUNNING:
-                        outcome = recover_run_locked(self._connection, session, revision_id=revision_id, fact_observers=fact_observers, now=now)
-                    elif session.status is SessionStatus.INTERRUPTED:
-                        stopped = self._connection.execute(
-                            """
-                            SELECT sequence FROM session_events
-                            WHERE session_id = ? AND event_type = ? AND run_id = ?
-                            ORDER BY sequence DESC LIMIT 1
-                            """,
-                            (session_id, EventType.RUN_INTERRUPTED, session.run_id),
-                        ).fetchone()
-                        outcome = (
-                            "cancelled"
-                            if stopped is None
-                            else interrupted_terminal_status(event_stop_cause_locked(self._connection, session_id, stopped[0]))
-                        )
-                    else:
-                        outcome = "completed" if session.status is SessionStatus.COMPLETED else "failed"
-                    self._connection.execute(
-                        "UPDATE wakeups SET status = ?, updated_at = ? WHERE session_id = ? AND status = 'claimed'",
-                        (outcome, now, session_id),
-                    )
-                    recovered.append((session_id, outcome))
-        return tuple(recovered)

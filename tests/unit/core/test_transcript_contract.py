@@ -52,7 +52,7 @@ def test_pages_preserve_oversized_unicode_records_and_resume_after_empty_pages()
     assert PluginRuntime.transcript_page(runtime, "session", 3, 200) == TranscriptPage((), 3, False, 0)
 
 
-@pytest.mark.parametrize("event_type", ["core.continuation_started", "core.wakeup_fired"])
+@pytest.mark.parametrize("event_type", ["core.continuation_started"])
 @pytest.mark.parametrize("role", ["user", "system"])
 def test_owner_messages_retain_role_and_verbatim_text(event_type, role):
     event = _event(7, event_type, {"owner": "owner", "role": role, "payload": {"text": "do this"}})

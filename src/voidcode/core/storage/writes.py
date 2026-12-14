@@ -323,5 +323,5 @@ def checkpoint_logical_turn_locked(connection: sqlite3.Connection, session_id: s
 
 
 def interrupted_terminal_status(stop_cause: object) -> Literal["cancelled", "failed"]:
-    """Map an interruption stop_cause onto durable wakeup terminal status."""
+    """Map an interruption stop_cause onto a durable terminal status."""
     return "cancelled" if stop_cause in ("user_stop", "owner_cancel") else "failed"

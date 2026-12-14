@@ -34,7 +34,7 @@ def _turn(*calls: dict[str, object], text: str | None = None) -> dict[str, objec
 
 
 def _write_config(workspace: Path, server_port: int) -> None:
-    enabled = {"providers", "files", "exec", "subagents", "todo", "cron", "snapshots"}
+    enabled = {"providers", "files", "exec", "subagents", "todo", "snapshots"}
     plugins: dict[str, object] = {name: {"enabled": name in enabled} for name in BUNDLED_PLUGIN_IDS}
     cfg = {
         "schema_version": 1,
@@ -125,8 +125,6 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
                 return _turn(_call("call-p1-note", "write", {"path": "notes.txt", "content": "turn1-parent\n"}))
             if "call-p1-todo" not in blob:
                 return _turn(_call("call-p1-todo", "todo", {"op": "init", "items": ["Keep task 1"]}))
-            if "call-p1-cron" not in blob:
-                return _turn(_call("call-p1-cron", "cron_create", {"schedule": "every 1h", "prompt": "check health"}))
             if "call-p1-spawn-a" not in blob:
                 return _turn(
                     _call(
@@ -260,20 +258,12 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         # 4. Source parent & source child A remain strictly immutable with Turn 2 history intact
         assert any("WRONG-DIRECTIVE" in json.dumps(json_wire_object(ev.payload)) for ev in core.store.events(logical_a))
 
-        # 5. Restored plugin states on fork_parent: only Task 1 in todo, cron disarmed, only logical_a in subagents
+        # 5. Restored plugin states on fork_parent: only Task 1 in todo, only logical_a in subagents
         todo_state, _ = core.store.plugin_state("todo", "session", fork_parent_id)
         assert todo_state is not None
         todo_wire = json.dumps(json_wire_object(todo_state))
         assert "Mistaken task 2" not in todo_wire
         assert "Keep task 1" in todo_wire
-        cron_state, _ = core.store.plugin_state("cron", "session", fork_parent_id)
-        assert cron_state is not None
-        schedules = cron_state["schedules"]
-        assert isinstance(schedules, Mapping)
-        sched = next(iter(schedules.values()))
-        assert isinstance(sched, Mapping)
-        assert sched["enabled"] is False
-        assert sched["wakeup_id"] is None
         sub_state, _ = core.store.plugin_state("subagents", "session", fork_parent_id)
         assert sub_state is not None
         sub_children = sub_state["children"]

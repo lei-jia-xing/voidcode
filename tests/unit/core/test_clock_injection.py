@@ -1,11 +1,10 @@
-"""Injected wall clock drives storage stamps and the wakeup ticker's default now."""
+"""Injected wall clock drives storage timestamps deterministically."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from tests.fixtures.clock import FakeClock
-from tests.fixtures.core_factory import open_core_for_test
 from voidcode.core.storage.store import SqliteStore
 
 _EPOCH_MS = 1_700_000_000_000
@@ -25,26 +24,3 @@ def test_store_timestamps_come_from_the_injected_clock(tmp_path: Path) -> None:
         store.create_session("s2", str(tmp_path), rev)
         created2 = store._connection.execute("SELECT created_at FROM sessions WHERE session_id = 's2'").fetchone()[0]
         assert created2 == _EPOCH_MS + 60_000
-
-
-def test_wakeup_tick_default_now_comes_from_the_injected_clock(tmp_path: Path) -> None:
-    clock = FakeClock(_EPOCH_MS)
-    # auto_drain=False: the loop would otherwise race the explicit ticks below.
-    core = open_core_for_test(tmp_path, clock=clock, auto_drain=False)
-    session_id = core.create_session("sess").session_id
-    core.store.schedule_wakeup(
-        "wake-clock",
-        "cron",
-        str(core.workspace),
-        session_id,
-        {"text": "hi", "kind": "cron"},
-        _EPOCH_MS + 5_000,
-        role="user",
-    )
-
-    # Default tick now derives from the fake clock: not yet due.
-    assert core.tick().fired is None
-
-    clock.advance(5_000)
-    outcome = core.tick()
-    assert outcome.fired == "wake-clock"

@@ -40,7 +40,7 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
             raw_images = payload.get("images")
             imgs = tuple(ImageAttachment.from_payload(img) for img in raw_images) if isinstance(raw_images, (list, tuple)) else ()
             content = ProviderMessage("user", text, images=imgs)
-        case EventType.CONTINUATION_STARTED | EventType.WAKEUP_FIRED:
+        case EventType.CONTINUATION_STARTED:
             inner = _mapping(payload["payload"])
             rendered = json.dumps(json_wire_object(inner), ensure_ascii=False)
             if payload["role"] == "user":
@@ -51,10 +51,7 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
                 imgs = tuple(ImageAttachment.from_payload(img) for img in raw_images) if isinstance(raw_images, (list, tuple)) else ()
                 content = ProviderMessage("user", text if isinstance(text, str) else rendered, images=imgs)
             else:
-                wakeup = event.event_type == EventType.WAKEUP_FIRED
-                label = str(payload["owner"]) if wakeup else event.source
-                origin = "wakeup" if wakeup else "continuation"
-                content = ProviderMessage("system", f"[Durable {origin} from {label}]\n{rendered}")
+                content = ProviderMessage("system", f"[Durable continuation from {event.source}]\n{rendered}")
         case EventType.MODEL_TURN:
             content = decode_provider_result(_mapping(payload["result"]))
         case EventType.TOOL_COMPLETED | EventType.TOOL_INTERRUPTED:

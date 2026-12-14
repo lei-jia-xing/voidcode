@@ -19,7 +19,6 @@ _REPRESENTATIVE_CALLS: tuple[tuple[str, dict[str, object], type[object]], ...] =
     ("read", {"path": "subject.txt"}, ToolSuccess),
     ("find", {"query": "initial content", "mode": "literal"}, ToolSuccess),
     ("shell_exec", {"command": "echo bundle-ok"}, ToolSuccess),
-    ("cron_list", {}, ToolSuccess),
     ("todo", {"op": "view"}, ToolSuccess),
     ("task", {"tasks": [{"task": "delegate", "solutionSpace": "test"}]}, ToolFailure),
     ("mcp_list_resources", {"server": "absent"}, ToolFailure),

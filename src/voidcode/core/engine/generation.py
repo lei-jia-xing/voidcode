@@ -67,7 +67,6 @@ def _build_runtime(
         cancel_subtree_callback=lambda bound, target, run, reason: host.delegation.cancel_descendant_subtree(
             bound, target, expected_run_id=run, reason=reason
         ),
-        cancel_background_action_callback=host.background.cancel_action,
         model_query_callback=host.model_query.query,
         model_query_structured_callback=host.model_query.query_structured,
         progress_callback=host.commit_pipeline.report_progress,

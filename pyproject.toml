@@ -45,7 +45,6 @@ dependencies = [
   "markdownify>=1.2.3",
   "pyyaml>=6.0.3",
   "pathspec>=1.1.1",
-  "croniter>=6.0.0",
   "websockets>=16.0",
   "pillow>=13.0.0",
   "psutil>=7.2.2",

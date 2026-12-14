@@ -61,8 +61,6 @@ def _stage_all(services, *, with_publication: bool = False):
     services.cancel_continuations()
     services.acknowledge_child_completion("child-done", "run-done")
     services.set_budget(since_sequence=0, max_total_tokens=42)
-    wakeup_id = services.stage_wakeup({"kind": "tick"}, due_at_ms=1_000_000)
-    services.stage_cancel_wakeup(wakeup_id)
     services.run_process(["stub-observe"])
     if with_publication:
         services.publish_child_result(ChildPublicationDraft(output="yielded"))
@@ -263,8 +261,6 @@ def _assert_full_staged(staged: FrozenStaged) -> None:
     assert len(staged.cancellations) == 1
     assert staged.observer_receipts == (ObserverReceiptRecord("session-1", 7, "@core/child-outcome"),)
     assert staged.budget == PluginBudget(owner=PLUGIN_ID, since_sequence=0, max_total_tokens=42)
-    assert len(staged.wakeups) == 1
-    assert len(staged.wakeup_cancels) == 1
     assert staged.observations == (_OBSERVED_CHANGE,)
 
 
@@ -416,8 +412,6 @@ def test_command_exit_modes_preserve_distinct_staged_subsets(tmp_path: Path) -> 
     assert preserved.staged.continuations == ()
     assert preserved.staged.cancellations == ()
     assert preserved.staged.budget is None
-    assert preserved.staged.wakeups == ()
-    assert preserved.staged.wakeup_cancels == ()
     assert len(preserved.staged.events) == 1
     assert preserved.staged.events[0].event_type == f"plugin.{PLUGIN_ID}.mapped"
     assert preserved.staged.observations == (_OBSERVED_CHANGE,)

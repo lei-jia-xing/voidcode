@@ -1,4 +1,4 @@
-"""Structured delivery over a real core fact: task and workflow read it identically."""
+"""Structured delivery over a real core fact: task tool decodes it cleanly."""
 
 from __future__ import annotations
 
@@ -16,12 +16,6 @@ from voidcode.plugins.subagents.state import (
     DelegationState,
 )
 from voidcode.plugins.subagents.tools import TaskTool
-from voidcode.plugins.workflows.nodes import _FinishNode
-from voidcode.plugins.workflows.state import (
-    WorkflowNode,
-    WorkflowRun,
-    _store,
-)
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolCall
 
@@ -60,7 +54,7 @@ def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
     return core
 
 
-def test_task_and_workflow_read_one_real_fact_identically(tmp_path: Path) -> None:
+def test_task_reads_one_real_fact_identically(tmp_path: Path) -> None:
     reply = openai_response(message={"role": "assistant", "content": _DELIVERY}, finish="stop")
     with _server([reply]) as server:
         core = _open(tmp_path, server)
@@ -98,37 +92,3 @@ def test_task_and_workflow_read_one_real_fact_identically(tmp_path: Path) -> Non
     task_payload = task_result.body.as_payload()
     assert task_payload["data"] == expected
     assert "parse_error" not in task_payload
-
-    flow_services = FakeServices(session_id="s1")
-    node = WorkflowNode(
-        key="a",
-        status="running",
-        agent="review",
-        child_session_id=child_id,
-        effective_input_sha256="d" * 64,
-        result_schema=dict(_SCHEMA),
-    )
-    run = WorkflowRun(
-        run_id="run-1",
-        session_id="s1",
-        workflow="review",
-        source_path="flows/review.py",
-        source_sha256="a" * 64,
-        task="t",
-        input_sha256="c" * 64,
-        nodes=(node,),
-    )
-    _flow_store = _store(flow_services)
-    _flow_state, _flow_version = _flow_store.load()
-    _flow_store.save(_flow_state.with_run(run), _flow_version)
-    flow_context = ToolContext(workspace=Path("/workspace"), session_id="s1", run_id="r1", invocation_id="i1", revision_id="rev", actor="model")
-    finished = _FinishNode("run-1", "a", outcome)(flow_context, flow_services)
-    assert finished.error is None and not finished.cancelled
-    assert finished.structured is not None
-    assert finished.structured.data is not None and finished.structured.as_payload()["data"] == expected
-    assert finished.structured.raw_text == _DELIVERY
-
-    flow_state = _store(flow_services).load()[0]
-    stored = flow_state.runs["run-1"].node("a")
-    assert stored is not None and stored.data is not None
-    assert stored.to_payload()["data"] == dict(task_payload["data"])  # type: ignore[arg-type]

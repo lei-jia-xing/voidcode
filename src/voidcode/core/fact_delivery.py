@@ -283,8 +283,6 @@ class FactDelivery:
                     staged_state=obs_res.staged_state if obs_res else (),
                     staged_continuations=obs_res.staged_continuations if obs_res else (),
                     staged_cancellations=obs_res.staged_cancellations if obs_res else (),
-                    staged_wakeups=obs_res.staged_wakeups if obs_res else (),
-                    staged_wakeup_cancels=obs_res.staged_wakeup_cancels if obs_res else (),
                     staged_budgets=obs_res.staged_budgets if obs_res else (),
                     observer_receipts=receipts,
                 ),

@@ -45,12 +45,9 @@ class ResumeSettlementHost(Protocol):
         self,
         session_id: str,
         *,
-        background_action_id: str | None = None,
         foreground_composition_id: str | None = None,
         action_abort: threading.Event | None = None,
     ) -> None: ...
-
-    def background_drain_pending(self, session_id: str) -> None: ...
 
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
 
@@ -92,7 +89,6 @@ def finish_resumed_settlement(
     if notice is not None:
         host.deliver_child_notice(*notice)
     host.drain_deferred_requests(session.session_id, foreground_composition_id=foreground_composition_id)
-    host.background_drain_pending(session.session_id)
     host.drive_pending(session.session_id)
     if session.parent_session_id is not None:
         host.notify_child_state_changed()

@@ -158,8 +158,6 @@ def report_tool_result(
         payload["deferred"] = True
         payload["request_id"] = request.payload["request_id"]
         payload["depth"] = request.payload["depth"]
-        if isinstance(request.payload.get("background_action_id"), str):
-            payload["background_action_id"] = request.payload["background_action_id"]
         if isinstance(request.payload.get("foreground_composition_id"), str):
             payload["foreground_composition_id"] = request.payload["foreground_composition_id"]
         if requester_only:
@@ -189,8 +187,6 @@ def report_tool_result(
         staged_state=staged.state,
         staged_continuations=staged.continuations,
         staged_cancellations=staged.cancellations,
-        staged_wakeups=staged.wakeups,
-        staged_wakeup_cancels=staged.wakeup_cancels,
         staged_budgets=budgets,
         observer_receipts=staged.observer_receipts,
         pinned_run_id=pinned_run_id,
@@ -231,9 +227,7 @@ def interrupt_tool_batch(
 ) -> None:
     """Settle remaining tools in the active batch with unconfirmed stop failure."""
     first = execution.cursor.intent_sequence is not None
-    bridge_request = (
-        execution.cursor.deferred_action_id is not None or execution.cursor.composition_id is not None
-    ) and execution.cursor.deferred_sequence is not None
+    bridge_request = execution.cursor.composition_id is not None and execution.cursor.deferred_sequence is not None
     execution.cursor.abandon_batch = True
     while execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
         _, call = pending_tool_call(execution)

@@ -45,8 +45,6 @@ from ..storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    StagedWakeup,
-    StagedWakeupCancel,
     canonical_json,
 )
 
@@ -75,8 +73,6 @@ class LeaseStaging:
     events: list[EventDraft] = field(default_factory=list)
     continuations: list[StagedContinuationDraft] = field(default_factory=list)
     cancellations: list[StagedCancellation] = field(default_factory=list)
-    wakeups: list[StagedWakeup] = field(default_factory=list)
-    wakeup_cancels: list[StagedWakeupCancel] = field(default_factory=list)
     observer_receipts: list[ObserverReceiptRecord] = field(default_factory=list)
     budget: PluginBudget | None | Literal["clear"] = None
     observations: list[Change] = field(default_factory=list)
@@ -96,8 +92,6 @@ class LeaseStaging:
             cancellations=tuple(self.cancellations),
             observer_receipts=tuple(self.observer_receipts),
             budget=self.budget,
-            wakeups=tuple(self.wakeups),
-            wakeup_cancels=tuple(self.wakeup_cancels),
             observations=tuple(self.observations),
         )
 
@@ -118,7 +112,6 @@ class LeaseIdentity:
     initial_root_budget: int | None = None
     origin_visible_tools: tuple[str, ...] | None = None
     origin_readonly: bool | None = None
-    background_action_id: str | None = None
     foreground_composition_id: str | None = None
     progress_invocation_id: str | None = None
     progress_run_id: str | None = None
@@ -217,8 +210,6 @@ class FrozenStaged:
     cancellations: tuple[StagedCancellation, ...] = ()
     observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
     budget: PluginBudget | None | Literal["clear"] = None
-    wakeups: tuple[StagedWakeup, ...] = ()
-    wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
     observations: tuple[Change, ...] = ()
 
     def budget_updates(self, *, default_owner: str) -> tuple[StagedBudgetUpdate, ...]:
@@ -277,7 +268,5 @@ class CallbackChanges:
     staged_events: tuple[EventDraft, ...] = ()
     staged_continuations: tuple[StagedContinuationDraft, ...] = ()
     staged_cancellations: tuple[StagedCancellation, ...] = ()
-    staged_wakeups: tuple[StagedWakeup, ...] = ()
-    staged_wakeup_cancels: tuple[StagedWakeupCancel, ...] = ()
     staged_budgets: tuple[StagedBudgetUpdate, ...] = ()
     errors: tuple[dict[str, str], ...] = ()
