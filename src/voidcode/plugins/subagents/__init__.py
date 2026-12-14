@@ -7,6 +7,7 @@ from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .agent_reader import AGENT_READER
 from .child_tools import subagents_tool_source
+from .conflict_reader import CONFLICT_READER
 from .constants import SCHEMA_VERSION
 from .lifecycle import (
     inspect_subagents_fork_effects,
@@ -32,7 +33,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(MonitorCommand(), MonitorCancelCommand()),
         queries=(AGENT_DEFINITIONS.bind(agent_definition),),
         views=(SubagentStatusView(),),
-        resource_readers=(AGENT_READER,),
+        resource_readers=(AGENT_READER, CONFLICT_READER),
         state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,
         prepare_fork=prepare_subagents_fork,

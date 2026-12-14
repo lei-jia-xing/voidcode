@@ -10,6 +10,8 @@ from evals import (
     format_summary_table,
     generate_edit_cases,
     run_compaction_checkpoint_bench,
+    run_delegation_oracle_bench,
+    run_discovery_oracle_bench,
     run_edit_oracle_bench,
 )
 from evals.edit_bench import run_edit_live_bench
@@ -185,3 +187,17 @@ def test_edit_live_bench_records_usage_trace_and_retries(tmp_path: Path, monkeyp
     assert summary.total_retries == 1
     assert summary.total_input_tokens == 200
     assert summary.total_output_tokens == 40
+
+
+def test_discovery_and_delegation_offline_oracle_benchmarks_pass(tmp_path: Path) -> None:
+    with EvalLedger(tmp_path / "extra-evals.db") as ledger:
+        discovery_summary = run_discovery_oracle_bench(ledger, seed=42)
+        delegation_summary = run_delegation_oracle_bench(ledger, seed=42)
+
+    assert discovery_summary.total_runs == 1
+    assert discovery_summary.passed_runs == 1
+    assert discovery_summary.avg_score == 1.0
+
+    assert delegation_summary.total_runs == 2
+    assert delegation_summary.passed_runs == 2
+    assert delegation_summary.avg_score == 1.0

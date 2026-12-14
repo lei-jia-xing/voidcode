@@ -34,8 +34,14 @@ def _current_lines(snapshot: ChildSessionSnapshot) -> list[str]:
     lines.append(f"Turn {descendant.turn}; last event {descendant.last_event_sequence}.")
     if descendant.has_queued_followup:
         lines.append("A follow-up is queued for the next safe boundary.")
-    if descendant.awaiting_approval:
-        lines.append("The current session is waiting for approval.")
+    if descendant.waiting_kind == "ask":
+        detail = f" ({descendant.pending_title})" if descendant.pending_title else ""
+        req = f" request_id={descendant.pending_request_id}" if descendant.pending_request_id else ""
+        lines.append(f"The current session is waiting for an ask answer{detail}{req}.")
+    elif descendant.waiting_kind == "approval" or descendant.awaiting_approval:
+        detail = f" ({descendant.pending_title})" if descendant.pending_title else ""
+        req = f" request_id={descendant.pending_request_id}" if descendant.pending_request_id else ""
+        lines.append(f"The current session is waiting for approval{detail}{req}.")
     return lines
 
 

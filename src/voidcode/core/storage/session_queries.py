@@ -16,7 +16,7 @@ from ._values import SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
     from ...sdk._session_row import SessionRow, SessionSearchHit
-    from ...sdk.services import SessionInfo
+    from ...sdk.services import ChildWaitingKind, SessionInfo
 
 _SESSION_COLUMNS = """
     session_id, workspace, status, active_revision_id, run_id, turn, last_event_sequence,
@@ -328,6 +328,69 @@ class _SessionQueriesMixin(_ConnectionStore):
             if row is None:
                 raise KeyError(f"unknown session: {session_id}")
             return _decode_session_info(row)
+
+    def waiting_gate_summary(self, session_id: str, run_id: str | None) -> tuple[ChildWaitingKind, str | None, str | None] | None:
+        """Identify whether a waiting session is parked on an ask or tool approval gate."""
+        if not run_id:
+            return None
+        with self._lock:
+            self._check_open()
+            row = self._connection.execute(
+                """
+                SELECT c.kind, c.ask_sequence, c.ask_request_id, c.approval_sequence,
+                       ask_ev.payload_json, app_ev.payload_json
+                FROM checkpoints c
+                LEFT JOIN session_events ask_ev
+                  ON ask_ev.session_id = c.session_id
+                 AND ask_ev.sequence = c.ask_sequence
+                 AND ask_ev.event_type = ?
+                LEFT JOIN session_events app_ev
+                  ON app_ev.session_id = c.session_id
+                 AND app_ev.sequence = c.approval_sequence
+                 AND app_ev.event_type = ?
+                WHERE c.session_id = ? AND c.run_id = ? AND c.kind <> 'terminal'
+                """,
+                (EventType.ASK_REQUESTED, EventType.APPROVAL_REQUESTED, session_id, run_id),
+            ).fetchone()
+            if row is None:
+                return None
+            kind, ask_seq, ask_req_id, approval_seq, ask_json, app_json = row
+            if ask_seq is not None or ask_req_id is not None:
+                req_id = ask_req_id if isinstance(ask_req_id, str) and ask_req_id else None
+                title: str | None = None
+                if isinstance(ask_json, str):
+                    try:
+                        payload = json.loads(ask_json)
+                    except ValueError, OSError:
+                        payload = None
+                    if isinstance(payload, Mapping):
+                        req = payload.get("request")
+                        if isinstance(req, Mapping):
+                            if req_id is None and isinstance(req.get("request_id"), str):
+                                req_id = req["request_id"]
+                            raw_title = req.get("title")
+                            if isinstance(raw_title, str) and raw_title.strip():
+                                title = raw_title.strip()
+                return ("ask", req_id, title)
+            if kind == "approval_wait" and approval_seq is not None:
+                req_id = None
+                title = None
+                if isinstance(app_json, str):
+                    try:
+                        payload = json.loads(app_json)
+                    except ValueError, OSError:
+                        payload = None
+                    if isinstance(payload, Mapping):
+                        raw_id = payload.get("request_id")
+                        if isinstance(raw_id, str) and raw_id:
+                            req_id = raw_id
+                        call = payload.get("call")
+                        if isinstance(call, Mapping):
+                            tool_name = call.get("tool_name")
+                            if isinstance(tool_name, str) and tool_name.strip():
+                                title = tool_name.strip()
+                return ("approval", req_id, title)
+            return None
 
     def sessions(self, workspace: str | None = None, limit: int | None = 100, *, include_archived: bool = True) -> tuple[SessionRecord, ...]:
         """Fetch sessions, optionally filtered by workspace, ordered by updated_at descending.

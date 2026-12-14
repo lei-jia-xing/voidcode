@@ -12,6 +12,7 @@ from ...sdk.services import (
     ChildOutcome,
     ChildSendReceipt,
     ChildSessionSnapshot,
+    ChildWaitingKind,
     DescendantNode,
     ParentSendReceipt,
 )
@@ -353,6 +354,13 @@ class _DelegationControls(_DelegationWait):
                     elapsed_ms = max(0, now_ms - created_ms)
                 else:
                     elapsed_ms = max(0, updated_ms - created_ms)
+            waiting_kind: ChildWaitingKind | None = None
+            pending_request_id: str | None = None
+            pending_title: str | None = None
+            if child.status is SessionStatus.WAITING:
+                gate = self.core.store.waiting_gate_summary(child.session_id, child.run_id)
+                if gate is not None:
+                    waiting_kind, pending_request_id, pending_title = gate
             nodes.append(
                 DescendantNode(
                     session_id=logical_id,
@@ -369,7 +377,10 @@ class _DelegationControls(_DelegationWait):
                     turn=child.turn,
                     last_event_sequence=child.last_event_sequence,
                     has_queued_followup=queued,
-                    awaiting_approval=child.status is SessionStatus.WAITING,
+                    awaiting_approval=child.status is SessionStatus.WAITING and waiting_kind != "ask",
+                    waiting_kind=waiting_kind,
+                    pending_request_id=pending_request_id,
+                    pending_title=pending_title,
                     started_at_ms=created_ms,
                     updated_at_ms=updated_ms,
                     elapsed_ms=elapsed_ms,

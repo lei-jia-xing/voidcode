@@ -409,6 +409,15 @@ class OverlayCoordinator:
                 app.composer.set_text(raw_draft)
                 app.status_line = "Draft loaded in composer"
             return
+        if outcome.kind == "switch_session":
+            app.state.overlays.clear_active()
+            self.present_queued_confirmation()
+            raw_session_id = arguments.get("session_id")
+            if isinstance(raw_session_id, str) and raw_session_id.strip():
+                app._switch_session(raw_session_id.strip())
+            else:
+                app.status_line = "Target session_id missing for switch_session"
+            return
         revision = overlay.revision_id
         if outcome.prepare_input:
             descriptors = catalog.get(app, retry=True)

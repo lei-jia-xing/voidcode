@@ -56,8 +56,10 @@ def _node_label(node: DescendantNode, *, indent: str = "") -> str:
         parts.append(node.activity)
     if node.has_queued_followup:
         parts.append("queued")
-    if node.awaiting_approval:
-        parts.append("approval")
+    if node.waiting_kind == "ask":
+        parts.append(f"ask: {node.pending_title}" if node.pending_title else "ask")
+    elif node.waiting_kind == "approval" or node.awaiting_approval:
+        parts.append(f"approval: {node.pending_title}" if node.pending_title else "approval")
     return indent + " · ".join(parts)
 
 
@@ -229,8 +231,14 @@ def _detail_text(node: DescendantNode, parent: DescendantNode | None, history: s
     ]
     if node.has_queued_followup:
         lines.append("queued follow-up waiting at the next safe boundary")
-    if node.awaiting_approval:
-        lines.append("parked waiting for approval (resume it from its own session)")
+    if node.waiting_kind == "ask":
+        detail = f' "{node.pending_title}"' if node.pending_title else ""
+        req = f" (request_id={node.pending_request_id})" if node.pending_request_id else ""
+        lines.append(f"parked waiting for an ask answer{detail}{req} (open this child session to answer)")
+    elif node.waiting_kind == "approval" or node.awaiting_approval:
+        detail = f" ({node.pending_title})" if node.pending_title else ""
+        req = f" (request_id={node.pending_request_id})" if node.pending_request_id else ""
+        lines.append(f"parked waiting for approval{detail}{req} (open this child session to approve/resume)")
     lines.extend(("", history or "(no readable events in this range)"))
     if truncated:
         lines.extend(("", "More history: use Next page."))
@@ -302,13 +310,35 @@ def _detail(
     def _data(end: int) -> dict[str, object]:
         actions: list[dict[str, object]] = [
             {"label": "Back to roster", "action": MONITOR_COMMAND, "arguments": {"roster_offset": roster_offset}, "prepare_input": True},
+        ]
+        if node.waiting_kind == "ask":
+            actions.append(
+                {
+                    "label": "Open child to answer",
+                    "kind": "switch_session",
+                    "action": "switch_session",
+                    "arguments": {"session_id": node.session_id},
+                    "prepare_input": False,
+                }
+            )
+        elif node.waiting_kind == "approval" or node.awaiting_approval:
+            actions.append(
+                {
+                    "label": "Open child to approve",
+                    "kind": "switch_session",
+                    "action": "switch_session",
+                    "arguments": {"session_id": node.session_id},
+                    "prepare_input": False,
+                }
+            )
+        actions.append(
             {
                 "label": "Cancel subtree",
                 "action": MONITOR_CANCEL_COMMAND,
                 "arguments": {"target_session_id": node.session_id, "expected_run_id": node.run_id},
                 "prepare_input": False,
-            },
-        ]
+            }
+        )
         if end < len(text) or truncated:
             if end < len(text):
                 following = {**base, "detail_offset": end}
@@ -518,7 +548,9 @@ def _format_elapsed_ms(elapsed_ms: int | None) -> str:
 
 
 def _live_status_text(node: DescendantNode) -> str:
-    if node.awaiting_approval:
+    if node.waiting_kind == "ask":
+        return "ask"
+    if node.waiting_kind == "approval" or node.awaiting_approval:
         return "approval"
     if node.has_queued_followup and node.status == "idle":
         return "queued"
@@ -537,7 +569,7 @@ def _bound_cell(text: str, limit: int) -> str:
 
 
 def _status_highlight(status: str) -> ui.HighlightGroup:
-    if status == "approval":
+    if status in ("ask", "approval"):
         return "warning"
     if status in ("failed", "interrupted"):
         return "error"
@@ -580,7 +612,7 @@ class SubagentStatusView:
             tone = _status_highlight(status)
             candidate_row = ui.text(
                 ui.span(label, highlight=tone),
-                ui.span(f" · {status}", highlight=tone, bold=status in ("approval", "failed")),
+                ui.span(f" · {status}", highlight=tone, bold=status in ("ask", "approval", "failed")),
                 ui.span(f" · {activity} · {elapsed}", highlight="dim"),
                 wrap="ellipsis",
             )

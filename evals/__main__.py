@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal
 
 from .compaction_bench import run_compaction_checkpoint_bench
+from .delegation_bench import run_delegation_live_bench, run_delegation_oracle_bench
+from .discovery_bench import run_discovery_live_bench, run_discovery_oracle_bench
 from .edit_bench import ALL_EDIT_CATEGORIES, run_edit_live_bench, run_edit_oracle_bench
 from .ledger import EvalLedger, ExperimentSummary, format_summary_table
 
@@ -15,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evals", description="VoidCode benchmark & eval runner.")
     parser.add_argument(
         "suite",
-        choices=("edit", "compaction", "all", "summary"),
+        choices=("edit", "compaction", "discovery", "delegation", "all", "summary"),
         help="Benchmark suite to run, or 'summary' to print recorded ledger results.",
     )
     parser.add_argument("--db", type=Path, default=Path(".evals/ledger.db"), help="SQLite ledger path.")
@@ -59,6 +61,18 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.suite in ("compaction", "all"):
             results.extend(run_compaction_checkpoint_bench(ledger, seed=args.seed))
+
+        if args.suite in ("discovery", "all"):
+            if args.model and not args.offline:
+                results.append(run_discovery_live_bench(ledger, model=args.model, seed=args.seed))
+            else:
+                results.append(run_discovery_oracle_bench(ledger, seed=args.seed))
+
+        if args.suite in ("delegation", "all"):
+            if args.model and not args.offline:
+                results.append(run_delegation_live_bench(ledger, model=args.model, seed=args.seed))
+            else:
+                results.append(run_delegation_oracle_bench(ledger, seed=args.seed))
 
         print(format_summary_table(results))
     return 0

@@ -64,13 +64,19 @@ def _settle_child_worktree(
             "worktree_path": str(wt.worktree_path),
             "branch": wt.branch,
             "status": "conflict",
+            "conflict_uri": f"conflict://{wt.worktree_id}",
+            **({"conflict_files": list(wt.conflict_files)} if wt.conflict_files else {}),
+            **({"error": wt.conflict_error} if wt.conflict_error else {}),
         }
     if status == "completed" and not services.session_read_only() and context.origin_readonly is not True:
         merged = merge_worktree(wt, remove_on_clean=True)
-        return {
+        payload: dict[str, object] = {
             **merged.as_payload(),
             "status": "merged" if merged.clean else "conflict",
         }
+        if not merged.clean:
+            payload["conflict_uri"] = f"conflict://{wt.worktree_id}"
+        return payload
     if not worktree_has_changes(wt) and context.origin_readonly is not True and not services.session_read_only():
         remove_worktree(wt)
         return {
@@ -111,7 +117,10 @@ def _worktree_lines(wt: Mapping[str, object] | None) -> tuple[str, ...]:
         file_note = f" (files: {', '.join(conflicts)})" if conflicts else ""
         error = wt.get("error")
         err_note = f": {error}" if isinstance(error, str) and error else ""
-        return (f"worktree: merge CONFLICT from {branch}{file_note}{err_note}; preserved at {wt_path}",)
+        wt_id = str(wt.get("worktree_id", ""))
+        conflict_uri = str(wt.get("conflict_uri") or (f"conflict://{wt_id}" if wt_id else ""))
+        uri_note = f"; inspect via {conflict_uri}" if conflict_uri else ""
+        return (f"worktree: merge CONFLICT from {branch}{file_note}{err_note}; preserved at {wt_path}{uri_note}",)
     if status == "preserved":
         return (f"worktree: unmerged changes preserved at {wt_path} (branch {branch})",)
     if status == "discarded_empty":

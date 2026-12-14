@@ -11,6 +11,7 @@ from ...sdk.hooks import StopCause, is_stop_cause
 from ...sdk.services import (
     BudgetExhaustion,
     ChildOutcome,
+    ChildWaitingKind,
     TerminalCaptureKind,
     TerminalRunCapture,
 )
@@ -82,6 +83,13 @@ class _DelegationOutcomes(_DelegationRecords):
             if child.status is SessionStatus.INTERRUPTED and stop_payload is not None
             else None
         )
+        waiting_kind: ChildWaitingKind | None = None
+        pending_request_id: str | None = None
+        pending_title: str | None = None
+        if child.status is SessionStatus.WAITING:
+            gate = self.core.store.waiting_gate_summary(child.session_id, child.run_id)
+            if gate is not None:
+                waiting_kind, pending_request_id, pending_title = gate
         return ChildOutcome(
             child_session_id=child.session_id,
             status=status,
@@ -89,6 +97,9 @@ class _DelegationOutcomes(_DelegationRecords):
             stop_cause=stop_cause,
             error=error,
             budget_exhaustion=budget_exhaustion,
+            waiting_kind=waiting_kind,
+            pending_request_id=pending_request_id,
+            pending_title=pending_title,
         )
 
     def _child_wait_outcome(self, child: SessionRecord) -> ChildOutcome:

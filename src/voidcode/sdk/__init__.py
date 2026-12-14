@@ -220,6 +220,7 @@ _EXPORTS = {
     "ChildSessionSnapshot": "services",
     "ChildSpawnIncomplete": "services",
     "ChildStatus": "services",
+    "ChildWaitingKind": "services",
     "ConfigPluginEntry": "services",
     "ConfigSummary": "services",
     "ContextContributionFailed": "services",

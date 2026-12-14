@@ -80,6 +80,9 @@ class TaskBody:
     truncated: bool | None = None
     accepted_yield: bool | None = None
     worktree: Mapping[str, object] | None = None
+    waiting_kind: str | None = None
+    pending_request_id: str | None = None
+    pending_title: str | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"operation": self.operation}
@@ -115,6 +118,9 @@ class TaskBody:
             "truncated",
             "accepted_yield",
             "worktree",
+            "waiting_kind",
+            "pending_request_id",
+            "pending_title",
         ):
             value = getattr(self, key)
             if value is not None:

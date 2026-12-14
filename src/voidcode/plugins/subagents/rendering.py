@@ -87,9 +87,24 @@ def _outcome_text(
     if outcome.status == "running":
         lines.append(f'Still running: await it with task(operation="output", task_id="{task_id}").')
     elif outcome.status == "waiting":
-        lines.append("The child is parked waiting for approval; resume it before expecting a terminal result.")
+        lines.append(_waiting_outcome_line(task_id, outcome))
     lines.extend(_worktree_lines(worktree))
     return "\n".join(lines)
+
+
+def _waiting_outcome_line(task_id: str, outcome: ChildOutcome) -> str:
+    detail = f' "{outcome.pending_title}"' if outcome.pending_title else ""
+    req = f" request_id={outcome.pending_request_id}" if outcome.pending_request_id else ""
+    if outcome.waiting_kind == "ask":
+        return (
+            f"The child is parked waiting on ask{detail} ({req.strip() or 'pending'}). "
+            f"Answer it via the subagent monitor (Alt+A -> Open child) or voidcode rpc answer-ask {task_id} <request_id>."
+        )
+    return (
+        f"The child is parked waiting for approval{detail}"
+        + (f" ({req.strip()})" if req else "")
+        + "; approve/resume it before expecting a terminal result."
+    )
 
 
 def _outcome_entry(
@@ -199,6 +214,12 @@ def _pending_entries(
             entry["has_queued_followup"] = True
         if parked_followup:
             entry["parked_followup"] = True
+        if descendant.waiting_kind is not None:
+            entry["waiting_kind"] = descendant.waiting_kind
+        if descendant.pending_request_id is not None:
+            entry["pending_request_id"] = descendant.pending_request_id
+        if descendant.pending_title is not None:
+            entry["pending_title"] = descendant.pending_title
         if descendant.awaiting_approval:
             entry["awaiting_approval"] = True
         pending.append(entry)
@@ -209,6 +230,17 @@ def _pending_text(entries: Sequence[Mapping[str, object]]) -> list[str]:
     lines: list[str] = []
     for entry in entries:
         line = f"- pending {entry['task_id']} status={entry['status']} run_id={entry.get('run_id') or 'none'}"
+        if entry.get("waiting_kind") == "ask":
+            title = entry.get("pending_title")
+            req_id = entry.get("pending_request_id")
+            suffix = f": {title}" if isinstance(title, str) and title else ""
+            if isinstance(req_id, str) and req_id:
+                suffix += f" (request_id={req_id})"
+            line += f" (waiting on ask{suffix})"
+        elif entry.get("waiting_kind") == "approval" or entry.get("awaiting_approval") is True:
+            title = entry.get("pending_title")
+            suffix = f": {title}" if isinstance(title, str) and title else ""
+            line += f" (waiting for approval{suffix})"
         if entry.get("parked_followup") is True:
             line += " (parked follow-up; resume or cancel the child before it can be consumed)"
         lines.append(line)

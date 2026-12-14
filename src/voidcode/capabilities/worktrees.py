@@ -10,10 +10,12 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 import psutil
+
+_MAX_CONFLICT_FILE_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,9 +32,11 @@ class WorktreeRecord:
     created_at_ms: int
     child_session_id: str | None = None
     merge_status: str = "pending"
+    conflict_files: tuple[str, ...] = ()
+    conflict_error: str | None = None
 
     def as_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "worktree_id": self.worktree_id,
             "repo_root": str(self.repo_root),
             "worktree_path": str(self.worktree_path),
@@ -44,6 +48,11 @@ class WorktreeRecord:
             "child_session_id": self.child_session_id,
             "merge_status": self.merge_status,
         }
+        if self.conflict_files:
+            payload["conflict_files"] = list(self.conflict_files)
+        if self.conflict_error is not None:
+            payload["conflict_error"] = self.conflict_error
+        return payload
 
     @classmethod
     def from_payload(cls, payload: dict[str, object]) -> WorktreeRecord:
@@ -64,6 +73,10 @@ class WorktreeRecord:
         child_id = raw_child if isinstance(raw_child, str) and raw_child else None
         raw_status = payload.get("merge_status", "pending")
         merge_status = raw_status if isinstance(raw_status, str) and raw_status else "pending"
+        raw_conflicts = payload.get("conflict_files")
+        conflict_files = tuple(item for item in raw_conflicts if isinstance(item, str) and item) if isinstance(raw_conflicts, list) else ()
+        raw_error = payload.get("conflict_error")
+        conflict_error = raw_error if isinstance(raw_error, str) and raw_error else None
         return cls(
             worktree_id=wt_id,
             repo_root=repo_root,
@@ -75,6 +88,8 @@ class WorktreeRecord:
             created_at_ms=raw_created,
             child_session_id=child_id,
             merge_status=merge_status,
+            conflict_files=conflict_files,
+            conflict_error=conflict_error,
         )
 
 
@@ -361,6 +376,7 @@ def merge_worktree(
     unmerged_proc = _run_git(record.repo_root, "diff", "--name-only", "--diff-filter=U", check=False)
     conflict_files = tuple(line for line in unmerged_proc.stdout.decode("utf-8", errors="replace").splitlines() if line)
     detail = three_way.stderr.decode("utf-8", errors="replace").strip() or "git apply --3way reported conflicts"
+    recorded_conflicts = conflict_files or changed_files
     preserved = WorktreeRecord(
         worktree_id=record.worktree_id,
         repo_root=record.repo_root,
@@ -372,6 +388,8 @@ def merge_worktree(
         created_at_ms=record.created_at_ms,
         child_session_id=record.child_session_id,
         merge_status="conflict",
+        conflict_files=recorded_conflicts,
+        conflict_error=detail,
     )
     _write_json_atomic(_meta_path(base, record.worktree_id), preserved.as_payload())
     return WorktreeMergeResult(
@@ -380,7 +398,7 @@ def merge_worktree(
         branch=record.branch,
         merged_files=(),
         clean=False,
-        conflict_files=conflict_files or changed_files,
+        conflict_files=recorded_conflicts,
         error=detail,
     )
 
@@ -433,3 +451,160 @@ def prune_orphan_worktrees(workspace: Path, *, base_dir: Path | None = None) -> 
         remove_worktree(record, base_dir=base, force=True)
         reclaimed.append(record.worktree_id)
     return tuple(reclaimed)
+
+
+def _valid_worktree_id(worktree_id: str) -> str:
+    if not worktree_id or worktree_id.strip() != worktree_id or any(ch in worktree_id for ch in ("/", "\\", "\x00")) or worktree_id.startswith("."):
+        raise ValueError(f"invalid worktree id: {worktree_id!r}")
+    return worktree_id
+
+
+def _clean_conflict_rel_path(raw: str) -> str:
+    if not raw or "\x00" in raw or raw.startswith("/"):
+        raise ValueError(f"invalid conflict file path: {raw!r}")
+    posix = PurePosixPath(raw)
+    if any(part in {"", ".", ".."} for part in posix.parts):
+        raise ValueError(f"invalid conflict file path: {raw!r}")
+    return posix.as_posix()
+
+
+def list_conflict_worktrees(workspace: Path, *, base_dir: Path | None = None) -> tuple[WorktreeRecord, ...]:
+    """Return preserved worktrees whose merge stopped with conflicts, ordered newest-first."""
+    try:
+        repo_root = git_repo_root(workspace)
+    except ValueError:
+        return ()
+    base = (base_dir or default_worktree_base(repo_root)).resolve()
+    if not base.is_dir():
+        return ()
+    records: list[WorktreeRecord] = []
+    for meta in sorted(base.glob(".*.meta.json")):
+        try:
+            payload = json.loads(meta.read_text(encoding="utf-8"))
+            record = WorktreeRecord.from_payload(payload)
+        except OSError, ValueError, KeyError, TypeError:
+            continue
+        if record.merge_status == "conflict":
+            records.append(record)
+    records.sort(key=lambda item: (-item.created_at_ms, item.worktree_id))
+    return tuple(records)
+
+
+def load_conflict_worktree(workspace: Path, worktree_id: str, *, base_dir: Path | None = None) -> WorktreeRecord | None:
+    """Load one preserved conflicted worktree by id, returning ``None`` when absent or clean."""
+    clean_id = _valid_worktree_id(worktree_id)
+    try:
+        repo_root = git_repo_root(workspace)
+    except ValueError:
+        return None
+    base = (base_dir or default_worktree_base(repo_root)).resolve()
+    meta = _meta_path(base, clean_id)
+    if not meta.is_file():
+        return None
+    try:
+        payload = json.loads(meta.read_text(encoding="utf-8"))
+        record = WorktreeRecord.from_payload(payload)
+    except OSError, ValueError, KeyError, TypeError:
+        return None
+    return record if record.merge_status == "conflict" else None
+
+
+def conflict_file_paths(record: WorktreeRecord) -> tuple[str, ...]:
+    """Return conflicted/changed repo-relative paths for ``record``."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(path: str) -> None:
+        cleaned = path.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+
+    for path in record.conflict_files:
+        _add(path)
+    unmerged = _run_git(record.repo_root, "diff", "--name-only", "--diff-filter=U", check=False)
+    if unmerged.returncode == 0:
+        for line in unmerged.stdout.decode("utf-8", errors="replace").splitlines():
+            _add(line)
+    branch_changed = _run_git(record.repo_root, "diff", "--name-only", record.base_commit, record.branch, check=False)
+    if branch_changed.returncode == 0:
+        for line in branch_changed.stdout.decode("utf-8", errors="replace").splitlines():
+            _add(line)
+
+    return tuple(candidates)
+
+
+def render_conflict_summary(record: WorktreeRecord) -> str:
+    """Render a read-only summary for one preserved conflicted worktree."""
+    files = conflict_file_paths(record)
+    lines = [
+        f"Worktree conflict: {record.worktree_id}",
+        f"branch: {record.branch}",
+        f"base_commit: {record.base_commit}",
+        f"worktree_path: {record.worktree_path}",
+    ]
+    if record.child_session_id:
+        lines.append(f"child_session_id: {record.child_session_id}")
+    if record.conflict_error:
+        lines.append(f"error: {record.conflict_error}")
+    if files:
+        lines.append("")
+        lines.append("Conflicted / changed files:")
+        for rel_path in files:
+            lines.append(f"- conflict://{record.worktree_id}/{rel_path}")
+    stat = _run_git(record.repo_root, "diff", "--stat", record.base_commit, record.branch, check=False)
+    stat_text = stat.stdout.decode("utf-8", errors="replace").strip()
+    if stat_text:
+        lines.extend(("", "Branch diff stat:", stat_text))
+    return "\n".join(lines) + "\n"
+
+
+def _read_workspace_conflict_excerpt(repo_root: Path, rel_path: str) -> str:
+    target = (repo_root / rel_path).resolve()
+    resolved_root = repo_root.resolve()
+    try:
+        target.relative_to(resolved_root)
+    except ValueError as exc:
+        raise PermissionError(f"conflict file resolves outside repository root: {rel_path}") from exc
+    if not target.exists():
+        return "(file not present in workspace)"
+    if not target.is_file():
+        return "(non-regular file in workspace)"
+    raw = target.read_bytes()
+    if len(raw) > _MAX_CONFLICT_FILE_BYTES:
+        return f"(workspace file exceeds {_MAX_CONFLICT_FILE_BYTES}-byte preview limit; inspect directly with read)"
+    if b"\x00" in raw[:4096]:
+        return "(binary file in workspace)"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "(non-UTF-8 file in workspace)"
+    lines = text.splitlines()
+    markers = [idx for idx, line in enumerate(lines, 1) if line.startswith(("<<<<<<<", "=======", ">>>>>>>"))]
+    numbered = "\n".join(f"{idx}: {line}" for idx, line in enumerate(lines, 1))
+    if not markers:
+        return f"(no active conflict markers in workspace; {len(lines)} line(s))\n{numbered}" if numbered else "(empty workspace file)"
+    return numbered
+
+
+def render_conflict_file(record: WorktreeRecord, rel_path: str) -> str | None:
+    """Render workspace conflict markers and branch patch for one file in ``record``."""
+    clean_path = _clean_conflict_rel_path(rel_path)
+    files = conflict_file_paths(record)
+    if clean_path not in files:
+        return None
+    workspace_section = _read_workspace_conflict_excerpt(record.repo_root, clean_path)
+    patch = _run_git(record.repo_root, "diff", record.base_commit, record.branch, "--", clean_path, check=False)
+    patch_text = patch.stdout.decode("utf-8", errors="replace").strip()
+    if len(patch_text.encode("utf-8")) > _MAX_CONFLICT_FILE_BYTES:
+        patch_text = "(branch diff exceeds preview limit)"
+    lines = [
+        f"Conflict file: {clean_path} (worktree {record.worktree_id}, branch {record.branch})",
+        "",
+        "## Workspace state",
+        workspace_section,
+        "",
+        "## Isolated branch diff",
+        patch_text or "(no diff against base commit)",
+    ]
+    return "\n".join(lines) + "\n"

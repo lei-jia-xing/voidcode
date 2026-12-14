@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 #: Closed descendant-session lifecycle vocabulary. It deliberately excludes the run outcome
 #: ``cancelled``: a session is interrupted and its run stop cause carries cancellation.
 type ChildStatus = Literal["idle", "running", "waiting", "completed", "failed", "interrupted"]
+type ChildWaitingKind = Literal["approval", "ask"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,9 @@ class ChildOutcome:
     history_error: str | None = None
     budget_exhaustion: BudgetExhaustion | None = None
     accepted_yield: bool = False
+    waiting_kind: ChildWaitingKind | None = None
+    pending_request_id: str | None = None
+    pending_title: str | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -100,6 +104,12 @@ class ChildOutcome:
             payload["budget_exhaustion"] = self.budget_exhaustion.as_payload()
         if self.accepted_yield:
             payload["accepted_yield"] = True
+        if self.waiting_kind is not None:
+            payload["waiting_kind"] = self.waiting_kind
+        if self.pending_request_id is not None:
+            payload["pending_request_id"] = self.pending_request_id
+        if self.pending_title is not None:
+            payload["pending_title"] = self.pending_title
         return payload
 
 
@@ -196,6 +206,9 @@ class DescendantNode:
     last_event_sequence: int = 0
     has_queued_followup: bool = False
     awaiting_approval: bool = False
+    waiting_kind: ChildWaitingKind | None = None
+    pending_request_id: str | None = None
+    pending_title: str | None = None
     started_at_ms: int | None = None
     updated_at_ms: int | None = None
     elapsed_ms: int | None = None
@@ -215,6 +228,12 @@ class DescendantNode:
             "has_queued_followup": self.has_queued_followup,
             "awaiting_approval": self.awaiting_approval,
         }
+        if self.waiting_kind is not None:
+            payload["waiting_kind"] = self.waiting_kind
+        if self.pending_request_id is not None:
+            payload["pending_request_id"] = self.pending_request_id
+        if self.pending_title is not None:
+            payload["pending_title"] = self.pending_title
         if self.started_at_ms is not None:
             payload["started_at_ms"] = self.started_at_ms
         if self.updated_at_ms is not None:

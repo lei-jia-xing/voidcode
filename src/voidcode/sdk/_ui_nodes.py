@@ -15,8 +15,8 @@ MAX_UI_DEPTH = 12
 MAX_UI_NODES = 256
 
 
-type ViewActionKind = Literal["command", "new_session", "seed_draft"]
-_VALID_VIEW_ACTION_KINDS = frozenset({"command", "new_session", "seed_draft"})
+type ViewActionKind = Literal["command", "new_session", "seed_draft", "switch_session"]
+_VALID_VIEW_ACTION_KINDS = frozenset({"command", "new_session", "seed_draft", "switch_session"})
 
 
 @dataclass(frozen=True, slots=True)
