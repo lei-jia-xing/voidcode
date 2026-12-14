@@ -236,6 +236,7 @@ class SqliteStore(
                 _database._check_identity(app_id, user_version, resolved_path)
             self._connection.execute("PRAGMA busy_timeout = 5000")
             self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute("PRAGMA synchronous = NORMAL")
             self._connection.execute("PRAGMA foreign_keys = ON")
             if is_new:
                 self._connection.executescript(_database._load_schema_sql())

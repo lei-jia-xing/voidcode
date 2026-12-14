@@ -142,7 +142,8 @@ class MarkdownStreamCache:
             if current_time - self.last_render_at < MARKDOWN_STREAM_THROTTLE_SECONDS:
                 return [*self.settled_rows, *self.tail_rows]
 
-        new_settled_end = find_settled_markdown_prefix_end(text)
+        delta_settled = find_settled_markdown_prefix_end(text[self.settled_end :])
+        new_settled_end = self.settled_end + delta_settled
         if new_settled_end > self.settled_end:
             chunk = text[self.settled_end : new_settled_end]
             if chunk.strip():

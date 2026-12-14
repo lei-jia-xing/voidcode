@@ -79,6 +79,7 @@ Issues = "https://github.com/lei-jia-xing/voidcode/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voidcode"]
+exclude = ["**/TODO.md"]
 
 [tool.hatch.build.targets.sdist]
 include = [

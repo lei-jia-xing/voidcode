@@ -40,6 +40,7 @@ CREATE TABLE sessions (
 ) STRICT;
 CREATE INDEX sessions_workspace_updated_idx ON sessions (workspace, updated_at DESC);
 CREATE INDEX sessions_root_idx ON sessions (root_session_id);
+CREATE INDEX sessions_parent_idx ON sessions (parent_session_id) WHERE parent_session_id IS NOT NULL;
 CREATE INDEX sessions_workspace_active_updated_idx ON sessions (workspace, updated_at DESC) WHERE archived_at IS NULL;
 
 -- Minimal receipts reserve old identities after their history is pruned.
@@ -133,6 +134,7 @@ CREATE TABLE action_confirmations (
     created_at INTEGER NOT NULL,
     decided_at INTEGER
 ) STRICT;
+CREATE INDEX action_confirmations_session_status_idx ON action_confirmations (session_id, status);
 
 CREATE TABLE continuations (
     insertion_order INTEGER PRIMARY KEY,

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from io import BytesIO
-from typing import IO, Final
+from typing import IO, TYPE_CHECKING, Any, Final
 
-from PIL import Image, ImageOps
+if TYPE_CHECKING:
+    from PIL import Image as PilImage
 
 #: Hard dimension and pixel-count bounds to defeat decompression bombs before decoding.
 MAX_RASTER_PIXELS: Final[int] = 40_000_000
@@ -14,9 +15,20 @@ MAX_RASTER_DIMENSION: Final[int] = 16_384
 #: Upper raw-file bound on tool/artifact raster ingestion before spilling/loading into RAM.
 MAX_RASTER_BYTES: Final[int] = 32 * 1024 * 1024
 
-# Set Pillow's internal guard slightly above MAX_RASTER_PIXELS once at import time so our
-# deterministic pre-decode check reports exact counts cleanly without mutating globals per call.
-Image.MAX_IMAGE_PIXELS = MAX_RASTER_PIXELS * 2
+_PIL_LOADED = False
+
+
+def _pil_modules() -> tuple[Any, Any]:
+    global _PIL_LOADED
+    from PIL import Image, ImageOps
+
+    if not _PIL_LOADED:
+        # Set Pillow's internal guard slightly above MAX_RASTER_PIXELS once so our
+        # deterministic pre-decode check reports exact counts cleanly without mutating globals per call.
+        Image.MAX_IMAGE_PIXELS = MAX_RASTER_PIXELS * 2
+        _PIL_LOADED = True
+    return Image, ImageOps
+
 
 _MIME_TO_PIL_FORMAT: Final[dict[str, str]] = {
     "image/png": "PNG",
@@ -59,7 +71,7 @@ def raster_format_label(media_type: str) -> str:
 
 
 def _check_header(
-    img: Image.Image,
+    img: PilImage.Image,
     *,
     expected_mime: str | None,
     max_pixels: int,
@@ -99,6 +111,7 @@ def validate_raster_stream(
     resolved_max_dimension = MAX_RASTER_DIMENSION if max_dimension is None else max_dimension
     stream = BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
     formats = (_MIME_TO_PIL_FORMAT[normalized],) if expected_mime and (normalized := normalize_raster_mime(expected_mime)) else _SUPPORTED_PIL_FORMATS
+    Image, _ = _pil_modules()
     try:
         with Image.open(stream, formats=formats) as img:
             actual_mime, width, height = _check_header(
@@ -156,6 +169,7 @@ def prepare_kitty_image(
         return (width, height), data
 
     pil_format = _MIME_TO_PIL_FORMAT[normalized]
+    Image, ImageOps = _pil_modules()
     try:
         with Image.open(BytesIO(data), formats=(pil_format,)) as img:
             _check_header(

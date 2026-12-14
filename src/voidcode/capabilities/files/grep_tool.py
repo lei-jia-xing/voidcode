@@ -125,6 +125,7 @@ class GrepResultBody:
     truncated: bool
     matches: tuple[GrepResultMatch, ...]
     skipped_undecodable: int = 0
+    skipped_long_lines: int = 0
     next_offset: int | None = None
 
     def as_payload(self) -> dict[str, object]:
@@ -140,9 +141,18 @@ class GrepResultBody:
             "skipped_undecodable": self.skipped_undecodable,
             "matches": [match.as_payload() for match in self.matches],
         }
+        if self.skipped_long_lines:
+            payload["skipped_long_lines"] = self.skipped_long_lines
         if self.next_offset is not None:
             payload["next_offset"] = self.next_offset
         return payload
+
+
+class _LineTooLongError(Exception):
+    def __init__(self, path: str, line: int) -> None:
+        super().__init__(f"line {line} in {path} exceeds {_MAX_LINE_CHARS} characters")
+        self.path = path
+        self.line = line
 
 
 class GrepTool(PydanticTool[GrepArgs]):
@@ -242,15 +252,7 @@ class GrepTool(PydanticTool[GrepArgs]):
                     if invocation.abort_signal is not None and invocation.abort_signal.cancelled:
                         return
                     if len(raw_line) > _MAX_LINE_CHARS:
-                        raise_tool_diagnostic(
-                            message=(
-                                f"grep line {line_number} in {relative_path} exceeds {_MAX_LINE_CHARS} characters; "
-                                "use a bounded file read to inspect it."
-                            ),
-                            error_kind="tool_execution_error",
-                            reason="line_too_long",
-                            details={"path": relative_path, "line": line_number},
-                        )
+                        raise _LineTooLongError(relative_path, line_number)
                     yield line_number, raw_line.rstrip("\r\n")
 
         remaining = iter(lines())
@@ -310,6 +312,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         truncated: bool,
         next_offset: int | None = None,
         skipped_undecodable: int = 0,
+        skipped_long_lines: int = 0,
     ) -> ToolSuccess[GrepResultBody]:
         total_occurrences = sum(len(match.columns) for match in matches)
         if "://" in args.target_path:
@@ -340,6 +343,8 @@ class GrepTool(PydanticTool[GrepArgs]):
             summary += "\n" + "\n".join(rendered_lines)
         if skipped_undecodable:
             summary += f"\nSkipped {skipped_undecodable} file(s) that are not UTF-8 text."
+        if skipped_long_lines:
+            summary += f"\nSkipped {skipped_long_lines} file(s) containing lines longer than {_MAX_LINE_CHARS} characters."
 
         body = GrepResultBody(
             path=path_display,
@@ -351,6 +356,7 @@ class GrepTool(PydanticTool[GrepArgs]):
             truncated=truncated,
             matches=tuple(matches),
             skipped_undecodable=skipped_undecodable,
+            skipped_long_lines=skipped_long_lines,
             next_offset=next_offset,
         )
         file_count = len({match.file for match in matches})
@@ -518,6 +524,8 @@ class GrepTool(PydanticTool[GrepArgs]):
         next_offset = None
         result_index = 0
         skipped_undecodable = 0
+        skipped_long_lines = 0
+        is_directory_search = candidate.is_dir()
         try:
             for target in targets:
                 if is_local and resolved_local is not None:
@@ -539,6 +547,16 @@ class GrepTool(PydanticTool[GrepArgs]):
                 except UnicodeDecodeError:
                     skipped_undecodable += 1
                     continue
+                except _LineTooLongError as exc:
+                    if is_directory_search:
+                        skipped_long_lines += 1
+                        continue
+                    raise_tool_diagnostic(
+                        message=(f"grep line {exc.line} in {exc.path} exceeds {_MAX_LINE_CHARS} characters; use a bounded file read to inspect it."),
+                        error_kind="tool_execution_error",
+                        reason="line_too_long",
+                        details={"path": exc.path, "line": exc.line},
+                    )
                 if truncated:
                     break
         except OSError as exc:
@@ -560,4 +578,5 @@ class GrepTool(PydanticTool[GrepArgs]):
             truncated=truncated,
             next_offset=next_offset,
             skipped_undecodable=skipped_undecodable,
+            skipped_long_lines=skipped_long_lines,
         )

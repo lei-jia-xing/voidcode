@@ -97,6 +97,18 @@ assert "jsonschema" not in sys.modules
     subprocess.run([sys.executable, "-c", script], cwd=source, capture_output=True, timeout=10, check=True)
 
 
+def test_sdk_submodules_import_standalone_without_circular_import() -> None:
+    source = Path(__file__).resolve().parents[3] / "src"
+    for module_name in ("voidcode.sdk.provider", "voidcode.sdk.tools", "voidcode.sdk.ui", "voidcode.sdk.resources"):
+        subprocess.run(
+            [sys.executable, "-c", f"import {module_name}"],
+            cwd=source,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+
+
 def test_semantic_consumers_use_public_facts_instead_of_private_event_parsers() -> None:
     plugins = Path(__file__).resolve().parents[3] / "src" / "voidcode" / "plugins"
     violations: list[str] = []

@@ -180,6 +180,19 @@ class GlobTool(PydanticTool[GlobArgs]):
                 or (gitignore is not None and gitignore.is_ignored(relative.as_posix(), is_directory=is_directory))
             )
 
+        class _ReverseStr(str):
+            def __lt__(self, other: str) -> bool:
+                return str.__gt__(self, other)
+
+            def __gt__(self, other: str) -> bool:
+                return str.__lt__(self, other)
+
+            def __le__(self, other: str) -> bool:
+                return str.__ge__(self, other)
+
+            def __ge__(self, other: str) -> bool:
+                return str.__le__(self, other)
+
         def consider(match: Path) -> None:
             nonlocal matched_count
             key_path = match.relative_to(search_dir).as_posix()
@@ -190,20 +203,36 @@ class GlobTool(PydanticTool[GlobArgs]):
             if not stat.S_ISREG(metadata.st_mode):
                 return
             matched_count += 1
-            entry = (metadata.st_mtime, key_path, match)
+            entry = (metadata.st_mtime, _ReverseStr(key_path), match)
             if len(selected) < limit:
                 heapq.heappush(selected, entry)
             elif entry > selected[0]:
                 heapq.heapreplace(selected, entry)
 
         def collected() -> list[Path]:
-            selected.sort(key=lambda item: (-item[0], item[1]))
+            selected.sort(key=lambda item: (-item[0], str(item[1])))
             return [item[2] for item in selected]
+
+        walk_root = search_dir
+        raw_parts = pattern.split("/")
+        literal_parts: list[str] = []
+        for part in raw_parts[:-1]:
+            if part in ("", ".", "..") or any(ch in part for ch in "*?[{"):
+                break
+            literal_parts.append(part)
+        if literal_parts:
+            narrowed = search_dir.joinpath(*literal_parts)
+            if narrowed.is_dir() and not narrowed.is_symlink():
+                if excluded(narrowed, is_directory=True):
+                    return [], False, None
+                walk_root = narrowed
+            elif not narrowed.exists():
+                return [], False, None
 
         try:
             if context.abort_signal is not None and context.abort_signal.cancelled:
                 return [], False, None
-            for directory, dirnames, filenames in search_dir.walk(on_error=fail_walk):
+            for directory, dirnames, filenames in walk_root.walk(on_error=fail_walk):
                 if context.abort_signal is not None and context.abort_signal.cancelled:
                     return collected(), False, None
                 dirnames[:] = sorted(name for name in dirnames if not excluded(directory / name, is_directory=True))

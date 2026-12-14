@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 import jsonschema
 
+from ._schema_cache import check_draft202012_schema
 from .json_values import json_wire_object, own_json_object
 from .result_schema import validate_json_against_schema
 from .services import StructuredQueryParseError
@@ -32,7 +33,7 @@ def canonical_result_schema(schema: Mapping[str, object]) -> dict[str, object]:
         raise ValueError(f"result_schema must be a JSON object: {exc}") from exc
     wire = json_wire_object(owned)
     try:
-        jsonschema.Draft202012Validator.check_schema(wire)
+        check_draft202012_schema(wire)
     except jsonschema.exceptions.SchemaError as err:
         raise ValueError(f"result_schema is not a valid JSON schema: {err.message}") from err
     return wire

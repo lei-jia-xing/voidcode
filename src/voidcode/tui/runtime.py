@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 #: Fallback live-view cadence when a reply carries no explicit refresh interval.
 _LIVE_REFRESH_FALLBACK_SECONDS = 60.0
-#: Spinner/live cadence while animations run; matches the pre-cutover 30 fps loop.
-_SPINNER_TICK_SECONDS = 1 / 30
+#: Spinner/live cadence while animations run (~12 fps is smooth for Braille spinners).
+_SPINNER_TICK_SECONDS = 1 / 12
 #: Retry nap for instant-returning read doubles.
 _INPUT_RETRY_SECONDS = 0.01
 #: Input-fd read slice: bounds each locked terminal read.

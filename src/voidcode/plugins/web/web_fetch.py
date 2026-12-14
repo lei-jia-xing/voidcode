@@ -10,13 +10,13 @@ import tempfile
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, final
+from typing import TYPE_CHECKING, Any, ClassVar, final
 from urllib.parse import urljoin, urlsplit
 
 import httpcore
 import httpx
-from markdownify import MarkdownConverter
 from pydantic import Field, field_validator
 
 if TYPE_CHECKING:
@@ -253,38 +253,44 @@ def _validated_url(value: str) -> str:
     return str(url)
 
 
-class _AbsoluteLinkConverter(MarkdownConverter):
-    """Markdownify converter that resolves href/src against the final fetch URL."""
+@lru_cache(maxsize=1)
+def _absolute_link_converter_class() -> type[Any]:
+    from markdownify import MarkdownConverter
 
-    base_url: str
+    class _AbsoluteLinkConverter(MarkdownConverter):
+        """Markdownify converter that resolves href/src against the final fetch URL."""
 
-    def __init__(self, base_url: str) -> None:
-        super().__init__()
-        self.base_url = base_url
+        base_url: str
 
-    @staticmethod
-    def _absolute(base_url: str, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned or cleaned.startswith(("#", "data:", "mailto:", "javascript:")):
-            return value
-        return urljoin(base_url, cleaned)
+        def __init__(self, base_url: str) -> None:
+            super().__init__()
+            self.base_url = base_url
 
-    def convert_a(self, el, text, parent_tags):  # type: ignore[no-untyped-def]
-        href = el.get("href")
-        if isinstance(href, str):
-            el["href"] = self._absolute(self.base_url, href)
-        return super().convert_a(el, text, parent_tags)  # ty: ignore[missing-attribute]
+        @staticmethod
+        def _absolute(base_url: str, value: str) -> str:
+            cleaned = value.strip()
+            if not cleaned or cleaned.startswith(("#", "data:", "mailto:", "javascript:")):
+                return value
+            return urljoin(base_url, cleaned)
 
-    def convert_img(self, el, text, parent_tags):  # type: ignore[no-untyped-def]
-        src = el.get("src")
-        if isinstance(src, str):
-            el["src"] = self._absolute(self.base_url, src)
-        return super().convert_img(el, text, parent_tags)  # ty: ignore[missing-attribute]
+        def convert_a(self, el, text, parent_tags):  # type: ignore[no-untyped-def]
+            href = el.get("href")
+            if isinstance(href, str):
+                el["href"] = self._absolute(self.base_url, href)
+            return super().convert_a(el, text, parent_tags)  # ty: ignore[missing-attribute]
+
+        def convert_img(self, el, text, parent_tags):  # type: ignore[no-untyped-def]
+            src = el.get("src")
+            if isinstance(src, str):
+                el["src"] = self._absolute(self.base_url, src)
+            return super().convert_img(el, text, parent_tags)  # ty: ignore[missing-attribute]
+
+    return _AbsoluteLinkConverter
 
 
 def _render_html(html: str, base_url: str) -> str:
     """Convert HTML with relative href/src resolved against the final URL, in one parse."""
-    return _AbsoluteLinkConverter(base_url).convert(html)
+    return str(_absolute_link_converter_class()(base_url).convert(html))
 
 
 class WebFetchArgs(Arguments):

@@ -3,13 +3,13 @@
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
 from ._ui_theme import ComponentStyle, HighlightGroup, StyleColor
-from .codec import decode_payload
-from .json_values import json_wire_object
+from .json_values import decode_payload, json_wire_object
 
 MAX_UI_DEPTH = 12
 MAX_UI_NODES = 256
@@ -394,7 +394,9 @@ class UiViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> UiViewData:
-        return decode_payload(_UI_VIEW_ADAPTER, payload, "ui view data")
+        return decode_payload(ui_view_adapter(), payload, "ui view data")
 
 
-_UI_VIEW_ADAPTER: TypeAdapter[UiViewData] = TypeAdapter(UiViewData)
+@lru_cache(maxsize=1)
+def ui_view_adapter() -> TypeAdapter[UiViewData]:
+    return TypeAdapter(UiViewData)

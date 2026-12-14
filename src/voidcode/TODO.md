@@ -97,6 +97,35 @@
   - 已在 [`sdk/testing.py`](sdk/testing.py) 提供零实现依赖的内存测试替身（`MemoryArtifactStore`、`MemoryResourceReaderServices`、`make_tool_context`、`make_resource_caller`），`test_ssh_plugin.py` 已采用且不再需要为纯 reader 单测启动 `Core` + SQLite。
   - 评估结论：插件级 `0700` runtime 目录与宿主只读子进程 helper 暂不提前平台化（目前仅 `ssh` 用 ControlMaster 临时目录，`lsp`/`mcp` 各自管理进程生命周期且宿主网络/密钥通道与断网 workspace 沙箱边界必须明确隔离；待出现第二个跨重启共享 socket 的插件时再引入）。
 
+### 性能止血、核心 Bug 修复与工程基建（Batch A）
+
+- [x] **修复 SDK 循环导入 Bug**：[`sdk/_ui_nodes.py`](sdk/_ui_nodes.py) 改为从 `.json_values` 导入 `decode_payload`，彻底消除冷进程先导入 `voidcode.sdk.provider` / `voidcode.sdk.tools` 时的 `ImportError`，并由 `test_sdk_submodules_import_standalone_without_circular_import` 独立子进程锁定。
+- [x] **冷启动提速（实测 `open_core` 冷启动从 ~3.92s 降至 0.99s，热 schema 缓存 ~0.39s）**：
+  - [`dispatch.py`](capabilities/providers/dispatch.py) 懒加载 `OpenAIChatCompletionsProvider`，`RegisteredProvider.model_limits()` 直接查询静态目录而不触发 SDK 实例化。
+  - 新增 [`sdk/_schema_cache.py`](sdk/_schema_cache.py) 按规范 JSON 缓存 Draft 2020-12 `check_schema` 校验结果，消除启动/重载/测试中的重复元 schema 遍历。
+  - [`tui/__init__.py`](tui/__init__.py) 与 [`bootstrap.py`](bootstrap.py) 懒导入 `CoreRpcClient`，[`images.py`](capabilities/images.py) 懒加载 `PIL`，[`web_fetch.py`](plugins/web/web_fetch.py) 懒加载 `markdownify`，[`sdk/_ui_nodes.py`](sdk/_ui_nodes.py)/[`sdk/views.py`](sdk/views.py) 共享懒编译的 `UiViewData` `TypeAdapter`，[`model_catalog.py`](capabilities/providers/native/model_catalog.py) 按 provider 懒校验静态目录。
+- [x] **文件工具与热路径修补**：
+  - [`grep_tool.py`](capabilities/files/grep_tool.py) 目录搜索遇超长行（>64 KiB minified 文件）时跳过并计数（`skipped_long_lines`），显式单文件目标仍返回 `line_too_long` 诊断；[`paths.py`](capabilities/files/paths.py) `DEFAULT_IGNORE_PATTERNS` 补齐 `.pytest_cache`/`.ruff_cache`/`.mypy_cache`/`.hypothesis`/`.codegraph`/`.next`/`htmlcov`（注：[`_read_io.py`](capabilities/files/_read_io.py) 截断读显式省略 `content_hash` 系既有防误编辑契约，予以保留）。
+  - [`glob_tool.py`](capabilities/files/glob_tool.py) 修复同 `mtime` 最小堆淘汰顺序反转（保留字典序靠前路径）并按静态路径前缀缩小遍历根。
+  - [`compaction_plugin.py`](plugins/compaction/compaction_plugin.py) `compaction_observer` 增加快速前置门控：远低于触发阈值或已处理事件时直接跳过 `_read_window` 全量事件流解码。
+  - [`store.py`](core/storage/store.py) 启用 `PRAGMA synchronous = NORMAL`（配合 WAL），[`schema.sql`](core/storage/schema.sql) 补齐 `sessions_parent_idx` 与 `action_confirmations_session_status_idx`；TUI [`runtime.py`](tui/runtime.py) 将 spinner 刷新率降至 ~12 FPS 并增量推进 [`MarkdownStreamCache`](tui/tui_state.py) 稳定前缀；[`pyproject.toml`](../../pyproject.toml) 排除 wheel 中的 `**/TODO.md`。
+
+### 评测基准与 Prompt-Cache 稳定性体系（Batch B，借鉴 OMP `metaharness` / `edit-bench` / `bench:compaction`）
+
+- [ ] **冷启动 & 热路径微基准（`scripts/bench_perf.py` + `mise` 任务）**：固化 `import cli`、`open_core`、`grep`/`glob`、千事件回放与 TUI 渲染耗时采集，支持 JSON 基线对比。
+- [ ] **Prompt-Cache 前缀稳定性回归测试**：离线验证 4 类真实生产缓存杀手（思考等级回退不改写请求、失败资源查找不重排静态系统前缀、`/rewind` 与子会话不漂移静态提示、自适应缩减与缓存前缀隔离）。
+- [ ] **核心外轻量评测账本与确定性 Edit / Compaction 基准（`evals/`）**：
+  - 轻量 SQLite `experiment → run → trace` 账本，复用 VoidCode `session.trace` / `UsageReport` / `TruncationMetrics`。
+  - **确定性变异夹具 Edit Benchmark**（Python + TS，固定 `--seed`，验证 `edit` / `range_edit` / 未来 `hashline` 的一次性成功率、重试轮数与失败分布）。
+  - **Checkpoint-Fork Compaction 基准**：复用 `fork_session_prefix` 从同一中段前缀横向对比不同压缩策略 + 事实回忆留存率（路径/错误串/数值）。
+
+### 生产治理、容错与会话体验加固（Batch C）
+
+- [ ] **Provider 重试可见性与 `context_limit` 自动恢复**：[`core/retry.py`](core/retry.py) / [`_turn_provider.py`](core/engine/_turn_provider.py) 透出重试通知与 `/trace` 记录；遇到 `context_limit` 时支持触发紧急压缩并重试一次。
+- [ ] **OAuth 会话中自动刷新**：长运行 TUI / `serve` 遇短有效期 OAuth 过期时通过 `CredentialStore.modify` 安全刷新，不再硬失败 401。
+- [ ] **审批策略与 Loop Guard 加固**：收紧 [`governance.py`](core/engine/governance.py) `pattern` 匹配边界（拒绝 shell 连接符注入与跨参数误匹配），TUI `[s]` 支持按安全前缀范围授权；[`_loop_guard.py`](core/engine/_loop_guard.py) 不因同批混有成功 `read` 而归零重复失败计数。
+- [ ] **SQLite FTS5 跨会话全文搜索与 `/rewind` 可选死胡同摘要**：零外置依赖支持 `/session` 按历史内容检索，`/rewind` 可选将放弃分支的试错结论带入新分支。
+
 ### 代码品味与后续收敛
 
 - [x] 已拆分 `src/voidcode/_config_toml.py`（从 `config.py` 拆出 TOML 序列化与外科更新并统一 `NON_REMAPPABLE_EDITOR_KEYS`）、`src/voidcode/plugins/plan/_storage.py`（从 `plan_plugin.py` 拆出状态与 `local://plans/` 存储），以及 `src/voidcode/tui/palette_editor.py`（从 `session_actions.py` 拆出 `/views`/`/palette`/`$EDITOR`）。
@@ -132,6 +161,7 @@
 ### 已排除的方案
 
 - **OMP 重终端/旁路能力（`xd://`、`resolve`、模型可调 `checkpoint`、`computer`、`tts`/`omp-voice`、`generate_image`、`collab-web`、`sshfs` 挂载）**：`xd://` 破坏强类型工具治理边界；`resolve`/`checkpoint` 与 VoidCode 审批门/`snapshots`/`/rewind` 重复；桌面鼠键控制/语音/协同网页超出最小精悍编码 Agent 定位；远程访问仅用纯 OpenSSH 通道，不做 `sshfs` FUSE 挂载。
+- **OMP 特殊运行时/噱头方案（SnapCompact 像素位图压缩、QuickJS/WASM Codemode、8 万行 Rust N-API 重写）**：SnapCompact 依赖视觉计费套利且有代码/哈希 OCR 误读与缓存失效风险（仅借鉴其 `bench:compaction` 评测方法）；VoidCode 已有受管 Python `eval` 桥，不维护第二套 JS/WASM 运行时；先消除 Python 急切导入与全表扫描即可压低冷启动与热路径延迟，不引入跨语言编译维护面。
 
 - **Engine mixin**。继续使用职责单一的 manager 和窄 Host 协议。`CoreLifecycle` 只保留状态、锁与会话原语。
 - **单插件热替换 / 无事务重源**：与不可变快照+整代原子切换模型冲突；Neovim 重源叠加是反面教材。触发：整代切换成本被实证为自举频率瓶颈且事务替代方案成熟。

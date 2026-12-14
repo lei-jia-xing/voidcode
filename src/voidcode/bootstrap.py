@@ -643,18 +643,19 @@ def open_session_client(
     ``server_url`` (remote arm) is required. Closing the context closes the
     client, and the local arm's core with it.
     """
-    from .tui.client import CoreRpcClient
-    from .tui.local_client import CoreLocalClient
-
     if (workspace is None) == (server_url is None):
         raise ValueError("open_session_client needs exactly one of workspace or server_url")
     if workspace is not None:
+        from .tui.local_client import CoreLocalClient
+
         core = open_core(workspace, state_dir=state_dir)
         try:
             yield CoreLocalClient(core, workspace=core.workspace)
         finally:
             core.close()
     else:
+        from .tui.client import CoreRpcClient
+
         assert server_url is not None
         client = CoreRpcClient(server_url, token=token)
         try:

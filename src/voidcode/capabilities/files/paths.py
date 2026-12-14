@@ -47,6 +47,13 @@ DEFAULT_IGNORE_PATTERNS = frozenset(
         "tmp",
         "temp",
         ".cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".hypothesis",
+        ".codegraph",
+        ".next",
+        "htmlcov",
         "logs",
     }
 )

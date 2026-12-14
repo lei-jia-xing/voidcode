@@ -76,18 +76,64 @@ class ProviderModelMetadata:
 
 
 @lru_cache(maxsize=1)
+def _load_raw_static_catalog() -> dict[str, dict[str, dict[str, object]]]:
+    data = load_json("model_catalog_data.json")
+    if not isinstance(data, dict):
+        raise ValueError("model_catalog_data.json must hold an object of providers")
+    result: dict[str, dict[str, dict[str, object]]] = {}
+    for raw_provider, models in data.items():
+        if not isinstance(raw_provider, str):
+            raise ValueError(f"catalog provider key must be a string: {raw_provider!r}")
+        provider_key = raw_provider.strip().lower()
+        if not provider_key or provider_key in result:
+            raise ValueError(f"empty or duplicate normalized catalog provider: {raw_provider!r}")
+        if not isinstance(models, dict):
+            raise ValueError(f"model catalog provider {raw_provider!r} must hold an object of models")
+        per_provider: dict[str, dict[str, object]] = {}
+        for raw_model_id, entry in models.items():
+            if not isinstance(raw_model_id, str):
+                raise ValueError(f"catalog model id must be a string: {raw_model_id!r}")
+            model_key = raw_model_id.strip().lower()
+            if not model_key or model_key in per_provider:
+                raise ValueError(f"empty or duplicate normalized catalog model: {raw_provider}/{raw_model_id}")
+            if not isinstance(entry, dict):
+                raise ValueError(f"model catalog entry {raw_provider}/{raw_model_id} must be an object")
+            per_provider[model_key] = entry
+        result[provider_key] = per_provider
+    return result
+
+
+@lru_cache(maxsize=128)
+def _load_provider_catalog(provider: str) -> dict[str, ProviderModelMetadata]:
+    raw_models = _load_raw_static_catalog().get(provider)
+    if not raw_models:
+        return {}
+    adapter = _model_metadata_adapter()
+    validated: dict[str, ProviderModelMetadata] = {}
+    for model_key, entry in raw_models.items():
+        try:
+            validated[model_key] = adapter.validate_python(entry)
+        except ValueError as exc:
+            raise ValueError(f"invalid model catalog entry {provider}/{model_key}: {exc}") from exc
+    return validated
+
+
+@lru_cache(maxsize=1)
 def _load_static_catalog() -> dict[str, dict[str, ProviderModelMetadata]]:
     # A packaged resource: a missing file means a broken install, not an empty
     # catalog, so the read stays loud instead of quietly reporting no metadata.
     return _static_catalog_from_payload(load_json("model_catalog_data.json"))
 
 
-_MODEL_METADATA = TypeAdapter(ProviderModelMetadata)
+@lru_cache(maxsize=1)
+def _model_metadata_adapter() -> TypeAdapter[ProviderModelMetadata]:
+    return TypeAdapter(ProviderModelMetadata)
 
 
 def _static_catalog_from_payload(data: object) -> dict[str, dict[str, ProviderModelMetadata]]:
     if not isinstance(data, dict):
         raise ValueError("model_catalog_data.json must hold an object of providers")
+    adapter = _model_metadata_adapter()
     result: dict[str, dict[str, ProviderModelMetadata]] = {}
     for raw_provider, models in data.items():
         if not isinstance(raw_provider, str):
@@ -107,7 +153,7 @@ def _static_catalog_from_payload(data: object) -> dict[str, dict[str, ProviderMo
             if not isinstance(entry, dict):
                 raise ValueError(f"model catalog entry {raw_provider}/{raw_model_id} must be an object")
             try:
-                per_provider[model_key] = _MODEL_METADATA.validate_python(entry)
+                per_provider[model_key] = adapter.validate_python(entry)
             except ValueError as exc:
                 raise ValueError(f"invalid model catalog entry {raw_provider}/{raw_model_id}: {exc}") from exc
         result[provider_key] = per_provider
@@ -120,12 +166,12 @@ def static_catalog_metadata(provider_name: str, model_name: str) -> ProviderMode
     model = model_name.strip().lower()
     if not model:
         return None
-    return _load_static_catalog().get(provider, {}).get(model)
+    return _load_provider_catalog(provider).get(model)
 
 
 def static_catalog_model_ids(provider_name: str) -> tuple[str, ...]:
     """Shipped catalog model ids for one provider, sorted; empty when it ships none."""
-    return tuple(sorted(_load_static_catalog().get(provider_name.strip().lower(), {})))
+    return tuple(sorted(_load_raw_static_catalog().get(provider_name.strip().lower(), {})))
 
 
 def catalog_model_limits(provider_name: str, model_name: str) -> ModelContextLimits | None:

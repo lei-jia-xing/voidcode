@@ -10,6 +10,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import TypeAdapter
 
 from ._tool_outputs import normalized_table
+from ._ui_nodes import ui_view_adapter
 from .codec import decode_payload
 from .commands import CommandCatalog, ConfirmationUIType
 from .json_values import json_wire_object, own_json_object
@@ -269,8 +270,13 @@ _VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "table": TypeAdapter(TableViewData),
     "json": TypeAdapter(JsonViewData),
     "media": TypeAdapter(MediaViewData),
-    "ui": TypeAdapter(UiViewData),
 }
+
+
+def _view_adapter(view_type: ConfirmationUIType) -> TypeAdapter[Any] | None:
+    if view_type == "ui":
+        return ui_view_adapter()
+    return _VIEW_ADAPTERS.get(view_type)
 
 
 MAX_VIEW_DATA_BYTES = 64 * 1024
@@ -278,7 +284,7 @@ MAX_VIEW_DATA_BYTES = 64 * 1024
 
 def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> tuple[Mapping[str, object], ViewData]:
     """Validate and decode view data in one pass, failing visibly on mismatch."""
-    adapter = _VIEW_ADAPTERS.get(view_type)
+    adapter = _view_adapter(view_type)
     if adapter is None:
         raise ValueError(f"Unknown view_type: {view_type}")
     if not isinstance(data, Mapping):
@@ -328,7 +334,7 @@ type ViewData = (
 
 def parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> ViewData:
     """Decode owned view data through the same strict adapters as admission."""
-    adapter = _VIEW_ADAPTERS.get(view_type)
+    adapter = _view_adapter(view_type)
     if adapter is None:
         raise ValueError(f"Unknown view_type: {view_type}")
     if not isinstance(data, Mapping):

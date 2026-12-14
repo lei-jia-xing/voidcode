@@ -452,7 +452,13 @@ def compaction_observer(
             # Unknown wire usage never compacts.
             return
         core_stored_estimate = fact.stored_estimate_tokens
+        if core_stored_estimate is not None:
+            quick_measured = effective_trigger_input_tokens(wire_tokens=wire_tokens, stored_estimate=core_stored_estimate)
+            if not should_compact(quick_measured, budget):
+                return
     state, version = _store(services).load()
+    if state.last_projection is not None and fact.event_sequence <= state.cursor_sequence:
+        return
     events, reached_end = _read_window(services)
     if not events:
         return

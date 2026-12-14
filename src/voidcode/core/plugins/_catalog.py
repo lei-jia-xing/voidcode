@@ -14,6 +14,7 @@ from typing import get_args
 import jsonschema
 from jsonschema.protocols import Validator
 
+from voidcode.sdk._schema_cache import check_draft202012_schema
 from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
 from voidcode.sdk.foreground import ForegroundContext
 from voidcode.sdk.hooks import (
@@ -273,7 +274,7 @@ class PluginCatalog(PluginState):
             if desc.argument_schema:
                 schema_json = json_wire_object(desc.argument_schema)
                 try:
-                    jsonschema.Draft202012Validator.check_schema(schema_json)
+                    check_draft202012_schema(schema_json)
                 except jsonschema.exceptions.SchemaError as err:
                     raise ValueError(f"Plugin {desc.owner} command {desc.name} has an invalid argument schema: {err.message}") from err
                 self._command_validators[desc.name] = jsonschema.Draft202012Validator(schema_json)

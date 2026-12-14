@@ -15,6 +15,7 @@ from jsonschema.protocols import Validator
 from referencing import Registry
 
 from voidcode.sdk._ask_validation import SuspendAsk
+from voidcode.sdk._schema_cache import check_draft202012_schema
 from voidcode.sdk.codec import encode_tool_definition
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.foreground import SuspendComposition
@@ -177,7 +178,7 @@ class EffectiveTool:
         for kind, value in (("input", schema), ("output", output)):
             if value:
                 try:
-                    jsonschema.Draft202012Validator.check_schema(value)
+                    check_draft202012_schema(value)
                 except jsonschema.SchemaError as exc:
                     raise ValueError(f"Plugin {self.owner} tool {definition.name} has an invalid {kind} schema: {exc.message}") from exc
         validator = jsonschema.Draft202012Validator(schema, registry=Registry()) if schema else None
